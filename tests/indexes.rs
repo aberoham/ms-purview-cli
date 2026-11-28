@@ -665,7 +665,7 @@ async fn columns_missing_from_the_report_are_named_in_a_warning() {
     assert_eq!(run.records()[0]["joined"], true);
     assert!(
         run.stderr.starts_with(
-            "warning: columns missing from the report's Items files, whose fields are null: \
+            "warning: columns missing from the report's Items files: \
              Conversation name, "
         ),
         "{}",

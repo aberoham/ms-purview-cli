@@ -192,10 +192,12 @@ fn open_parts(
     limits: ZipLimits,
     warnings: &mut Vec<String>,
 ) -> Result<(Vec<Listing>, Vec<String>)> {
-    use crate::commands::download::{entry_for, same_file};
+    use crate::commands::download::entry_for;
     let mut listings: Vec<Listing> = Vec::with_capacity(zips.len());
     let mut parts: Vec<String> = Vec::with_capacity(zips.len());
-    let mut seen: Vec<PathBuf> = Vec::with_capacity(zips.len());
+    // Each opened file's identity, from its open handle, so that a path
+    // replaced meanwhile cannot hide a file given twice.
+    let mut seen: Vec<Identity> = Vec::with_capacity(zips.len());
     let (mut unreadable, mut mismatched) = (false, false);
     let unreadable_zip = |error: std::io::Error| {
         // The path is the user's own argument and is not repeated.
@@ -210,7 +212,8 @@ fn open_parts(
         let real = std::fs::canonicalize(given).map_err(unreadable_zip)?;
         let file = std::fs::File::open(&real).map_err(unreadable_zip)?;
         let metadata = file.metadata().map_err(unreadable_zip)?;
-        if seen.iter().any(|other| same_file(&real, &metadata, other)) {
+        let identity = identity(&real, &metadata);
+        if seen.contains(&identity) {
             return Err(PurviewError::message(
                 "an items zip is given twice; give each part once",
             ));
@@ -267,7 +270,7 @@ fn open_parts(
         }
         listings.push((items, skipped));
         parts.push(part);
-        seen.push(real);
+        seen.push(identity);
     }
     // The manifest's path holds the user's argument, so it is not repeated.
     if unreadable {
@@ -285,6 +288,24 @@ fn open_parts(
         );
     }
     Ok((listings, parts))
+}
+
+/// A file's identity: its device and inode on Unix, read from an open
+/// handle; elsewhere its canonical path, as `download` compares files.
+#[cfg(unix)]
+type Identity = (u64, u64);
+#[cfg(not(unix))]
+type Identity = PathBuf;
+
+#[cfg(unix)]
+fn identity(_path: &Path, metadata: &std::fs::Metadata) -> Identity {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
+}
+
+#[cfg(not(unix))]
+fn identity(path: &Path, _metadata: &std::fs::Metadata) -> Identity {
+    path.to_path_buf()
 }
 
 /// Whether a zip's entries include report files (`Items_N_*.csv`,
@@ -339,7 +360,7 @@ fn read_report(path: &Path, limits: ReportLimits, warnings: &mut Vec<String>) ->
     missing.extend(tally.missing_export_columns.iter().copied());
     if !missing.is_empty() {
         warnings.push(format!(
-            "columns missing from the report's Items files, whose fields are null: {}",
+            "columns missing from the report's Items files: {}",
             missing.join(", ")
         ));
     }

@@ -626,9 +626,13 @@ impl Threads {
     /// thread key. A record with an error, or with no row in the report
     /// given, is never a repeat: it is what the exit code is about.
     fn repeat(&mut self, record: &Value) -> bool {
-        // Kept whatever it repeats, but noted, so that a later copy is a
-        // repeat of it.
-        let kept = !record["error"].is_null() || record["joined"] == Value::Bool(false);
+        // An unjoined copy is kept whatever it repeats, and noted, so that a
+        // later copy is a repeat of it. A copy with an error is kept and not
+        // noted, so that a later readable copy is not lost.
+        if !record["error"].is_null() {
+            return false;
+        }
+        let kept = record["joined"] == Value::Bool(false);
         let key = thread_key(record);
         let id = text(&record["internetMessageId"]).map(|id| digest(id.trim()));
         let repeat = match (&id, &key) {
@@ -706,10 +710,15 @@ fn urls_in_html(html: &str, redactor: &Redactor) -> String {
         // quotes there may be part of the URL, so they do not end it.
         let tag = tag_state(&html[..start]);
         let end = html[start..]
-            .find(|c: char| match tag {
-                Some(Some(quote)) => c == quote || c.is_whitespace(),
-                Some(None) => c.is_whitespace() || c == '>',
-                None => c.is_whitespace() || c == '<',
+            .find(|c: char| {
+                // A URL never holds `"` unencoded, so it ends one anywhere.
+                c.is_whitespace()
+                    || c == '"'
+                    || match tag {
+                        Some(Some(quote)) => c == quote,
+                        Some(None) => c == '>',
+                        None => c == '<',
+                    }
             })
             .map_or(html.len(), |end| start + end);
         output.push_str(&html[position..start]);

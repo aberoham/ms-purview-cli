@@ -571,6 +571,31 @@ async fn thread_dedup_keeps_an_unjoined_copy_and_counts_it_as_seen() {
         .run(&["export", "read", &zip, "--thread-dedup"])
         .await;
     assert_eq!(lines(&run).len(), 1);
+    // A copy with an error does not hide a later readable copy.
+    let zip = items(
+        &harness,
+        &[
+            (
+                1,
+                Message::note("Receipt")
+                    .with(MESSAGE_ID, P::Unicode("<r1@contoso.example>".into()))
+                    .with(RTF, P::Binary(vec![1]))
+                    .build(),
+            ),
+            (
+                2,
+                note("Receipt", "Text")
+                    .with(MESSAGE_ID, P::Unicode("<r1@contoso.example>".into()))
+                    .build(),
+            ),
+        ],
+    );
+    let run = harness
+        .run(&["export", "read", &zip, "--thread-dedup"])
+        .await;
+    let records = lines(&run);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1]["body"], "Text");
 }
 
 /// Two records with Internet message IDs repeat only when the IDs do; a
@@ -702,7 +727,8 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
                           <a href='https://portal.contoso.example/b?q=x2'>Receipt</a>\
                           <a href=\"https://portal.contoso.example/it's?sig=x3\">Note</a>\
                           <p>'https://portal.contoso.example/O'Brien?sig=x4' and https://portal.contoso.example/c?d=x5</p>\
-                          <a title=\"Sales > Returns\" href=\" https://portal.contoso.example/r?id=x6\">Refund</a>"
+                          <a title=\"Sales > Returns\" href=\" https://portal.contoso.example/r?id=x6\">Refund</a>\
+                          <style>p{background:url(\"https://cdn.contoso.example/bg.png?sig=x7\")}b{color:red}</style>"
                             .to_vec(),
                     ),
                 )
@@ -721,7 +747,8 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
          <a href='https://portal.contoso.example/b?REDACTED '>Receipt</a>\
          <a href=\"https://portal.contoso.example/it's?REDACTED \">Note</a>\
          <p>'https://portal.contoso.example/O'Brien?REDACTED and https://portal.contoso.example/c?REDACTED </p>\
-         <a title=\"Sales > Returns\" href=\" https://portal.contoso.example/r?REDACTED \">Refund</a>"
+         <a title=\"Sales > Returns\" href=\" https://portal.contoso.example/r?REDACTED \">Refund</a>\
+         <style>p{background:url(\"https://cdn.contoso.example/bg.png?REDACTED \")}b{color:red}</style>"
     );
     assert_eq!(records[0]["bodySource"], "html");
     assert_eq!(records[1]["body"], "Plain");

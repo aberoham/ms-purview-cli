@@ -1,0 +1,401 @@
+//! `purview export index <items.zip>... [--report <…>]` (`docs/SPEC.md`
+//! sections 3.5 and 4.8): local, no sign-in. Lists the items entries of an
+//! export's items zips from their central directories, without reading
+//! any message, and joins each to its row of the export's report through
+//! `Target path`. One JSON Lines record per entry, or one document with
+//! `--json`, and a summary on stderr.
+
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use super::join::{is_item_entry, Join, Left};
+use crate::commands::parse::JSON_MAX_RECORDS;
+use crate::commands::Produced;
+use crate::download::manifest::Manifest;
+use crate::env::Env;
+use crate::error::{PurviewError, Result};
+use crate::output::OutputOptions;
+use crate::report::items::{self, Filters, ItemRow};
+use crate::report::{Kind, ReportLimits};
+use crate::zipread::{ZipLimits, ZipReader};
+
+/// The fields a record takes from its report row, `null` when it has
+/// none, so that every record has the same keys.
+const ROW_FIELDS: [&str; 15] = [
+    "key",
+    "keyKind",
+    "class",
+    "date",
+    "sender",
+    "senderDomain",
+    "recipientCount",
+    "title",
+    "conversationType",
+    "workload",
+    "hasAttachment",
+    "immutableId",
+    "internetMessageId",
+    "locationId",
+    "exportStatus",
+];
+
+/// The checked arguments.
+#[derive(Debug, Clone)]
+pub struct IndexRequest {
+    pub zips: Vec<PathBuf>,
+    /// The export's report: its `Reports-…zip` part, or an `Items_N_*.csv`
+    /// file taken out of it.
+    pub report: Option<PathBuf>,
+    /// One document rather than JSON Lines.
+    pub json: bool,
+    pub force_buffer: bool,
+}
+
+/// What the run counted.
+#[derive(Debug, Default)]
+struct Tally {
+    listed: usize,
+    joined: usize,
+    /// Entries with no row in the report.
+    unjoined: usize,
+    /// Entries that are not items, such as directories.
+    skipped: usize,
+    unprinted: usize,
+}
+
+/// `export index`. `report_limits` reads the report; `items_limits` the
+/// items zips' central directories.
+pub fn run(
+    env: &mut Env,
+    output: &OutputOptions,
+    request: &IndexRequest,
+    report_limits: ReportLimits,
+    items_limits: ZipLimits,
+) -> Result<Produced> {
+    let parts = part_names(&mut env.stderr, &request.zips)?;
+    // Every zip is opened, and the report read whole, before any record is
+    // written, so that a zip or report that cannot be read leaves stdout
+    // empty.
+    let mut zips = Vec::with_capacity(request.zips.len());
+    for path in &request.zips {
+        // The path is the user's own argument and is not repeated.
+        let zip = ZipReader::open(path, items_limits).map_err(|error| match error {
+            PurviewError::Io(io) => {
+                PurviewError::message(format!("an items zip given cannot be read: {}", io.kind()))
+            }
+            other => other,
+        })?;
+        if Kind::of(zip.names()) != Kind::Other {
+            return Err(PurviewError::message(
+                "a zip given as an items zip is a report or estimate zip; give an export's \
+                 report with --report",
+            ));
+        }
+        zips.push(zip);
+    }
+    let mut join = match &request.report {
+        None => None,
+        Some(path) => Some(read_report(path, report_limits)?),
+    };
+    let marker = if output.wrap_untrusted && !request.json {
+        let id = crate::output::untrusted_id()?;
+        let _ = writeln!(env.stderr, "{}", crate::output::untrusted_notice(&id));
+        Some(id)
+    } else {
+        None
+    };
+    let mut tally = Tally::default();
+    let mut buffered: Vec<Value> = Vec::new();
+    for (zip, part) in zips.iter_mut().zip(&parts) {
+        let names: Vec<String> = zip.names().to_vec();
+        for (index, name) in names.iter().enumerate() {
+            if !is_item_entry(name) {
+                tally.skipped += 1;
+                continue;
+            }
+            let (compressed, size) = zip
+                .declared_sizes(index)
+                .map_or((None, None), |(c, s)| (Some(c), Some(s)));
+            let row = join.as_mut().and_then(|join| join.take(part, name));
+            let joined = match (&join, &row) {
+                (None, _) => Value::Null,
+                (Some(_), Some(_)) => Value::Bool(true),
+                (Some(_), None) => Value::Bool(false),
+            };
+            match joined {
+                Value::Bool(true) => tally.joined += 1,
+                Value::Bool(false) => tally.unjoined += 1,
+                _ => {}
+            }
+            tally.listed += 1;
+            let record = record(name, part, compressed, size, joined, row.as_ref());
+            if request.json {
+                if buffered.len() == JSON_MAX_RECORDS && !request.force_buffer {
+                    return Err(PurviewError::message(format!(
+                        "--json holds every record in memory and stops at {JSON_MAX_RECORDS}; \
+                         use JSON Lines (the default, or --jsonl), or add --force-buffer"
+                    )));
+                }
+                buffered.push(record);
+            } else if !crate::output::write_json_line(
+                &mut env.stdout,
+                &env.redactor,
+                marker.as_deref(),
+                record,
+                &["entry", "part"],
+            )? {
+                tally.unprinted += 1;
+            }
+        }
+    }
+    let given: BTreeSet<String> = parts.into_iter().collect();
+    let left = join.as_ref().map(|join| join.left(&given));
+    let reasons = reasons(&tally, join.as_ref(), left.as_ref());
+    summary(&mut env.stderr, &tally, join.is_some(), &reasons);
+    let exit_code = if reasons.is_empty() { 0 } else { 4 };
+    if request.json {
+        let count = buffered.len();
+        // Exit 4 prints the whole envelope, whatever --results-only says,
+        // so that the outcome has somewhere to go.
+        let options = OutputOptions {
+            results_only: output.results_only && reasons.is_empty(),
+            ..output.clone()
+        };
+        let mut document =
+            options.untrusted_json_value(Value::Array(buffered), count, &env.redactor)?;
+        if let (false, Value::Object(object)) = (reasons.is_empty(), &mut document) {
+            object.insert(
+                "outcome".into(),
+                json!({"code": "Incomplete", "reasons": reasons}),
+            );
+        }
+        return Ok(Produced {
+            exit_code,
+            document: Some(document),
+        });
+    }
+    Ok(Produced {
+        exit_code,
+        document: None,
+    })
+}
+
+/// Each zip's part name: the name the service gave it, from the
+/// `manifest.json` beside it when that lists the file (`docs/SPEC.md`
+/// section 4.7), else its own file name. Two zips with one part name are
+/// refused, as their rows could not be told apart.
+fn part_names(log: &mut dyn Write, zips: &[PathBuf]) -> Result<Vec<String>> {
+    let mut parts = Vec::with_capacity(zips.len());
+    let mut warned = false;
+    for path in zips {
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dir = match path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let part = match manifest_part(&dir, &file_name) {
+            Ok(Some(server)) => server,
+            Ok(None) => file_name,
+            Err(()) => {
+                if !warned {
+                    // The manifest's path holds the user's argument, so it
+                    // is not repeated.
+                    let _ = writeln!(
+                        log,
+                        "warning: a manifest.json beside an items zip could not be read; the \
+                         zip's own file name is used as its part name"
+                    );
+                    warned = true;
+                }
+                file_name
+            }
+        };
+        if parts.contains(&part) {
+            return Err(PurviewError::message(
+                "two items zips given have the same part name; give each part once",
+            ));
+        }
+        parts.push(part);
+    }
+    Ok(parts)
+}
+
+/// The server's name for `file_name` in the manifest in `dir`, `None`
+/// when there is no manifest or it does not list the file, and `Err` when
+/// it cannot be read.
+fn manifest_part(dir: &Path, file_name: &str) -> std::result::Result<Option<String>, ()> {
+    let manifest = Manifest::load(dir).map_err(|_| ())?;
+    Ok(manifest
+        .entry(file_name)
+        .map(|entry| entry.server_file_name.clone()))
+}
+
+/// Reads the export's report: a zip, by its `.zip` extension in any
+/// ASCII case, or else one items CSV file.
+fn read_report(path: &Path, limits: ReportLimits) -> Result<Join> {
+    let mut join = Join::default();
+    let is_zip = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
+    let each = |row: ItemRow| {
+        join.add(row);
+        Ok(())
+    };
+    // The path is the user's own argument and is not repeated.
+    let read = if is_zip {
+        items::read(path, limits, &Filters::default(), each)
+    } else {
+        items::read_csv(path, limits, &Filters::default(), each)
+    };
+    let tally = read.map_err(|error| match error {
+        PurviewError::Io(io) => {
+            PurviewError::message(format!("the report given cannot be read: {}", io.kind()))
+        }
+        other => other,
+    })?;
+    if tally.missing_export_columns.contains("Target path") {
+        return Err(PurviewError::NotAReportZip(
+            "the report has no Target path column, so it is not an export's report".into(),
+        ));
+    }
+    Ok(join)
+}
+
+/// One record: the entry, its sizes, and its row's fields.
+fn record(
+    entry: &str,
+    part: &str,
+    compressed: Option<u64>,
+    size: Option<u64>,
+    joined: Value,
+    row: Option<&ItemRow>,
+) -> Value {
+    let mut record = serde_json::Map::new();
+    record.insert("entry".into(), json!(entry));
+    record.insert("part".into(), json!(part));
+    record.insert("compressedSize".into(), json!(compressed));
+    record.insert("size".into(), json!(size));
+    record.insert("joined".into(), joined);
+    let fields = row.map(|row| {
+        let mut fields = row.record();
+        fields["exportStatus"] = json!(row.status);
+        fields
+    });
+    for key in ROW_FIELDS {
+        let value = fields
+            .as_ref()
+            .and_then(|fields| fields.get(key))
+            .cloned()
+            .unwrap_or(Value::Null);
+        record.insert(key.into(), value);
+    }
+    Value::Object(record)
+}
+
+/// The exit-4 reasons, as `{"code", "message"}`, with counts only.
+fn reasons(tally: &Tally, join: Option<&Join>, left: Option<&Left>) -> Vec<Value> {
+    let mut reasons = Vec::new();
+    let mut add = |code: &str, message: String| {
+        reasons.push(json!({"code": code, "message": message}));
+    };
+    if tally.unjoined > 0 {
+        add(
+            "EntriesUnjoined",
+            format!(
+                "{} {} no row in the report",
+                tally.unjoined,
+                plural(tally.unjoined, "entry has", "entries have")
+            ),
+        );
+    }
+    if let (Some(join), Some(left)) = (join, left) {
+        let rows = left.unjoined + join.repeated + join.unusable;
+        if rows > 0 {
+            add(
+                "RowsUnjoined",
+                format!(
+                    "{rows} report {} no entry: {} not in {} part, {} {} an earlier row's \
+                     Target path, {} without a Target path that can be read",
+                    plural(rows, "row has", "rows have"),
+                    left.unjoined,
+                    plural(left.unjoined, "its", "their"),
+                    join.repeated,
+                    plural(join.repeated, "repeats", "repeat"),
+                    join.unusable
+                ),
+            );
+        }
+        if left.part_missing > 0 {
+            add(
+                "PartMissing",
+                format!(
+                    "{} report {} in {} {} not given",
+                    left.part_missing,
+                    plural(left.part_missing, "row is", "rows are"),
+                    left.parts_missing,
+                    plural(left.parts_missing, "part", "parts")
+                ),
+            );
+        }
+    }
+    if tally.unprinted > 0 {
+        add(
+            "RedactionFailed",
+            format!(
+                "{} {} a secret that could not be removed, and {} written as entry and part \
+                 alone",
+                tally.unprinted,
+                plural(tally.unprinted, "record held", "records held"),
+                plural(tally.unprinted, "was", "were")
+            ),
+        );
+    }
+    reasons
+}
+
+fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
+    if count == 1 {
+        one
+    } else {
+        many
+    }
+}
+
+fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value]) {
+    let _ = write!(
+        log,
+        "export index: {} {} listed",
+        tally.listed,
+        plural(tally.listed, "entry", "entries")
+    );
+    if joining {
+        let _ = write!(
+            log,
+            ", {} joined, {} unjoined",
+            tally.joined, tally.unjoined
+        );
+    }
+    if tally.skipped > 0 {
+        let _ = write!(
+            log,
+            "; {} other {} skipped",
+            tally.skipped,
+            plural(tally.skipped, "entry", "entries")
+        );
+    }
+    let _ = writeln!(log);
+    for reason in reasons {
+        let _ = writeln!(
+            log,
+            "incomplete: {}: {}",
+            reason["code"].as_str().unwrap_or_default(),
+            reason["message"].as_str().unwrap_or_default()
+        );
+    }
+}

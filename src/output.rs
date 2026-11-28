@@ -117,6 +117,8 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     "senderDomain",
     // `parse profile`: the names of Teams chats and channels.
     "conversationName",
+    // `export index`: the report row's `Status`, as the file gives it.
+    "exportStatus",
 ];
 
 /// Wraps every non-empty string under a key in `UNTRUSTED_KEYS`, at any

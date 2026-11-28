@@ -288,6 +288,7 @@ Examples:
 Examples:
   purview export create <case> <search> --dry-run
   purview export create <case> <search> --yes --strict
+  purview export index <items.zip> --report <Reports-…zip> > index.jsonl
   purview export read Items.1.001.export.zip > items.jsonl"
     )]
     Export(ExportArgs),
@@ -1363,6 +1364,61 @@ Examples:
   purview export read <items.zip> --json --wrap-untrusted > items.json"
     )]
     Read(ExportReadArgs),
+    #[command(
+        about = "List the items in an export's items zips and join them to its report, as JSON Lines",
+        long_about = "\
+List each item in one or more Items.*.zip parts that 'purview download' or \
+'export create' wrote, from the zip's directory alone, with no sign-in and \
+no message read: its entry name (Exchange/Items/<32 hex digits>.msg), its \
+part, and its compressed and uncompressed size. Other entries, such as \
+directories, are counted and skipped. A part's name is the name the \
+service gave the file, from the manifest.json beside it, else its file \
+name.
+
+With --report, the export's Reports-…zip part, or an Items_N_*.csv file \
+from it, each entry is joined to its report row through the row's Target \
+path, and the record gains the row's key, keyKind, class, date, sender, \
+senderDomain, recipientCount, title, conversationType, workload, \
+hasAttachment, immutableId, internetMessageId, locationId and exportStatus \
+(the row's Status); joined is true or false. Without --report, joined is \
+null and those fields are null.
+
+Writes one JSON record per entry (JSON Lines), or one document with --json, \
+and a summary to stderr. With --report, exits 4 when an entry has no row, a \
+row has no entry, or a row names a part that was not given.",
+        after_help = "\
+Examples:
+  purview export index <items.zip> > index.jsonl
+  purview export index <items.zip>... --report <Reports-…zip> > index.jsonl
+  purview --json export index <items.zip> --report <Items_0_….csv>"
+    )]
+    Index(ExportIndexArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+struct ExportIndexArgs {
+    #[arg(
+        value_name = "ITEMS_ZIP",
+        required = true,
+        help = "An export's Items.*.zip part"
+    )]
+    zips: Vec<PathBuf>,
+    #[arg(
+        long,
+        value_name = "REPORT",
+        help = "The export's Reports-…zip part, or an Items_N_*.csv file from it, to join to"
+    )]
+    report: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Write JSON Lines, the default; refused with --json or PURVIEW_JSON"
+    )]
+    jsonl: bool,
+    #[arg(
+        long,
+        help = "With --json, write a document of more than 10000 records, all held in memory"
+    )]
+    force_buffer: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -2139,6 +2195,9 @@ async fn run(
         Command::Export(ExportArgs {
             command: ExportCommand::Read(args),
         }) => export_read(env, output, args),
+        Command::Export(ExportArgs {
+            command: ExportCommand::Index(args),
+        }) => export_index(env, output, args),
         Command::Parse(parse) => parse_zip(env, output, parse.command),
         Command::Version => version(env, output),
     }
@@ -2375,6 +2434,50 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
         json: output.format == crate::output::OutputFormat::Json,
     };
     let produced = crate::export::read::run(env, output, &request)?;
+    Ok(Outcome {
+        exit_code: produced.exit_code,
+        stdout_value: produced.document,
+    })
+}
+
+/// `purview export index`: local. The flags are checked, then
+/// config.json's limits, then the zips are read.
+fn export_index(env: &mut Env, output: &OutputOptions, args: ExportIndexArgs) -> Result<Outcome> {
+    if args.zips.iter().any(|zip| zip.as_os_str().is_empty()) {
+        return Err(PurviewError::message(
+            "<ITEMS_ZIP> was given an empty value",
+        ));
+    }
+    if args
+        .report
+        .as_ref()
+        .is_some_and(|report| report.as_os_str().is_empty())
+    {
+        return Err(PurviewError::message("--report was given an empty value"));
+    }
+    let json = output.format == crate::output::OutputFormat::Json;
+    if args.jsonl && json {
+        return Err(PurviewError::message(
+            "--jsonl and --json (or PURVIEW_JSON) ask for different output; give one",
+        ));
+    }
+    if args.force_buffer && !json {
+        return Err(PurviewError::message(
+            "--force-buffer goes with --json, which writes one document",
+        ));
+    }
+    let dir = configuration_dir(env)?;
+    let stored = load_config(env, &dir)?;
+    let report_limits = crate::report::ReportLimits::from_config(&stored.extra)?;
+    // Only the central directory is read, so no entry's bytes are.
+    let items_limits = crate::zipread::ZipLimits::export(&stored.extra, 0)?;
+    let request = crate::export::index::IndexRequest {
+        zips: args.zips,
+        report: args.report,
+        json,
+        force_buffer: args.force_buffer,
+    };
+    let produced = crate::export::index::run(env, output, &request, report_limits, items_limits)?;
     Ok(Outcome {
         exit_code: produced.exit_code,
         stdout_value: produced.document,

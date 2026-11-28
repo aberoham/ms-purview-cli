@@ -70,6 +70,31 @@ impl ZipLimits {
         }
         Ok(limits)
     }
+
+    /// The limits of an export's items zip, with `limits.export_zip_entries`
+    /// from `config.json` when it is set. An entry is read only up to
+    /// `entry_bytes`; the whole zip is unbounded, as each entry is read and
+    /// dropped (`docs/SPEC.md` section 4.8).
+    pub fn export(extra: &BTreeMap<String, Value>, entry_bytes: u64) -> Result<Self> {
+        let mut limits = Self {
+            entries: EXPORT_ZIP_ENTRIES as usize,
+            entry_bytes,
+            total_bytes: u64::MAX,
+            ratio: MAX_RATIO,
+        };
+        if let Some(value) = config_limit(extra, "export_zip_entries")? {
+            limits.entries = value
+                .as_u64()
+                .filter(|count| *count > 0)
+                .and_then(|count| usize::try_from(count).ok())
+                .ok_or_else(|| {
+                    PurviewError::message(
+                        "config.json: limits.export_zip_entries must be a positive whole number",
+                    )
+                })?;
+        }
+        Ok(limits)
+    }
 }
 
 /// `limits.<key>` in `config.json`: `None` when the object or the key is
@@ -187,6 +212,15 @@ impl ZipReader {
             .by_index_raw(index)
             .ok()
             .map(|entry| entry.size())
+    }
+
+    /// The compressed and decompressed sizes entry `index` declares, from
+    /// the central directory, read without decompressing anything.
+    pub fn declared_sizes(&mut self, index: usize) -> Option<(u64, u64)> {
+        self.archive
+            .by_index_raw(index)
+            .ok()
+            .map(|entry| (entry.compressed_size(), entry.size()))
     }
 
     /// Reads entry `index` to its end through the limits, giving the

@@ -12,7 +12,7 @@ implements one item of its section 11 and nothing from later items. Today
 the binary has `purview version`, `purview auth login` (device code, or
 `--browser`), `auth refresh`, `auth status`, `auth list` and `auth logout`,
 `case list`, `case get`, `case create`, `search list`, `search get`,
-`case close`, `search create`, `estimate`, `report`, `export create`, `export read`,
+`case close`, `search create`, `estimate`, `report`, `export create`, `export index`, `export read`,
 `operation list` and
 `operation get` (with
 `--wait` and `--check`), `download`, `parse locations`, `parse failures`,
@@ -174,6 +174,15 @@ run with `python3`.
   `docs/SPEC.md` section 4.11 (`PidTagHtml` decoded with
   `PidTagInternetCodepage`, cleaned and converted with `html2text`, then
   `PidTagBody`, then `noBody`). `msg::parse_msg` is the entry point.
+  `src/export/join.rs` is the export join of `docs/SPEC.md` section 4.8
+  (`normalise_target_path`, `is_item_entry`, `Join`), and
+  `src/export/index.rs` is `export index`: local, each items zip opened
+  under `ZipLimits::export` (`limits.export_zip_entries`) and listed from
+  its central directory, no entry decompressed, each part named by the
+  server name `manifest.json` gives it, and the report (a zip, or one
+  items CSV through `items::read_csv`) read whole through `items::read`
+  before any record is written; exit 4 when an entry or row is unjoined
+  or a part is missing.
   `src/export/read.rs` is `export read`: local, a terminal stdout refused,
   each `.msg` of each items zip read in memory through `ZipReader` and
   written as one JSON Lines record (or one `--json` document), exit 4 when
@@ -395,6 +404,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   and 5); `tests/reports.rs` runs `report` the same way, and
   `tests/exports.rs` `export create`; `tests/msgs.rs` runs the `.msg`
   reader and `export read` on items made by `tests/support/msggen.rs`;
+  `tests/indexes.rs` runs `export index` on items zips and reports it
+  writes;
   `tests/write_allow_list.rs` scans `src/` and `build.rs` for HTTP write
   methods, and allows a POST to be built only in `send_write` and the
   identity client; `tests/fixture_lint.rs` is the public-data lint.

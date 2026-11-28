@@ -1,0 +1,494 @@
+//! `purview export index` in-process on items zips and export reports
+//! written here from synthetic entries and rows. The command is local, so
+//! every `Env` keeps the unreachable hosts of `Env::in_memory()`: a network
+//! call would fail it.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use ms_purview_cli::cli::execute_with;
+use ms_purview_cli::env::Env;
+use serde_json::Value;
+
+const HEADER: &str = "Internet message ID,Immutable ID,Item class,Date,Sender,Subject/Title,\
+                      Conversation name,Conversation type,Recipient count,Workload,\
+                      Has attachment,Location ID,Target path,Status";
+
+/// The part name the tests' report rows mostly name.
+const PART: &str = "Items.1.001.export_2026_07_01_0900Z.zip";
+/// A second part.
+const PART_2: &str = "Items.1.002.export_2026_07_01_0900Z.zip";
+
+/// The entry name of item `n`: 32 hexadecimal digits.
+fn entry(n: u32) -> String {
+    format!("Exchange/Items/{n:032x}.msg")
+}
+
+/// The `Target path` of item `n` in `part`, as the report writes it.
+fn target(part: &str, n: u32) -> String {
+    format!("{part}\\Exchange\\Items\\{n:032x}.msg")
+}
+
+/// One report row for item `n`.
+fn row(n: u32, target: &str) -> String {
+    format!(
+        "<m{n}@contoso.example>,,IPM.Note,2026-07-0{n} 08:00:00Z,\"Alex <alex@contoso.example>\",\
+         Orders {n},,,1,Exchange,False,00000000-0000-4000-8000-{n:012},{target},Successful\n"
+    )
+}
+
+/// Writes a zip of `entries` (name, body) at `path`; a name ending in `/`
+/// is a directory.
+fn zip_at(path: &Path, entries: &[(String, Vec<u8>)]) -> PathBuf {
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, body) in entries {
+        if name.ends_with('/') {
+            writer.add_directory(name.as_str(), options).unwrap();
+            continue;
+        }
+        writer.start_file(name.as_str(), options).unwrap();
+        writer.write_all(body).unwrap();
+    }
+    writer.finish().unwrap();
+    path.to_path_buf()
+}
+
+/// An items zip at `dir/name` holding items `items`, each `n * 100`
+/// bytes, with the two directory entries an export has.
+fn items_zip(dir: &Path, name: &str, items: &[u32]) -> PathBuf {
+    let mut entries = vec![
+        ("Exchange/".to_owned(), Vec::new()),
+        ("Exchange/Items/".to_owned(), Vec::new()),
+    ];
+    for n in items {
+        entries.push((entry(*n), vec![b'x'; *n as usize * 100]));
+    }
+    zip_at(&dir.join(name), &entries)
+}
+
+/// An export's report zip whose items file holds `rows`.
+fn report_zip(dir: &Path, rows: &[String]) -> PathBuf {
+    let items = format!("\u{feff}{HEADER}\n{}", rows.concat());
+    zip_at(
+        &dir.join("Reports-case-search-StartDirectExport-export-2026-07-01.zip"),
+        &[
+            ("Items_0_2026-07-01.csv".to_owned(), items.into_bytes()),
+            (
+                "Locations-1.csv".to_owned(),
+                b"Location,Status\nalex@contoso.example,Succeeded\n".to_vec(),
+            ),
+        ],
+    )
+}
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+    document: Option<Value>,
+}
+
+impl Run {
+    /// The JSON Lines records on stdout.
+    fn records(&self) -> Vec<Value> {
+        self.stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+async fn run(dir: &Path, args: &[&str]) -> Run {
+    let (mut env, captured) = Env::in_memory();
+    env.config_dir = Some(dir.join("config"));
+    let mut argv = vec!["purview"];
+    argv.extend_from_slice(args);
+    let outcome = execute_with(env, argv).await;
+    Run {
+        code: outcome.exit_code,
+        stdout: captured.stdout.text(),
+        stderr: captured.stderr.text(),
+        document: outcome.stdout_value,
+    }
+}
+
+fn with_config(dir: &Path, config: &str) {
+    let dir = dir.join("config");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.json"), config).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(
+            dir.join("config.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+}
+
+fn path(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+/// The row fields every record carries, `null` when it has no row.
+const ROW_FIELDS: [&str; 15] = [
+    "key",
+    "keyKind",
+    "class",
+    "date",
+    "sender",
+    "senderDomain",
+    "recipientCount",
+    "title",
+    "conversationType",
+    "workload",
+    "hasAttachment",
+    "immutableId",
+    "internetMessageId",
+    "locationId",
+    "exportStatus",
+];
+
+#[tokio::test]
+async fn without_a_report_every_entry_is_listed_with_joined_null() {
+    // Flow 13 of docs/SPEC.md section 8.5.
+    let dir = tempfile::tempdir().unwrap();
+    let zip = items_zip(dir.path(), PART, &[1, 2, 3]);
+    let run = run(dir.path(), &["export", "index", path(&zip)]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let records = run.records();
+    assert_eq!(records.len(), 3, "{}", run.stdout);
+    for (record, n) in records.iter().zip([1_u64, 2, 3]) {
+        assert_eq!(record["entry"], entry(n as u32));
+        assert_eq!(record["part"], PART);
+        assert_eq!(record["size"], n * 100);
+        assert!(record["compressedSize"].as_u64().unwrap() > 0);
+        assert!(record["joined"].is_null(), "{record}");
+        for key in ROW_FIELDS {
+            assert!(record[key].is_null(), "{key}: {record}");
+        }
+    }
+    assert_eq!(
+        run.stderr,
+        "export index: 3 entries listed; 2 other entries skipped\n"
+    );
+}
+
+#[tokio::test]
+async fn with_a_report_each_entry_gets_its_rows_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = items_zip(dir.path(), PART, &[1, 2]);
+    let report = report_zip(
+        dir.path(),
+        &[row(2, &target(PART, 2)), row(1, &target(PART, 1))],
+    );
+    let run = run(
+        dir.path(),
+        &["export", "index", path(&zip), "--report", path(&report)],
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let records = run.records();
+    assert_eq!(records.len(), 2);
+    let first = &records[0];
+    assert_eq!(first["entry"], entry(1));
+    assert_eq!(first["joined"], true);
+    assert_eq!(first["key"], "<m1@contoso.example>");
+    assert_eq!(first["keyKind"], "internetMessageId");
+    assert_eq!(first["class"], "IPM.Note");
+    assert_eq!(first["date"], "2026-07-01T08:00:00Z");
+    assert_eq!(first["sender"], "Alex <alex@contoso.example>");
+    assert_eq!(first["senderDomain"], "contoso.example");
+    assert_eq!(first["title"], "Orders 1");
+    assert_eq!(first["workload"], "Exchange");
+    assert_eq!(first["hasAttachment"], false);
+    assert_eq!(first["locationId"], "00000000-0000-4000-8000-000000000001");
+    assert_eq!(first["exportStatus"], "Successful");
+    assert_eq!(records[1]["key"], "<m2@contoso.example>");
+    assert_eq!(
+        run.stderr,
+        "export index: 2 entries listed, 2 joined, 0 unjoined; 2 other entries skipped\n"
+    );
+}
+
+#[tokio::test]
+async fn unjoined_entries_and_rows_and_missing_parts_exit_4_with_their_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = items_zip(dir.path(), PART, &[1, 2, 3]);
+    let report = report_zip(
+        dir.path(),
+        &[
+            // Item 1 joins; its repeat does not.
+            row(1, &target(PART, 1)),
+            row(1, &target(PART, 1)),
+            // Items 2 and 3 have no row; item 4 has a row and no entry.
+            row(4, &target(PART, 4)),
+            // Two rows in a part not given, and one with no Target path.
+            row(5, &target(PART_2, 5)),
+            row(6, &target(PART_2, 6)),
+            row(7, ""),
+        ],
+    );
+    let args = ["export", "index", path(&zip), "--report", path(&report)];
+    let run = run(dir.path(), &args).await;
+    assert_eq!(run.code, 4, "{}", run.stderr);
+    let records = run.records();
+    assert_eq!(records.len(), 3, "stdout holds only records");
+    let joined: Vec<&Value> = records.iter().map(|record| &record["joined"]).collect();
+    assert_eq!(joined, [&Value::Bool(true), &false.into(), &false.into()]);
+    assert!(records[1]["key"].is_null());
+    assert_eq!(
+        run.stderr,
+        "export index: 3 entries listed, 1 joined, 2 unjoined; 2 other entries skipped\n\
+         incomplete: EntriesUnjoined: 2 entries have no row in the report\n\
+         incomplete: RowsUnjoined: 3 report rows have no entry: 1 not in its part, 1 repeats \
+         an earlier row's Target path, 1 without a Target path that can be read\n\
+         incomplete: PartMissing: 2 report rows are in 1 part not given\n"
+    );
+
+    // --json gives the whole envelope with the outcome, even under
+    // --results-only.
+    let mut json_args = vec!["--json", "--results-only"];
+    json_args.extend_from_slice(&args);
+    let json = self::run(dir.path(), &json_args).await;
+    assert_eq!(json.code, 4);
+    let document = json.document.unwrap();
+    assert_eq!(document["count"], 3);
+    assert_eq!(document["results"].as_array().unwrap().len(), 3);
+    assert_eq!(document["outcome"]["code"], "Incomplete");
+    let codes: Vec<&str> = document["outcome"]["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|reason| reason["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["EntriesUnjoined", "RowsUnjoined", "PartMissing"]);
+}
+
+#[tokio::test]
+async fn a_complete_json_run_honours_results_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = items_zip(dir.path(), PART, &[1]);
+    let report = report_zip(dir.path(), &[row(1, &target(PART, 1))]);
+    let run = run(
+        dir.path(),
+        &[
+            "--json",
+            "--results-only",
+            "export",
+            "index",
+            path(&zip),
+            "--report",
+            path(&report),
+        ],
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let document = run.document.unwrap();
+    assert_eq!(document.as_array().unwrap().len(), 1, "{document}");
+    assert_eq!(document[0]["joined"], true);
+}
+
+#[tokio::test]
+async fn several_parts_join_by_the_server_names_in_the_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    // The second part was saved under another name, which the manifest
+    // maps to the name the service gave it.
+    let first = items_zip(dir.path(), PART, &[1]);
+    let second = items_zip(dir.path(), "renamed.zip", &[2]);
+    let manifest = serde_json::json!({
+        "version": 1,
+        "files": [{
+            "caseId": "00000000-0000-4000-8000-000000000001",
+            "operationId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+            "action": "export",
+            "serverFileName": PART_2,
+            "fileName": "renamed.zip",
+            "size": 1,
+            "sha256": "00",
+            "downloadedAt": "2026-07-01T09:00:00Z"
+        }]
+    });
+    std::fs::write(dir.path().join("manifest.json"), manifest.to_string()).unwrap();
+    let report = report_zip(
+        dir.path(),
+        &[row(1, &target(PART, 1)), row(2, &target(PART_2, 2))],
+    );
+    let run = run(
+        dir.path(),
+        &[
+            "export",
+            "index",
+            path(&first),
+            path(&second),
+            "--report",
+            path(&report),
+        ],
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let records = run.records();
+    assert_eq!(records[1]["part"], PART_2);
+    assert!(records.iter().all(|record| record["joined"] == true));
+
+    // One part given twice is refused before anything is written.
+    let twice = self::run(
+        dir.path(),
+        &["--json", "export", "index", path(&first), path(&first)],
+    )
+    .await;
+    assert_eq!(twice.code, 1);
+    assert!(twice.document.unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("same part name"));
+}
+
+#[tokio::test]
+async fn a_report_given_as_its_items_csv_joins_the_same_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = items_zip(dir.path(), PART, &[1]);
+    let csv = dir.path().join("Items_0_2026-07-01.csv");
+    std::fs::write(
+        &csv,
+        format!("\u{feff}{HEADER}\n{}", row(1, &target(PART, 1))),
+    )
+    .unwrap();
+    let run = run(
+        dir.path(),
+        &["export", "index", path(&zip), "--report", path(&csv)],
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.records()[0]["joined"], true);
+}
+
+#[tokio::test]
+async fn an_item_report_without_target_path_and_a_report_given_as_items_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = items_zip(dir.path(), PART, &[1]);
+    // An item report's rows have no Target path column here.
+    let item_report = zip_at(
+        &dir.path().join("item-report.zip"),
+        &[(
+            "Items_0_2026.csv".to_owned(),
+            b"Internet message ID,Item class\n<m1@contoso.example>,IPM.Note\n".to_vec(),
+        )],
+    );
+    let run = run(
+        dir.path(),
+        &[
+            "--json",
+            "export",
+            "index",
+            path(&zip),
+            "--report",
+            path(&item_report),
+        ],
+    )
+    .await;
+    assert_eq!(run.code, 1);
+    let error = &run.document.as_ref().unwrap()["error"];
+    assert_eq!(error["code"], "NotAReportZip", "{error}");
+
+    let report = report_zip(dir.path(), &[row(1, &target(PART, 1))]);
+    let swapped = self::run(dir.path(), &["--json", "export", "index", path(&report)]).await;
+    assert_eq!(swapped.code, 1);
+    assert!(swapped.document.unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--report"));
+}
+
+#[tokio::test]
+async fn bad_flags_and_limits_are_refused_without_repeating_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = items_zip(dir.path(), PART, &[1, 2, 3]);
+    let zip = path(&zip);
+    for (args, wanted) in [
+        (vec!["--json", "export", "index", ""], "<ITEMS_ZIP>"),
+        (
+            vec!["--json", "export", "index", zip, "--report", ""],
+            "--report",
+        ),
+        (
+            vec!["--json", "export", "index", zip, "--jsonl"],
+            "--jsonl and --json",
+        ),
+    ] {
+        let run = run(dir.path(), &args).await;
+        assert_eq!(run.code, 1, "{args:?}");
+        let message = run.document.unwrap()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(message.contains(wanted), "{message}");
+    }
+    let plain = run(dir.path(), &["export", "index", zip, "--force-buffer"]).await;
+    assert_eq!(plain.code, 1);
+    assert!(plain.stderr.contains("--force-buffer goes with --json"));
+
+    // limits.export_zip_entries caps the entries, counted with the
+    // directories.
+    with_config(dir.path(), r#"{"limits": {"export_zip_entries": 4}}"#);
+    let capped = run(dir.path(), &["--json", "export", "index", zip]).await;
+    assert_eq!(capped.code, 1);
+    assert_eq!(capped.document.unwrap()["error"]["code"], "HostileZip");
+    with_config(dir.path(), r#"{"limits": {"export_zip_entries": 5}}"#);
+    let fits = run(dir.path(), &["export", "index", zip]).await;
+    assert_eq!(fits.code, 0, "{}", fits.stderr);
+    with_config(dir.path(), r#"{"limits": {"export_zip_entries": "many"}}"#);
+    let bad = run(dir.path(), &["--json", "export", "index", zip]).await;
+    assert_eq!(bad.code, 1);
+    let message = bad.document.unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(message.contains("limits.export_zip_entries"), "{message}");
+    assert!(!message.contains("many"), "{message}");
+}
+
+#[tokio::test]
+async fn a_part_that_cannot_be_read_stops_the_run_before_any_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = items_zip(dir.path(), PART, &[1]);
+    let bad = dir.path().join(PART_2);
+    std::fs::write(&bad, b"not a zip").unwrap();
+    let run = run(dir.path(), &["export", "index", path(&good), path(&bad)]).await;
+    assert_eq!(run.code, 1);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.starts_with("Error: "), "{}", run.stderr);
+}
+
+#[tokio::test]
+async fn wrap_untrusted_wraps_row_text_and_the_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = items_zip(dir.path(), PART, &[1]);
+    let report = report_zip(dir.path(), &[row(1, &target(PART, 1))]);
+    let run = run(
+        dir.path(),
+        &[
+            "--wrap-untrusted",
+            "export",
+            "index",
+            path(&zip),
+            "--report",
+            path(&report),
+        ],
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stderr.contains("UNTRUSTED"), "{}", run.stderr);
+    let record = &run.records()[0];
+    for key in ["sender", "title", "part", "entry", "exportStatus", "key"] {
+        assert!(
+            record[key].as_str().unwrap().starts_with("[UNTRUSTED:"),
+            "{key}: {record}"
+        );
+    }
+    assert_eq!(record["size"], 100);
+}

@@ -863,6 +863,37 @@ message. One JSONL record per entry: entry name, part, compressed and uncompress
 
 Output is JSONL by default; `--json [--force-buffer]` as for `parse items`.
 
+Settled in PR 4.2:
+- A record is `{"entry", "part", "compressedSize", "size", "joined"}`, the sizes as the
+  zip's central directory declares them, then the row's fields: `key`, `keyKind`, `class`,
+  `date`, `sender`, `senderDomain`, `recipientCount`, `title`, `conversationType`,
+  `workload`, `hasAttachment`, `immutableId`, `internetMessageId` (as `parse items` gives
+  them), `locationId` and `exportStatus` (the row's `Status`). Without a row they are
+  `null`, so every record has the same keys. No entry is decompressed.
+- An item entry is `Exchange/Items/` and 32 hexadecimal digits, `.msg`, as written; other
+  entries, such as directories, are counted and skipped. A zip given as an items zip that
+  holds `Items_N_*.csv` or `Statistics-*.csv` is refused.
+- A part's name is the `serverFileName` that the `manifest.json` beside the zip gives its
+  file, else the file's own name. A manifest that cannot be read is a warning; two zips with
+  one part name are refused.
+- `--report` ending in `.zip`, in any ASCII case, is read as a report zip, its
+  `Items_N_*.csv` files in order of `N`, under the report limits; anything else as one
+  items CSV file. Rows are neither filtered nor deduplicated. A report without a `Target
+  path` column is `NotAReportZip`.
+- Part and entry are compared exactly. A row whose `Target path` repeats an earlier row's,
+  or is missing or has no `\`, joins nothing and counts as unjoined.
+- Every zip is opened, and the report read whole, before any record is written.
+- Exit 4 reasons are `EntriesUnjoined`, `RowsUnjoined`, `PartMissing` and
+  `RedactionFailed`, with counts only, never a name. They go to stderr as `incomplete:
+  <code>: <message>`, after the summary; under `--json` the document also gains
+  `outcome`, and is printed whole even under `--results-only`.
+- `limits.export_zip_entries` caps an items zip's entries, directories included. `export
+  read` keeps the built-in 1,000,000, as it reads no configuration.
+- `exportStatus` is shown, not checked, and `--wrap-untrusted` wraps it.
+- On the maintainer's private export (one part, 31 items), every entry joined, and an
+  independent Python join agreed on the sizes and on every field of every record
+  (Observed). That export's items zip held no directory entries.
+
 #### `purview export read <items.zip>... --report <…>` (local; phase 5)
 
 Reads headers and body text from each `.msg` and writes one JSONL record per item to stdout
@@ -1458,7 +1489,7 @@ copy per mailbox, and every row had `Status: Successful` in the observed run (Ob
    (Observed). `normalise_target_path` splits off the first component (the part name, matched
    against the original server names of the given items zips) and turns `\` into `/`.
 2. Items zips hold one flat folder, `Exchange/Items/<32 hex>.msg`, plus two directory entries
-   (Observed). Entry names that do not match `^Exchange/Items/[0-9a-fA-F]{32}\.msg$` are
+   (Observed in the prototype; the PR 4.1 export had none, Observed). Entry names that do not match `^Exchange/Items/[0-9a-fA-F]{32}\.msg$` are
    counted and skipped.
 3. Every row matched exactly one file in the observed run (Observed).
 
@@ -2531,11 +2562,11 @@ pub struct SummaryFile { pub groups: Vec<Vec<Vec<String>>>, pub values: BTreeMap
 pub struct SlimItem { pub class: Option<String>, pub date: Option<DateTime<Utc>>, pub sender: Option<String>,
                       pub title: Option<String>, pub conversation_type: Option<String>, pub recipient_count: Option<u32>,
                       pub workload: Option<String>, pub has_attachment: Option<bool>,
-                      pub internet_message_id: Option<String>, pub immutable_id: Option<String>,
-                      pub target_path: Option<String> }
+                      pub internet_message_id: Option<String>, pub immutable_id: Option<String> }
+// Settled in PR 4.2: `Target path` and `Status` are on the row read (`ItemRow`), not the
+// unique item, and the join keeps the row itself.
 pub struct UniqueAgg { pub first: SlimItem, pub kind: KeyKind, pub copies: u64, locations: Vec<u32>, distinct: usize }
 pub enum KeyKind { InternetMessageId, ImmutableId, Hash }
-pub struct ExportJoinRow { pub part: String, pub entry: String, pub row: SlimItem }
 pub fn normalise_target_path(p: &str) -> Option<(String /* part */, String /* entry */)>;
 ```
 

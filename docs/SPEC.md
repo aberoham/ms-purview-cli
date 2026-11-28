@@ -887,8 +887,9 @@ Settled in PR 4.2:
 - `--report` ending in `.zip`, in any ASCII case, is read as a report zip, its
   `Items_N_*.csv` files in order of `N`, under the report limits; anything else as one
   items CSV file. Rows are neither filtered nor deduplicated. A report without a `Target
-  path` column is `NotAReportZip`; other missing columns are named in a warning, and their
-  fields are `null`.
+  path` column is `NotAReportZip`; other missing columns are named in a warning, and the
+  fields they give are `null`, apart from `title`, which falls back to `Conversation name`
+  as in `parse items`.
 - Part and entry are compared exactly. A row whose `Target path` repeats an earlier row's,
   or is missing or has no `\`, joins nothing and counts as unjoined.
 - Every zip is opened, and the report read whole, before any record or warning is

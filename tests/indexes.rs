@@ -381,7 +381,15 @@ async fn a_report_given_as_its_items_csv_joins_the_same_way() {
     )
     .await;
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert_eq!(run.records()[0]["joined"], true);
+    // The same record as from the report zip holding that file.
+    let report = report_zip(dir.path(), &[row(1, &target(PART, 1))]);
+    let from_zip = self::run(
+        dir.path(),
+        &["export", "index", path(&zip), "--report", path(&report)],
+    )
+    .await;
+    assert_eq!(run.records(), from_zip.records());
+    assert_eq!(run.records()[0]["exportStatus"], "Successful");
 }
 
 #[tokio::test]

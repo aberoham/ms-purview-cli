@@ -873,7 +873,7 @@ Settled in PR 4.2:
   when the zip is opened.
 - An item entry is `Exchange/Items/` and 32 hexadecimal digits, `.msg`, as written; other
   entries, such as directories, are counted and skipped. A zip given as an items zip that
-  holds `Items_N_*.csv`, `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv`, or a
+  holds `Items_N_*.csv`, `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv` (in any ASCII case), or a
   `.zip`, is refused: it is a report, an estimate or a whole export package.
 - A part's name is the `serverFileName` that the `manifest.json` beside the zip gives its
   file, under the name given or another name for the same file (as `download` finds it),

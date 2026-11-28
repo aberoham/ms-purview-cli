@@ -298,12 +298,17 @@ fn holds_report_files(names: &[String]) -> bool {
     names.iter().any(|name| {
         let base = name.rsplit('/').next().unwrap_or(name);
         let lower = base.to_ascii_lowercase();
-        crate::report::items_file_number(base).is_some()
-            || lower.ends_with(".zip")
+        lower.ends_with(".zip")
             || (lower.ends_with(".csv")
-                && ["locations-", "statistics-", "summary-", "settings-"]
-                    .iter()
-                    .any(|prefix| lower.starts_with(prefix)))
+                && [
+                    "items_",
+                    "locations-",
+                    "statistics-",
+                    "summary-",
+                    "settings-",
+                ]
+                .iter()
+                .any(|prefix| lower.starts_with(prefix)))
     })
 }
 

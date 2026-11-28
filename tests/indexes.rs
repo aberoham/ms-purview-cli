@@ -623,6 +623,7 @@ async fn a_whole_export_package_is_refused_as_an_items_zip() {
         ("Items_1_a.csv", b"Target path\n".to_vec()),
         (PART, b"PK".to_vec()),
         ("Locations-1.csv", b"Location\n".to_vec()),
+        ("ITEMS_2_b.CSV", b"Target path\n".to_vec()),
         ("Statistics-1.csv", b"StatType\n".to_vec()),
         ("Summary-1.csv", b"Key,Value\n".to_vec()),
         ("Settings-1.csv", b"Setting Name,Value\n".to_vec()),

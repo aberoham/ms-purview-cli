@@ -1441,6 +1441,13 @@ struct ExportReadArgs {
         help = "Longest body, in characters (default 200000); a longer one is cut and bodyTruncated set"
     )]
     max_body_chars: Option<usize>,
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u8).range(1..=crate::export::read::MAX_JOBS as i64),
+        help = "Threads that parse items, 1 to 16 (default 4); the output is the same for every value"
+    )]
+    jobs: Option<u8>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -2409,7 +2416,9 @@ fn parse_profile(env: &mut Env, output: &OutputOptions, args: ParseProfileArgs) 
 
 /// `purview export read`: local, no sign-in and no configuration read.
 fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> Result<Outcome> {
-    use crate::export::read::{ReadRequest, DEFAULT_MAX_BODY_CHARS, DEFAULT_MAX_ENTRY_BYTES};
+    use crate::export::read::{
+        ReadRequest, DEFAULT_JOBS, DEFAULT_MAX_BODY_CHARS, DEFAULT_MAX_ENTRY_BYTES,
+    };
     if args.zips.iter().any(|zip| zip.as_os_str().is_empty()) {
         return Err(PurviewError::message(
             "<ITEMS_ZIP> was given an empty value",
@@ -2432,6 +2441,7 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
         max_entry_bytes,
         max_body_chars,
         json: output.format == crate::output::OutputFormat::Json,
+        jobs: args.jobs.map_or(DEFAULT_JOBS, usize::from),
     };
     let produced = crate::export::read::run(env, output, &request)?;
     Ok(Outcome {

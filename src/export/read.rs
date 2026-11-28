@@ -1,14 +1,24 @@
 //! `purview export read <items.zip>...` (`docs/SPEC.md` sections 3.5 and
-//! 4.11), in its smallest form: local, no sign-in, one record per `.msg`
-//! in each items zip, read in memory in central-directory order and never
-//! extracted. Records are JSON Lines on stdout, or one JSON document with
-//! `--json`; a terminal stdout is refused, because bodies are colleagues'
-//! and outside senders' mail.
+//! 4.11): local, no sign-in, one record per `.msg` in each items zip,
+//! read in memory in central-directory order and never extracted.
+//! Records are JSON Lines on stdout, or one JSON document with `--json`; a
+//! terminal stdout is refused, because bodies are colleagues' and outside
+//! senders' mail.
+//!
+//! The pipeline of section 4.11: one reader thread walks the zips and
+//! reads each `.msg` into memory once it holds one of `2 × jobs` permits;
+//! `jobs` worker threads parse the items; the calling thread puts the
+//! records back in zip order, writes them and returns each permit once its
+//! item is written. At most `2 × jobs` items are therefore read and not
+//! yet written, however slow one of them is, and the output is the same
+//! for every `--jobs`.
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use serde_json::{json, Map, Value};
 
 use crate::commands::Produced;
@@ -25,6 +35,11 @@ pub const DEFAULT_MAX_ENTRY_BYTES: u64 = 64 << 20;
 pub const DEFAULT_MAX_BODY_CHARS: usize = 200_000;
 /// `--json` buffers every record; above this many it is refused.
 pub const JSON_MAX_ITEMS: usize = 10_000;
+/// `--jobs` by default.
+pub const DEFAULT_JOBS: usize = 4;
+/// The most `--jobs` allows: the window is twice this many items, each up
+/// to `--max-entry-bytes`.
+pub const MAX_JOBS: usize = 16;
 
 /// The checked arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +48,38 @@ pub struct ReadRequest {
     pub max_entry_bytes: u64,
     pub max_body_chars: usize,
     pub json: bool,
+    /// Parse threads, 1 to `MAX_JOBS`.
+    pub jobs: usize,
+}
+
+/// A test's hook, called with an item's place in the output (its index
+/// among the `.msg` entries of every zip given).
+pub type ItemHook = Arc<dyn Fn(usize) + Send + Sync>;
+
+/// Test hooks for the pipeline, all off in production.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct ReadProbe {
+    /// Called on the reader thread once an item holds its permit, before
+    /// it is read.
+    pub admitted: Option<ItemHook>,
+    /// Called on a worker thread just before an item is parsed. A panic
+    /// here is a panic while parsing that item.
+    pub parsing: Option<ItemHook>,
+    /// Called once an item's record has been written, before its permit
+    /// returns.
+    pub written: Option<ItemHook>,
+}
+
+impl std::fmt::Debug for ReadProbe {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReadProbe")
+            .field("admitted", &self.admitted.is_some())
+            .field("parsing", &self.parsing.is_some())
+            .field("written", &self.written.is_some())
+            .finish()
+    }
 }
 
 /// What the run counted, for the stderr summary.
@@ -44,6 +91,25 @@ struct Tally {
     skipped: usize,
 }
 
+/// A `.msg` read into memory, for a worker to parse.
+struct Job {
+    index: usize,
+    entry: String,
+    part: Arc<str>,
+    bytes: Vec<u8>,
+}
+
+/// What reaches the output thread.
+enum Event {
+    /// The record of the item at `index`.
+    Record(usize, Value),
+    /// An entry that is not a `.msg`, skipped.
+    Skipped,
+    /// An items zip that could not be opened; the items before `index` are
+    /// written, then the run fails.
+    Failed(usize, PurviewError),
+}
+
 pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Result<Produced> {
     if env.stdout_is_terminal {
         return Err(PurviewError::message(
@@ -52,12 +118,6 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
              in the data directory",
         ));
     }
-    let limits = ZipLimits {
-        entries: EXPORT_ZIP_ENTRIES as usize,
-        entry_bytes: request.max_entry_bytes,
-        total_bytes: u64::MAX,
-        ratio: MAX_RATIO,
-    };
     // One marker id for a JSON Lines run, with its notice on stderr once;
     // a `--json` document carries its own marker and notice.
     let marker = if output.wrap_untrusted && !request.json {
@@ -67,46 +127,45 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     } else {
         None
     };
+    let jobs = request.jobs.clamp(1, MAX_JOBS);
+    let window = 2 * jobs;
+    let redactor = env.redactor.clone();
+    let probe = env.export_read_probe.clone();
+    // The permits are tokens in a channel of `window`: the reader takes
+    // one before each item and the output thread puts it back.
+    let (permit_tx, permit_rx) = bounded::<()>(window);
+    for _ in 0..window {
+        permit_tx.send(()).expect("the channel holds the window");
+    }
+    let (job_tx, job_rx) = bounded::<Job>(window);
+    let (event_tx, event_rx) = unbounded::<Event>();
     let mut tally = Tally::default();
     let mut buffered: Vec<Value> = Vec::new();
-    for path in &request.zips {
-        let part = part_name(path);
-        // The path is the user's own argument and is not repeated.
-        let mut zip = ZipReader::open(path, limits).map_err(|error| match error {
-            PurviewError::Io(io) => {
-                PurviewError::message(format!("an items zip given cannot be read: {}", io.kind()))
-            }
-            other => other,
-        })?;
-        let names: Vec<String> = zip.names().to_vec();
-        for (index, name) in names.iter().enumerate() {
-            if !name.to_ascii_lowercase().ends_with(".msg") {
-                tally.skipped += 1;
-                continue;
-            }
-            let record = read_item(&mut zip, index, name, &part, request, &env.redactor);
-            let class = class_label(record["class"].as_str());
-            let mut failed = !record["error"].is_null();
-            if request.json {
-                if buffered.len() == JSON_MAX_ITEMS {
-                    return Err(PurviewError::message(format!(
-                        "--json holds every record in memory and stops at {JSON_MAX_ITEMS}; \
-                         use JSON Lines (the default) for larger exports"
-                    )));
-                }
-                buffered.push(record);
-            } else if !write_line(env, marker.as_deref(), record)? {
-                failed = true;
-            }
-            let counts = tally.by_class.entry(class).or_default();
-            counts.0 += 1;
-            tally.read += 1;
-            if failed {
-                counts.1 += 1;
-                tally.failed += 1;
-            }
+    let written = std::thread::scope(|scope| {
+        {
+            let (event_tx, probe) = (event_tx.clone(), probe.clone());
+            scope.spawn(move || read_zips(request, &probe, &permit_rx, &job_tx, &event_tx));
         }
-    }
+        for _ in 0..jobs {
+            let (job_rx, event_tx) = (job_rx.clone(), event_tx.clone());
+            let (redactor, probe) = (&redactor, &probe);
+            scope.spawn(move || parse_jobs(request, redactor, probe, &job_rx, &event_tx));
+        }
+        drop((job_rx, event_tx));
+        // Returning drops the receiver and the permits, which ends every
+        // thread: a worker's send fails, and the reader's next permit.
+        write_in_order(
+            env,
+            request,
+            marker.as_deref(),
+            &probe,
+            event_rx,
+            permit_tx,
+            &mut tally,
+            &mut buffered,
+        )
+    });
+    written?;
     summary(&mut env.stderr, &tally);
     let exit_code = if tally.failed > 0 { 4 } else { 0 };
     if request.json {
@@ -121,6 +180,171 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         exit_code,
         document: None,
     })
+}
+
+/// The reader thread: each zip in turn, each `.msg` entry read once it
+/// holds a permit. An entry refused before parsing gets its record here.
+fn read_zips(
+    request: &ReadRequest,
+    probe: &ReadProbe,
+    permits: &Receiver<()>,
+    jobs: &Sender<Job>,
+    events: &Sender<Event>,
+) {
+    let limits = ZipLimits {
+        entries: EXPORT_ZIP_ENTRIES as usize,
+        entry_bytes: request.max_entry_bytes,
+        total_bytes: u64::MAX,
+        ratio: MAX_RATIO,
+    };
+    let mut index = 0;
+    for path in &request.zips {
+        let part: Arc<str> = part_name(path).into();
+        // The path is the user's own argument and is not repeated.
+        let mut zip = match ZipReader::open(path, limits) {
+            Ok(zip) => zip,
+            Err(error) => {
+                let error = match error {
+                    PurviewError::Io(io) => PurviewError::message(format!(
+                        "an items zip given cannot be read: {}",
+                        io.kind()
+                    )),
+                    other => other,
+                };
+                let _ = events.send(Event::Failed(index, error));
+                return;
+            }
+        };
+        let names: Vec<String> = zip.names().to_vec();
+        for (at, name) in names.into_iter().enumerate() {
+            if !name.to_ascii_lowercase().ends_with(".msg") {
+                if events.send(Event::Skipped).is_err() {
+                    return;
+                }
+                continue;
+            }
+            // No permit means the output thread has stopped.
+            if permits.recv().is_err() {
+                return;
+            }
+            if let Some(hook) = &probe.admitted {
+                hook(index);
+            }
+            let sent = match read_entry(&mut zip, at, request.max_entry_bytes) {
+                Ok(bytes) => jobs
+                    .send(Job {
+                        index,
+                        entry: name,
+                        part: part.clone(),
+                        bytes,
+                    })
+                    .is_ok(),
+                Err((code, detail)) => {
+                    let record = failed(base_record(&name, &part), code, &detail);
+                    events.send(Event::Record(index, record)).is_ok()
+                }
+            };
+            if !sent {
+                return;
+            }
+            index += 1;
+        }
+    }
+}
+
+/// A worker thread: parses each item it is given. A panic while parsing
+/// becomes that item's error rather than ending the run.
+fn parse_jobs(
+    request: &ReadRequest,
+    redactor: &Redactor,
+    probe: &ReadProbe,
+    jobs: &Receiver<Job>,
+    events: &Sender<Event>,
+) {
+    for job in jobs.iter() {
+        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(hook) = &probe.parsing {
+                hook(job.index);
+            }
+            parse_item(&job, request.max_body_chars, redactor)
+        }));
+        let record = parsed.unwrap_or_else(|_| {
+            failed(
+                base_record(&job.entry, &job.part),
+                "cfbInvalid",
+                "the item could not be read: the reader failed on it",
+            )
+        });
+        if events.send(Event::Record(job.index, record)).is_err() {
+            return;
+        }
+    }
+}
+
+/// The calling thread: records put back in zip order and written, each
+/// permit returned once its item is written.
+#[allow(clippy::too_many_arguments)]
+fn write_in_order(
+    env: &mut Env,
+    request: &ReadRequest,
+    marker: Option<&str>,
+    probe: &ReadProbe,
+    events: Receiver<Event>,
+    permits: Sender<()>,
+    tally: &mut Tally,
+    buffered: &mut Vec<Value>,
+) -> Result<()> {
+    let mut next = 0;
+    // Records that arrived before an earlier one; the permits bound it to
+    // the window.
+    let mut waiting: BTreeMap<usize, Result<Value>> = BTreeMap::new();
+    for event in events.iter() {
+        match event {
+            Event::Skipped => tally.skipped += 1,
+            Event::Record(index, record) => {
+                waiting.insert(index, Ok(record));
+            }
+            Event::Failed(index, error) => {
+                waiting.insert(index, Err(error));
+            }
+        }
+        while let Some(record) = waiting.remove(&next) {
+            let record = record?;
+            let class = class_label(record["class"].as_str());
+            let mut failed = !record["error"].is_null();
+            if request.json {
+                if buffered.len() == JSON_MAX_ITEMS {
+                    return Err(PurviewError::message(format!(
+                        "--json holds every record in memory and stops at {JSON_MAX_ITEMS}; \
+                         use JSON Lines (the default) for larger exports"
+                    )));
+                }
+                buffered.push(record);
+            } else if !write_line(env, marker, record)? {
+                failed = true;
+            }
+            let counts = tally.by_class.entry(class).or_default();
+            counts.0 += 1;
+            tally.read += 1;
+            if failed {
+                counts.1 += 1;
+                tally.failed += 1;
+            }
+            if let Some(hook) = &probe.written {
+                hook(next);
+            }
+            let _ = permits.send(());
+            next += 1;
+        }
+    }
+    if waiting.is_empty() {
+        Ok(())
+    } else {
+        // Every thread has ended with an item still missing; not expected.
+        Err(PurviewError::message(
+            "export read lost track of an item; nothing after it was written",
+        ))
+    }
 }
 
 /// The summary's label for an item class: one of the classes seen in
@@ -157,60 +381,59 @@ fn part_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// One record: the item's fields, or its error.
-fn read_item(
+fn base_record(entry: &str, part: &str) -> Map<String, Value> {
+    let mut record = Map::new();
+    record.insert("entry".into(), Value::String(entry.to_owned()));
+    record.insert("part".into(), Value::String(part.to_owned()));
+    record
+}
+
+/// Entry `index`'s bytes, or the error its record gets.
+fn read_entry(
     zip: &mut ZipReader,
     index: usize,
-    name: &str,
-    part: &str,
-    request: &ReadRequest,
-    redactor: &Redactor,
-) -> Value {
-    let mut record = Map::new();
-    record.insert("entry".into(), Value::String(name.to_owned()));
-    record.insert("part".into(), Value::String(part.to_owned()));
+    max_entry_bytes: u64,
+) -> std::result::Result<Vec<u8>, (&'static str, String)> {
     // An entry whose zip declares it larger than the limit is not read.
     if zip
         .declared_size(index)
-        .is_some_and(|size| size > request.max_entry_bytes)
+        .is_some_and(|size| size > max_entry_bytes)
     {
-        let detail = format!(
-            "the zip declares the entry larger than {} bytes",
-            request.max_entry_bytes
-        );
-        return failed(record, "entryTooLarge", &detail);
+        let detail = format!("the zip declares the entry larger than {max_entry_bytes} bytes");
+        return Err(("entryTooLarge", detail));
     }
     let bytes = zip.read_entry(index, |reader| {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).map_err(read_error)?;
         Ok(bytes)
     });
-    let bytes = match bytes {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            // Stopped by the per-entry limit (the zip understated the
-            // size); a compression ratio refused, or anything else, is
-            // unreadable.
-            let limit = format!("more than {} bytes", request.max_entry_bytes);
-            let too_large =
-                matches!(&error, PurviewError::HostileZip(detail) if detail.ends_with(&limit));
-            let code = if too_large {
-                "entryTooLarge"
-            } else {
-                "entryUnreadable"
-            };
-            let detail = match error {
-                PurviewError::HostileZip(detail) => detail,
-                other => other.metadata().0.to_owned(),
-            };
-            return failed(record, code, &detail);
-        }
-    };
-    let item = match parse_msg(&bytes) {
+    bytes.map_err(|error| {
+        // Stopped by the per-entry limit (the zip understated the size); a
+        // compression ratio refused, or anything else, is unreadable.
+        let limit = format!("more than {max_entry_bytes} bytes");
+        let too_large =
+            matches!(&error, PurviewError::HostileZip(detail) if detail.ends_with(&limit));
+        let code = if too_large {
+            "entryTooLarge"
+        } else {
+            "entryUnreadable"
+        };
+        let detail = match error {
+            PurviewError::HostileZip(detail) => detail,
+            other => other.metadata().0.to_owned(),
+        };
+        (code, detail)
+    })
+}
+
+/// One record: the item's fields, or its error.
+fn parse_item(job: &Job, max_body_chars: usize, redactor: &Redactor) -> Value {
+    let mut record = base_record(&job.entry, &job.part);
+    let item = match parse_msg(&job.bytes) {
         Ok(item) => item,
         Err(error) => return failed(record, error.code(), error.detail()),
     };
-    fill(&mut record, &item, request.max_body_chars, redactor);
+    fill(&mut record, &item, max_body_chars, redactor);
     Value::Object(record)
 }
 

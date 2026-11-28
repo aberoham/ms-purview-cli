@@ -920,7 +920,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--thread-dedup` | drop repeats of (conversation, date, sender), applied after reordering |
 | `--headers` | include transport headers when present |
 | `--max-entry-bytes N` | default 64 MiB per `.msg` |
-| `--jobs N` | parse threads, default 4 |
+| `--jobs N` | parse threads, 1 to 16, default 4 |
 | `--verbose-fields` | keep `.msg` values that differ from the CSV, under `msg.*` |
 | `--entry NAME`, `--immutable-id ID` (repeatable) | read only these items |
 | `--jsonl` (default), `--json [--force-buffer]` | as for `parse items`: `--json` is refused above 10,000 items unless `--force-buffer` |
@@ -1003,6 +1003,25 @@ Settled in the first `.msg` reader PR (PR 5.1 with the body selection of PR 5.2)
   address local parts. A field empty in one reader never agrees with a
   filled one, and a field empty in both is counted apart.
   The `msg-crosscheck` CI job waits for PR 5.3.
+
+Settled in PR 5.2a (the pipeline of section 4.11):
+- `--jobs` takes 1 to 16, default 4; any other value is refused with a fixed message that
+  does not repeat it. A thread the system will not start is the command's error. The window is `2 × jobs` items, each up to
+  `--max-entry-bytes`, so the largest window is 32 items. Records are unchanged, and the
+  output, stdout and stderr, is byte for byte the same for every `--jobs`: on the
+  maintainer's private export it was the same as before the pipeline for 1, 4 and 16
+  (Observed).
+- A permit is taken for each `.msg` entry, before it is read, including one refused before
+  parsing (`entryTooLarge`, `entryUnreadable`); an entry that is not a `.msg` takes none
+  and is counted on the reader thread, so skipped entries queue nothing.
+- A panic while an item is parsed gives that item `cfbInvalid` with a fixed `errorDetail`,
+  and the run goes on. The panic's own message still goes to the process's stderr through
+  Rust's panic hook, outside the redacting writer, as a panic in `html2text` did before.
+- An items zip that cannot be opened ends the run with exit 1 after the records of the zips
+  before it, as before. Once the output stops, for any reason, the reader opens no further
+  zip and walks no further entry.
+- The memory test reads 20,000 items of about 300 KB in three zips, written to a null
+  stdout, at a peak resident memory of about 30 MB on macOS (Observed, synthetic data).
 
 #### `purview inventory cases` (read; phase 6)
 
@@ -1560,8 +1579,8 @@ Every sink (stdout, stderr, trace, manifest) writes through the `Redactor` (sect
    item early in the zip stops admission rather than letting later results pile up.
 4. It sends `(index, bytes)` into a `crossbeam` channel; the permits bound it.
 5. `--jobs` worker threads, run under `std::thread::scope` and not on tokio, parse each item.
-6. Results go to an output thread with a reorder buffer, which writes in zip order. The
-   buffer holds at most `W` entries.
+6. Results go to an output thread (the command's own thread) with a reorder buffer, which
+   writes in zip order. The buffer holds at most `W` entries.
 7. `--thread-dedup` runs on the output thread after reordering, so output is the same for
    every `--jobs` value.
 
@@ -3011,7 +3030,8 @@ The `aberoham/homebrew-tap` formula `purview` reads releases, as it does for `en
 | `encoding_rs` | | 5.2 |
 | `html2text` | | 5.2 |
 
-Dev-dependencies: `wiremock`, `assert_cmd`, `predicates`, `tempfile`.
+Dev-dependencies: `wiremock`, `assert_cmd`, `predicates`, `tempfile`, and `libc` for the
+memory test's peak resident memory (PR 5.2a).
 
 The release profile is `lto = true`, `codegen-units = 1`, `strip = true`. `Cargo.toml` declares the
 minimum Rust version; local rustup builds and CI use the release pinned in
@@ -3028,8 +3048,10 @@ live check a feature depends on cannot be done, the feature is left out of that 
 
 Order changed on 28 November 2026: PR 4.1 comes next, then PR 5.1 with the body selection of
 PR 5.2 and the smallest form of `export read`. PRs 2.5 to 3.2, PR 4.2 and the rest of PR 5.2
-(the admission window and reorder buffer, `--cut-quoted`, `--thread-dedup`, compressed-RTF
-decompression) follow later.
+follow later. Also on 28 November 2026, the rest of PR 5.2 was split into PR 5.2a (the
+admission window and reorder buffer) and PR 5.2b (the report join and the thread options).
+Compressed-RTF decompression is left out until an item with only a compressed RTF body turns
+up in real data: the maintainer's private export of 31 items had none (Observed).
 
 ### Phase 0: scaffold
 
@@ -3222,6 +3244,11 @@ synthetic report zip.
 - Scope: `msg/body.rs`, `export/read.rs` with the admission window and reorder buffer,
   `--cut-quoted`, `--thread-dedup`, `--jsonl`/`--json`, the stderr summary, and the refusal
   of terminal stdout.
+- Split: the body selection and the smallest `export read` shipped with PR 5.1. PR 5.2a is
+  the pipeline (`--jobs`, the window, the reorder buffer), with no change to records; tests:
+  flow 12, the memory test, and the same output for every `--jobs`. PR 5.2b is the report
+  join (`--report`, `joined` and the CSV fields), `--cut-quoted`, `--thread-dedup`,
+  `--body`, `--headers`, the filters, `--entry`, `--immutable-id` and `--force-buffer`.
 - Tests: section 8.7 except the Python cross-check; memory test; flow 12.
 - Acceptance: on the private export, the failures are no more than `extract-msg`'s and no
   VML text appears, checked locally.

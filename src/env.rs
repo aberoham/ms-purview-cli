@@ -408,6 +408,9 @@ pub struct Env {
     /// production.
     #[doc(hidden)]
     pub download_faults: crate::download::DownloadFaults,
+    /// Test hooks in `export read`'s pipeline. Always off in production.
+    #[doc(hidden)]
+    pub export_read_probe: crate::export::read::ReadProbe,
 }
 
 /// One of the writes that store a sign-in, in the order they are made.
@@ -488,6 +491,7 @@ impl Env {
             download_idle_timeout: crate::download::IDLE_TIMEOUT,
             data_dir: None,
             download_faults: crate::download::DownloadFaults::default(),
+            export_read_probe: crate::export::read::ReadProbe::default(),
         }
     }
 
@@ -536,6 +540,7 @@ impl Env {
             download_idle_timeout: crate::download::IDLE_TIMEOUT,
             data_dir: Some(unusable_data_dir()),
             download_faults: crate::download::DownloadFaults::default(),
+            export_read_probe: crate::export::read::ReadProbe::default(),
         }
     }
 }

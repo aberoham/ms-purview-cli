@@ -554,3 +554,352 @@ async fn an_entry_refused_for_its_compression_ratio_is_unreadable_not_too_large(
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
     assert_eq!(lines(&run)[0]["error"], "entryUnreadable");
 }
+
+/// `count` small notes named in zip order, every seventh from the fourth
+/// not a container.
+fn many_notes(count: usize) -> Vec<(String, Vec<u8>)> {
+    let note = html_note().build();
+    (0..count)
+        .map(|n| {
+            let bytes = if n % 7 == 3 {
+                b"not a compound file".to_vec()
+            } else {
+                note.clone()
+            };
+            (format!("Exchange/Items/{n:032x}.msg"), bytes)
+        })
+        .collect()
+}
+
+fn zip_of(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let borrowed: Vec<(&str, Vec<u8>)> = entries
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.clone()))
+        .collect();
+    items_zip(&borrowed)
+}
+
+/// Flow 12 of `docs/SPEC.md` section 8.5: the first item is slow and the
+/// next 1,000 fast, and no more than `2 × jobs` items are ever admitted
+/// and not yet written.
+#[tokio::test]
+async fn a_slow_first_item_stops_admission_at_twice_the_jobs() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let harness = Harness::new().await;
+    let path = write_zip(
+        &harness,
+        "Items.1.001.export.zip",
+        zip_of(&many_notes(1_001)),
+    );
+    let admitted = Arc::new(AtomicUsize::new(0));
+    let written = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let read = Arc::new(AtomicUsize::new(0));
+    let most_read = Arc::new(AtomicUsize::new(0));
+    let while_slow = Arc::new(AtomicUsize::new(0));
+    let others = Arc::new(AtomicUsize::new(0));
+    let others_while_slow = Arc::new(AtomicUsize::new(0));
+    let probe = ms_purview_cli::export::read::ReadProbe {
+        admitted: Some({
+            let (admitted, written, most) = (admitted.clone(), written.clone(), most.clone());
+            Arc::new(move |_| {
+                let now = admitted.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now - written.load(Ordering::SeqCst), Ordering::SeqCst);
+            })
+        }),
+        read: Some({
+            let (read, written, most_read) = (read.clone(), written.clone(), most_read.clone());
+            Arc::new(move |_| {
+                let now = read.fetch_add(1, Ordering::SeqCst) + 1;
+                most_read.fetch_max(now - written.load(Ordering::SeqCst), Ordering::SeqCst);
+            })
+        }),
+        parsing: Some({
+            let (admitted, while_slow) = (admitted.clone(), while_slow.clone());
+            let (others, others_while_slow) = (others.clone(), others_while_slow.clone());
+            Arc::new(move |index| {
+                if index != 0 {
+                    others.fetch_add(1, Ordering::SeqCst);
+                    return;
+                }
+                // Held until the window is full and the other worker has
+                // parsed the items behind it, then a while longer, so that
+                // an item admitted past the window would be seen.
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while (admitted.load(Ordering::SeqCst) < 4 || others.load(Ordering::SeqCst) < 3)
+                    && Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                while_slow.store(admitted.load(Ordering::SeqCst), Ordering::SeqCst);
+                others_while_slow.store(others.load(Ordering::SeqCst), Ordering::SeqCst);
+            })
+        }),
+        written: Some({
+            let written = written.clone();
+            Arc::new(move |_| {
+                written.fetch_add(1, Ordering::SeqCst);
+            })
+        }),
+    };
+    let run = harness
+        .run_with(&["export", "read", &path, "--jobs", "2"], |env, _| {
+            env.export_read_probe = probe;
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    assert_eq!(while_slow.load(Ordering::SeqCst), 4);
+    // The second worker parsed the three items behind the slow one.
+    assert_eq!(others_while_slow.load(Ordering::SeqCst), 3);
+    assert_eq!(most.load(Ordering::SeqCst), 4);
+    // No item is read into memory before it holds its permit.
+    assert_eq!(most_read.load(Ordering::SeqCst), 4);
+    let records = lines(&run);
+    assert_eq!(records.len(), 1_001);
+    for (n, record) in records.iter().enumerate() {
+        assert_eq!(record["entry"], format!("Exchange/Items/{n:032x}.msg"));
+    }
+    assert_eq!(written.load(Ordering::SeqCst), 1_001);
+}
+
+/// Output is the same, byte for byte, for every `--jobs`, over several
+/// zips and with items that fail.
+#[tokio::test]
+async fn the_output_is_the_same_for_every_jobs_value() {
+    let harness = Harness::new().await;
+    let notes = many_notes(120);
+    let mut skipped = notes[..40].to_vec();
+    skipped.insert(5, ("Exchange/Items/readme.txt".into(), b"text".to_vec()));
+    let first = write_zip(&harness, "Items.1.001.export.zip", zip_of(&skipped));
+    let second = write_zip(&harness, "Items.1.002.export.zip", zip_of(&notes[40..]));
+    let mut outputs = Vec::new();
+    for jobs in ["1", "3", "8", "16"] {
+        let run = harness
+            .run(&["export", "read", &first, &second, "--jobs", jobs])
+            .await;
+        assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+        outputs.push((run.stdout(), run.stderr()));
+    }
+    let records: Vec<Value> = outputs[0]
+        .0
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 120);
+    assert_eq!(records[40]["part"], "Items.1.002.export.zip");
+    assert_eq!(records[3]["error"], "cfbInvalid");
+    assert!(outputs[0].1.contains("1 entries that are not .msg skipped"));
+    for output in &outputs[1..] {
+        assert_eq!(output, &outputs[0]);
+    }
+}
+
+#[tokio::test]
+async fn a_panic_while_parsing_is_that_items_error_and_the_rest_are_read() {
+    use std::sync::Arc;
+    let harness = Harness::new().await;
+    let path = write_zip(&harness, "Items.1.001.export.zip", zip_of(&many_notes(3)));
+    let probe = ms_purview_cli::export::read::ReadProbe {
+        parsing: Some(Arc::new(|index| {
+            if index == 1 {
+                panic!("a synthetic parser failure");
+            }
+        })),
+        ..Default::default()
+    };
+    let run = harness
+        .run_with(&["export", "read", &path], |env, _| {
+            env.export_read_probe = probe;
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0]["error"], Value::Null);
+    assert_eq!(records[1]["error"], "cfbInvalid");
+    assert_eq!(
+        records[1]["entry"],
+        format!("Exchange/Items/{:032x}.msg", 1)
+    );
+    assert!(records[1].get("subject").is_none());
+    assert_eq!(records[2]["error"], Value::Null);
+    assert!(!run.stderr().contains("synthetic"), "{}", run.stderr());
+}
+
+#[tokio::test]
+async fn jobs_outside_one_to_sixteen_is_refused_before_any_zip_is_read() {
+    let harness = Harness::new().await;
+    let path = write_zip(&harness, "Items.1.001.export.zip", zip_of(&many_notes(1)));
+    for jobs in ["0", "17", "543219", "-1", "", " ", "four"] {
+        let run = harness
+            .run(&["--json", "export", "read", &path, "--jobs", jobs])
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{jobs:?}");
+        let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+        assert_eq!(document["error"]["code"], "CommandFailed", "{jobs:?}");
+        assert!(run.stderr().is_empty(), "{jobs:?}");
+        // The value given is never repeated.
+        if jobs.len() > 2 {
+            assert!(!run.stdout().contains(jobs), "{jobs:?}");
+        }
+        if !jobs.trim().is_empty() {
+            assert!(
+                document["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--jobs must be a whole number from 1 to 16"),
+                "{jobs:?}"
+            );
+        }
+    }
+    let run = harness
+        .run(&["export", "read", &path, "--jobs", "16"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+}
+
+/// A zip that cannot be opened ends the run after the records of the
+/// zips before it, which stay whole lines.
+#[tokio::test]
+async fn a_later_zip_that_cannot_be_opened_ends_the_run_after_the_earlier_records() {
+    let harness = Harness::new().await;
+    let first = write_zip(&harness, "Items.1.001.export.zip", zip_of(&many_notes(30)));
+    let missing = harness.root.path().join("Items.1.002.export.zip");
+    let missing = missing.to_string_lossy().into_owned();
+    let run = harness
+        .run(&["export", "read", &first, &missing, "--jobs", "8"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
+    assert_eq!(lines(&run).len(), 30);
+    assert!(
+        run.stderr().contains("an items zip given cannot be read"),
+        "{}",
+        run.stderr()
+    );
+    assert!(!run.stderr().contains("export read:"), "{}", run.stderr());
+}
+
+/// The memory test of `docs/SPEC.md` section 8.7: 20,000 items of about
+/// 300 KB over three items zips are read with a peak resident memory under
+/// 300 MB. Ignored by default; run it with
+/// `cargo test --release --test msgs -- --ignored memory`.
+#[cfg(unix)]
+#[test]
+#[ignore]
+fn memory_stays_under_300_mb_for_20000_items_of_300_kb() {
+    use std::io::Write as _;
+    let root = tempfile::tempdir().unwrap();
+    let mut note = Message::note("Load").with(
+        HTML,
+        P::Binary(
+            format!(
+                "<html><body>{}</body></html>",
+                "<p>Moving <b>orders-api</b> on Monday.</p>".repeat(50)
+            )
+            .into_bytes(),
+        ),
+    );
+    let data: Vec<u8> = (0..300_000_u32).map(|n| (n * 7 % 251) as u8).collect();
+    note.attachments.push(attachment("plan.bin", &data));
+    let note = note.build();
+    assert!(note.len() > 300_000);
+    // One compressed entry, copied under each name without compressing
+    // it again.
+    let template = {
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(&mut buffer);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file("template.msg", options).unwrap();
+        writer.write_all(&note).unwrap();
+        writer.finish().unwrap();
+        buffer.into_inner()
+    };
+    let mut template = zip::ZipArchive::new(std::io::Cursor::new(template)).unwrap();
+    let mut zips = Vec::new();
+    let mut n = 0_u32;
+    for (part, count) in [(1, 6_667), (2, 6_667), (3, 6_666)] {
+        let path = root.path().join(format!("Items.1.00{part}.export.zip"));
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for _ in 0..count {
+            let entry = template.by_index_raw(0).unwrap();
+            writer
+                .raw_copy_file_rename(entry, format!("Exchange/Items/{n:032x}.msg"))
+                .unwrap();
+            n += 1;
+        }
+        writer.finish().unwrap();
+        zips.push(path);
+    }
+    assert_eq!(n, 20_000);
+    let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin!("purview"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("PURVIEW_") {
+            command.env_remove(name);
+        }
+    }
+    let run = command
+        .args(["export", "read"])
+        .args(&zips)
+        .env("PURVIEW_CONFIG_DIR", root.path().join("purview"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("20000 items read, 0 with an error"),
+        "{stderr}"
+    );
+    // The largest resident set of any child waited for: this one.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut usage) },
+        0
+    );
+    let peak = usage.ru_maxrss as u64;
+    // Bytes on macOS, kibibytes elsewhere.
+    let peak = if cfg!(target_os = "macos") {
+        peak
+    } else {
+        peak * 1024
+    };
+    eprintln!("peak resident memory: {} MB", peak / 1_000_000);
+    assert!(peak < 300_000_000, "peak resident memory {peak} bytes");
+}
+
+/// A closed stdout ends the run with its error, whatever the threads were
+/// doing, rather than hanging or panicking.
+#[test]
+fn a_closed_stdout_ends_the_run_with_its_error() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Items.1.001.export.zip");
+    // Far more than a pipe buffer, so that a write fails mid-run.
+    std::fs::write(&path, zip_of(&many_notes(2_000))).unwrap();
+    let (reader, pipe) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin!("purview"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("PURVIEW_") {
+            command.env_remove(name);
+        }
+    }
+    let output = command
+        .env("PURVIEW_CONFIG_DIR", root.path().join("purview"))
+        .args(["export", "read", path.to_str().unwrap(), "--jobs", "8"])
+        .stdout(pipe)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("Error: could not write to standard output: "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("export read:"), "{stderr}");
+}

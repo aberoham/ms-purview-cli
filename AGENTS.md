@@ -186,7 +186,14 @@ run with `python3`.
   `src/export/read.rs` is `export read`: local, a terminal stdout refused,
   each `.msg` of each items zip read in memory through `ZipReader` and
   written as one JSON Lines record (or one `--json` document), exit 4 when
-  any item has an error.
+  any item has an error. It is the pipeline of `docs/SPEC.md` section
+  4.11 under `std::thread::scope`, never tokio: one reader thread (which
+  opens each zip, so `ZipReader` never crosses threads) takes one of
+  `2 × --jobs` permits from a `crossbeam-channel` before each `.msg`,
+  `--jobs` workers parse under `catch_unwind` (a panic is that item's
+  `cfbInvalid`), and the command's own thread puts records back in zip
+  order, writes them and returns each permit after its item is written.
+  The output must stay byte for byte the same for every `--jobs`.
 - `src/zipread.rs` opens report zips under `ZipLimits` (entries, bytes per
   entry and in total, and a 1,000:1 ratio checked past 1 MiB, all counted
   on bytes read), refusing a name that fails `enclosed_name()` as
@@ -270,8 +277,10 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   resolved to mock listeners for downloads (empty in production), the
   download idle timeout, the data directory root (`None` in production,
   for the platform's own; an unusable path in `Env::in_memory()`, so a test
-  must set one) and the test-only `download_faults`, always off in
-  production. `Env::production()` reads no
+  must set one), the test-only `download_faults`, always off in
+  production, and the test-only `export_read_probe`, the hooks that flow
+  12 uses to watch `export read`'s window, also always off.
+  `Env::production()` reads no
   environment variable that could change an endpoint, so the release binary
   has no test path that could send a token to another host.
 - `src/auth.rs` holds the device-code flow, the browser flow (authorization
@@ -403,7 +412,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   --check` against the mock Graph and a mock download origin (flows 3, 4
   and 5); `tests/reports.rs` runs `report` the same way, and
   `tests/exports.rs` `export create`; `tests/msgs.rs` runs the `.msg`
-  reader and `export read` on items made by `tests/support/msggen.rs`;
+  reader and `export read` on items made by `tests/support/msggen.rs`,
+  with flow 12 and the memory test (ignored by default; run it with
+  `--release`);
   `tests/indexes.rs` runs `export index` on items zips and reports it
   writes;
   `tests/write_allow_list.rs` scans `src/` and `build.rs` for HTTP write

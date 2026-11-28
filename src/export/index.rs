@@ -116,16 +116,18 @@ pub fn run(
     if request.json && !request.force_buffer && entries > JSON_MAX_RECORDS {
         return Err(too_many());
     }
+    // The marker's id is made before anything is written, as making it can
+    // fail.
+    let marker = match output.wrap_untrusted && !request.json {
+        true => Some(crate::output::untrusted_id()?),
+        false => None,
+    };
     for warning in &warnings {
         let _ = writeln!(env.stderr, "warning: {warning}");
     }
-    let marker = if output.wrap_untrusted && !request.json {
-        let id = crate::output::untrusted_id()?;
-        let _ = writeln!(env.stderr, "{}", crate::output::untrusted_notice(&id));
-        Some(id)
-    } else {
-        None
-    };
+    if let Some(id) = &marker {
+        let _ = writeln!(env.stderr, "{}", crate::output::untrusted_notice(id));
+    }
     let mut tally = Tally::default();
     let mut buffered: Vec<Value> = Vec::new();
     for (zip, part) in zips.iter_mut().zip(&parts) {

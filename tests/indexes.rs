@@ -751,3 +751,17 @@ async fn json_past_the_record_cap_is_refused_before_any_warning() {
     assert_eq!(forced.code, 4, "every entry but one is unjoined");
     assert_eq!(forced.document.unwrap()["count"], 10_001);
 }
+
+// Windows only: there a name in another case reaches the same file.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_part_given_in_another_case_keeps_its_server_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = items_zip(dir.path(), "saved.zip", &[1]);
+    let size = std::fs::metadata(&saved).unwrap().len();
+    manifest(dir.path(), "saved.zip", PART, size);
+    let other_case = dir.path().join("SAVED.ZIP");
+    let run = run(dir.path(), &["export", "index", path(&other_case)]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.records()[0]["part"], PART);
+}

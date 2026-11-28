@@ -165,6 +165,11 @@ From the queries sampled in one tenant (Observed):
   tool's own end-record check refused the file until the zip was read as ending at its end
   record. The report part held 4 deflated CSV files, each with a Zip64 extra field, and
   nothing after its end record. No `deflate64` entry was seen. (Observed, one export)
+- On that export, PR 4.2's `export index --report` joined all 31 entries, one row each:
+  the report's single `Items_0_*.csv` had 162 columns and 31 rows, every `Target path` had
+  the form above with the part's server file name, the 32 hexadecimal digits matched the
+  entry names exactly, no `Target path` repeated, and every `Status` was `Successful`.
+  (Observed, PR 4.2)
 - Mail bodies in the exported `.msg` files are often only HTML. `extract-msg` read every item
   except Teams system messages (`IPM.SkypeTeams.SystemMessage`). Quoted reply history
   repeats in every message of a thread. (Observed)

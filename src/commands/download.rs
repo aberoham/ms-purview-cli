@@ -502,7 +502,7 @@ fn prepare_dir(dir: &Path) -> Result<()> {
 /// The manifest entry for the file at `dir/name`: one recorded under that
 /// name, or under another name that reaches the same file, as `Report.zip`
 /// and `report.zip` do on a case-insensitive file system.
-fn entry_for<'m>(
+pub(crate) fn entry_for<'m>(
     dir: &Path,
     manifest: &'m Manifest,
     name: &str,
@@ -542,7 +542,7 @@ fn owners(dir: &Path, manifest: &Manifest, name: &str) -> Vec<String> {
 /// identity, the same canonical path, which Windows gives with the name's
 /// stored case, so `Report.zip` and `report.zip` agree. A link is never the
 /// same file.
-fn same_file(path: &Path, metadata: &fs::Metadata, other: &Path) -> bool {
+pub(crate) fn same_file(path: &Path, metadata: &fs::Metadata, other: &Path) -> bool {
     let Ok(other_metadata) = fs::symlink_metadata(other) else {
         return false;
     };

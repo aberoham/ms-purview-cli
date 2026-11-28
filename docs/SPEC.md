@@ -863,6 +863,50 @@ message. One JSONL record per entry: entry name, part, compressed and uncompress
 
 Output is JSONL by default; `--json [--force-buffer]` as for `parse items`.
 
+Settled in PR 4.2:
+- A record is `{"entry", "part", "compressedSize", "size", "joined"}`, the sizes as the
+  zip's central directory declares them, then the row's fields: `key`, `keyKind`, `class`,
+  `date`, `sender`, `senderDomain`, `recipientCount`, `title`, `conversationType`,
+  `workload`, `hasAttachment`, `immutableId`, `internetMessageId` (as `parse items` gives
+  them), `locationId` and `exportStatus` (the row's `Status`). Without a row they are
+  `null`, so every record has the same keys. No entry is decompressed; the sizes are kept
+  when the zip is opened.
+- An item entry is `Exchange/Items/` and 32 hexadecimal digits, `.msg`, as written; other
+  entries, such as directories, are counted and skipped. A zip given as an items zip that
+  holds `Items_N_*.csv`, `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv` (in any ASCII case; `N` is
+  digits), or a
+  `.zip`, is refused: it is a report, an estimate or a whole export package.
+- A part's name is the `serverFileName` that the `manifest.json` beside the zip gives its
+  file, under the name given or another name for the same file (as `download` finds it),
+  when the entry's `size` is the file's; else the file's own name, with a warning when the
+  manifest cannot be read or the size differs (as after a replacement whose rename failed).
+  A zip given through a link is read as the file it reaches, with the manifest beside that
+  file. Each zip is opened once: its size, identity and listing all come from that open
+  file, which is closed before the next is opened. One file given twice, or two zips with one part name, are refused. On Windows files
+  are compared by canonical path, so two hard links to one file are two files there.
+- `--report` ending in `.zip`, in any ASCII case, is read as a report zip, its
+  `Items_N_*.csv` files in order of `N`, under the report limits; anything else as one
+  items CSV file. Rows are neither filtered nor deduplicated. A report without a `Target
+  path` column is `NotAReportZip`; other missing columns are named in a warning, and the
+  fields they give are `null`, apart from `title`, which falls back to `Conversation name`
+  as in `parse items`.
+- Part and entry are compared exactly. A row whose `Target path` repeats an earlier row's,
+  or is missing or has no `\`, joins nothing and counts as unjoined.
+- Every zip is opened, and the report read whole, before any record or warning is
+  written, so that a failure leaves stdout and stderr to its error alone; `--json` past
+  10,000 entries without `--force-buffer` is refused then too.
+- Exit 4 reasons are `EntriesUnjoined`, `RowsUnjoined`, `PartMissing` and
+  `RedactionFailed`, with counts only, never a name. They go to stderr as `incomplete:
+  <code>: <message>`, after the summary; under `--json` the document also gains
+  `outcome`, and is printed whole even under `--results-only`.
+- `limits.export_zip_entries` caps an items zip's entries, directories included. `export
+  read` keeps the built-in 1,000,000, as it reads no configuration. A zip over its entry
+  limit is refused without repeating the limit, which may be configured.
+- `exportStatus` is shown, not checked, and `--wrap-untrusted` wraps it.
+- On the maintainer's private export (one part, 31 items), every entry joined, and an
+  independent Python join agreed on the sizes and on every field of every record
+  (Observed). That export's items zip held no directory entries.
+
 #### `purview export read <items.zip>... --report <…>` (local; phase 5)
 
 Reads headers and body text from each `.msg` and writes one JSONL record per item to stdout
@@ -1458,7 +1502,7 @@ copy per mailbox, and every row had `Status: Successful` in the observed run (Ob
    (Observed). `normalise_target_path` splits off the first component (the part name, matched
    against the original server names of the given items zips) and turns `\` into `/`.
 2. Items zips hold one flat folder, `Exchange/Items/<32 hex>.msg`, plus two directory entries
-   (Observed). Entry names that do not match `^Exchange/Items/[0-9a-fA-F]{32}\.msg$` are
+   (Observed in the prototype; the PR 4.1 export had none, Observed). Entry names that do not match `^Exchange/Items/[0-9a-fA-F]{32}\.msg$` are
    counted and skipped.
 3. Every row matched exactly one file in the observed run (Observed).
 
@@ -2531,11 +2575,11 @@ pub struct SummaryFile { pub groups: Vec<Vec<Vec<String>>>, pub values: BTreeMap
 pub struct SlimItem { pub class: Option<String>, pub date: Option<DateTime<Utc>>, pub sender: Option<String>,
                       pub title: Option<String>, pub conversation_type: Option<String>, pub recipient_count: Option<u32>,
                       pub workload: Option<String>, pub has_attachment: Option<bool>,
-                      pub internet_message_id: Option<String>, pub immutable_id: Option<String>,
-                      pub target_path: Option<String> }
+                      pub internet_message_id: Option<String>, pub immutable_id: Option<String> }
+// Settled in PR 4.2: `Target path` and `Status` are on the row read (`ItemRow`), not the
+// unique item, and the join keeps the row itself.
 pub struct UniqueAgg { pub first: SlimItem, pub kind: KeyKind, pub copies: u64, locations: Vec<u32>, distinct: usize }
 pub enum KeyKind { InternetMessageId, ImmutableId, Hash }
-pub struct ExportJoinRow { pub part: String, pub entry: String, pub row: SlimItem }
 pub fn normalise_target_path(p: &str) -> Option<(String /* part */, String /* entry */)>;
 ```
 

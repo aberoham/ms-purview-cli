@@ -1,5 +1,7 @@
-//! Reading an export's items zips on this computer (`docs/SPEC.md` section
-//! 4.11). `read` is `export read`; `join` and `index` arrive with
-//! `export index`.
+//! Reading an export's items zips on this computer (`docs/SPEC.md`
+//! sections 4.8 and 4.11). `index` is `export index`, over the join of
+//! `join`; `read` is `export read`.
 
+pub mod index;
+pub mod join;
 pub mod read;

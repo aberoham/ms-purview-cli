@@ -70,6 +70,31 @@ impl ZipLimits {
         }
         Ok(limits)
     }
+
+    /// The limits of an export's items zip, with `limits.export_zip_entries`
+    /// from `config.json` when it is set. An entry is read only up to
+    /// `entry_bytes`; the whole zip is unbounded, as each entry is read and
+    /// dropped (`docs/SPEC.md` section 4.8).
+    pub fn export(extra: &BTreeMap<String, Value>, entry_bytes: u64) -> Result<Self> {
+        let mut limits = Self {
+            entries: EXPORT_ZIP_ENTRIES as usize,
+            entry_bytes,
+            total_bytes: u64::MAX,
+            ratio: MAX_RATIO,
+        };
+        if let Some(value) = config_limit(extra, "export_zip_entries")? {
+            limits.entries = value
+                .as_u64()
+                .filter(|count| *count > 0)
+                .and_then(|count| usize::try_from(count).ok())
+                .ok_or_else(|| {
+                    PurviewError::message(
+                        "config.json: limits.export_zip_entries must be a positive whole number",
+                    )
+                })?;
+        }
+        Ok(limits)
+    }
 }
 
 /// `limits.<key>` in `config.json`: `None` when the object or the key is
@@ -91,6 +116,9 @@ pub fn config_limit<'a>(
 pub struct ZipReader {
     archive: zip::ZipArchive<Bounded>,
     names: Vec<String>,
+    /// Each entry's compressed and decompressed size, as the central
+    /// directory declares them.
+    sizes: Vec<(u64, u64)>,
     limits: ZipLimits,
     total: Rc<Cell<u64>>,
     /// The zip's size on disk: no entry's compressed bytes can exceed it,
@@ -102,16 +130,20 @@ impl ZipReader {
     /// Opens `path`. A zip with more entries than allowed, or with an
     /// entry name that would leave its folder, is `HostileZip`.
     pub fn open(path: &Path, limits: ZipLimits) -> Result<Self> {
-        let mut file = File::open(path)?;
+        Self::from_file(File::open(path)?, limits)
+    }
+
+    /// Opens a zip from a file already open, as `open` does.
+    pub fn from_file(mut file: File, limits: ZipLimits) -> Result<Self> {
         let file_len = file.metadata()?.len();
         // The count the central directory declares, read before the zip
         // crate indexes it, so that a huge directory is refused unread.
         let (declared, end) = zip_end(&mut file, file_len)?;
         let file_len = end;
         if declared > limits.entries as u64 {
+            // The limit may be configured, so it is not repeated.
             return Err(PurviewError::HostileZip(format!(
-                "the zip has {declared} entries, more than the {} allowed",
-                limits.entries
+                "the zip has {declared} entries, more than its entry limit allows"
             )));
         }
         let mut archive = zip::ZipArchive::new(Bounded::new(file, end)).map_err(|_| {
@@ -127,6 +159,7 @@ impl ZipReader {
             ));
         }
         let mut names = Vec::with_capacity(archive.len());
+        let mut sizes = Vec::with_capacity(archive.len());
         for index in 0..archive.len() {
             let entry = archive.by_index_raw(index).map_err(|_| {
                 PurviewError::HostileZip(format!("entry {} of the zip cannot be read", index + 1))
@@ -145,10 +178,12 @@ impl ZipReader {
                 ))
             })?;
             names.push(name.into_owned());
+            sizes.push((entry.compressed_size(), entry.size()));
         }
         Ok(Self {
             archive,
             names,
+            sizes,
             limits,
             total: Rc::new(Cell::new(0)),
             file_len,
@@ -187,6 +222,12 @@ impl ZipReader {
             .by_index_raw(index)
             .ok()
             .map(|entry| entry.size())
+    }
+
+    /// The compressed and decompressed sizes entry `index` declares, as
+    /// read when the zip was opened.
+    pub fn declared_sizes(&self, index: usize) -> Option<(u64, u64)> {
+        self.sizes.get(index).copied()
     }
 
     /// Reads entry `index` to its end through the limits, giving the

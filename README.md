@@ -94,10 +94,10 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 - `purview operation get --check`, and `purview parse locations`, `parse failures` and `parse summary` on a downloaded estimate or report zip, with no sign-in.
 - `purview parse items <zip>`: an item report's unique items as JSON Lines, with the copies of each and the number of mailboxes holding them, filtered by date, subject, class, sender or workload; `--all-rows` writes every row instead.
 - `purview parse profile <zip>` (`--top`, `--bucket day|week|month`, `--merge-local-part`, and the filters of `parse items`): count an item report's unique items by class, workload, sender, sender domain, Teams conversation and date, with the copies per item. Senders are normalised through `identity` in `config.json`. `purview report --profile` adds the same profile to the report's result.
+- `purview export index <items.zip>... --report <Reports-…zip>`: list the items in an export's items zips as JSON Lines, each joined to its row of the export's report, without reading any message; it exits 4 when an item and its row do not match up.
 
 **Planned roadmap (not yet built, no dates):**
 
-- **v0.4:** `export index`.
 - **v0.5:** the rest of `export read` (the join to the report, quoted-reply cutting and thread de-duplication).
 - **v0.6:** read-only inventory of old cases and holds.
 

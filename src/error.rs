@@ -291,7 +291,8 @@ pub enum PurviewError {
     HostileZip(String),
 
     /// A CSV record larger than `limits.csv_max_record_bytes`.
-    #[error("a CSV record in {file} is larger than {limit} bytes (limits.csv_max_record_bytes)")]
+    // The limit may be configured, so it is not repeated.
+    #[error("a CSV record in {file} is larger than limits.csv_max_record_bytes allows")]
     RecordTooLarge { file: String, limit: u64 },
 
     /// A zip that is not the kind the command reads, such as a zip with

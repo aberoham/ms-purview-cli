@@ -689,6 +689,9 @@ async fn missing_id_columns_are_named_and_every_row_is_keyed_by_hash() {
         run.stderr
     );
     assert!(run.stderr.contains("Internet message ID"), "{}", run.stderr);
+    // The columns only an export's report needs are never named missing.
+    assert!(!run.stderr.contains("Target path"), "{}", run.stderr);
+    assert!(!run.stderr.contains("Status"), "{}", run.stderr);
     assert!(
         run.stderr
             .contains("1 row had a Date that could not be read"),

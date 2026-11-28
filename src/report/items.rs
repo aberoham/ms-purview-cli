@@ -23,8 +23,10 @@ use crate::zipread::ZipReader;
 /// `--max-unique` by default.
 pub const DEFAULT_MAX_UNIQUE: usize = 2_000_000;
 
-/// The columns read, by their header names (Observed).
-const COLUMNS: [&str; 12] = [
+/// The columns read, by their header names (Observed). The last two,
+/// `EXPORT_COLUMNS`, are read for `export index` and are not reported
+/// missing from an item report.
+const COLUMNS: [&str; 14] = [
     "Internet message ID",
     "Immutable ID",
     "Item class",
@@ -37,7 +39,12 @@ const COLUMNS: [&str; 12] = [
     "Workload",
     "Has attachment",
     "Location ID",
+    "Target path",
+    "Status",
 ];
+
+/// The columns of `COLUMNS` that only an export's report needs.
+pub const EXPORT_COLUMNS: [&str; 2] = ["Target path", "Status"];
 
 /// The index of each of `COLUMNS` in one file.
 #[derive(Debug, Clone, Copy)]
@@ -54,6 +61,8 @@ struct Columns {
     workload: Option<usize>,
     has_attachment: Option<usize>,
     location_id: Option<usize>,
+    target_path: Option<usize>,
+    status: Option<usize>,
 }
 
 impl Columns {
@@ -71,6 +80,8 @@ impl Columns {
             workload: indexes[9],
             has_attachment: indexes[10],
             location_id: indexes[11],
+            target_path: indexes[12],
+            status: indexes[13],
         }
     }
 }
@@ -129,6 +140,12 @@ pub struct ItemRow {
     conversation_name: Option<String>,
     /// A `Date` was given and could not be read.
     pub date_unreadable: bool,
+    /// `Target path`: where an export put the item (`docs/SPEC.md`
+    /// section 4.8, "Export join").
+    pub target_path: Option<String>,
+    /// `Status`: `Successful` on every row of the observed export's report
+    /// (Observed).
+    pub status: Option<String>,
 }
 
 impl ItemRow {
@@ -181,6 +198,8 @@ impl ItemRow {
             subject,
             conversation_name,
             date_unreadable: date_text.is_some() && date.is_none(),
+            target_path: get(columns.target_path),
+            status: get(columns.status),
         }
     }
 
@@ -370,6 +389,8 @@ pub struct Tally {
     pub unreadable_dates: u64,
     /// Columns missing from at least one file.
     pub missing_columns: BTreeSet<&'static str>,
+    /// Columns of `EXPORT_COLUMNS` missing from at least one file.
+    pub missing_export_columns: BTreeSet<&'static str>,
 }
 
 /// Reads every row of the item report zip at `path`, in order of the
@@ -391,32 +412,64 @@ pub fn read(
     }
     let mut tally = Tally::default();
     for index in item_files(zip.names()) {
-        tally.files += 1;
         zip.read_entry(index, |reader| {
-            let mut table = Table::new(reader, "Items", limits.record_bytes)?;
-            let (indexes, missing) = table.index(&COLUMNS);
-            tally.missing_columns.extend(missing);
-            let columns = Columns::of(&indexes);
-            let mut record = csv::ByteRecord::new();
-            while table.next_record(&mut record)? {
-                tally.rows += 1;
-                let row = ItemRow::read(&record, &columns);
-                if row.date_unreadable {
-                    tally.unreadable_dates += 1;
-                }
-                if !filters.matches(&row) {
-                    continue;
-                }
-                tally.matched += 1;
-                if row.kind == KeyKind::Hash {
-                    tally.hash_rows += 1;
-                }
-                each(row)?;
-            }
-            Ok(())
+            read_file(reader, limits, filters, &mut tally, &mut each)
         })?;
     }
     Ok(tally)
+}
+
+/// Reads one `Items_N_*.csv` file given on its own, not in a zip, as
+/// `read` reads each of a zip's.
+pub fn read_csv(
+    path: &Path,
+    limits: ReportLimits,
+    filters: &Filters,
+    mut each: impl FnMut(ItemRow) -> Result<()>,
+) -> Result<Tally> {
+    let mut file = std::fs::File::open(path)?;
+    let mut tally = Tally::default();
+    read_file(&mut file, limits, filters, &mut tally, &mut each)?;
+    Ok(tally)
+}
+
+/// Reads the rows of one items file into `tally`, giving each that passes
+/// `filters` to `each`.
+fn read_file(
+    reader: &mut dyn std::io::Read,
+    limits: ReportLimits,
+    filters: &Filters,
+    tally: &mut Tally,
+    each: &mut impl FnMut(ItemRow) -> Result<()>,
+) -> Result<()> {
+    tally.files += 1;
+    let mut table = Table::new(reader, "Items", limits.record_bytes)?;
+    let (indexes, missing) = table.index(&COLUMNS);
+    for column in missing {
+        if EXPORT_COLUMNS.contains(&column) {
+            tally.missing_export_columns.insert(column);
+        } else {
+            tally.missing_columns.insert(column);
+        }
+    }
+    let columns = Columns::of(&indexes);
+    let mut record = csv::ByteRecord::new();
+    while table.next_record(&mut record)? {
+        tally.rows += 1;
+        let row = ItemRow::read(&record, &columns);
+        if row.date_unreadable {
+            tally.unreadable_dates += 1;
+        }
+        if !filters.matches(&row) {
+            continue;
+        }
+        tally.matched += 1;
+        if row.kind == KeyKind::Hash {
+            tally.hash_rows += 1;
+        }
+        each(row)?;
+    }
+    Ok(())
 }
 
 /// The indexes of the `Items_N_*.csv` entries, by `N` as a number, then by

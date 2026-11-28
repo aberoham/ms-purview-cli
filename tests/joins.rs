@@ -729,7 +729,8 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
                           <p>'https://portal.contoso.example/O'Brien?sig=x4' and https://portal.contoso.example/c?d=x5</p>\
                           <a title=\"Sales > Returns\" href=\" https://portal.contoso.example/r?id=x6\">Refund</a>\
                           <style>p{background:url(\"https://cdn.contoso.example/bg.png?sig=x7\")}b{color:red}</style>\
-                          <a title=\"a > b\" href='https://portal.contoso.example/s?q=x8'>Single</a>"
+                          <a title=\"a > b\" href='https://portal.contoso.example/s?q=x8'>Single</a>\
+                          <a href='https://portal.contoso.example/j?f={\"case\":\"x9\"}&amp;token=x10'>Json</a>"
                             .to_vec(),
                     ),
                 )
@@ -740,8 +741,8 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
         .run(&["export", "read", &link, "--body", "html"])
         .await;
     // In a tag a URL ends at the quote that opened its value; between tags
-    // quotes are part of the URL, so its query is still removed, and the
-    // URL ends at white space or the next tag.
+    // at white space or the next tag. Other quotes are part of the URL, so
+    // no part of a query is left; a CSS url() loses what follows it.
     assert_eq!(
         lines(&run)[0]["body"],
         "<p><a href=\"https://portal.contoso.example/a?REDACTED \">Link</a></p><p>Thank you</p>\
@@ -749,8 +750,9 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
          <a href=\"https://portal.contoso.example/it's?REDACTED \">Note</a>\
          <p>'https://portal.contoso.example/O'Brien?REDACTED and https://portal.contoso.example/c?REDACTED </p>\
          <a title=\"Sales > Returns\" href=\" https://portal.contoso.example/r?REDACTED \">Refund</a>\
-         <style>p{background:url(\"https://cdn.contoso.example/bg.png?REDACTED \")}b{color:red}</style>\
-         <a title=\"a > b\" href='https://portal.contoso.example/s?REDACTED '>Single</a>"
+         <style>p{background:url(\"https://cdn.contoso.example/bg.png?REDACTED </style>\
+         <a title=\"a > b\" href='https://portal.contoso.example/s?REDACTED '>Single</a>\
+         <a href='https://portal.contoso.example/j?REDACTED '>Json</a>"
     );
     assert_eq!(records[0]["bodySource"], "html");
     assert_eq!(records[1]["body"], "Plain");

@@ -1058,10 +1058,11 @@ Settled in PR 5.2b (the join, the selection and the thread options):
 - `--body html` gives `PidTagHtml` decoded with its code page and not converted, else the
   text body as for `text`, also when the HTML body holds only white space; `--body none`
   reads no body and reports no body error. Every URL in either loses its query, as in other
-  free text. In HTML a URL ends at white space or `"`, which no URL holds unencoded; inside
-  a tag, read from its `<` with quotes followed, also at the `'` that opened its attribute
-  value, or, unquoted, at `>`; between tags at `<`. An apostrophe elsewhere stays part of
-  the URL, so that its query is still removed. A space is written
+  free text. In HTML a URL ends only where the markup surely ends it, so that no part of a
+  query is left: at white space; inside a tag, read from its `<` with quotes followed, at
+  the quote that opened its attribute value, or, unquoted, at `>`; between tags at `<`.
+  Other quotes stay part of the URL. A CSS `url(…)`, in a `<style>` element or a `style`
+  attribute, therefore loses what follows its URL up to that point. A space is written
   after it, so that the redaction of the output, which ends a URL only at white space, keeps
   the markup and text after it.
 - `--headers` adds `PidTagTransportMessageHeaders` as `headers`, `null` otherwise or when

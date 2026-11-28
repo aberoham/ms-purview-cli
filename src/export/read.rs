@@ -711,9 +711,10 @@ fn urls_in_html(html: &str, redactor: &Redactor) -> String {
         let tag = tag_state(&html[..start]);
         let end = html[start..]
             .find(|c: char| {
-                // A URL never holds `"` unencoded, so it ends one anywhere.
+                // A URL ends only where the markup surely ends it: a query
+                // is removed up to that point, so ending earlier could leave
+                // part of one, such as a quote inside a query, in the text.
                 c.is_whitespace()
-                    || c == '"'
                     || match tag {
                         Some(Some(quote)) => c == quote,
                         Some(None) => c == '>',

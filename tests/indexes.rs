@@ -32,8 +32,10 @@ fn target(part: &str, n: u32) -> String {
 /// One report row for item `n`.
 fn row(n: u32, target: &str) -> String {
     format!(
-        "<m{n}@contoso.example>,,IPM.Note,2026-07-0{n} 08:00:00Z,\"Alex <alex@contoso.example>\",\
-         Orders {n},,,1,Exchange,False,00000000-0000-4000-8000-{n:012},{target},Successful\n"
+        "<m{n}@contoso.example>,IMM{n},IPM.Note,2026-07-0{n} 08:00:00Z,\
+         \"Alex <alex@contoso.example>\",Orders {n},,Mail,{},Exchange,False,\
+         00000000-0000-4000-8000-{n:012},{target},Successful\n",
+        n + 2
     )
 }
 
@@ -219,6 +221,10 @@ async fn with_a_report_each_entry_gets_its_rows_fields() {
     assert_eq!(first["title"], "Orders 1");
     assert_eq!(first["workload"], "Exchange");
     assert_eq!(first["hasAttachment"], false);
+    assert_eq!(first["recipientCount"], 3);
+    assert_eq!(first["internetMessageId"], "<m1@contoso.example>");
+    assert_eq!(first["immutableId"], "IMM1");
+    assert_eq!(first["conversationType"], "Mail");
     assert_eq!(first["locationId"], "00000000-0000-4000-8000-000000000001");
     assert_eq!(first["exportStatus"], "Successful");
     assert_eq!(records[1]["key"], "<m2@contoso.example>");
@@ -780,4 +786,22 @@ async fn a_part_given_in_another_case_keeps_its_server_name() {
     let run = run(dir.path(), &["export", "index", path(&other_case)]).await;
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(run.records()[0]["part"], PART);
+}
+
+#[tokio::test]
+async fn a_csv_that_is_not_an_items_file_is_skipped_not_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = zip_at(
+        &dir.path().join(PART),
+        &[
+            ("Items_notes.csv".to_owned(), b"x\n".to_vec()),
+            (entry(1), b"x".to_vec()),
+        ],
+    );
+    let run = run(dir.path(), &["export", "index", path(&zip)]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stderr,
+        "export index: 1 entry listed; 1 other entry skipped\n"
+    );
 }

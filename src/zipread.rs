@@ -130,7 +130,11 @@ impl ZipReader {
     /// Opens `path`. A zip with more entries than allowed, or with an
     /// entry name that would leave its folder, is `HostileZip`.
     pub fn open(path: &Path, limits: ZipLimits) -> Result<Self> {
-        let mut file = File::open(path)?;
+        Self::from_file(File::open(path)?, limits)
+    }
+
+    /// Opens a zip from a file already open, as `open` does.
+    pub fn from_file(mut file: File, limits: ZipLimits) -> Result<Self> {
         let file_len = file.metadata()?.len();
         // The count the central directory declares, read before the zip
         // crate indexes it, so that a huge directory is refused unread.

@@ -83,39 +83,7 @@ pub fn run(
     // warning is written, so that a zip or report that cannot be read
     // leaves stdout and stderr to the error alone.
     let mut warnings = Vec::new();
-    let (paths, parts) = part_names(&request.zips, &mut warnings)?;
-    // Each zip's item entries with their sizes, and the other entries'
-    // count. The file read is the one its part was named from, and it is
-    // closed once listed, so that an export of many parts holds one file
-    // open at a time.
-    let mut listings: Vec<Listing> = Vec::with_capacity(paths.len());
-    for path in &paths {
-        // The path is the user's own argument and is not repeated.
-        let zip = ZipReader::open(path, items_limits).map_err(|error| match error {
-            PurviewError::Io(io) => {
-                PurviewError::message(format!("an items zip given cannot be read: {}", io.kind()))
-            }
-            other => other,
-        })?;
-        if holds_report_files(zip.names()) {
-            return Err(PurviewError::message(
-                "a zip given as an items zip holds report files or other zips, so it is a \
-                 report, an estimate or a whole export package; give an export's items parts, \
-                 and its report with --report",
-            ));
-        }
-        let mut items = Vec::new();
-        let mut skipped = 0;
-        for (index, name) in zip.names().iter().enumerate() {
-            match zip.declared_sizes(index) {
-                Some((compressed, size)) if is_item_entry(name) => {
-                    items.push((name.clone(), compressed, size));
-                }
-                _ => skipped += 1,
-            }
-        }
-        listings.push((items, skipped));
-    }
+    let (listings, parts) = open_parts(&request.zips, items_limits, &mut warnings)?;
     let mut join = match &request.report {
         None => None,
         Some(path) => Some(read_report(path, report_limits, &mut warnings)?),
@@ -209,16 +177,25 @@ fn too_many() -> PurviewError {
     ))
 }
 
-/// Each zip's part name: the name the service gave it, from the
-/// `manifest.json` beside it when that lists the file under its name, or
-/// under another name for the same file, at the size the file has
-/// (`docs/SPEC.md` section 4.7); else its own file name. One file given
-/// twice, or two with one part name, are refused, as their rows could not
-/// be told apart.
-fn part_names(zips: &[PathBuf], warnings: &mut Vec<String>) -> Result<(Vec<PathBuf>, Vec<String>)> {
+/// Opens each zip once, names its part and lists it, then closes it, so
+/// that an export of many parts holds one file open at a time. The part's
+/// name is the name the service gave it, from the `manifest.json` beside
+/// the file when that lists the file under its name, or under another name
+/// for the same file, at the size the open file has (`docs/SPEC.md`
+/// section 4.7); else its own file name. The size, the identity and the
+/// listing all come from the one open file, so that a replacement written
+/// meanwhile cannot lend another file's entries to the part. One file
+/// given twice, or two with one part name, are refused, as their rows
+/// could not be told apart.
+fn open_parts(
+    zips: &[PathBuf],
+    limits: ZipLimits,
+    warnings: &mut Vec<String>,
+) -> Result<(Vec<Listing>, Vec<String>)> {
     use crate::commands::download::{entry_for, same_file};
+    let mut listings: Vec<Listing> = Vec::with_capacity(zips.len());
     let mut parts: Vec<String> = Vec::with_capacity(zips.len());
-    let mut seen: Vec<(PathBuf, std::fs::Metadata)> = Vec::with_capacity(zips.len());
+    let mut seen: Vec<PathBuf> = Vec::with_capacity(zips.len());
     let (mut unreadable, mut mismatched) = (false, false);
     let unreadable_zip = |error: std::io::Error| {
         // The path is the user's own argument and is not repeated.
@@ -231,21 +208,18 @@ fn part_names(zips: &[PathBuf], warnings: &mut Vec<String>) -> Result<(Vec<PathB
         // The file itself, through any link: its manifest is the one
         // beside it, and a link to a part given too is that part again.
         let real = std::fs::canonicalize(given).map_err(unreadable_zip)?;
-        let path = &real;
-        let metadata = std::fs::symlink_metadata(path).map_err(unreadable_zip)?;
-        if seen
-            .iter()
-            .any(|(other, _)| same_file(path, &metadata, other))
-        {
+        let file = std::fs::File::open(&real).map_err(unreadable_zip)?;
+        let metadata = file.metadata().map_err(unreadable_zip)?;
+        if seen.iter().any(|other| same_file(&real, &metadata, other)) {
             return Err(PurviewError::message(
                 "an items zip is given twice; give each part once",
             ));
         }
-        let file_name = path
+        let file_name = real
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let dir = match path.parent() {
+        let dir = match real.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
             _ => PathBuf::from("."),
         };
@@ -270,8 +244,30 @@ fn part_names(zips: &[PathBuf], warnings: &mut Vec<String>) -> Result<(Vec<PathB
                 "two items zips given have the same part name; give each part once",
             ));
         }
+        let zip = ZipReader::from_file(file, limits).map_err(|error| match error {
+            PurviewError::Io(io) => unreadable_zip(io),
+            other => other,
+        })?;
+        if holds_report_files(zip.names()) {
+            return Err(PurviewError::message(
+                "a zip given as an items zip holds report files or other zips, so it is a \
+                 report, an estimate or a whole export package; give an export's items parts, \
+                 and its report with --report",
+            ));
+        }
+        let mut items = Vec::new();
+        let mut skipped = 0;
+        for (index, name) in zip.names().iter().enumerate() {
+            match zip.declared_sizes(index) {
+                Some((compressed, size)) if is_item_entry(name) => {
+                    items.push((name.clone(), compressed, size));
+                }
+                _ => skipped += 1,
+            }
+        }
+        listings.push((items, skipped));
         parts.push(part);
-        seen.push((real, metadata));
+        seen.push(real);
     }
     // The manifest's path holds the user's argument, so it is not repeated.
     if unreadable {
@@ -288,7 +284,7 @@ fn part_names(zips: &[PathBuf], warnings: &mut Vec<String>) -> Result<(Vec<PathB
                 .into(),
         );
     }
-    Ok((seen.into_iter().map(|(real, _)| real).collect(), parts))
+    Ok((listings, parts))
 }
 
 /// Whether a zip's entries include report files (`Items_N_*.csv`,
@@ -298,17 +294,16 @@ fn holds_report_files(names: &[String]) -> bool {
     names.iter().any(|name| {
         let base = name.rsplit('/').next().unwrap_or(name);
         let lower = base.to_ascii_lowercase();
-        lower.ends_with(".zip")
+        // `Items_N_*.csv` with `Items_` in any ASCII case.
+        let items_file = lower.strip_prefix("items_").is_some_and(|rest| {
+            crate::report::items_file_number(&format!("Items_{rest}")).is_some()
+        });
+        items_file
+            || lower.ends_with(".zip")
             || (lower.ends_with(".csv")
-                && [
-                    "items_",
-                    "locations-",
-                    "statistics-",
-                    "summary-",
-                    "settings-",
-                ]
-                .iter()
-                .any(|prefix| lower.starts_with(prefix)))
+                && ["locations-", "statistics-", "summary-", "settings-"]
+                    .iter()
+                    .any(|prefix| lower.starts_with(prefix)))
     })
 }
 

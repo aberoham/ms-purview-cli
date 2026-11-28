@@ -192,28 +192,84 @@ fn open_parts(
     limits: ZipLimits,
     warnings: &mut Vec<String>,
 ) -> Result<(Vec<Listing>, Vec<String>)> {
-    use crate::commands::download::entry_for;
     let mut listings: Vec<Listing> = Vec::with_capacity(zips.len());
-    let mut parts: Vec<String> = Vec::with_capacity(zips.len());
-    // Each opened file's identity, from its open handle, so that a path
-    // replaced meanwhile cannot hide a file given twice.
-    let mut seen: Vec<Identity> = Vec::with_capacity(zips.len());
-    let (mut unreadable, mut mismatched) = (false, false);
-    let unreadable_zip = |error: std::io::Error| {
-        // The path is the user's own argument and is not repeated.
-        PurviewError::message(format!(
-            "an items zip given cannot be read: {}",
-            error.kind()
-        ))
-    };
+    let mut parts = Parts::default();
     for given in zips {
+        let (file, _part) = parts.open(given)?;
+        let zip = ZipReader::from_file(file, limits).map_err(|error| match error {
+            PurviewError::Io(io) => unreadable_zip(io),
+            other => other,
+        })?;
+        refuse_report_files(zip.names())?;
+        let mut items = Vec::new();
+        let mut skipped = 0;
+        for (index, name) in zip.names().iter().enumerate() {
+            match zip.declared_sizes(index) {
+                Some((compressed, size)) if is_item_entry(name) => {
+                    items.push((name.clone(), compressed, size));
+                }
+                _ => skipped += 1,
+            }
+        }
+        listings.push((items, skipped));
+    }
+    warnings.extend(parts.warnings());
+    Ok((listings, parts.names))
+}
+
+/// An items zip given that cannot be read. The path is the user's own
+/// argument and is not repeated.
+pub(crate) fn unreadable_zip(error: std::io::Error) -> PurviewError {
+    PurviewError::message(format!(
+        "an items zip given cannot be read: {}",
+        error.kind()
+    ))
+}
+
+/// Refuses a zip given as an items zip that holds report files or other
+/// zips.
+pub(crate) fn refuse_report_files(names: &[String]) -> Result<()> {
+    if holds_report_files(names) {
+        return Err(PurviewError::message(
+            "a zip given as an items zip holds report files or other zips, so it is a \
+             report, an estimate or a whole export package; give an export's items parts, \
+             and its report with --report",
+        ));
+    }
+    Ok(())
+}
+
+/// The items zips given so far, each opened once and named. The part's
+/// name is the name the service gave it, from the `manifest.json` beside
+/// the file when that lists the file under its name, or under another name
+/// for the same file, at the size the open file has (`docs/SPEC.md`
+/// section 4.7); else its own file name. One file given twice, or two
+/// with one part name, are refused, as their rows could not be told apart.
+#[derive(Default)]
+pub(crate) struct Parts {
+    /// The part names, in the order given.
+    pub names: Vec<String>,
+    /// Each opened file's identity, from its open handle, so that a path
+    /// replaced meanwhile cannot hide a file given twice.
+    seen: Vec<Identity>,
+    unreadable: bool,
+    mismatched: bool,
+}
+
+impl Parts {
+    /// Opens `given` and names its part. The size, the identity and
+    /// whatever is read next all come from the one open file, so that a
+    /// replacement written meanwhile cannot lend another file's entries to
+    /// the part.
+    pub fn open(&mut self, given: &Path) -> Result<(std::fs::File, String)> {
+        use crate::commands::download::entry_for;
         // The file itself, through any link: its manifest is the one
         // beside it, and a link to a part given too is that part again.
         let real = std::fs::canonicalize(given).map_err(unreadable_zip)?;
         let file = std::fs::File::open(&real).map_err(unreadable_zip)?;
         let metadata = file.metadata().map_err(unreadable_zip)?;
         let identity = identity(&real, &metadata);
-        if seen.contains(&identity) {
+        if self.seen.contains(&identity) {
             return Err(PurviewError::message(
                 "an items zip is given twice; give each part once",
             ));
@@ -228,7 +284,7 @@ fn open_parts(
         };
         let part = match Manifest::load(&dir) {
             Err(_) => {
-                unreadable = true;
+                self.unreadable = true;
                 file_name
             }
             Ok(manifest) => match entry_for(&dir, &manifest, &file_name, &metadata) {
@@ -236,58 +292,43 @@ fn open_parts(
                 // A replacement whose rename failed leaves an entry that
                 // names another file: its size tells it apart.
                 Some(entry) if entry.size != metadata.len() => {
-                    mismatched = true;
+                    self.mismatched = true;
                     file_name
                 }
                 Some(entry) => entry.server_file_name.clone(),
             },
         };
-        if parts.contains(&part) {
+        if self.names.contains(&part) {
             return Err(PurviewError::message(
                 "two items zips given have the same part name; give each part once",
             ));
         }
-        let zip = ZipReader::from_file(file, limits).map_err(|error| match error {
-            PurviewError::Io(io) => unreadable_zip(io),
-            other => other,
-        })?;
-        if holds_report_files(zip.names()) {
-            return Err(PurviewError::message(
-                "a zip given as an items zip holds report files or other zips, so it is a \
-                 report, an estimate or a whole export package; give an export's items parts, \
-                 and its report with --report",
-            ));
+        self.names.push(part.clone());
+        self.seen.push(identity);
+        Ok((file, part))
+    }
+
+    /// The warnings for manifests that could not be used.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        // The manifest's path holds the user's argument, so it is not
+        // repeated.
+        if self.unreadable {
+            warnings.push(
+                "a manifest.json beside an items zip could not be read; the zip's own file name \
+                 is used as its part name"
+                    .into(),
+            );
         }
-        let mut items = Vec::new();
-        let mut skipped = 0;
-        for (index, name) in zip.names().iter().enumerate() {
-            match zip.declared_sizes(index) {
-                Some((compressed, size)) if is_item_entry(name) => {
-                    items.push((name.clone(), compressed, size));
-                }
-                _ => skipped += 1,
-            }
+        if self.mismatched {
+            warnings.push(
+                "a manifest.json entry for an items zip records another size than the file has; \
+                 the zip's own file name is used as its part name"
+                    .into(),
+            );
         }
-        listings.push((items, skipped));
-        parts.push(part);
-        seen.push(identity);
+        warnings
     }
-    // The manifest's path holds the user's argument, so it is not repeated.
-    if unreadable {
-        warnings.push(
-            "a manifest.json beside an items zip could not be read; the zip's own file name is \
-             used as its part name"
-                .into(),
-        );
-    }
-    if mismatched {
-        warnings.push(
-            "a manifest.json entry for an items zip records another size than the file has; \
-             the zip's own file name is used as its part name"
-                .into(),
-        );
-    }
-    Ok((listings, parts))
 }
 
 /// A file's identity: its device and inode on Unix, read from an open
@@ -330,7 +371,11 @@ fn holds_report_files(names: &[String]) -> bool {
 
 /// Reads the export's report: a zip, by its `.zip` extension in any
 /// ASCII case, or else one items CSV file.
-fn read_report(path: &Path, limits: ReportLimits, warnings: &mut Vec<String>) -> Result<Join> {
+pub(crate) fn read_report(
+    path: &Path,
+    limits: ReportLimits,
+    warnings: &mut Vec<String>,
+) -> Result<Join> {
     let mut join = Join::default();
     let is_zip = path
         .extension()

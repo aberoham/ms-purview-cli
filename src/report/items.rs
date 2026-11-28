@@ -319,6 +319,17 @@ pub struct Filters {
 }
 
 impl Filters {
+    /// Whether no filter is set, so that every row matches.
+    pub fn is_empty(&self) -> bool {
+        self.since.is_none()
+            && self.until.is_none()
+            && self.subject.is_none()
+            && self.class_prefix.is_none()
+            && self.senders.is_empty()
+            && self.exclude_senders.is_empty()
+            && self.workload.is_none()
+    }
+
     pub fn matches(&self, row: &ItemRow) -> bool {
         let item = &row.item;
         if self.since.is_some() || self.until.is_some() {

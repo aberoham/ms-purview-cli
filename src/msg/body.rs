@@ -31,6 +31,10 @@ pub enum Html {
 pub enum Body {
     /// From `PidTagHtml`, as text.
     Html(String),
+    /// From `PidTagHtml`, decoded but not converted (`--body html`).
+    HtmlSource(String),
+    /// Not read (`--body none`).
+    NotRead,
     /// From `PidTagBody`.
     Text(String),
     /// Only `PidTagRtfCompressed`, which is not decompressed yet.
@@ -49,7 +53,7 @@ impl Body {
     /// `bodySource`: `html` or `text`, else `None`.
     pub fn source(&self) -> Option<&'static str> {
         match self {
-            Self::Html(_) => Some("html"),
+            Self::Html(_) | Self::HtmlSource(_) => Some("html"),
             Self::Text(_) => Some("text"),
             _ => None,
         }
@@ -57,7 +61,7 @@ impl Body {
 
     pub fn text(&self) -> Option<&str> {
         match self {
-            Self::Html(text) | Self::Text(text) => Some(text),
+            Self::Html(text) | Self::HtmlSource(text) | Self::Text(text) => Some(text),
             _ => None,
         }
     }
@@ -71,8 +75,17 @@ impl Body {
             }
             Self::Missing => Some(("noBody", "the item has no body property")),
             Self::Unconvertible => Some(("bodyDecode", "the HTML body could not be converted")),
-            Self::Html(_) | Self::Text(_) => None,
+            Self::Html(_) | Self::HtmlSource(_) | Self::Text(_) | Self::NotRead => None,
         }
+    }
+}
+
+/// The HTML body decoded: a binary value in `internet_codepage`, a string
+/// as it is.
+pub fn decode_html(html: Html, internet_codepage: Option<u32>) -> String {
+    match html {
+        Html::Bytes(bytes) => decode_codepage(&bytes, internet_codepage),
+        Html::Text(text) => text,
     }
 }
 
@@ -87,10 +100,7 @@ pub fn select(
     class: Option<&str>,
 ) -> Body {
     if let Some(html) = html {
-        let source = match html {
-            Html::Bytes(bytes) => decode_codepage(&bytes, internet_codepage),
-            Html::Text(text) => text,
-        };
+        let source = decode_html(html, internet_codepage);
         match html_to_text(&source) {
             Some(converted) if !converted.trim().is_empty() => return Body::Html(converted),
             Some(_) => {}

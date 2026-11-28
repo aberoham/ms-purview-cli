@@ -907,7 +907,7 @@ Settled in PR 4.2:
   independent Python join agreed on the sizes and on every field of every record
   (Observed). That export's items zip held no directory entries.
 
-#### `purview export read <items.zip>... --report <…>` (local; phase 5)
+#### `purview export read <items.zip>... [--report <…>]` (local; phase 5)
 
 Reads headers and body text from each `.msg` and writes one JSONL record per item to stdout
 (section 4.11). Flags:
@@ -921,7 +921,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--headers` | include transport headers when present |
 | `--max-entry-bytes N` | default 64 MiB per `.msg` |
 | `--jobs N` | parse threads, 1 to 16, default 4 |
-| `--verbose-fields` | keep `.msg` values that differ from the CSV, under `msg.*` |
+| `--report <Reports-…zip \| Items_N_*.csv>` | join each item to its report row, as `export index` does |
 | `--entry NAME`, `--immutable-id ID` (repeatable) | read only these items |
 | `--jsonl` (default), `--json [--force-buffer]` | as for `parse items`: `--json` is refused above 10,000 items unless `--force-buffer` |
 | filters | as for `parse items` |
@@ -945,7 +945,8 @@ Settled in the first `.msg` reader PR (PR 5.1 with the body selection of PR 5.2)
   `sent`, `received`, `attachments` (`{"name", "size"}`), `body`, `bodySource`,
   `bodyTruncated`, `error` and `errorDetail`; `class` is the `.msg`'s own. A record for an
   item that could not be parsed (`entryTooLarge`, `entryUnreadable`, `cfbInvalid`) or
-  printed (`redactionFailed`) has only `entry`, `part`, `error` and `errorDetail`. An
+  printed (`redactionFailed`) has only `entry`, `part`, `error` and `errorDetail` (from PR
+  5.2b, one that could not be parsed also has `joined` and the row's fields). An
   entry that is not a `.msg` is skipped and counted. An entry over `--max-entry-bytes` is
   `entryTooLarge`; one the zip cannot give is `entryUnreadable`.
 - `PidTagAttachSize` is absent from exported attachments (Observed), so an attachment's
@@ -1018,10 +1019,84 @@ Settled in PR 5.2a (the pipeline of section 4.11):
   and the run goes on. The panic's own message still goes to the process's stderr through
   Rust's panic hook, outside the redacting writer, as a panic in `html2text` did before.
 - An items zip that cannot be opened ends the run with exit 1 after the records of the zips
-  before it, as before. Once the output stops, for any reason, the reader opens no further
-  zip and walks no further entry.
+  before it, as before (changed in PR 5.2b: now before any record). Once the output stops,
+  for any reason, the reader opens no further zip and walks no further entry.
 - The memory test reads 20,000 items of about 300 KB in three zips, written to a null
   stdout, at a peak resident memory of about 30 MB on macOS (Observed, synthetic data).
+
+Settled in PR 5.2b (the join, the selection and the thread options):
+- Every items zip is opened, named and checked, and the report read whole, before anything
+  is written, as in `export index`: a zip that cannot be opened, or that holds report files,
+  leaves stdout empty and stderr to its error. Parts are named as `export index` names them,
+  from the `manifest.json` beside the file; one file given twice, or two with one part name,
+  are refused. Each zip's file stays open for the run.
+- `--report` is optional. The report is read under the built-in report limits, as the
+  command reads no configuration. Each record gains `joined` (`null` without `--report`) and
+  the row's `date`, `workload`, `conversationName`, `immutableId`, `locationId` and
+  `exportStatus`, `null` without a row; a record with an error has them too. `class` stays
+  the `.msg`'s own, so that records do not change when a report is added (Abe's decision,
+  28 November 2026); on the private export the `.msg` and the report gave the same class on
+  all 31 items, every one `IPM.Note`, so Teams items are unchecked (Observed). On the
+  maintainer's private export every item joined, and `joined` and the five fields that
+  `export index` also writes agreed with it on every record (Observed); `conversationName`
+  was empty on every row there.
+- Opening every zip and reading the report before anything is written changes what PR 5.2a
+  settled (Abe's decision, 28 November 2026). It keeps one open file per part for the run,
+  where `export index` holds one at a time; exports of more than one part have not been
+  observed.
+- Exit 4 also when an item read has no row, or an `--entry` or `--immutable-id` matched no
+  item. The reasons are `ItemsFailed`, `ItemsUnjoined` and `SelectionUnmatched`, with counts
+  only, on stderr as `incomplete: <code>: <message>` after the summary; under `--json` the
+  document also gains `outcome`, and is printed whole even under `--results-only`, as for
+  `export index`. Report rows with no item in the parts given, rows for parts not given,
+  and rows whose `Target path` repeats an earlier one's or cannot be read are counted in the
+  summary and do not change the exit code: a run may read one part on purpose.
+- The filters of `parse items` and `--immutable-id` need `--report`; they apply to the row
+  before the item is read. An item with no row is still read, so that it is reported as
+  unjoined. `--entry` names an entry as the zip writes it; `--entry` and `--immutable-id`
+  together select the items either names. Values are trimmed and never repeated.
+- `--body html` gives `PidTagHtml` decoded with its code page and not converted, else the
+  text body as for `text`, also when the HTML body holds only white space; `--body none`
+  reads no body and reports no body error. Every URL in either loses its query, as in other
+  free text. In HTML a URL ends only where the markup surely ends it, so that no part of a
+  query is left: at white space; inside a tag, read from its `<` with quotes followed, at
+  the quote that opened its attribute value, or, unquoted, at `>`; between tags at `<`.
+  Other quotes stay part of the URL. A CSS `url(…)`, in a `<style>` element or a `style`
+  attribute, therefore loses what follows its URL up to that point. Known gaps, left open
+  by Abe's decision of 28 November 2026, where part of a query can stay in an HTML body: a
+  non-breaking space inside a URL (it ends the URL as white space does); a `?` written as a
+  character reference such as `&quest;`; and quotes inside an HTML comment, which the tag
+  reading takes for attribute quotes. Use `--body text` when the output is to be shared;
+  rewriting URLs through a parsed document would close these. A space is written
+  after it, so that the redaction of the output, which ends a URL only at white space, keeps
+  the markup and text after it.
+- `--headers` adds `PidTagTransportMessageHeaders` as `headers`, `null` otherwise or when
+  the item has none; `--wrap-untrusted` wraps it. Each full record also has `quotedCut`.
+- `--cut-quoted` cuts a text body at the first line that is `From: ` and more, `-----Original
+  Message-----` (any spaces inside the dashes), `On … wrote:`, or 32 underscores, each
+  alone on its line apart from spaces or tabs after it, and removes the white space before
+  it; it is refused with `--body html` or `none`. On the private
+  export, 23 of 31 bodies held a marker, none on the first line (Observed).
+- `--thread-dedup` runs after reordering. A record with an Internet message ID repeats only
+  a record kept with the same ID (Abe's decision, 28 November 2026: two receipts with one
+  subject, sender and second are two messages), whatever the order; a record without one
+  repeats any record kept with its key. The key is the
+  record's `conversationName`, else its subject with any `RE:`, `FW:` and `FWD:` prefixes
+  removed, white space collapsed and lowercased; its `date`, else `sent`; and its `from`
+  address, else `sender`, lowercased, all three required. A record with an error, one with
+  `joined: false`, and one without an ID or a whole key, are never dropped: the first two
+  are what exit 4 is about. An unjoined record's ID and key still count as seen; a record
+  with an error's do not, so that a later readable copy is kept. Dropped records are counted in the
+  summary as repeats. On the private export it kept 10 of 31 items, one for each distinct
+  Internet message ID (Observed); with `--body html` every body there kept its markup to the
+  closing `</html>` (Observed).
+- `--json` past 10,000 items is refused before anything is read when no selection, filter
+  or `--thread-dedup` is given; with one, when the document would pass 10,000.
+  `--force-buffer` lifts it. Under `--json` the warnings (the report's missing columns, a
+  manifest that cannot be used) wait until the document is ready, so that a failure leaves
+  stderr empty.
+- `--verbose-fields` is not added: `class` is the only field that both the `.msg` and the
+  row give, and the record keeps the `.msg`'s.
 
 #### `purview inventory cases` (read; phase 6)
 
@@ -1605,8 +1680,9 @@ An entry over the cap gets
  "error":null}
 ```
 
-`class`, `date`, `workload` and `conversationName` come from the CSV; the other fields come
-from the `.msg`. `error` is one of `cfbInvalid`, `noBody`, `bodyDecode`, `entryTooLarge`,
+`date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` come
+from the CSV; the other fields, `class` included, come from the `.msg` (decided for PR 5.2b:
+the `.msg`'s class is kept so that adding `--report` changes no field already written). `error` is one of `cfbInvalid`, `noBody`, `bodyDecode`, `entryTooLarge`,
 `unsupportedClass`, with `errorDetail` explaining.
 
 **Parser choice.**

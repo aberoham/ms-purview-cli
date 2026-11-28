@@ -1356,11 +1356,24 @@ entry names in the zip.
 Writes one JSON record per item (JSON Lines), or one document with --json, \
 and a summary to stderr. Bodies are colleagues' and outside senders' mail, \
 so the command refuses to write to a terminal: redirect standard output to \
-a file in the data directory. Exits 4 when any item has an error.",
+a file in the data directory.
+
+With --report, each item is joined to its row in the export's report, which \
+adds the row's date, workload, conversation name, ids and status, and the \
+filters of 'parse items' choose items by their rows. --entry and \
+--immutable-id read only the items named. --cut-quoted cuts each text body \
+at the first line that starts quoted reply history, and --thread-dedup drops \
+an item that repeats an earlier one: the same Internet message ID, or for an \
+item without one, the same conversation, date and sender.
+
+Exits 4 when an item has an error, an item read has no report row, or an \
+--entry or --immutable-id matched no item; the summary on stderr, and the \
+document's outcome under --json, say which.",
         after_help = "\
 Examples:
   purview export read <items.zip> > items.jsonl
-  purview export read <items.zip> --max-body-chars 20000 > items.jsonl
+  purview export read <items.zip> --report <Reports-…zip> --cut-quoted --thread-dedup > items.jsonl
+  purview export read <items.zip> --report <Reports-…zip> --since 2026-03-01 --sender alex@contoso.example > items.jsonl
   purview export read <items.zip> --json --wrap-untrusted > items.json"
     )]
     Read(ExportReadArgs),
@@ -1448,6 +1461,64 @@ struct ExportReadArgs {
         help = "Threads that parse items, 1 to 16 (default 4); the output is the same for every value"
     )]
     jobs: Option<String>,
+    #[arg(
+        long,
+        value_name = "REPORT",
+        help = "The export's Reports-…zip part, or an Items_N_*.csv file from it, to join each item to its row"
+    )]
+    report: Option<PathBuf>,
+    #[command(flatten)]
+    filters: ItemFilterArgs,
+    #[arg(
+        long,
+        value_name = "BODY",
+        value_enum,
+        default_value_t = BodyArg::Text,
+        help = "The body: text (HTML converted, else plain text), html (the HTML as sent, else plain text; its URL redaction has known gaps, see docs/SPEC.md) or none"
+    )]
+    body: BodyArg,
+    #[arg(long, help = "Add the transport headers, when the item has them")]
+    headers: bool,
+    #[arg(
+        long,
+        help = "Cut each text body at the first line that starts quoted reply history"
+    )]
+    cut_quoted: bool,
+    #[arg(
+        long,
+        help = "Drop an item with an earlier item's Internet message ID, or, without one, its conversation, date and sender"
+    )]
+    thread_dedup: bool,
+    #[arg(
+        long = "entry",
+        value_name = "NAME",
+        help = "Read only this entry, such as Exchange/Items/<id>.msg; may be repeated"
+    )]
+    entries: Vec<String>,
+    #[arg(
+        long = "immutable-id",
+        value_name = "ID",
+        help = "Read only the item whose report row has this Immutable ID; may be repeated; needs --report"
+    )]
+    immutable_ids: Vec<String>,
+    #[arg(
+        long,
+        help = "Write JSON Lines, the default; refused with --json or PURVIEW_JSON"
+    )]
+    jsonl: bool,
+    #[arg(
+        long,
+        help = "With --json, write a document of more than 10000 records, all held in memory"
+    )]
+    force_buffer: bool,
+}
+
+/// `export read --body`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum BodyArg {
+    Text,
+    Html,
+    None,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -2419,7 +2490,10 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
     use crate::export::read::{
         ReadRequest, DEFAULT_JOBS, DEFAULT_MAX_BODY_CHARS, DEFAULT_MAX_ENTRY_BYTES, MAX_JOBS,
     };
-    if args.zips.iter().any(|zip| zip.as_os_str().is_empty()) {
+    let blank = |path: &PathBuf| {
+        path.as_os_str().is_empty() || path.to_str().is_some_and(|text| text.trim().is_empty())
+    };
+    if args.zips.iter().any(blank) {
         return Err(PurviewError::message(
             "<ITEMS_ZIP> was given an empty value",
         ));
@@ -2449,12 +2523,62 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
                 ))
             })?,
     };
+    if args.report.as_ref().is_some_and(blank) {
+        return Err(PurviewError::message("--report was given an empty value"));
+    }
+    let json = output.format == crate::output::OutputFormat::Json;
+    if args.jsonl && json {
+        return Err(PurviewError::message(
+            "--jsonl and --json (or PURVIEW_JSON) ask for different output; give one",
+        ));
+    }
+    if args.force_buffer && !json {
+        return Err(PurviewError::message(
+            "--force-buffer goes with --json, which writes one document",
+        ));
+    }
+    if args.cut_quoted && args.body != BodyArg::Text {
+        return Err(PurviewError::message(
+            "--cut-quoted cuts text bodies; it goes with --body text, the default",
+        ));
+    }
+    let filters = args.filters.filters()?;
+    // Entries and ids are compared as given, apart from surrounding spaces.
+    let values = |flag: &str, values: Vec<String>| -> Result<std::collections::BTreeSet<String>> {
+        values
+            .into_iter()
+            .map(|value| not_blank(flag, value).map(|value| value.trim().to_owned()))
+            .collect()
+    };
+    let entries = values("--entry", args.entries)?;
+    let immutable_ids = values("--immutable-id", args.immutable_ids)?;
+    if args.report.is_none() && (!filters.is_empty() || !immutable_ids.is_empty()) {
+        return Err(PurviewError::message(
+            "the filters and --immutable-id read the report's rows; give the report with --report",
+        ));
+    }
+    let options = crate::msg::ParseOptions {
+        body: match args.body {
+            BodyArg::Text => crate::msg::BodyWanted::Text,
+            BodyArg::Html => crate::msg::BodyWanted::Html,
+            BodyArg::None => crate::msg::BodyWanted::None,
+        },
+        headers: args.headers,
+    };
     let request = ReadRequest {
         zips: args.zips,
         max_entry_bytes,
         max_body_chars,
-        json: output.format == crate::output::OutputFormat::Json,
+        json,
+        force_buffer: args.force_buffer,
         jobs,
+        report: args.report,
+        options,
+        cut_quoted: args.cut_quoted,
+        thread_dedup: args.thread_dedup,
+        filters,
+        entries,
+        immutable_ids,
     };
     let produced = crate::export::read::run(env, output, &request)?;
     Ok(Outcome {

@@ -35,6 +35,29 @@ pub struct MsgItem {
     pub attachments: Vec<AttachmentInfo>,
     /// The body chosen, or why there is none.
     pub body: Body,
+    /// `PidTagTransportMessageHeaders`, read only when asked for.
+    pub headers: Option<String>,
+}
+
+/// What `parse_msg_with` reads beyond the headers and addresses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ParseOptions {
+    pub body: BodyWanted,
+    /// Read the transport headers.
+    pub headers: bool,
+}
+
+/// The body `--body` asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BodyWanted {
+    /// The HTML converted to text, else the plain text (`docs/SPEC.md`
+    /// section 4.11, "Body selection").
+    #[default]
+    Text,
+    /// The HTML decoded but not converted; else as `Text`.
+    Html,
+    /// No body: none is read, and none is missing.
+    None,
 }
 
 /// A sender or recipient: display name and address, either of which may be
@@ -82,6 +105,7 @@ mod id {
     pub const SUBJECT: u16 = 0x0037;
     pub const CLIENT_SUBMIT_TIME: u16 = 0x0039;
     pub const CONVERSATION_TOPIC: u16 = 0x0070;
+    pub const TRANSPORT_MESSAGE_HEADERS: u16 = 0x007D;
     pub const SENT_REPRESENTING_NAME: u16 = 0x0042;
     pub const SENT_REPRESENTING_EMAIL_ADDRESS: u16 = 0x0065;
     pub const SENDER_NAME: u16 = 0x0C1A;
@@ -112,8 +136,13 @@ fn mailbox(message: &mut Props<'_, '_>, name: u16, smtp: u16, address: u16) -> O
     (name.is_some() || address.is_some()).then_some(Mailbox { name, address })
 }
 
-/// Reads one `.msg` from memory.
+/// Reads one `.msg` from memory, with its body as text.
 pub fn parse_msg(bytes: &[u8]) -> Result<MsgItem, MsgError> {
+    parse_msg_with(bytes, ParseOptions::default())
+}
+
+/// Reads one `.msg` from memory, as `options` ask.
+pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, MsgError> {
     let mut container = Container::open(bytes)?;
     let mut message = Props::open(&mut container, "", Header::Message)?;
     // The code page of 8-bit strings in the message (Docs: MS-OXMSG
@@ -134,10 +163,34 @@ pub fn parse_msg(bytes: &[u8]) -> Result<MsgItem, MsgError> {
         id::SENT_REPRESENTING_EMAIL_ADDRESS,
     )
     .or_else(|| sender.clone());
-    let html = message.html(id::HTML);
-    let text = message.string(id::BODY);
-    let rtf = message.exists(id::RTF_COMPRESSED);
     let internet_codepage = message.long(id::INTERNET_CODEPAGE);
+    let body = match options.body {
+        BodyWanted::None => Body::NotRead,
+        wanted => {
+            let html = message.html(id::HTML);
+            // An HTML body with no text is passed over, as `select` does.
+            let source = match (wanted, &html) {
+                (BodyWanted::Html, Some(html)) => {
+                    Some(body::decode_html(html.clone(), internet_codepage))
+                        .filter(|source| !source.trim().is_empty())
+                }
+                _ => None,
+            };
+            match (source, html) {
+                (Some(source), _) => Body::HtmlSource(source),
+                (None, html) => {
+                    let html = html.filter(|_| wanted != BodyWanted::Html);
+                    let text = message.string(id::BODY);
+                    let rtf = message.exists(id::RTF_COMPRESSED);
+                    body::select(html, text, rtf, internet_codepage, class.as_deref())
+                }
+            }
+        }
+    };
+    let headers = options
+        .headers
+        .then(|| message.string(id::TRANSPORT_MESSAGE_HEADERS))
+        .flatten();
     let mut item = MsgItem {
         subject: message.string(id::SUBJECT),
         conversation_topic: message.string(id::CONVERSATION_TOPIC),
@@ -146,7 +199,8 @@ pub fn parse_msg(bytes: &[u8]) -> Result<MsgItem, MsgError> {
         sender,
         sent: message.time(id::CLIENT_SUBMIT_TIME),
         received: message.time(id::MESSAGE_DELIVERY_TIME),
-        body: body::select(html, text, rtf, internet_codepage, class.as_deref()),
+        body,
+        headers,
         class,
         ..MsgItem::default()
     };

@@ -728,7 +728,8 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
                           <a href=\"https://portal.contoso.example/it's?sig=x3\">Note</a>\
                           <p>'https://portal.contoso.example/O'Brien?sig=x4' and https://portal.contoso.example/c?d=x5</p>\
                           <a title=\"Sales > Returns\" href=\" https://portal.contoso.example/r?id=x6\">Refund</a>\
-                          <style>p{background:url(\"https://cdn.contoso.example/bg.png?sig=x7\")}b{color:red}</style>"
+                          <style>p{background:url(\"https://cdn.contoso.example/bg.png?sig=x7\")}b{color:red}</style>\
+                          <a title=\"a > b\" href='https://portal.contoso.example/s?q=x8'>Single</a>"
                             .to_vec(),
                     ),
                 )
@@ -748,7 +749,8 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
          <a href=\"https://portal.contoso.example/it's?REDACTED \">Note</a>\
          <p>'https://portal.contoso.example/O'Brien?REDACTED and https://portal.contoso.example/c?REDACTED </p>\
          <a title=\"Sales > Returns\" href=\" https://portal.contoso.example/r?REDACTED \">Refund</a>\
-         <style>p{background:url(\"https://cdn.contoso.example/bg.png?REDACTED \")}b{color:red}</style>"
+         <style>p{background:url(\"https://cdn.contoso.example/bg.png?REDACTED \")}b{color:red}</style>\
+         <a title=\"a > b\" href='https://portal.contoso.example/s?REDACTED '>Single</a>"
     );
     assert_eq!(records[0]["bodySource"], "html");
     assert_eq!(records[1]["body"], "Plain");

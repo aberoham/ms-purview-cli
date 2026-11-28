@@ -575,10 +575,18 @@ async fn warnings_wait_until_every_input_is_read() {
     let dir = tempfile::tempdir().unwrap();
     let zip = items_zip(dir.path(), PART, &[1]);
     std::fs::write(dir.path().join("manifest.json"), "not a manifest").unwrap();
+    // The report fails after every zip has been opened and named.
     let missing = dir.path().join("missing.zip");
     let run = run(
         dir.path(),
-        &["--json", "export", "index", path(&zip), path(&missing)],
+        &[
+            "--json",
+            "export",
+            "index",
+            path(&zip),
+            "--report",
+            path(&missing),
+        ],
     )
     .await;
     assert_eq!(run.code, 1);
@@ -594,19 +602,27 @@ async fn warnings_wait_until_every_input_is_read() {
 #[tokio::test]
 async fn a_whole_export_package_is_refused_as_an_items_zip() {
     let dir = tempfile::tempdir().unwrap();
-    let package = zip_at(
-        &dir.path().join("package.zip"),
-        &[
-            ("Items_1_a.csv".to_owned(), b"Target path\n".to_vec()),
-            (PART.to_owned(), b"PK".to_vec()),
-        ],
-    );
-    let run = run(dir.path(), &["--json", "export", "index", path(&package)]).await;
-    assert_eq!(run.code, 1);
-    assert!(run.document.unwrap()["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("whole export package"));
+    // A report's items file, a nested zip, and a Locations file, each
+    // alone.
+    for (n, (name, body)) in [
+        ("Items_1_a.csv", b"Target path\n".to_vec()),
+        (PART, b"PK".to_vec()),
+        ("Locations-1.csv", b"Location\n".to_vec()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let package = zip_at(
+            &dir.path().join(format!("package{n}.zip")),
+            &[(name.to_owned(), body), (entry(1), b"x".to_vec())],
+        );
+        let run = run(dir.path(), &["--json", "export", "index", path(&package)]).await;
+        assert_eq!(run.code, 1, "{name}");
+        assert!(run.document.unwrap()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("whole export package"));
+    }
 }
 
 #[tokio::test]

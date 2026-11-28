@@ -54,6 +54,10 @@ pub struct IndexRequest {
     pub force_buffer: bool,
 }
 
+/// One zip's item entries, with their compressed and decompressed sizes,
+/// and the number of other entries.
+type Listing = (Vec<(String, u64, u64)>, usize);
+
 /// What the run counted.
 #[derive(Debug, Default)]
 struct Tally {
@@ -79,9 +83,13 @@ pub fn run(
     // warning is written, so that a zip or report that cannot be read
     // leaves stdout and stderr to the error alone.
     let mut warnings = Vec::new();
-    let parts = part_names(&request.zips, &mut warnings)?;
-    let mut zips = Vec::with_capacity(request.zips.len());
-    for path in &request.zips {
+    let (paths, parts) = part_names(&request.zips, &mut warnings)?;
+    // Each zip's item entries with their sizes, and the other entries'
+    // count. The file read is the one its part was named from, and it is
+    // closed once listed, so that an export of many parts holds one file
+    // open at a time.
+    let mut listings: Vec<Listing> = Vec::with_capacity(paths.len());
+    for path in &paths {
         // The path is the user's own argument and is not repeated.
         let zip = ZipReader::open(path, items_limits).map_err(|error| match error {
             PurviewError::Io(io) => {
@@ -96,7 +104,17 @@ pub fn run(
                  and its report with --report",
             ));
         }
-        zips.push(zip);
+        let mut items = Vec::new();
+        let mut skipped = 0;
+        for (index, name) in zip.names().iter().enumerate() {
+            match zip.declared_sizes(index) {
+                Some((compressed, size)) if is_item_entry(name) => {
+                    items.push((name.clone(), compressed, size));
+                }
+                _ => skipped += 1,
+            }
+        }
+        listings.push((items, skipped));
     }
     let mut join = match &request.report {
         None => None,
@@ -104,15 +122,7 @@ pub fn run(
     };
     // A document past the limit is certain to be refused: refuse it now,
     // before any warning.
-    let entries: usize = zips
-        .iter()
-        .map(|zip| {
-            zip.names()
-                .iter()
-                .filter(|name| is_item_entry(name))
-                .count()
-        })
-        .sum();
+    let entries: usize = listings.iter().map(|(items, _)| items.len()).sum();
     if request.json && !request.force_buffer && entries > JSON_MAX_RECORDS {
         return Err(too_many());
     }
@@ -130,16 +140,10 @@ pub fn run(
     }
     let mut tally = Tally::default();
     let mut buffered: Vec<Value> = Vec::new();
-    for (zip, part) in zips.iter_mut().zip(&parts) {
-        let names: Vec<String> = zip.names().to_vec();
-        for (index, name) in names.iter().enumerate() {
-            if !is_item_entry(name) {
-                tally.skipped += 1;
-                continue;
-            }
-            let (compressed, size) = zip
-                .declared_sizes(index)
-                .map_or((None, None), |(c, s)| (Some(c), Some(s)));
+    for ((items, skipped), part) in listings.iter().zip(&parts) {
+        tally.skipped += skipped;
+        for (name, compressed, size) in items {
+            let (compressed, size) = (Some(*compressed), Some(*size));
             let row = join.as_mut().and_then(|join| join.take(part, name));
             let joined = match (&join, &row) {
                 (None, _) => Value::Null,
@@ -211,7 +215,7 @@ fn too_many() -> PurviewError {
 /// (`docs/SPEC.md` section 4.7); else its own file name. One file given
 /// twice, or two with one part name, are refused, as their rows could not
 /// be told apart.
-fn part_names(zips: &[PathBuf], warnings: &mut Vec<String>) -> Result<Vec<String>> {
+fn part_names(zips: &[PathBuf], warnings: &mut Vec<String>) -> Result<(Vec<PathBuf>, Vec<String>)> {
     use crate::commands::download::{entry_for, same_file};
     let mut parts: Vec<String> = Vec::with_capacity(zips.len());
     let mut seen: Vec<(PathBuf, std::fs::Metadata)> = Vec::with_capacity(zips.len());
@@ -284,7 +288,7 @@ fn part_names(zips: &[PathBuf], warnings: &mut Vec<String>) -> Result<Vec<String
                 .into(),
         );
     }
-    Ok(parts)
+    Ok((seen.into_iter().map(|(real, _)| real).collect(), parts))
 }
 
 /// Whether a zip's entries include report files (`Items_N_*.csv`,

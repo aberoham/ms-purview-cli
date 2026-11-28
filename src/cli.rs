@@ -2443,16 +2443,14 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
 /// `purview export index`: local. The flags are checked, then
 /// config.json's limits, then the zips are read.
 fn export_index(env: &mut Env, output: &OutputOptions, args: ExportIndexArgs) -> Result<Outcome> {
-    if args.zips.iter().any(|zip| zip.as_os_str().is_empty()) {
+    // A path of spaces alone is blank too.
+    let blank = |path: &PathBuf| path.to_str().is_some_and(|text| text.trim().is_empty());
+    if args.zips.iter().any(blank) {
         return Err(PurviewError::message(
             "<ITEMS_ZIP> was given an empty value",
         ));
     }
-    if args
-        .report
-        .as_ref()
-        .is_some_and(|report| report.as_os_str().is_empty())
-    {
+    if args.report.as_ref().is_some_and(blank) {
         return Err(PurviewError::message("--report was given an empty value"));
     }
     let json = output.format == crate::output::OutputFormat::Json;

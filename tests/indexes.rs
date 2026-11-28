@@ -180,7 +180,7 @@ async fn without_a_report_every_entry_is_listed_with_joined_null() {
             compressed_size(&zip, &entry(n as u32))
         );
         assert_ne!(record["compressedSize"], record["size"]);
-        assert!(record["joined"].is_null(), "{record}");
+        assert_eq!(record.get("joined"), Some(&Value::Null), "{record}");
         for key in ROW_FIELDS {
             assert_eq!(record.get(key), Some(&Value::Null), "{key}: {record}");
         }
@@ -313,12 +313,16 @@ async fn several_parts_join_by_the_server_names_in_the_manifest() {
     // The second part was saved under another name, which the manifest
     // maps to the name the service gave it.
     let first = items_zip(dir.path(), PART, &[1]);
-    let second = items_zip(dir.path(), "renamed.zip", &[2]);
+    // Both parts hold item 1, each with its own row.
+    let second = items_zip(dir.path(), "renamed.zip", &[1]);
     let size = std::fs::metadata(&second).unwrap().len();
     manifest(dir.path(), "renamed.zip", PART_2, size);
     let report = report_zip(
         dir.path(),
-        &[row(1, &target(PART, 1)), row(2, &target(PART_2, 2))],
+        &[
+            row(1, &target(PART_2, 1)).replace("Orders 1", "Second part"),
+            row(1, &target(PART, 1)),
+        ],
     );
     let run = run(
         dir.path(),
@@ -336,6 +340,8 @@ async fn several_parts_join_by_the_server_names_in_the_manifest() {
     let records = run.records();
     assert_eq!(records[1]["part"], PART_2);
     assert!(records.iter().all(|record| record["joined"] == true));
+    assert_eq!(records[0]["title"], "Orders 1");
+    assert_eq!(records[1]["title"], "Second part");
 
     // Two files with one part name are refused before anything is
     // written.
@@ -414,8 +420,15 @@ async fn bad_flags_and_limits_are_refused_without_repeating_values() {
     let dir = tempfile::tempdir().unwrap();
     let zip = items_zip(dir.path(), PART, &[1, 2, 3]);
     let zip = path(&zip);
+    // The flags are refused before config.json, which cannot be read, is.
+    with_config(dir.path(), "not json");
     for (args, wanted) in [
         (vec!["--json", "export", "index", ""], "<ITEMS_ZIP>"),
+        (vec!["--json", "export", "index", "  "], "<ITEMS_ZIP>"),
+        (
+            vec!["--json", "export", "index", zip, "--report", " "],
+            "--report",
+        ),
         (
             vec!["--json", "export", "index", zip, "--report", ""],
             "--report",
@@ -605,12 +618,14 @@ async fn warnings_wait_until_every_input_is_read() {
 #[tokio::test]
 async fn a_whole_export_package_is_refused_as_an_items_zip() {
     let dir = tempfile::tempdir().unwrap();
-    // A report's items file, a nested zip, and a Locations file, each
-    // alone.
+    // A report's items file, a nested zip, and each report CSV, alone.
     for (n, (name, body)) in [
         ("Items_1_a.csv", b"Target path\n".to_vec()),
         (PART, b"PK".to_vec()),
         ("Locations-1.csv", b"Location\n".to_vec()),
+        ("Statistics-1.csv", b"StatType\n".to_vec()),
+        ("Summary-1.csv", b"Key,Value\n".to_vec()),
+        ("Settings-1.csv", b"Setting Name,Value\n".to_vec()),
     ]
     .into_iter()
     .enumerate()

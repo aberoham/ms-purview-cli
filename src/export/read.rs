@@ -264,8 +264,9 @@ fn read_zips(
                 skipped += 1;
                 continue;
             }
-            // No permit means the output thread has stopped.
-            if permits.recv().is_err() {
+            // No permit, or one left over once the output has stopped,
+            // means nothing more will be written.
+            if permits.recv().is_err() || stopped.load(Ordering::Relaxed) {
                 return;
             }
             if let Some(hook) = &probe.admitted {

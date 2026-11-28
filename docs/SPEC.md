@@ -879,7 +879,9 @@ Settled in PR 4.2:
   file, under the name given or another name for the same file (as `download` finds it),
   when the entry's `size` is the file's; else the file's own name, with a warning when the
   manifest cannot be read or the size differs (as after a replacement whose rename failed).
-  One file given twice, or two zips with one part name, are refused.
+  A zip given through a link is read as the file it reaches, with the manifest beside that
+  file. One file given twice, or two zips with one part name, are refused. On Windows files
+  are compared by canonical path, so two hard links to one file are two files there.
 - `--report` ending in `.zip`, in any ASCII case, is read as a report zip, its
   `Items_N_*.csv` files in order of `N`, under the report limits; anything else as one
   items CSV file. Rows are neither filtered nor deduplicated. A report without a `Target
@@ -888,7 +890,8 @@ Settled in PR 4.2:
 - Part and entry are compared exactly. A row whose `Target path` repeats an earlier row's,
   or is missing or has no `\`, joins nothing and counts as unjoined.
 - Every zip is opened, and the report read whole, before any record or warning is
-  written, so that a failure leaves stdout and stderr to its error alone.
+  written, so that a failure leaves stdout and stderr to its error alone; `--json` past
+  10,000 entries without `--force-buffer` is refused then too.
 - Exit 4 reasons are `EntriesUnjoined`, `RowsUnjoined`, `PartMissing` and
   `RedactionFailed`, with counts only, never a name. They go to stderr as `incomplete:
   <code>: <message>`, after the summary; under `--json` the document also gains

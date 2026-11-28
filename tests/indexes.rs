@@ -519,6 +519,9 @@ fn manifest(dir: &Path, file_name: &str, server_name: &str, size: u64) {
     std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
 }
 
+// Unix only: on Windows, files are compared by their canonical paths,
+// which differ between hard links (an open item).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_part_given_under_another_name_for_the_same_file_keeps_its_server_name() {
     let dir = tempfile::tempdir().unwrap();
@@ -691,4 +694,60 @@ async fn a_report_in_several_items_files_is_read_in_order_of_their_number() {
         "{}",
         run.stderr
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_to_a_part_reads_the_manifest_beside_the_part_and_counts_as_that_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = items_zip(dir.path(), "saved.zip", &[1]);
+    let size = std::fs::metadata(&saved).unwrap().len();
+    manifest(dir.path(), "saved.zip", PART, size);
+    std::fs::create_dir(dir.path().join("elsewhere")).unwrap();
+    let link = dir.path().join("elsewhere").join("link.zip");
+    std::os::unix::fs::symlink(&saved, &link).unwrap();
+    let run = run(dir.path(), &["export", "index", path(&link)]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.records()[0]["part"], PART);
+
+    let twice = self::run(
+        dir.path(),
+        &["--json", "export", "index", path(&saved), path(&link)],
+    )
+    .await;
+    assert_eq!(twice.code, 1);
+    assert!(twice.document.unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("given twice"));
+}
+
+#[tokio::test]
+async fn json_past_the_record_cap_is_refused_before_any_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let names: Vec<(String, Vec<u8>)> = (0..10_001).map(|n| (entry(n), Vec::new())).collect();
+    let zip = zip_at(&dir.path().join(PART), &names);
+    // A report missing columns, whose warning must not be written.
+    let csv = dir.path().join("Items_0_x.csv");
+    std::fs::write(&csv, format!("Target path\n{}\n", target(PART, 1))).unwrap();
+    let args = [
+        "--json",
+        "export",
+        "index",
+        path(&zip),
+        "--report",
+        path(&csv),
+    ];
+    let run = run(dir.path(), &args).await;
+    assert_eq!(run.code, 1);
+    assert_eq!(run.stderr, "");
+    assert!(run.document.unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--force-buffer"));
+    let mut forced = args.to_vec();
+    forced.push("--force-buffer");
+    let forced = self::run(dir.path(), &forced).await;
+    assert_eq!(forced.code, 4, "every entry but one is unjoined");
+    assert_eq!(forced.document.unwrap()["count"], 10_001);
 }

@@ -102,6 +102,20 @@ pub fn run(
         None => None,
         Some(path) => Some(read_report(path, report_limits, &mut warnings)?),
     };
+    // A document past the limit is certain to be refused: refuse it now,
+    // before any warning.
+    let entries: usize = zips
+        .iter()
+        .map(|zip| {
+            zip.names()
+                .iter()
+                .filter(|name| is_item_entry(name))
+                .count()
+        })
+        .sum();
+    if request.json && !request.force_buffer && entries > JSON_MAX_RECORDS {
+        return Err(too_many());
+    }
     for warning in &warnings {
         let _ = writeln!(env.stderr, "warning: {warning}");
     }
@@ -138,12 +152,6 @@ pub fn run(
             tally.listed += 1;
             let record = record(name, part, compressed, size, joined, row.as_ref());
             if request.json {
-                if buffered.len() == JSON_MAX_RECORDS && !request.force_buffer {
-                    return Err(PurviewError::message(format!(
-                        "--json holds every record in memory and stops at {JSON_MAX_RECORDS}; \
-                         use JSON Lines (the default, or --jsonl), or add --force-buffer"
-                    )));
-                }
                 buffered.push(record);
             } else if !crate::output::write_json_line(
                 &mut env.stdout,
@@ -188,6 +196,13 @@ pub fn run(
     })
 }
 
+fn too_many() -> PurviewError {
+    PurviewError::message(format!(
+        "--json holds every record in memory and stops at {JSON_MAX_RECORDS}; use JSON Lines \
+         (the default, or --jsonl), or add --force-buffer"
+    ))
+}
+
 /// Each zip's part name: the name the service gave it, from the
 /// `manifest.json` beside it when that lists the file under its name, or
 /// under another name for the same file, at the size the file has
@@ -197,16 +212,21 @@ pub fn run(
 fn part_names(zips: &[PathBuf], warnings: &mut Vec<String>) -> Result<Vec<String>> {
     use crate::commands::download::{entry_for, same_file};
     let mut parts: Vec<String> = Vec::with_capacity(zips.len());
-    let mut seen: Vec<(&PathBuf, std::fs::Metadata)> = Vec::with_capacity(zips.len());
+    let mut seen: Vec<(PathBuf, std::fs::Metadata)> = Vec::with_capacity(zips.len());
     let (mut unreadable, mut mismatched) = (false, false);
-    for path in zips {
+    let unreadable_zip = |error: std::io::Error| {
         // The path is the user's own argument and is not repeated.
-        let metadata = std::fs::symlink_metadata(path).map_err(|error| {
-            PurviewError::message(format!(
-                "an items zip given cannot be read: {}",
-                error.kind()
-            ))
-        })?;
+        PurviewError::message(format!(
+            "an items zip given cannot be read: {}",
+            error.kind()
+        ))
+    };
+    for given in zips {
+        // The file itself, through any link: its manifest is the one
+        // beside it, and a link to a part given too is that part again.
+        let real = std::fs::canonicalize(given).map_err(unreadable_zip)?;
+        let path = &real;
+        let metadata = std::fs::symlink_metadata(path).map_err(unreadable_zip)?;
         if seen
             .iter()
             .any(|(other, _)| same_file(path, &metadata, other))
@@ -245,7 +265,7 @@ fn part_names(zips: &[PathBuf], warnings: &mut Vec<String>) -> Result<Vec<String
             ));
         }
         parts.push(part);
-        seen.push((path, metadata));
+        seen.push((real, metadata));
     }
     // The manifest's path holds the user's argument, so it is not repeated.
     if unreadable {

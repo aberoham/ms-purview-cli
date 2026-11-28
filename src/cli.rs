@@ -1486,7 +1486,7 @@ struct ExportReadArgs {
     cut_quoted: bool,
     #[arg(
         long,
-        help = "Drop an item whose conversation, date and sender repeat an earlier item's"
+        help = "Drop an item with an earlier item's Internet message ID, or, without one, its conversation, date and sender"
     )]
     thread_dedup: bool,
     #[arg(

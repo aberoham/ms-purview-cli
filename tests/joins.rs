@@ -667,11 +667,9 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
     let records = lines(&run);
     assert_eq!(records[0]["body"], "<p>Moving <b>orders-api</b></p>");
     // A URL loses its query and keeps the markup and text after it.
-    let link = items(
-        &harness,
-        &[(
-            1,
-            Message::note("Link")
+    let link = items_zip(&[(
+        entry(1).as_str(),
+        Message::note("Link")
                 .with(
                     HTML,
                     P::Binary(
@@ -682,8 +680,8 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
                     ),
                 )
                 .build(),
-        )],
-    );
+    )]);
+    let link = write(&harness, "link.zip", link);
     let run = harness
         .run(&["export", "read", &link, "--body", "html"])
         .await;
@@ -703,6 +701,7 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
         .run(&["export", "read", &zip, "--body", "none"])
         .await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(lines(&run).len(), 3);
     for record in lines(&run) {
         assert_eq!(record["body"], Value::Null);
         assert_eq!(record["bodySource"], Value::Null);

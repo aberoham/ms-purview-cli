@@ -1062,7 +1062,12 @@ Settled in PR 5.2b (the join, the selection and the thread options):
   query is left: at white space; inside a tag, read from its `<` with quotes followed, at
   the quote that opened its attribute value, or, unquoted, at `>`; between tags at `<`.
   Other quotes stay part of the URL. A CSS `url(…)`, in a `<style>` element or a `style`
-  attribute, therefore loses what follows its URL up to that point. A space is written
+  attribute, therefore loses what follows its URL up to that point. Known gaps, left open
+  by Abe's decision of 28 November 2026, where part of a query can stay in an HTML body: a
+  non-breaking space inside a URL (it ends the URL as white space does); a `?` written as a
+  character reference such as `&quest;`; and quotes inside an HTML comment, which the tag
+  reading takes for attribute quotes. Use `--body text` when the output is to be shared;
+  rewriting URLs through a parsed document would close these. A space is written
   after it, so that the redaction of the output, which ends a URL only at white space, keeps
   the markup and text after it.
 - `--headers` adds `PidTagTransportMessageHeaders` as `headers`, `null` otherwise or when

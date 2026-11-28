@@ -1474,7 +1474,7 @@ struct ExportReadArgs {
         value_name = "BODY",
         value_enum,
         default_value_t = BodyArg::Text,
-        help = "The body: text (HTML converted, else plain text), html (the HTML as sent, else plain text) or none"
+        help = "The body: text (HTML converted, else plain text), html (the HTML as sent, else plain text; its URL redaction has known gaps, see docs/SPEC.md) or none"
     )]
     body: BodyArg,
     #[arg(long, help = "Add the transport headers, when the item has them")]

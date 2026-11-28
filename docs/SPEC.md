@@ -869,26 +869,33 @@ Settled in PR 4.2:
   `date`, `sender`, `senderDomain`, `recipientCount`, `title`, `conversationType`,
   `workload`, `hasAttachment`, `immutableId`, `internetMessageId` (as `parse items` gives
   them), `locationId` and `exportStatus` (the row's `Status`). Without a row they are
-  `null`, so every record has the same keys. No entry is decompressed.
+  `null`, so every record has the same keys. No entry is decompressed; the sizes are kept
+  when the zip is opened.
 - An item entry is `Exchange/Items/` and 32 hexadecimal digits, `.msg`, as written; other
   entries, such as directories, are counted and skipped. A zip given as an items zip that
-  holds `Items_N_*.csv` or `Statistics-*.csv` is refused.
+  holds `Items_N_*.csv`, `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv`, or a
+  `.zip`, is refused: it is a report, an estimate or a whole export package.
 - A part's name is the `serverFileName` that the `manifest.json` beside the zip gives its
-  file, else the file's own name. A manifest that cannot be read is a warning; two zips with
-  one part name are refused.
+  file, under the name given or another name for the same file (as `download` finds it),
+  when the entry's `size` is the file's; else the file's own name, with a warning when the
+  manifest cannot be read or the size differs (as after a replacement whose rename failed).
+  One file given twice, or two zips with one part name, are refused.
 - `--report` ending in `.zip`, in any ASCII case, is read as a report zip, its
   `Items_N_*.csv` files in order of `N`, under the report limits; anything else as one
   items CSV file. Rows are neither filtered nor deduplicated. A report without a `Target
-  path` column is `NotAReportZip`.
+  path` column is `NotAReportZip`; other missing columns are named in a warning, and their
+  fields are `null`.
 - Part and entry are compared exactly. A row whose `Target path` repeats an earlier row's,
   or is missing or has no `\`, joins nothing and counts as unjoined.
-- Every zip is opened, and the report read whole, before any record is written.
+- Every zip is opened, and the report read whole, before any record or warning is
+  written, so that a failure leaves stdout and stderr to its error alone.
 - Exit 4 reasons are `EntriesUnjoined`, `RowsUnjoined`, `PartMissing` and
   `RedactionFailed`, with counts only, never a name. They go to stderr as `incomplete:
   <code>: <message>`, after the summary; under `--json` the document also gains
   `outcome`, and is printed whole even under `--results-only`.
 - `limits.export_zip_entries` caps an items zip's entries, directories included. `export
-  read` keeps the built-in 1,000,000, as it reads no configuration.
+  read` keeps the built-in 1,000,000, as it reads no configuration. A zip over its entry
+  limit is refused without repeating the limit, which may be configured.
 - `exportStatus` is shown, not checked, and `--wrap-untrusted` wraps it.
 - On the maintainer's private export (one part, 31 items), every entry joined, and an
   independent Python join agreed on the sizes and on every field of every record

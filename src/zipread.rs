@@ -116,6 +116,9 @@ pub fn config_limit<'a>(
 pub struct ZipReader {
     archive: zip::ZipArchive<Bounded>,
     names: Vec<String>,
+    /// Each entry's compressed and decompressed size, as the central
+    /// directory declares them.
+    sizes: Vec<(u64, u64)>,
     limits: ZipLimits,
     total: Rc<Cell<u64>>,
     /// The zip's size on disk: no entry's compressed bytes can exceed it,
@@ -134,9 +137,9 @@ impl ZipReader {
         let (declared, end) = zip_end(&mut file, file_len)?;
         let file_len = end;
         if declared > limits.entries as u64 {
+            // The limit may be configured, so it is not repeated.
             return Err(PurviewError::HostileZip(format!(
-                "the zip has {declared} entries, more than the {} allowed",
-                limits.entries
+                "the zip has {declared} entries, more than its entry limit allows"
             )));
         }
         let mut archive = zip::ZipArchive::new(Bounded::new(file, end)).map_err(|_| {
@@ -152,6 +155,7 @@ impl ZipReader {
             ));
         }
         let mut names = Vec::with_capacity(archive.len());
+        let mut sizes = Vec::with_capacity(archive.len());
         for index in 0..archive.len() {
             let entry = archive.by_index_raw(index).map_err(|_| {
                 PurviewError::HostileZip(format!("entry {} of the zip cannot be read", index + 1))
@@ -170,10 +174,12 @@ impl ZipReader {
                 ))
             })?;
             names.push(name.into_owned());
+            sizes.push((entry.compressed_size(), entry.size()));
         }
         Ok(Self {
             archive,
             names,
+            sizes,
             limits,
             total: Rc::new(Cell::new(0)),
             file_len,
@@ -214,13 +220,10 @@ impl ZipReader {
             .map(|entry| entry.size())
     }
 
-    /// The compressed and decompressed sizes entry `index` declares, from
-    /// the central directory, read without decompressing anything.
-    pub fn declared_sizes(&mut self, index: usize) -> Option<(u64, u64)> {
-        self.archive
-            .by_index_raw(index)
-            .ok()
-            .map(|entry| (entry.compressed_size(), entry.size()))
+    /// The compressed and decompressed sizes entry `index` declares, as
+    /// read when the zip was opened.
+    pub fn declared_sizes(&self, index: usize) -> Option<(u64, u64)> {
+        self.sizes.get(index).copied()
     }
 
     /// Reads entry `index` to its end through the limits, giving the

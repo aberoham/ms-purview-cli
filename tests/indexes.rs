@@ -65,6 +65,8 @@ fn items_zip(dir: &Path, name: &str, items: &[u32]) -> PathBuf {
     for n in items {
         entries.push((entry(*n), vec![b'x'; *n as usize * 100]));
     }
+    // A file that is not an item, as a future export might hold.
+    entries.push(("Exchange/Items/notes.txt".to_owned(), b"x".to_vec()));
     zip_at(&dir.join(name), &entries)
 }
 
@@ -130,6 +132,13 @@ fn with_config(dir: &Path, config: &str) {
     }
 }
 
+/// The compressed size the zip's directory gives `name`.
+fn compressed_size(zip: &Path, name: &str) -> u64 {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(zip).unwrap()).unwrap();
+    let size = archive.by_name(name).unwrap().compressed_size();
+    size
+}
+
 fn path(path: &Path) -> &str {
     path.to_str().unwrap()
 }
@@ -166,15 +175,19 @@ async fn without_a_report_every_entry_is_listed_with_joined_null() {
         assert_eq!(record["entry"], entry(n as u32));
         assert_eq!(record["part"], PART);
         assert_eq!(record["size"], n * 100);
-        assert!(record["compressedSize"].as_u64().unwrap() > 0);
+        assert_eq!(
+            record["compressedSize"],
+            compressed_size(&zip, &entry(n as u32))
+        );
+        assert_ne!(record["compressedSize"], record["size"]);
         assert!(record["joined"].is_null(), "{record}");
         for key in ROW_FIELDS {
-            assert!(record[key].is_null(), "{key}: {record}");
+            assert_eq!(record.get(key), Some(&Value::Null), "{key}: {record}");
         }
     }
     assert_eq!(
         run.stderr,
-        "export index: 3 entries listed; 2 other entries skipped\n"
+        "export index: 3 entries listed; 3 other entries skipped\n"
     );
 }
 
@@ -211,7 +224,7 @@ async fn with_a_report_each_entry_gets_its_rows_fields() {
     assert_eq!(records[1]["key"], "<m2@contoso.example>");
     assert_eq!(
         run.stderr,
-        "export index: 2 entries listed, 2 joined, 0 unjoined; 2 other entries skipped\n"
+        "export index: 2 entries listed, 2 joined, 0 unjoined; 3 other entries skipped\n"
     );
 }
 
@@ -224,7 +237,7 @@ async fn unjoined_entries_and_rows_and_missing_parts_exit_4_with_their_counts() 
         &[
             // Item 1 joins; its repeat does not.
             row(1, &target(PART, 1)),
-            row(1, &target(PART, 1)),
+            row(1, &target(PART, 1)).replace("Orders 1", "Later"),
             // Items 2 and 3 have no row; item 4 has a row and no entry.
             row(4, &target(PART, 4)),
             // Two rows in a part not given, and one with no Target path.
@@ -241,9 +254,10 @@ async fn unjoined_entries_and_rows_and_missing_parts_exit_4_with_their_counts() 
     let joined: Vec<&Value> = records.iter().map(|record| &record["joined"]).collect();
     assert_eq!(joined, [&Value::Bool(true), &false.into(), &false.into()]);
     assert!(records[1]["key"].is_null());
+    assert_eq!(records[0]["title"], "Orders 1", "the first row is kept");
     assert_eq!(
         run.stderr,
-        "export index: 3 entries listed, 1 joined, 2 unjoined; 2 other entries skipped\n\
+        "export index: 3 entries listed, 1 joined, 2 unjoined; 3 other entries skipped\n\
          incomplete: EntriesUnjoined: 2 entries have no row in the report\n\
          incomplete: RowsUnjoined: 3 report rows have no entry: 1 not in its part, 1 repeats \
          an earlier row's Target path, 1 without a Target path that can be read\n\
@@ -300,20 +314,8 @@ async fn several_parts_join_by_the_server_names_in_the_manifest() {
     // maps to the name the service gave it.
     let first = items_zip(dir.path(), PART, &[1]);
     let second = items_zip(dir.path(), "renamed.zip", &[2]);
-    let manifest = serde_json::json!({
-        "version": 1,
-        "files": [{
-            "caseId": "00000000-0000-4000-8000-000000000001",
-            "operationId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
-            "action": "export",
-            "serverFileName": PART_2,
-            "fileName": "renamed.zip",
-            "size": 1,
-            "sha256": "00",
-            "downloadedAt": "2026-07-01T09:00:00Z"
-        }]
-    });
-    std::fs::write(dir.path().join("manifest.json"), manifest.to_string()).unwrap();
+    let size = std::fs::metadata(&second).unwrap().len();
+    manifest(dir.path(), "renamed.zip", PART_2, size);
     let report = report_zip(
         dir.path(),
         &[row(1, &target(PART, 1)), row(2, &target(PART_2, 2))],
@@ -335,10 +337,13 @@ async fn several_parts_join_by_the_server_names_in_the_manifest() {
     assert_eq!(records[1]["part"], PART_2);
     assert!(records.iter().all(|record| record["joined"] == true));
 
-    // One part given twice is refused before anything is written.
+    // Two files with one part name are refused before anything is
+    // written.
+    std::fs::create_dir(dir.path().join("copy")).unwrap();
+    let copy = items_zip(&dir.path().join("copy"), PART, &[3]);
     let twice = self::run(
         dir.path(),
-        &["--json", "export", "index", path(&first), path(&first)],
+        &["--json", "export", "index", path(&first), path(&copy)],
     )
     .await;
     assert_eq!(twice.code, 1);
@@ -434,11 +439,13 @@ async fn bad_flags_and_limits_are_refused_without_repeating_values() {
 
     // limits.export_zip_entries caps the entries, counted with the
     // directories.
-    with_config(dir.path(), r#"{"limits": {"export_zip_entries": 4}}"#);
+    with_config(dir.path(), r#"{"limits": {"export_zip_entries": 5}}"#);
     let capped = run(dir.path(), &["--json", "export", "index", zip]).await;
     assert_eq!(capped.code, 1);
-    assert_eq!(capped.document.unwrap()["error"]["code"], "HostileZip");
-    with_config(dir.path(), r#"{"limits": {"export_zip_entries": 5}}"#);
+    let error = capped.document.unwrap()["error"].clone();
+    assert_eq!(error["code"], "HostileZip");
+    assert!(!error["message"].as_str().unwrap().contains('5'), "{error}");
+    with_config(dir.path(), r#"{"limits": {"export_zip_entries": 6}}"#);
     let fits = run(dir.path(), &["export", "index", zip]).await;
     assert_eq!(fits.code, 0, "{}", fits.stderr);
     with_config(dir.path(), r#"{"limits": {"export_zip_entries": "many"}}"#);
@@ -491,4 +498,142 @@ async fn wrap_untrusted_wraps_row_text_and_the_part() {
         );
     }
     assert_eq!(record["size"], 100);
+}
+
+/// A manifest beside the zips listing `file_name` as `server_name`, at
+/// `size` bytes.
+fn manifest(dir: &Path, file_name: &str, server_name: &str, size: u64) {
+    let manifest = serde_json::json!({
+        "version": 1,
+        "files": [{
+            "caseId": "00000000-0000-4000-8000-000000000001",
+            "operationId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+            "action": "export",
+            "serverFileName": server_name,
+            "fileName": file_name,
+            "size": size,
+            "sha256": "00",
+            "downloadedAt": "2026-07-01T09:00:00Z"
+        }]
+    });
+    std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn a_part_given_under_another_name_for_the_same_file_keeps_its_server_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = items_zip(dir.path(), "saved.zip", &[1]);
+    let size = std::fs::metadata(&saved).unwrap().len();
+    manifest(dir.path(), "saved.zip", PART, size);
+    // A second name for the file, as another case of its name reaches it
+    // on a case-insensitive file system.
+    let alias = dir.path().join("alias.zip");
+    std::fs::hard_link(&saved, &alias).unwrap();
+    let report = report_zip(dir.path(), &[row(1, &target(PART, 1))]);
+    let run = run(
+        dir.path(),
+        &["export", "index", path(&alias), "--report", path(&report)],
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.records()[0]["part"], PART);
+
+    // The same file under both names is one part given twice.
+    let twice = self::run(
+        dir.path(),
+        &["--json", "export", "index", path(&saved), path(&alias)],
+    )
+    .await;
+    assert_eq!(twice.code, 1);
+    assert!(twice.document.unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("given twice"));
+}
+
+#[tokio::test]
+async fn a_manifest_entry_of_another_size_is_not_trusted() {
+    // As a replacement whose rename failed would leave it.
+    let dir = tempfile::tempdir().unwrap();
+    let saved = items_zip(dir.path(), "saved.zip", &[1]);
+    manifest(dir.path(), "saved.zip", PART, 1);
+    let run = run(dir.path(), &["export", "index", path(&saved)]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.records()[0]["part"], "saved.zip");
+    assert!(
+        run.stderr.starts_with(
+            "warning: a manifest.json entry for an items zip records another size than the \
+             file has"
+        ),
+        "{}",
+        run.stderr
+    );
+}
+
+#[tokio::test]
+async fn warnings_wait_until_every_input_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = items_zip(dir.path(), PART, &[1]);
+    std::fs::write(dir.path().join("manifest.json"), "not a manifest").unwrap();
+    let missing = dir.path().join("missing.zip");
+    let run = run(
+        dir.path(),
+        &["--json", "export", "index", path(&zip), path(&missing)],
+    )
+    .await;
+    assert_eq!(run.code, 1);
+    assert_eq!(run.stderr, "", "a --json failure writes nothing to stderr");
+
+    let fine = self::run(dir.path(), &["export", "index", path(&zip)]).await;
+    assert_eq!(fine.code, 0);
+    assert!(fine
+        .stderr
+        .starts_with("warning: a manifest.json beside an items zip could not be read"));
+}
+
+#[tokio::test]
+async fn a_whole_export_package_is_refused_as_an_items_zip() {
+    let dir = tempfile::tempdir().unwrap();
+    let package = zip_at(
+        &dir.path().join("package.zip"),
+        &[
+            ("Items_1_a.csv".to_owned(), b"Target path\n".to_vec()),
+            (format!("{PART}"), b"PK".to_vec()),
+        ],
+    );
+    let run = run(dir.path(), &["--json", "export", "index", path(&package)]).await;
+    assert_eq!(run.code, 1);
+    assert!(run.document.unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("whole export package"));
+}
+
+#[tokio::test]
+async fn columns_missing_from_the_report_are_named_in_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = items_zip(dir.path(), PART, &[1]);
+    let csv = dir.path().join("Items_0_x.csv");
+    std::fs::write(&csv, format!("Target path\n{}\n", target(PART, 1))).unwrap();
+    let run = run(
+        dir.path(),
+        &["export", "index", path(&zip), "--report", path(&csv)],
+    )
+    .await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.records()[0]["joined"], true);
+    assert!(
+        run.stderr.starts_with(
+            "warning: columns missing from the report's Items files, whose fields are null: \
+             Conversation name, "
+        ),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains(", Internet message ID, "),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(", Status\n"), "{}", run.stderr);
 }

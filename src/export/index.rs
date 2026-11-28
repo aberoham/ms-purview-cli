@@ -19,7 +19,7 @@ use crate::env::Env;
 use crate::error::{PurviewError, Result};
 use crate::output::OutputOptions;
 use crate::report::items::{self, Filters, ItemRow};
-use crate::report::{Kind, ReportLimits};
+use crate::report::ReportLimits;
 use crate::zipread::{ZipLimits, ZipReader};
 
 /// The fields a record takes from its report row, `null` when it has
@@ -75,10 +75,11 @@ pub fn run(
     report_limits: ReportLimits,
     items_limits: ZipLimits,
 ) -> Result<Produced> {
-    let parts = part_names(&mut env.stderr, &request.zips)?;
-    // Every zip is opened, and the report read whole, before any record is
-    // written, so that a zip or report that cannot be read leaves stdout
-    // empty.
+    // Every zip is opened, and the report read whole, before any record or
+    // warning is written, so that a zip or report that cannot be read
+    // leaves stdout and stderr to the error alone.
+    let mut warnings = Vec::new();
+    let parts = part_names(&request.zips, &mut warnings)?;
     let mut zips = Vec::with_capacity(request.zips.len());
     for path in &request.zips {
         // The path is the user's own argument and is not repeated.
@@ -88,18 +89,22 @@ pub fn run(
             }
             other => other,
         })?;
-        if Kind::of(zip.names()) != Kind::Other {
+        if holds_report_files(zip.names()) {
             return Err(PurviewError::message(
-                "a zip given as an items zip is a report or estimate zip; give an export's \
-                 report with --report",
+                "a zip given as an items zip holds report files or other zips, so it is a \
+                 report, an estimate or a whole export package; give an export's items parts, \
+                 and its report with --report",
             ));
         }
         zips.push(zip);
     }
     let mut join = match &request.report {
         None => None,
-        Some(path) => Some(read_report(path, report_limits)?),
+        Some(path) => Some(read_report(path, report_limits, &mut warnings)?),
     };
+    for warning in &warnings {
+        let _ = writeln!(env.stderr, "warning: {warning}");
+    }
     let marker = if output.wrap_untrusted && !request.json {
         let id = crate::output::untrusted_id()?;
         let _ = writeln!(env.stderr, "{}", crate::output::untrusted_notice(&id));
@@ -184,13 +189,32 @@ pub fn run(
 }
 
 /// Each zip's part name: the name the service gave it, from the
-/// `manifest.json` beside it when that lists the file (`docs/SPEC.md`
-/// section 4.7), else its own file name. Two zips with one part name are
-/// refused, as their rows could not be told apart.
-fn part_names(log: &mut dyn Write, zips: &[PathBuf]) -> Result<Vec<String>> {
-    let mut parts = Vec::with_capacity(zips.len());
-    let mut warned = false;
+/// `manifest.json` beside it when that lists the file under its name, or
+/// under another name for the same file, at the size the file has
+/// (`docs/SPEC.md` section 4.7); else its own file name. One file given
+/// twice, or two with one part name, are refused, as their rows could not
+/// be told apart.
+fn part_names(zips: &[PathBuf], warnings: &mut Vec<String>) -> Result<Vec<String>> {
+    use crate::commands::download::{entry_for, same_file};
+    let mut parts: Vec<String> = Vec::with_capacity(zips.len());
+    let mut seen: Vec<(&PathBuf, std::fs::Metadata)> = Vec::with_capacity(zips.len());
+    let (mut unreadable, mut mismatched) = (false, false);
     for path in zips {
+        // The path is the user's own argument and is not repeated.
+        let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+            PurviewError::message(format!(
+                "an items zip given cannot be read: {}",
+                error.kind()
+            ))
+        })?;
+        if seen
+            .iter()
+            .any(|(other, _)| same_file(path, &metadata, other))
+        {
+            return Err(PurviewError::message(
+                "an items zip is given twice; give each part once",
+            ));
+        }
         let file_name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -199,22 +223,21 @@ fn part_names(log: &mut dyn Write, zips: &[PathBuf]) -> Result<Vec<String>> {
             Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
             _ => PathBuf::from("."),
         };
-        let part = match manifest_part(&dir, &file_name) {
-            Ok(Some(server)) => server,
-            Ok(None) => file_name,
-            Err(()) => {
-                if !warned {
-                    // The manifest's path holds the user's argument, so it
-                    // is not repeated.
-                    let _ = writeln!(
-                        log,
-                        "warning: a manifest.json beside an items zip could not be read; the \
-                         zip's own file name is used as its part name"
-                    );
-                    warned = true;
-                }
+        let part = match Manifest::load(&dir) {
+            Err(_) => {
+                unreadable = true;
                 file_name
             }
+            Ok(manifest) => match entry_for(&dir, &manifest, &file_name, &metadata) {
+                None => file_name,
+                // A replacement whose rename failed leaves an entry that
+                // names another file: its size tells it apart.
+                Some(entry) if entry.size != metadata.len() => {
+                    mismatched = true;
+                    file_name
+                }
+                Some(entry) => entry.server_file_name.clone(),
+            },
         };
         if parts.contains(&part) {
             return Err(PurviewError::message(
@@ -222,23 +245,45 @@ fn part_names(log: &mut dyn Write, zips: &[PathBuf]) -> Result<Vec<String>> {
             ));
         }
         parts.push(part);
+        seen.push((path, metadata));
+    }
+    // The manifest's path holds the user's argument, so it is not repeated.
+    if unreadable {
+        warnings.push(
+            "a manifest.json beside an items zip could not be read; the zip's own file name is \
+             used as its part name"
+                .into(),
+        );
+    }
+    if mismatched {
+        warnings.push(
+            "a manifest.json entry for an items zip records another size than the file has; \
+             the zip's own file name is used as its part name"
+                .into(),
+        );
     }
     Ok(parts)
 }
 
-/// The server's name for `file_name` in the manifest in `dir`, `None`
-/// when there is no manifest or it does not list the file, and `Err` when
-/// it cannot be read.
-fn manifest_part(dir: &Path, file_name: &str) -> std::result::Result<Option<String>, ()> {
-    let manifest = Manifest::load(dir).map_err(|_| ())?;
-    Ok(manifest
-        .entry(file_name)
-        .map(|entry| entry.server_file_name.clone()))
+/// Whether a zip's entries include report files (`Items_N_*.csv`,
+/// `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv`) or a zip,
+/// as a report, an estimate or a whole export package would.
+fn holds_report_files(names: &[String]) -> bool {
+    names.iter().any(|name| {
+        let base = name.rsplit('/').next().unwrap_or(name);
+        let lower = base.to_ascii_lowercase();
+        crate::report::items_file_number(base).is_some()
+            || lower.ends_with(".zip")
+            || (lower.ends_with(".csv")
+                && ["locations-", "statistics-", "summary-", "settings-"]
+                    .iter()
+                    .any(|prefix| lower.starts_with(prefix)))
+    })
 }
 
 /// Reads the export's report: a zip, by its `.zip` extension in any
 /// ASCII case, or else one items CSV file.
-fn read_report(path: &Path, limits: ReportLimits) -> Result<Join> {
+fn read_report(path: &Path, limits: ReportLimits, warnings: &mut Vec<String>) -> Result<Join> {
     let mut join = Join::default();
     let is_zip = path
         .extension()
@@ -262,6 +307,14 @@ fn read_report(path: &Path, limits: ReportLimits) -> Result<Join> {
     if tally.missing_export_columns.contains("Target path") {
         return Err(PurviewError::NotAReportZip(
             "the report has no Target path column, so it is not an export's report".into(),
+        ));
+    }
+    let mut missing: Vec<&str> = tally.missing_columns.iter().copied().collect();
+    missing.extend(tally.missing_export_columns.iter().copied());
+    if !missing.is_empty() {
+        warnings.push(format!(
+            "columns missing from the report's Items files, whose fields are null: {}",
+            missing.join(", ")
         ));
     }
     Ok(join)

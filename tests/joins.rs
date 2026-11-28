@@ -701,7 +701,8 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
                         b"<p><a href=\"https://portal.contoso.example/a?token=x1\">Link</a></p><p>Thank you</p>\
                           <a href='https://portal.contoso.example/b?q=x2'>Receipt</a>\
                           <a href=\"https://portal.contoso.example/it's?sig=x3\">Note</a>\
-                          <p>'https://portal.contoso.example/O'Brien?sig=x4' and https://portal.contoso.example/c?d=x5</p>"
+                          <p>'https://portal.contoso.example/O'Brien?sig=x4' and https://portal.contoso.example/c?d=x5</p>\
+                          <a title=\"Sales > Returns\" href=\" https://portal.contoso.example/r?id=x6\">Refund</a>"
                             .to_vec(),
                     ),
                 )
@@ -719,7 +720,8 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
         "<p><a href=\"https://portal.contoso.example/a?REDACTED \">Link</a></p><p>Thank you</p>\
          <a href='https://portal.contoso.example/b?REDACTED '>Receipt</a>\
          <a href=\"https://portal.contoso.example/it's?REDACTED \">Note</a>\
-         <p>'https://portal.contoso.example/O'Brien?REDACTED and https://portal.contoso.example/c?REDACTED </p>"
+         <p>'https://portal.contoso.example/O'Brien?REDACTED and https://portal.contoso.example/c?REDACTED </p>\
+         <a title=\"Sales > Returns\" href=\" https://portal.contoso.example/r?REDACTED \">Refund</a>"
     );
     assert_eq!(records[0]["bodySource"], "html");
     assert_eq!(records[1]["body"], "Plain");

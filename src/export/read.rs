@@ -704,19 +704,12 @@ fn urls_in_html(html: &str, redactor: &Redactor) -> String {
         // opened the value, or, unquoted, at white space or `>`. Between tags
         // it ends at white space or `<`, which text cannot hold unescaped;
         // quotes there may be part of the URL, so they do not end it.
-        let before = &html[..start];
-        let in_tag = before
-            .rfind('<')
-            .is_some_and(|open| before.rfind('>').is_none_or(|close| close < open));
-        let quote = before
-            .chars()
-            .next_back()
-            .filter(|c| in_tag && matches!(c, '"' | '\''));
+        let tag = tag_state(&html[..start]);
         let end = html[start..]
-            .find(|c: char| match (in_tag, quote) {
-                (true, Some(quote)) => c == quote || c.is_whitespace(),
-                (true, None) => c.is_whitespace() || c == '>',
-                (false, _) => c.is_whitespace() || c == '<',
+            .find(|c: char| match tag {
+                Some(Some(quote)) => c == quote || c.is_whitespace(),
+                Some(None) => c.is_whitespace() || c == '>',
+                None => c.is_whitespace() || c == '<',
             })
             .map_or(html.len(), |end| start + end);
         output.push_str(&html[position..start]);
@@ -736,6 +729,25 @@ fn urls_in_html(html: &str, redactor: &Redactor) -> String {
     }
     output.push_str(&html[position..]);
     output
+}
+
+/// Where HTML that ends with `before` is: `None` between tags; inside a
+/// tag, `Some` of the quote of the attribute value it is in, if any. The
+/// tag is read from its `<` with its quotes followed, so that a `>` inside
+/// a quoted value does not end it.
+fn tag_state(before: &str) -> Option<Option<char>> {
+    let open = before.rfind('<')?;
+    let mut quote = None;
+    for c in before[open..].chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '>' => return None,
+            None => {}
+        }
+    }
+    Some(quote)
 }
 
 /// The first line that starts quoted reply history (`docs/SPEC.md` section

@@ -637,3 +637,42 @@ async fn columns_missing_from_the_report_are_named_in_a_warning() {
     );
     assert!(run.stderr.contains(", Status\n"), "{}", run.stderr);
 }
+
+#[tokio::test]
+async fn a_report_in_several_items_files_is_read_in_order_of_their_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = items_zip(dir.path(), PART, &[1, 2]);
+    // Items_10 sorts before Items_2 as text; Items_2 is read first, so its
+    // row for item 1 is the one kept.
+    let file = |rows: &[String]| format!("\u{feff}{HEADER}\n{}", rows.concat()).into_bytes();
+    let report = zip_at(
+        &dir.path().join("Reports-x.zip"),
+        &[
+            (
+                "Items_10_b.csv".to_owned(),
+                file(&[
+                    row(1, &target(PART, 1)).replace("Orders 1", "Later"),
+                    row(2, &target(PART, 2)),
+                ]),
+            ),
+            (
+                "Items_2_a.csv".to_owned(),
+                file(&[row(1, &target(PART, 1))]),
+            ),
+        ],
+    );
+    let run = run(
+        dir.path(),
+        &["export", "index", path(&zip), "--report", path(&report)],
+    )
+    .await;
+    assert_eq!(run.code, 4, "{}", run.stderr);
+    let records = run.records();
+    assert_eq!(records[0]["title"], "Orders 1");
+    assert_eq!(records[1]["joined"], true);
+    assert!(
+        run.stderr.contains("1 repeats an earlier row's"),
+        "{}",
+        run.stderr
+    );
+}

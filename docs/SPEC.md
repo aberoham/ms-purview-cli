@@ -1058,7 +1058,9 @@ Settled in PR 5.2b (the join, the selection and the thread options):
 - `--body html` gives `PidTagHtml` decoded with its code page and not converted, else the
   text body as for `text`, also when the HTML body holds only white space; `--body none`
   reads no body and reports no body error. Every URL in either loses its query, as in other
-  free text. In HTML a URL ends at white space, `"`, `<` or `>`, and a space is written
+  free text. In HTML a URL ends at white space, `"`, `<` or `>`, or at the `'` that closes a
+  single-quoted attribute it opens (elsewhere an apostrophe may be part of a URL, and its
+  query is still removed), and a space is written
   after it, so that the redaction of the output, which ends a URL only at white space, keeps
   the markup and text after it.
 - `--headers` adds `PidTagTransportMessageHeaders` as `headers`, `null` otherwise or when
@@ -1068,13 +1070,15 @@ Settled in PR 5.2b (the join, the selection and the thread options):
   alone on its line apart from spaces or tabs after it, and removes the white space before
   it; it is refused with `--body html` or `none`. On the private
   export, 23 of 31 bodies held a marker, none on the first line (Observed).
-- `--thread-dedup` runs after reordering. Two records that both have an Internet message
-  ID are repeats only when the IDs are the same (Abe's decision, 28 November 2026: two
-  receipts with one subject, sender and second are two messages). Otherwise the key is the
+- `--thread-dedup` runs after reordering. A record with an Internet message ID repeats only
+  a record kept with the same ID (Abe's decision, 28 November 2026: two receipts with one
+  subject, sender and second are two messages), whatever the order; a record without one
+  repeats any record kept with its key. The key is the
   record's `conversationName`, else its subject with any `RE:`, `FW:` and `FWD:` prefixes
   removed, white space collapsed and lowercased; its `date`, else `sent`; and its `from`
-  address, else `sender`, lowercased, all three required. A record with an error, or
-  without an ID and a whole key, is never dropped. Dropped records are counted in the
+  address, else `sender`, lowercased, all three required. A record with an error, one with
+  `joined: false`, and one without an ID or a whole key, are never dropped: the first two
+  are what exit 4 is about. Dropped records are counted in the
   summary as repeats. On the private export it kept 10 of 31 items, one for each distinct
   Internet message ID (Observed); with `--body html` every body there kept its markup to the
   closing `</html>` (Observed).

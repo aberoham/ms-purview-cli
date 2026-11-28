@@ -518,6 +518,36 @@ async fn thread_dedup_drops_a_repeat_of_conversation_date_and_sender() {
     );
 }
 
+/// A copy with no report row is never dropped: it is what exit 4 is about.
+#[tokio::test]
+async fn thread_dedup_keeps_an_unjoined_copy() {
+    let harness = Harness::new().await;
+    let copy = note("Receipt", "Text")
+        .with(MESSAGE_ID, P::Unicode("<r1@contoso.example>".into()))
+        .build();
+    let zip = items(&harness, &[(1, copy.clone()), (2, copy)]);
+    let report = report(&harness, &[row(1, PART, "IPM.Note")]);
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--report",
+            &report,
+            "--thread-dedup",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1]["joined"], false);
+    // Without the report, the second copy is a repeat.
+    let run = harness
+        .run(&["export", "read", &zip, "--thread-dedup"])
+        .await;
+    assert_eq!(lines(&run).len(), 1);
+}
+
 /// Two records with Internet message IDs repeat only when the IDs do; a
 /// record with neither an ID nor a full key is never dropped.
 #[tokio::test]
@@ -540,6 +570,20 @@ async fn thread_dedup_compares_message_ids_first() {
             ),
             // With no ID, the same key as receipt 1: a repeat.
             (4, note("Receipt", "Text").build()),
+            // Receipt 3 after an ID-less copy of it with receipt 1's key:
+            // a message with an ID is dropped only for its own ID.
+            (
+                7,
+                note("Receipt", "Text")
+                    .with(SUBMIT, P::Time(1_767_610_800))
+                    .build(),
+            ),
+            (
+                8,
+                with_id("Receipt", "<r3@contoso.example>")
+                    .with(SUBMIT, P::Time(1_767_610_800))
+                    .build(),
+            ),
             // Drafts with no sent time and no ID: no full key.
             (5, note("Draft", "Text").without(SUBMIT).build()),
             (6, note("Draft", "Text").without(SUBMIT).build()),
@@ -553,7 +597,10 @@ async fn thread_dedup_compares_message_ids_first() {
         .iter()
         .map(|record| record["entry"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(entries, [entry(1), entry(2), entry(5), entry(6)]);
+    assert_eq!(
+        entries,
+        [entry(1), entry(2), entry(7), entry(8), entry(5), entry(6)]
+    );
 }
 
 /// `docs/SPEC.md` section 8.7: `--cut-quoted` and `--thread-dedup` give the
@@ -628,7 +675,9 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
                 .with(
                     HTML,
                     P::Binary(
-                        b"<p><a href=\"https://portal.contoso.example/a?token=x1\">Link</a></p><p>Thank you</p>"
+                        b"<p><a href=\"https://portal.contoso.example/a?token=x1\">Link</a></p><p>Thank you</p>\
+                          <a href='https://portal.contoso.example/b?q=x2'>Receipt</a>\
+                          <a href=\"https://portal.contoso.example/it's?sig=x3\">Note</a>"
                             .to_vec(),
                     ),
                 )
@@ -638,9 +687,13 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
     let run = harness
         .run(&["export", "read", &link, "--body", "html"])
         .await;
+    // A single-quoted attribute ends its URL at the quote; elsewhere an
+    // apostrophe is part of the URL, so its query is still removed.
     assert_eq!(
         lines(&run)[0]["body"],
-        "<p><a href=\"https://portal.contoso.example/a?REDACTED \">Link</a></p><p>Thank you</p>"
+        "<p><a href=\"https://portal.contoso.example/a?REDACTED \">Link</a></p><p>Thank you</p>\
+         <a href='https://portal.contoso.example/b?REDACTED '>Receipt</a>\
+         <a href=\"https://portal.contoso.example/it's?REDACTED \">Note</a>"
     );
     assert_eq!(records[0]["bodySource"], "html");
     assert_eq!(records[1]["body"], "Plain");
@@ -722,6 +775,14 @@ async fn json_past_10000_items_needs_force_buffer() {
     assert_eq!(run.outcome.exit_code, 0);
     let document: Value = serde_json::from_str(&run.stdout()).unwrap();
     assert_eq!(document["count"], 10_001);
+    // --thread-dedup may bring the document under the limit, so it is not
+    // refused up front: 10,001 copies of one message are one record.
+    let run = harness
+        .run(&["--json", "export", "read", &zip, "--thread-dedup"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert_eq!(document["count"], 1);
     // With a filter the limit is met while reading; the report's warning
     // about a missing column waits for the document, so stderr stays
     // empty when the run fails.

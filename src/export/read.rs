@@ -612,50 +612,35 @@ fn write_in_order(
 /// text.
 #[derive(Default)]
 struct Threads {
-    /// The Internet message IDs seen.
+    /// The Internet message IDs of the records kept.
     ids: HashSet<[u8; 32]>,
-    /// The thread keys of every record kept, and of those kept without an
-    /// Internet message ID.
+    /// The thread keys of the records kept.
     keys: HashSet<[u8; 32]>,
-    keys_without_id: HashSet<[u8; 32]>,
 }
 
 impl Threads {
-    /// Whether `record` repeats one kept before; if not, it is noted. Two
-    /// records that both have an Internet message ID repeat only when the
-    /// IDs are the same; otherwise when their thread keys are. A record
-    /// with an error is never a repeat.
+    /// Whether `record` repeats one kept before; if not, it is noted. A
+    /// record with an Internet message ID repeats only a record kept with
+    /// the same ID, so that two messages are never taken for one whatever
+    /// their order; one without an ID repeats any record kept with its
+    /// thread key. A record with an error, or with no row in the report
+    /// given, is never a repeat: it is what the exit code is about.
     fn repeat(&mut self, record: &Value) -> bool {
-        if !record["error"].is_null() {
+        if !record["error"].is_null() || record["joined"] == Value::Bool(false) {
             return false;
         }
         let key = thread_key(record);
         let id = text(&record["internetMessageId"]).map(|id| digest(id.trim()));
-        match id {
-            Some(id) => {
-                if self.ids.contains(&id)
-                    || key.is_some_and(|key| self.keys_without_id.contains(&key))
-                {
-                    return true;
-                }
-                self.ids.insert(id);
-                if let Some(key) = key {
-                    self.keys.insert(key);
-                }
-                false
-            }
-            None => {
-                let Some(key) = key else {
-                    return false;
-                };
-                if self.keys.contains(&key) {
-                    return true;
-                }
-                self.keys.insert(key);
-                self.keys_without_id.insert(key);
-                false
-            }
+        let repeat = match (&id, &key) {
+            (Some(id), _) => self.ids.contains(id),
+            (None, Some(key)) => self.keys.contains(key),
+            (None, None) => false,
+        };
+        if !repeat {
+            self.ids.extend(id);
+            self.keys.extend(key);
         }
+        repeat
     }
 }
 
@@ -701,7 +686,8 @@ fn normalise_subject(subject: &str) -> String {
 }
 
 /// HTML with every URL redacted as in free text, the URL ending at white
-/// space, `"`, `<` or `>`, none of which a URL holds unencoded, and a space
+/// space, `"`, `<` or `>`, none of which a URL holds unencoded, or at the
+/// `'` that closes a single-quoted attribute it opens, and a space
 /// written after it. The output's own redaction ends a URL only at white
 /// space; the space stops it there, so that the markup and text after a
 /// URL are kept.
@@ -715,8 +701,13 @@ fn urls_in_html(html: &str, redactor: &Redactor) -> String {
         .min()
     {
         let start = position + found;
+        // An apostrophe may be part of a URL, so it ends one only when one
+        // opened it, as in a single-quoted attribute.
+        let quoted = html[..start].ends_with('\'');
         let end = html[start..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>'))
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '<' | '>') || (quoted && c == '\'')
+            })
             .map_or(html.len(), |end| start + end);
         output.push_str(&html[position..start]);
         output.push_str(&crate::redact::urls_in_free_text(

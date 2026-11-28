@@ -1018,7 +1018,8 @@ Settled in PR 5.2a (the pipeline of section 4.11):
   and the run goes on. The panic's own message still goes to the process's stderr through
   Rust's panic hook, outside the redacting writer, as a panic in `html2text` did before.
 - An items zip that cannot be opened ends the run with exit 1 after the records of the zips
-  before it, as before.
+  before it, as before. Once the output stops, for any reason, the reader opens no further
+  zip and walks no further entry.
 - The memory test reads 20,000 items of about 300 KB in three zips, written to a null
   stdout, at a peak resident memory of about 30 MB on macOS (Observed, synthetic data).
 

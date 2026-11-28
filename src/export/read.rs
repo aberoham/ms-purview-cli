@@ -152,6 +152,10 @@ struct Walked {
     unmatched: usize,
     /// The report rows no item took.
     left: Option<Left>,
+    /// Report rows whose `Target path` repeats an earlier row's, and rows
+    /// with none that can be read; neither can join.
+    repeated: usize,
+    unusable: usize,
 }
 
 /// A `.msg` read into memory, for a worker to parse.
@@ -207,7 +211,8 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     // is read: refuse it now, before any warning.
     let selecting = !request.entries.is_empty()
         || !request.immutable_ids.is_empty()
-        || !request.filters.is_empty();
+        || !request.filters.is_empty()
+        || request.thread_dedup;
     if request.json && !request.force_buffer && !selecting && inputs.items > JSON_MAX_ITEMS {
         return Err(too_many());
     }
@@ -218,8 +223,13 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         true => Some(crate::output::untrusted_id()?),
         false => None,
     };
-    for warning in &inputs.warnings {
-        let _ = writeln!(env.stderr, "warning: {warning}");
+    // Under `--json` the warnings wait until the document is ready, so that
+    // a failure leaves stderr empty.
+    let warnings = inputs.warnings;
+    if !request.json {
+        for warning in &warnings {
+            let _ = writeln!(env.stderr, "warning: {warning}");
+        }
     }
     if let Some(id) = &marker {
         let _ = writeln!(env.stderr, "{}", crate::output::untrusted_notice(id));
@@ -295,18 +305,34 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         written
     });
     written?;
-    summary(&mut env.stderr, &tally, joining);
-    let walked = &tally.walked;
-    let incomplete = tally.failed > 0 || walked.unjoined > 0 || walked.unmatched > 0;
-    let exit_code = if incomplete { 4 } else { 0 };
+    let reasons = reasons(&tally);
+    let exit_code = if reasons.is_empty() { 0 } else { 4 };
     if request.json {
         let count = buffered.len();
-        let document = output.untrusted_json_value(Value::Array(buffered), count, &env.redactor)?;
+        // Exit 4 prints the whole envelope, whatever --results-only says,
+        // so that the outcome has somewhere to go.
+        let options = OutputOptions {
+            results_only: output.results_only && reasons.is_empty(),
+            ..output.clone()
+        };
+        let mut document =
+            options.untrusted_json_value(Value::Array(buffered), count, &env.redactor)?;
+        if let (false, Value::Object(object)) = (reasons.is_empty(), &mut document) {
+            object.insert(
+                "outcome".into(),
+                json!({"code": "Incomplete", "reasons": reasons}),
+            );
+        }
+        for warning in &warnings {
+            let _ = writeln!(env.stderr, "warning: {warning}");
+        }
+        summary(&mut env.stderr, &tally, joining, &reasons);
         return Ok(Produced {
             exit_code,
             document: Some(document),
         });
     }
+    summary(&mut env.stderr, &tally, joining, &reasons);
     Ok(Produced {
         exit_code,
         document: None,
@@ -477,6 +503,9 @@ fn read_zips(
     walked.unmatched = (request.entries.len() - entries_seen.len())
         + (request.immutable_ids.len() - ids_seen.len());
     walked.left = join.as_ref().map(|join| join.left(&given));
+    if let Some(join) = &join {
+        (walked.repeated, walked.unusable) = (join.repeated, join.unusable);
+    }
     let _ = events.send(Event::Walked(walked));
 }
 
@@ -527,9 +556,7 @@ fn write_in_order(
     // Records that arrived before an earlier one; the permits bound it to
     // the window.
     let mut waiting: BTreeMap<usize, Result<Value>> = BTreeMap::new();
-    // The thread keys seen, as SHA-256 digests, so that each costs the
-    // same whatever its text.
-    let mut threads: HashSet<[u8; 32]> = HashSet::new();
+    let mut threads = Threads::default();
     for event in events.iter() {
         match event {
             Event::Walked(walked) => tally.walked = walked,
@@ -547,8 +574,7 @@ fn write_in_order(
             let counts = tally.by_class.entry(class).or_default();
             counts.0 += 1;
             tally.read += 1;
-            let repeat =
-                request.thread_dedup && thread_key(&record).is_some_and(|key| !threads.insert(key));
+            let repeat = request.thread_dedup && threads.repeat(&record);
             if repeat {
                 tally.repeats += 1;
             } else if request.json {
@@ -581,30 +607,80 @@ fn write_in_order(
     }
 }
 
-/// The key `--thread-dedup` compares (`docs/SPEC.md` section 4.11,
-/// "Reading threads"): the report's `Conversation name`, else the
-/// normalised subject; the report's date, else the sent time; and the
-/// address the item is from, lowercased. `None` for an item with an error,
-/// or with none of the three, which is never dropped.
+/// What `--thread-dedup` has seen (`docs/SPEC.md` section 4.11, "Reading
+/// threads"), as SHA-256 digests, so that each costs the same whatever its
+/// text.
+#[derive(Default)]
+struct Threads {
+    /// The Internet message IDs seen.
+    ids: HashSet<[u8; 32]>,
+    /// The thread keys of every record kept, and of those kept without an
+    /// Internet message ID.
+    keys: HashSet<[u8; 32]>,
+    keys_without_id: HashSet<[u8; 32]>,
+}
+
+impl Threads {
+    /// Whether `record` repeats one kept before; if not, it is noted. Two
+    /// records that both have an Internet message ID repeat only when the
+    /// IDs are the same; otherwise when their thread keys are. A record
+    /// with an error is never a repeat.
+    fn repeat(&mut self, record: &Value) -> bool {
+        if !record["error"].is_null() {
+            return false;
+        }
+        let key = thread_key(record);
+        let id = text(&record["internetMessageId"]).map(|id| digest(id.trim()));
+        match id {
+            Some(id) => {
+                if self.ids.contains(&id)
+                    || key.is_some_and(|key| self.keys_without_id.contains(&key))
+                {
+                    return true;
+                }
+                self.ids.insert(id);
+                if let Some(key) = key {
+                    self.keys.insert(key);
+                }
+                false
+            }
+            None => {
+                let Some(key) = key else {
+                    return false;
+                };
+                if self.keys.contains(&key) {
+                    return true;
+                }
+                self.keys.insert(key);
+                self.keys_without_id.insert(key);
+                false
+            }
+        }
+    }
+}
+
+fn text(value: &Value) -> Option<&str> {
+    value.as_str().filter(|text| !text.trim().is_empty())
+}
+
+fn digest(text: &str) -> [u8; 32] {
+    Sha256::digest(text.as_bytes()).into()
+}
+
+/// The thread key: the report's `Conversation name`, else the normalised
+/// subject; the report's date, else the sent time; and the address the
+/// item is from, lowercased. `None` unless all three are there.
 fn thread_key(record: &Value) -> Option<[u8; 32]> {
-    if !record["error"].is_null() {
-        return None;
-    }
-    fn text(value: &Value) -> Option<&str> {
-        value.as_str().filter(|text| !text.trim().is_empty())
-    }
     let conversation = text(&record["conversationName"])
         .map(|name| name.trim().to_lowercase())
-        .or_else(|| text(&record["subject"]).map(normalise_subject));
-    let date = text(&record["date"]).or_else(|| text(&record["sent"]));
+        .or_else(|| text(&record["subject"]).map(normalise_subject))
+        .filter(|conversation| !conversation.is_empty())?;
+    let date = text(&record["date"]).or_else(|| text(&record["sent"]))?;
     let from = text(&record["from"]["address"])
-        .or_else(|| text(&record["sender"]["address"]))
-        .map(|address| address.trim().to_lowercase());
-    if conversation.is_none() && date.is_none() && from.is_none() {
-        return None;
-    }
-    let key = json!([conversation, date, from]).to_string();
-    Some(Sha256::digest(key.as_bytes()).into())
+        .or_else(|| text(&record["sender"]["address"]))?
+        .trim()
+        .to_lowercase();
+    Some(digest(&json!([conversation, date, from]).to_string()))
 }
 
 /// A subject with its reply and forward prefixes (`RE:`, `FW:`, `FWD:`, in
@@ -624,10 +700,47 @@ fn normalise_subject(subject: &str) -> String {
         .to_lowercase()
 }
 
+/// HTML with every URL redacted as in free text, the URL ending at white
+/// space, `"`, `<` or `>`, none of which a URL holds unencoded, and a space
+/// written after it. The output's own redaction ends a URL only at white
+/// space; the space stops it there, so that the markup and text after a
+/// URL are kept.
+fn urls_in_html(html: &str, redactor: &Redactor) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut output = String::with_capacity(html.len());
+    let mut position = 0;
+    while let Some(found) = ["https://", "http://"]
+        .iter()
+        .filter_map(|scheme| lower[position..].find(scheme))
+        .min()
+    {
+        let start = position + found;
+        let end = html[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>'))
+            .map_or(html.len(), |end| start + end);
+        output.push_str(&html[position..start]);
+        output.push_str(&crate::redact::urls_in_free_text(
+            &html[start..end],
+            redactor,
+        ));
+        if html[end..]
+            .chars()
+            .next()
+            .is_some_and(|next| !next.is_whitespace())
+        {
+            output.push(' ');
+        }
+        // The scheme alone is at least seven bytes, so this always moves.
+        position = end.max(start + 1);
+    }
+    output.push_str(&html[position..]);
+    output
+}
+
 /// The first line that starts quoted reply history (`docs/SPEC.md` section
 /// 4.11, "Reading threads").
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^(?:From: .+|-----\s*Original Message\s*-----|On .+ wrote:|_{32})$")
+    Regex::new(r"(?m)^(?:From: .+|-----\s*Original Message\s*-----|On .+ wrote:|_{32})[^\S\n]*$")
         .expect("a valid pattern")
 });
 
@@ -821,7 +934,10 @@ fn fill(
     // Every URL in the body loses its query here, before the body is cut,
     // so that a query neither survives as an OData option of a body that
     // is one URL alone nor takes the place of text under the cap.
-    let text = text.map(|text| crate::redact::urls_in_free_text(text, redactor));
+    let text = text.map(|text| match &item.body {
+        Body::HtmlSource(_) => urls_in_html(text, redactor),
+        _ => crate::redact::urls_in_free_text(text, redactor),
+    });
     let max_body_chars = request.max_body_chars;
     let (body, truncated) = match text.as_deref() {
         Some(text) if text.chars().count() > max_body_chars => {
@@ -877,7 +993,38 @@ fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool
     )
 }
 
-fn summary(log: &mut dyn Write, tally: &Tally, joining: bool) {
+/// The exit-4 reasons, with counts only.
+fn reasons(tally: &Tally) -> Vec<Value> {
+    let walked = &tally.walked;
+    let mut reasons = Vec::new();
+    let mut add = |code: &str, count: usize, one: &str, many: &str| {
+        if count > 0 {
+            let text = if count == 1 { one } else { many };
+            reasons.push(json!({"code": code, "message": format!("{count} {text}")}));
+        }
+    };
+    add(
+        "ItemsFailed",
+        tally.failed,
+        "item has an error",
+        "items have an error",
+    );
+    add(
+        "ItemsUnjoined",
+        walked.unjoined,
+        "item read has no row in the report",
+        "items read have no row in the report",
+    );
+    add(
+        "SelectionUnmatched",
+        walked.unmatched,
+        "--entry or --immutable-id value matched no item",
+        "--entry or --immutable-id values matched no item",
+    );
+    reasons
+}
+
+fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value]) {
     let walked = &tally.walked;
     let _ = writeln!(
         log,
@@ -897,6 +1044,14 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool) {
             "  joined to the report: {}; with no report row: {}",
             walked.joined, walked.unjoined
         );
+        if walked.repeated + walked.unusable > 0 {
+            let _ = writeln!(
+                log,
+                "  report rows that cannot join: {} repeat an earlier row's Target path, {} have \
+                 none that can be read",
+                walked.repeated, walked.unusable
+            );
+        }
         if let Some(left) = &walked.left {
             if left.unjoined > 0 {
                 let _ = writeln!(
@@ -935,5 +1090,13 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool) {
     }
     for (class, (read, failed)) in &tally.by_class {
         let _ = writeln!(log, "  {}: {read} read, {failed} with an error", class);
+    }
+    for reason in reasons {
+        let _ = writeln!(
+            log,
+            "incomplete: {}: {}",
+            reason["code"].as_str().unwrap_or_default(),
+            reason["message"].as_str().unwrap_or_default()
+        );
     }
 }

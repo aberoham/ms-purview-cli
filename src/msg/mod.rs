@@ -168,11 +168,18 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
         BodyWanted::None => Body::NotRead,
         wanted => {
             let html = message.html(id::HTML);
-            match (wanted, html) {
+            // An HTML body with no text is passed over, as `select` does.
+            let source = match (wanted, &html) {
                 (BodyWanted::Html, Some(html)) => {
-                    Body::HtmlSource(body::decode_html(html, internet_codepage))
+                    Some(body::decode_html(html.clone(), internet_codepage))
+                        .filter(|source| !source.trim().is_empty())
                 }
-                (_, html) => {
+                _ => None,
+            };
+            match (source, html) {
+                (Some(source), _) => Body::HtmlSource(source),
+                (None, html) => {
+                    let html = html.filter(|_| wanted != BodyWanted::Html);
                     let text = message.string(id::BODY);
                     let rtf = message.exists(id::RTF_COMPRESSED);
                     body::select(html, text, rtf, internet_codepage, class.as_deref())

@@ -15,6 +15,7 @@ const RTF: u16 = 0x1009;
 const HEADERS: u16 = 0x007D;
 const FROM_SMTP: u16 = 0x5D02;
 const SUBMIT: u16 = 0x0039;
+const MESSAGE_ID: u16 = 0x1035;
 
 const HEADER: &str = "Internet message ID,Immutable ID,Item class,Date,Sender,Subject/Title,\
                       Conversation name,Conversation type,Recipient count,Workload,\
@@ -88,12 +89,13 @@ async fn each_item_joins_its_row_and_an_item_without_one_exits_4() {
             (3, note("Three", "Text").build()),
         ],
     );
-    // Rows for items 1 and 2, for an item the part lacks, and for a part
-    // not given.
+    // Rows for items 1 (with a conversation name) and 2, a repeat of item
+    // 2's, one for an item the part lacks, and one for a part not given.
     let report = report(
         &harness,
         &[
-            row(1, PART, "IPM.Note"),
+            row(1, PART, "IPM.Note").replace("Orders 1,,", "Orders 1,Orders channel,"),
+            row(2, PART, "IPM.Note"),
             row(2, PART, "IPM.Note"),
             row(4, PART, "IPM.Note"),
             row(5, "Items.1.002.export_2026_07_01_0900Z.zip", "IPM.Note"),
@@ -114,7 +116,7 @@ async fn each_item_joins_its_row_and_an_item_without_one_exits_4() {
         "00000000-0000-4000-8000-000000000001"
     );
     assert_eq!(records[0]["exportStatus"], "Successful");
-    assert_eq!(records[0]["conversationName"], Value::Null);
+    assert_eq!(records[0]["conversationName"], "Orders channel");
     assert_eq!(records[0]["subject"], "One");
     // A record for an item that could not be parsed keeps its row.
     assert_eq!(records[1]["error"], "cfbInvalid");
@@ -135,6 +137,93 @@ async fn each_item_joins_its_row_and_an_item_without_one_exits_4() {
         stderr.contains("report rows for parts not given: 1 (in 1 part)"),
         "{stderr}"
     );
+    assert!(
+        stderr.contains("1 repeat an earlier row's Target path, 0 have none"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("incomplete: ItemsUnjoined: 1 item read has no row in the report"),
+        "{stderr}"
+    );
+}
+
+/// An item with no row is enough for exit 4, with no item failing.
+#[tokio::test]
+async fn an_unjoined_item_alone_exits_4_with_its_reason_in_the_document() {
+    let harness = Harness::new().await;
+    let zip = items(
+        &harness,
+        &[
+            (1, note("One", "Text").build()),
+            (2, note("Two", "Text").build()),
+        ],
+    );
+    let report = report(&harness, &[row(1, PART, "IPM.Note")]);
+    let run = harness
+        .run(&[
+            "--json",
+            "--results-only",
+            "export",
+            "read",
+            &zip,
+            "--report",
+            &report,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    // The whole envelope, whatever --results-only says.
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert_eq!(document["count"], 2);
+    assert_eq!(document["outcome"]["code"], "Incomplete");
+    assert_eq!(document["outcome"]["reasons"][0]["code"], "ItemsUnjoined");
+    let run = harness
+        .run(&[
+            "--json",
+            "--results-only",
+            "export",
+            "read",
+            &zip,
+            "--entry",
+            "Exchange/Items/none.msg",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert_eq!(document["count"], 0);
+    assert_eq!(
+        document["outcome"]["reasons"][0]["code"],
+        "SelectionUnmatched"
+    );
+    // A run with nothing wrong keeps --results-only.
+    let run = harness
+        .run(&["--json", "--results-only", "export", "read", &zip])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert!(document.is_array());
+}
+
+/// A panic while a joined item is parsed keeps the item's row.
+#[tokio::test]
+async fn a_panic_on_a_joined_item_keeps_its_row() {
+    use std::sync::Arc;
+    let harness = Harness::new().await;
+    let zip = items(&harness, &[(1, note("One", "Text").build())]);
+    let report = report(&harness, &[row(1, PART, "IPM.Note")]);
+    let probe = ms_purview_cli::export::read::ReadProbe {
+        parsing: Some(Arc::new(|_| panic!("a synthetic parser failure"))),
+        ..Default::default()
+    };
+    let run = harness
+        .run_with(&["export", "read", &zip, "--report", &report], |env, _| {
+            env.export_read_probe = probe;
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let record = &lines(&run)[0];
+    assert_eq!(record["error"], "cfbInvalid");
+    assert_eq!(record["joined"], true);
+    assert_eq!(record["immutableId"], "IMM1");
 }
 
 #[tokio::test]
@@ -400,9 +489,16 @@ async fn thread_dedup_drops_a_repeat_of_conversation_date_and_sender() {
                     .with(SUBMIT, P::Time(1_767_607_200))
                     .build(),
             ),
-            // Items with an error are never dropped.
-            (5, b"not a compound file".to_vec()),
-            (6, b"not a compound file".to_vec()),
+            // Items with an error are never dropped, even with the same
+            // subject, time and sender.
+            (
+                5,
+                Message::note("Plan").with(RTF, P::Binary(vec![1])).build(),
+            ),
+            (
+                6,
+                Message::note("Plan").with(RTF, P::Binary(vec![1])).build(),
+            ),
         ],
     );
     let run = harness
@@ -420,6 +516,44 @@ async fn thread_dedup_drops_a_repeat_of_conversation_date_and_sender() {
         "{}",
         run.stderr()
     );
+}
+
+/// Two records with Internet message IDs repeat only when the IDs do; a
+/// record with neither an ID nor a full key is never dropped.
+#[tokio::test]
+async fn thread_dedup_compares_message_ids_first() {
+    let harness = Harness::new().await;
+    let with_id =
+        |subject: &str, id: &str| note(subject, "Text").with(MESSAGE_ID, P::Unicode(id.into()));
+    let zip = items(
+        &harness,
+        &[
+            // Two receipts: the same subject, time and sender, other IDs.
+            (1, with_id("Receipt", "<r1@contoso.example>").build()),
+            (2, with_id("Receipt", "<r2@contoso.example>").build()),
+            // A copy of receipt 1 in another mailbox, delivered later.
+            (
+                3,
+                with_id("Receipt", "<r1@contoso.example>")
+                    .with(SUBMIT, P::Time(1_767_607_200))
+                    .build(),
+            ),
+            // With no ID, the same key as receipt 1: a repeat.
+            (4, note("Receipt", "Text").build()),
+            // Drafts with no sent time and no ID: no full key.
+            (5, note("Draft", "Text").without(SUBMIT).build()),
+            (6, note("Draft", "Text").without(SUBMIT).build()),
+        ],
+    );
+    let run = harness
+        .run(&["export", "read", &zip, "--thread-dedup"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let entries: Vec<String> = lines(&run)
+        .iter()
+        .map(|record| record["entry"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(entries, [entry(1), entry(2), entry(5), entry(6)]);
 }
 
 /// `docs/SPEC.md` section 8.7: `--cut-quoted` and `--thread-dedup` give the
@@ -485,6 +619,29 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
         .await;
     let records = lines(&run);
     assert_eq!(records[0]["body"], "<p>Moving <b>orders-api</b></p>");
+    // A URL loses its query and keeps the markup and text after it.
+    let link = items(
+        &harness,
+        &[(
+            1,
+            Message::note("Link")
+                .with(
+                    HTML,
+                    P::Binary(
+                        b"<p><a href=\"https://portal.contoso.example/a?token=x1\">Link</a></p><p>Thank you</p>"
+                            .to_vec(),
+                    ),
+                )
+                .build(),
+        )],
+    );
+    let run = harness
+        .run(&["export", "read", &link, "--body", "html"])
+        .await;
+    assert_eq!(
+        lines(&run)[0]["body"],
+        "<p><a href=\"https://portal.contoso.example/a?REDACTED \">Link</a></p><p>Thank you</p>"
+    );
     assert_eq!(records[0]["bodySource"], "html");
     assert_eq!(records[1]["body"], "Plain");
     assert_eq!(records[1]["bodySource"], "text");
@@ -535,9 +692,24 @@ async fn json_past_10000_items_needs_force_buffer() {
     let note = note("One", "Text").build();
     let all: Vec<(u32, Vec<u8>)> = (1..=10_001).map(|n| (n, note.clone())).collect();
     let zip = items(&harness, &all);
-    let run = harness.run(&["--json", "export", "read", &zip]).await;
+    let admitted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let probe = ms_purview_cli::export::read::ReadProbe {
+        admitted: Some({
+            let admitted = admitted.clone();
+            std::sync::Arc::new(move |_| {
+                admitted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })
+        }),
+        ..Default::default()
+    };
+    let run = harness
+        .run_with(&["--json", "export", "read", &zip], |env, _| {
+            env.export_read_probe = probe;
+        })
+        .await;
     assert_eq!(run.outcome.exit_code, 1);
     // Refused before anything is read or written.
+    assert_eq!(admitted.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert!(run.stderr().is_empty(), "{}", run.stderr());
     let document: Value = serde_json::from_str(&run.stdout()).unwrap();
     assert!(document["error"]["message"]
@@ -550,4 +722,182 @@ async fn json_past_10000_items_needs_force_buffer() {
     assert_eq!(run.outcome.exit_code, 0);
     let document: Value = serde_json::from_str(&run.stdout()).unwrap();
     assert_eq!(document["count"], 10_001);
+    // With a filter the limit is met while reading; the report's warning
+    // about a missing column waits for the document, so stderr stays
+    // empty when the run fails.
+    let header = HEADER.replace(",Conversation type", "");
+    let rows: String = (1..=10_001)
+        .map(|n| {
+            format!(
+                "<m{n}@contoso.example>,IMM{n},IPM.Note,2026-07-01 08:00:00Z,alex@contoso.example,\
+                 Orders,,2,Exchange,False,00000000-0000-4000-8000-000000000001,\
+                 {PART}\\Exchange\\Items\\{n:032x}.msg,Successful\n"
+            )
+        })
+        .collect();
+    let report = write(
+        &harness,
+        "Reports-x.zip",
+        items_zip(&[("Items_0_x.csv", format!("{header}\n{rows}").into_bytes())]),
+    );
+    let run = harness
+        .run(&[
+            "--json",
+            "export",
+            "read",
+            &zip,
+            "--report",
+            &report,
+            "--workload",
+            "exchange",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert!(run.stderr().is_empty(), "{}", run.stderr());
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert!(document["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--force-buffer"));
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--report",
+            &report,
+            "--entry",
+            &entry(1),
+        ])
+        .await;
+    assert!(
+        run.stderr().contains("warning: columns missing"),
+        "{}",
+        run.stderr()
+    );
+}
+
+/// A part saved under another name joins by the server's name in the
+/// `manifest.json` beside it, as in `export index`.
+#[tokio::test]
+async fn a_part_saved_under_another_name_joins_by_its_manifest_name() {
+    let harness = Harness::new().await;
+    let bytes = items_zip(&[(entry(1).as_str(), note("One", "Text").build())]);
+    let saved = write(&harness, "saved.zip", bytes);
+    let size = std::fs::metadata(&saved).unwrap().len();
+    let manifest = serde_json::json!({
+        "version": 1,
+        "files": [{
+            "caseId": "00000000-0000-4000-8000-000000000001",
+            "operationId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+            "action": "export",
+            "serverFileName": PART,
+            "fileName": "saved.zip",
+            "size": size,
+            "sha256": "00",
+            "downloadedAt": "2026-07-01T09:00:00Z"
+        }]
+    });
+    write(&harness, "manifest.json", manifest.to_string().into_bytes());
+    let report = report(&harness, &[row(1, PART, "IPM.Note")]);
+    let run = harness
+        .run(&["export", "read", &saved, "--report", &report])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let record = &lines(&run)[0];
+    assert_eq!(record["part"], PART);
+    assert_eq!(record["joined"], true);
+}
+
+#[tokio::test]
+async fn cut_quoted_knows_every_marker_with_trailing_spaces() {
+    let harness = Harness::new().await;
+    let underscores = "_".repeat(32);
+    let zip = items(
+        &harness,
+        &[
+            (
+                1,
+                note("A", "Kept.\nFrom: Sam Example\nSent: Monday").build(),
+            ),
+            (
+                2,
+                note("B", &format!("Kept.\n{underscores}  \nFrom earlier")).build(),
+            ),
+            (
+                3,
+                note("C", "Kept.\n----- Original Message ----- \nOld").build(),
+            ),
+            (
+                4,
+                note("D", "Kept.\nOn Monday, Sam wrote:\t\n> Old").build(),
+            ),
+            // A marker inside a line is not one.
+            (5, note("E", "Kept. On Monday, Sam wrote: yes").build()),
+        ],
+    );
+    let run = harness.run(&["export", "read", &zip, "--cut-quoted"]).await;
+    let records = lines(&run);
+    for record in &records[..4] {
+        assert_eq!(record["body"], "Kept.", "{}", record["entry"]);
+        assert_eq!(record["quotedCut"], true);
+    }
+    assert_eq!(records[4]["quotedCut"], false);
+    let run = harness
+        .run(&["export", "read", &zip, "--cut-quoted", "--body", "none"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert!(run.stderr().contains("--cut-quoted cuts text bodies"));
+}
+
+#[tokio::test]
+async fn body_html_with_an_empty_html_body_gives_the_text_body() {
+    let harness = Harness::new().await;
+    let zip = items(
+        &harness,
+        &[(
+            1,
+            note("One", "Plain text")
+                .with(HTML, P::Binary(b"  \r\n".to_vec()))
+                .build(),
+        )],
+    );
+    let run = harness
+        .run(&["export", "read", &zip, "--body", "html"])
+        .await;
+    let record = &lines(&run)[0];
+    assert_eq!(record["body"], "Plain text");
+    assert_eq!(record["bodySource"], "text");
+}
+
+#[tokio::test]
+async fn an_immutable_id_that_matches_nothing_exits_4_and_a_blank_zip_is_refused() {
+    let harness = Harness::new().await;
+    let zip = items(&harness, &[(1, note("One", "Text").build())]);
+    let report = report(&harness, &[row(1, PART, "IPM.Note")]);
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--report",
+            &report,
+            "--immutable-id",
+            "IMM9",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    assert!(run.stdout().is_empty());
+    assert!(
+        run.stderr()
+            .contains("not asked for: 1; asked for and not found: 1"),
+        "{}",
+        run.stderr()
+    );
+    assert!(!run.stderr().contains("IMM9"));
+    let run = harness.run(&["export", "read", " "]).await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert!(run
+        .stderr()
+        .contains("<ITEMS_ZIP> was given an empty value"));
 }

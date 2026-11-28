@@ -1356,11 +1356,24 @@ entry names in the zip.
 Writes one JSON record per item (JSON Lines), or one document with --json, \
 and a summary to stderr. Bodies are colleagues' and outside senders' mail, \
 so the command refuses to write to a terminal: redirect standard output to \
-a file in the data directory. Exits 4 when any item has an error.",
+a file in the data directory.
+
+With --report, each item is joined to its row in the export's report, which \
+adds the row's date, workload, conversation name, ids and status, and the \
+filters of 'parse items' choose items by their rows. --entry and \
+--immutable-id read only the items named. --cut-quoted cuts each text body \
+at the first line that starts quoted reply history, and --thread-dedup drops \
+an item that repeats an earlier one: the same Internet message ID, or for an \
+item without one, the same conversation, date and sender.
+
+Exits 4 when an item has an error, an item read has no report row, or an \
+--entry or --immutable-id matched no item; the summary on stderr, and the \
+document's outcome under --json, say which.",
         after_help = "\
 Examples:
   purview export read <items.zip> > items.jsonl
-  purview export read <items.zip> --max-body-chars 20000 > items.jsonl
+  purview export read <items.zip> --report <Reports-…zip> --cut-quoted --thread-dedup > items.jsonl
+  purview export read <items.zip> --report <Reports-…zip> --since 2026-03-01 --sender alex@contoso.example > items.jsonl
   purview export read <items.zip> --json --wrap-untrusted > items.json"
     )]
     Read(ExportReadArgs),
@@ -2477,7 +2490,10 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
     use crate::export::read::{
         ReadRequest, DEFAULT_JOBS, DEFAULT_MAX_BODY_CHARS, DEFAULT_MAX_ENTRY_BYTES, MAX_JOBS,
     };
-    if args.zips.iter().any(|zip| zip.as_os_str().is_empty()) {
+    let blank = |path: &PathBuf| {
+        path.as_os_str().is_empty() || path.to_str().is_some_and(|text| text.trim().is_empty())
+    };
+    if args.zips.iter().any(blank) {
         return Err(PurviewError::message(
             "<ITEMS_ZIP> was given an empty value",
         ));
@@ -2507,7 +2523,6 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
                 ))
             })?,
     };
-    let blank = |path: &PathBuf| path.to_str().is_some_and(|text| text.trim().is_empty());
     if args.report.as_ref().is_some_and(blank) {
         return Err(PurviewError::message("--report was given an empty value"));
     }

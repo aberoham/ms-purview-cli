@@ -626,9 +626,9 @@ impl Threads {
     /// thread key. A record with an error, or with no row in the report
     /// given, is never a repeat: it is what the exit code is about.
     fn repeat(&mut self, record: &Value) -> bool {
-        if !record["error"].is_null() || record["joined"] == Value::Bool(false) {
-            return false;
-        }
+        // Kept whatever it repeats, but noted, so that a later copy is a
+        // repeat of it.
+        let kept = !record["error"].is_null() || record["joined"] == Value::Bool(false);
         let key = thread_key(record);
         let id = text(&record["internetMessageId"]).map(|id| digest(id.trim()));
         let repeat = match (&id, &key) {
@@ -636,11 +636,11 @@ impl Threads {
             (None, Some(key)) => self.keys.contains(key),
             (None, None) => false,
         };
-        if !repeat {
+        if kept || !repeat {
             self.ids.extend(id);
             self.keys.extend(key);
         }
-        repeat
+        repeat && !kept
     }
 }
 
@@ -685,9 +685,8 @@ fn normalise_subject(subject: &str) -> String {
         .to_lowercase()
 }
 
-/// HTML with every URL redacted as in free text, the URL ending at white
-/// space, `"`, `<` or `>`, none of which a URL holds unencoded, or at the
-/// `'` that closes a single-quoted attribute it opens, and a space
+/// HTML with every URL redacted as in free text, the URL ending where the
+/// markup ends it (see below), and a space
 /// written after it. The output's own redaction ends a URL only at white
 /// space; the space stops it there, so that the markup and text after a
 /// URL are kept.
@@ -701,12 +700,23 @@ fn urls_in_html(html: &str, redactor: &Redactor) -> String {
         .min()
     {
         let start = position + found;
-        // An apostrophe may be part of a URL, so it ends one only when one
-        // opened it, as in a single-quoted attribute.
-        let quoted = html[..start].ends_with('\'');
+        // Inside a tag a URL is an attribute value: it ends at the quote that
+        // opened the value, or, unquoted, at white space or `>`. Between tags
+        // it ends at white space or `<`, which text cannot hold unescaped;
+        // quotes there may be part of the URL, so they do not end it.
+        let before = &html[..start];
+        let in_tag = before
+            .rfind('<')
+            .is_some_and(|open| before.rfind('>').is_none_or(|close| close < open));
+        let quote = before
+            .chars()
+            .next_back()
+            .filter(|c| in_tag && matches!(c, '"' | '\''));
         let end = html[start..]
-            .find(|c: char| {
-                c.is_whitespace() || matches!(c, '"' | '<' | '>') || (quoted && c == '\'')
+            .find(|c: char| match (in_tag, quote) {
+                (true, Some(quote)) => c == quote || c.is_whitespace(),
+                (true, None) => c.is_whitespace() || c == '>',
+                (false, _) => c.is_whitespace() || c == '<',
             })
             .map_or(html.len(), |end| start + end);
         output.push_str(&html[position..start]);

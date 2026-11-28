@@ -519,29 +519,54 @@ async fn thread_dedup_drops_a_repeat_of_conversation_date_and_sender() {
 }
 
 /// A copy with no report row is never dropped: it is what exit 4 is about.
+/// It still counts as seen, so a later joined copy is a repeat.
 #[tokio::test]
-async fn thread_dedup_keeps_an_unjoined_copy() {
+async fn thread_dedup_keeps_an_unjoined_copy_and_counts_it_as_seen() {
     let harness = Harness::new().await;
     let copy = note("Receipt", "Text")
         .with(MESSAGE_ID, P::Unicode("<r1@contoso.example>".into()))
         .build();
-    let zip = items(&harness, &[(1, copy.clone()), (2, copy)]);
-    let report = report(&harness, &[row(1, PART, "IPM.Note")]);
+    let zip = items(&harness, &[(1, copy.clone()), (2, copy.clone()), (3, copy)]);
+    // Item 1 joins, item 2 has no row, item 3 joins.
+    let both = report(
+        &harness,
+        &[row(1, PART, "IPM.Note"), row(3, PART, "IPM.Note")],
+    );
     let run = harness
-        .run(&[
-            "export",
-            "read",
-            &zip,
-            "--report",
-            &report,
-            "--thread-dedup",
-        ])
+        .run(&["export", "read", &zip, "--report", &both, "--thread-dedup"])
         .await;
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let entries: Vec<String> = lines(&run)
+        .iter()
+        .map(|record| record["entry"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(entries, [entry(1), entry(2)]);
+    // With the unjoined copy first, the joined copy after it is a repeat.
+    let third = report(&harness, &[row(3, PART, "IPM.Note")]);
+    let zip = items(
+        &harness,
+        &[
+            (
+                2,
+                note("Receipt", "Text")
+                    .with(MESSAGE_ID, P::Unicode("<r1@contoso.example>".into()))
+                    .build(),
+            ),
+            (
+                3,
+                note("Receipt", "Text")
+                    .with(MESSAGE_ID, P::Unicode("<r1@contoso.example>".into()))
+                    .build(),
+            ),
+        ],
+    );
+    let run = harness
+        .run(&["export", "read", &zip, "--report", &third, "--thread-dedup"])
+        .await;
     let records = lines(&run);
-    assert_eq!(records.len(), 2);
-    assert_eq!(records[1]["joined"], false);
-    // Without the report, the second copy is a repeat.
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["joined"], false);
+    // Without the report, copies after the first are repeats.
     let run = harness
         .run(&["export", "read", &zip, "--thread-dedup"])
         .await;
@@ -675,7 +700,8 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
                     P::Binary(
                         b"<p><a href=\"https://portal.contoso.example/a?token=x1\">Link</a></p><p>Thank you</p>\
                           <a href='https://portal.contoso.example/b?q=x2'>Receipt</a>\
-                          <a href=\"https://portal.contoso.example/it's?sig=x3\">Note</a>"
+                          <a href=\"https://portal.contoso.example/it's?sig=x3\">Note</a>\
+                          <p>'https://portal.contoso.example/O'Brien?sig=x4' and https://portal.contoso.example/c?d=x5</p>"
                             .to_vec(),
                     ),
                 )
@@ -685,13 +711,15 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
     let run = harness
         .run(&["export", "read", &link, "--body", "html"])
         .await;
-    // A single-quoted attribute ends its URL at the quote; elsewhere an
-    // apostrophe is part of the URL, so its query is still removed.
+    // In a tag a URL ends at the quote that opened its value; between tags
+    // quotes are part of the URL, so its query is still removed, and the
+    // URL ends at white space or the next tag.
     assert_eq!(
         lines(&run)[0]["body"],
         "<p><a href=\"https://portal.contoso.example/a?REDACTED \">Link</a></p><p>Thank you</p>\
          <a href='https://portal.contoso.example/b?REDACTED '>Receipt</a>\
-         <a href=\"https://portal.contoso.example/it's?REDACTED \">Note</a>"
+         <a href=\"https://portal.contoso.example/it's?REDACTED \">Note</a>\
+         <p>'https://portal.contoso.example/O'Brien?REDACTED and https://portal.contoso.example/c?REDACTED </p>"
     );
     assert_eq!(records[0]["bodySource"], "html");
     assert_eq!(records[1]["body"], "Plain");

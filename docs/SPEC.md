@@ -1058,9 +1058,9 @@ Settled in PR 5.2b (the join, the selection and the thread options):
 - `--body html` gives `PidTagHtml` decoded with its code page and not converted, else the
   text body as for `text`, also when the HTML body holds only white space; `--body none`
   reads no body and reports no body error. Every URL in either loses its query, as in other
-  free text. In HTML a URL ends at white space, `"`, `<` or `>`, or at the `'` that closes a
-  single-quoted attribute it opens (elsewhere an apostrophe may be part of a URL, and its
-  query is still removed), and a space is written
+  free text. In HTML a URL inside a tag ends at the quote that opened its attribute value
+  (or, unquoted, at white space or `>`); between tags it ends at white space or `<`, and
+  quotes there stay part of it, so that its query is still removed. A space is written
   after it, so that the redaction of the output, which ends a URL only at white space, keeps
   the markup and text after it.
 - `--headers` adds `PidTagTransportMessageHeaders` as `headers`, `null` otherwise or when
@@ -1078,7 +1078,7 @@ Settled in PR 5.2b (the join, the selection and the thread options):
   removed, white space collapsed and lowercased; its `date`, else `sent`; and its `from`
   address, else `sender`, lowercased, all three required. A record with an error, one with
   `joined: false`, and one without an ID or a whole key, are never dropped: the first two
-  are what exit 4 is about. Dropped records are counted in the
+  are what exit 4 is about, and their ID and key still count as seen. Dropped records are counted in the
   summary as repeats. On the private export it kept 10 of 31 items, one for each distinct
   Internet message ID (Observed); with `--body html` every body there kept its markup to the
   closing `</html>` (Observed).

@@ -1448,6 +1448,64 @@ struct ExportReadArgs {
         help = "Threads that parse items, 1 to 16 (default 4); the output is the same for every value"
     )]
     jobs: Option<String>,
+    #[arg(
+        long,
+        value_name = "REPORT",
+        help = "The export's Reports-…zip part, or an Items_N_*.csv file from it, to join each item to its row"
+    )]
+    report: Option<PathBuf>,
+    #[command(flatten)]
+    filters: ItemFilterArgs,
+    #[arg(
+        long,
+        value_name = "BODY",
+        value_enum,
+        default_value_t = BodyArg::Text,
+        help = "The body: text (HTML converted, else plain text), html (the HTML as sent, else plain text) or none"
+    )]
+    body: BodyArg,
+    #[arg(long, help = "Add the transport headers, when the item has them")]
+    headers: bool,
+    #[arg(
+        long,
+        help = "Cut each text body at the first line that starts quoted reply history"
+    )]
+    cut_quoted: bool,
+    #[arg(
+        long,
+        help = "Drop an item whose conversation, date and sender repeat an earlier item's"
+    )]
+    thread_dedup: bool,
+    #[arg(
+        long = "entry",
+        value_name = "NAME",
+        help = "Read only this entry, such as Exchange/Items/<id>.msg; may be repeated"
+    )]
+    entries: Vec<String>,
+    #[arg(
+        long = "immutable-id",
+        value_name = "ID",
+        help = "Read only the item whose report row has this Immutable ID; may be repeated; needs --report"
+    )]
+    immutable_ids: Vec<String>,
+    #[arg(
+        long,
+        help = "Write JSON Lines, the default; refused with --json or PURVIEW_JSON"
+    )]
+    jsonl: bool,
+    #[arg(
+        long,
+        help = "With --json, write a document of more than 10000 records, all held in memory"
+    )]
+    force_buffer: bool,
+}
+
+/// `export read --body`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum BodyArg {
+    Text,
+    Html,
+    None,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -2449,12 +2507,63 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
                 ))
             })?,
     };
+    let blank = |path: &PathBuf| path.to_str().is_some_and(|text| text.trim().is_empty());
+    if args.report.as_ref().is_some_and(blank) {
+        return Err(PurviewError::message("--report was given an empty value"));
+    }
+    let json = output.format == crate::output::OutputFormat::Json;
+    if args.jsonl && json {
+        return Err(PurviewError::message(
+            "--jsonl and --json (or PURVIEW_JSON) ask for different output; give one",
+        ));
+    }
+    if args.force_buffer && !json {
+        return Err(PurviewError::message(
+            "--force-buffer goes with --json, which writes one document",
+        ));
+    }
+    if args.cut_quoted && args.body != BodyArg::Text {
+        return Err(PurviewError::message(
+            "--cut-quoted cuts text bodies; it goes with --body text, the default",
+        ));
+    }
+    let filters = args.filters.filters()?;
+    // Entries and ids are compared as given, apart from surrounding spaces.
+    let values = |flag: &str, values: Vec<String>| -> Result<std::collections::BTreeSet<String>> {
+        values
+            .into_iter()
+            .map(|value| not_blank(flag, value).map(|value| value.trim().to_owned()))
+            .collect()
+    };
+    let entries = values("--entry", args.entries)?;
+    let immutable_ids = values("--immutable-id", args.immutable_ids)?;
+    if args.report.is_none() && (!filters.is_empty() || !immutable_ids.is_empty()) {
+        return Err(PurviewError::message(
+            "the filters and --immutable-id read the report's rows; give the report with --report",
+        ));
+    }
+    let options = crate::msg::ParseOptions {
+        body: match args.body {
+            BodyArg::Text => crate::msg::BodyWanted::Text,
+            BodyArg::Html => crate::msg::BodyWanted::Html,
+            BodyArg::None => crate::msg::BodyWanted::None,
+        },
+        headers: args.headers,
+    };
     let request = ReadRequest {
         zips: args.zips,
         max_entry_bytes,
         max_body_chars,
-        json: output.format == crate::output::OutputFormat::Json,
+        json,
+        force_buffer: args.force_buffer,
         jobs,
+        report: args.report,
+        options,
+        cut_quoted: args.cut_quoted,
+        thread_dedup: args.thread_dedup,
+        filters,
+        entries,
+        immutable_ids,
     };
     let produced = crate::export::read::run(env, output, &request)?;
     Ok(Outcome {

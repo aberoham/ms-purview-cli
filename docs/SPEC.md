@@ -907,7 +907,7 @@ Settled in PR 4.2:
   independent Python join agreed on the sizes and on every field of every record
   (Observed). That export's items zip held no directory entries.
 
-#### `purview export read <items.zip>... --report <…>` (local; phase 5)
+#### `purview export read <items.zip>... [--report <…>]` (local; phase 5)
 
 Reads headers and body text from each `.msg` and writes one JSONL record per item to stdout
 (section 4.11). Flags:
@@ -921,7 +921,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--headers` | include transport headers when present |
 | `--max-entry-bytes N` | default 64 MiB per `.msg` |
 | `--jobs N` | parse threads, 1 to 16, default 4 |
-| `--verbose-fields` | keep `.msg` values that differ from the CSV, under `msg.*` |
+| `--report <Reports-…zip \| Items_N_*.csv>` | join each item to its report row, as `export index` does |
 | `--entry NAME`, `--immutable-id ID` (repeatable) | read only these items |
 | `--jsonl` (default), `--json [--force-buffer]` | as for `parse items`: `--json` is refused above 10,000 items unless `--force-buffer` |
 | filters | as for `parse items` |
@@ -1018,10 +1018,51 @@ Settled in PR 5.2a (the pipeline of section 4.11):
   and the run goes on. The panic's own message still goes to the process's stderr through
   Rust's panic hook, outside the redacting writer, as a panic in `html2text` did before.
 - An items zip that cannot be opened ends the run with exit 1 after the records of the zips
-  before it, as before. Once the output stops, for any reason, the reader opens no further
-  zip and walks no further entry.
+  before it, as before (changed in PR 5.2b: now before any record). Once the output stops,
+  for any reason, the reader opens no further zip and walks no further entry.
 - The memory test reads 20,000 items of about 300 KB in three zips, written to a null
   stdout, at a peak resident memory of about 30 MB on macOS (Observed, synthetic data).
+
+Settled in PR 5.2b (the join, the selection and the thread options):
+- Every items zip is opened, named and checked, and the report read whole, before anything
+  is written, as in `export index`: a zip that cannot be opened, or that holds report files,
+  leaves stdout empty and stderr to its error. Parts are named as `export index` names them,
+  from the `manifest.json` beside the file; one file given twice, or two with one part name,
+  are refused. Each zip's file stays open for the run.
+- `--report` is optional. The report is read under the built-in report limits, as the
+  command reads no configuration. Each record gains `joined` (`null` without `--report`) and
+  the row's `date`, `workload`, `conversationName`, `immutableId`, `locationId` and
+  `exportStatus`, `null` without a row; a record with an error has them too. `class` stays
+  the `.msg`'s own, so that records do not change when a report is added. On the
+  maintainer's private export every item joined, and the six fields agreed with `export
+  index` on every record (Observed).
+- Exit 4 also when an item read has no row, or an `--entry` or `--immutable-id` matched no
+  item. Report rows with no item in the parts given, and rows for parts not given, are
+  counted in the summary and do not change the exit code: a run may read one part on
+  purpose.
+- The filters of `parse items` and `--immutable-id` need `--report`; they apply to the row
+  before the item is read. An item with no row is still read, so that it is reported as
+  unjoined. `--entry` names an entry as the zip writes it; `--entry` and `--immutable-id`
+  together select the items either names. Values are trimmed and never repeated.
+- `--body html` gives `PidTagHtml` decoded with its code page and not converted, else the
+  text body as for `text`; `--body none` reads no body and reports no body error. Every URL
+  in either loses its query, as in other free text.
+- `--headers` adds `PidTagTransportMessageHeaders` as `headers`, `null` otherwise or when
+  the item has none; `--wrap-untrusted` wraps it. Each full record also has `quotedCut`.
+- `--cut-quoted` cuts a text body at the first line that is `From: ` and more, `-----Original
+  Message-----` (any spaces inside the dashes), `On … wrote:`, or 32 underscores, and removes
+  the white space before it; it is refused with `--body html` or `none`. On the private
+  export, 23 of 31 bodies held a marker, none on the first line (Observed).
+- `--thread-dedup` keys each record, after reordering, on its `conversationName`, else its
+  subject with any `RE:`, `FW:` and `FWD:` prefixes removed, white space collapsed and
+  lowercased; its `date`, else `sent`; and its `from` address, else `sender`, lowercased. A
+  key seen before drops the record. A record with an error, or with none of the three, is
+  never dropped. Dropped records are counted in the summary as repeats. On the private
+  export it kept 12 of 31 items, covering all 10 distinct Internet message IDs (Observed).
+- `--json` past 10,000 items is refused before anything is read when no selection or
+  filter is given; with one, when the document would pass 10,000. `--force-buffer` lifts it.
+- `--verbose-fields` is not added: `class` is the only field that both the `.msg` and the
+  row give, and the record keeps the `.msg`'s.
 
 #### `purview inventory cases` (read; phase 6)
 

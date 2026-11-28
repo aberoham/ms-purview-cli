@@ -762,10 +762,11 @@ async fn jobs_outside_one_to_sixteen_is_refused_before_any_zip_is_read() {
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
 }
 
-/// A zip that cannot be opened ends the run after the records of the
-/// zips before it, which stay whole lines.
+/// Every zip is opened before anything is written, so a later zip that
+/// cannot be opened, or that is a report, leaves stdout empty and stderr to
+/// the error alone.
 #[tokio::test]
-async fn a_later_zip_that_cannot_be_opened_ends_the_run_after_the_earlier_records() {
+async fn a_later_zip_that_cannot_be_opened_fails_before_any_record() {
     let harness = Harness::new().await;
     let first = write_zip(&harness, "Items.1.001.export.zip", zip_of(&many_notes(30)));
     let missing = harness.root.path().join("Items.1.002.export.zip");
@@ -774,13 +775,26 @@ async fn a_later_zip_that_cannot_be_opened_ends_the_run_after_the_earlier_record
         .run(&["export", "read", &first, &missing, "--jobs", "8"])
         .await;
     assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
-    assert_eq!(lines(&run).len(), 30);
+    assert!(run.stdout().is_empty());
     assert!(
-        run.stderr().contains("an items zip given cannot be read"),
+        run.stderr()
+            .starts_with("Error: an items zip given cannot be read"),
         "{}",
         run.stderr()
     );
-    assert!(!run.stderr().contains("export read:"), "{}", run.stderr());
+    let report = write_zip(
+        &harness,
+        "Reports-x.zip",
+        items_zip(&[("Items_0_x.csv", b"Target path\n".to_vec())]),
+    );
+    let run = harness.run(&["export", "read", &first, &report]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
+    assert!(run.stdout().is_empty());
+    assert!(
+        run.stderr().contains("holds report files"),
+        "{}",
+        run.stderr()
+    );
 }
 
 /// The memory test of `docs/SPEC.md` section 8.7: 20,000 items of about

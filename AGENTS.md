@@ -186,14 +186,22 @@ run with `python3`.
   `src/export/read.rs` is `export read`: local, a terminal stdout refused,
   each `.msg` of each items zip read in memory through `ZipReader` and
   written as one JSON Lines record (or one `--json` document), exit 4 when
-  any item has an error. It is the pipeline of `docs/SPEC.md` section
-  4.11 under `std::thread::scope`, never tokio: one reader thread (which
-  opens each zip, so `ZipReader` never crosses threads) takes one of
+  any item has an error, an item has no report row, or an `--entry` or
+  `--immutable-id` matched nothing. Every zip is opened through
+  `export::index::Parts` (part names from `manifest.json`) and checked,
+  and `--report` read whole through `export::index::read_report` under the
+  built-in report limits, before anything is written. It is the pipeline
+  of `docs/SPEC.md` section 4.11 under `std::thread::scope`, never tokio:
+  one reader thread (which builds each `ZipReader` from the file opened
+  first, so `ZipReader` never crosses threads) joins each `.msg` to its
+  row, applies `--entry`, `--immutable-id` and the filters, and takes one of
   `2 × --jobs` permits from a `crossbeam-channel` before each `.msg`,
   `--jobs` workers parse under `catch_unwind` (a panic is that item's
   `cfbInvalid`), and the command's own thread puts records back in zip
-  order, writes them and returns each permit after its item is written.
-  The output must stay byte for byte the same for every `--jobs`.
+  order, drops `--thread-dedup` repeats (`thread_key`), writes them and
+  returns each permit after its item is written. The output must stay
+  byte for byte the same for every `--jobs`. `msg::parse_msg_with` takes
+  `ParseOptions`: the body wanted (`--body`) and the transport headers.
 - `src/zipread.rs` opens report zips under `ZipLimits` (entries, bytes per
   entry and in total, and a 1,000:1 ratio checked past 1 MiB, all counted
   on bytes read), refusing a name that fails `enclosed_name()` as
@@ -415,6 +423,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   reader and `export read` on items made by `tests/support/msggen.rs`,
   with flow 12 and the memory test (ignored by default; run it with
   `--release`);
+  `tests/joins.rs` runs `export read` with `--report`, the selection,
+  the filters and the thread options;
   `tests/indexes.rs` runs `export index` on items zips and reports it
   writes;
   `tests/write_allow_list.rs` scans `src/` and `build.rs` for HTTP write

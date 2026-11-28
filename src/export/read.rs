@@ -1,40 +1,53 @@
-//! `purview export read <items.zip>...` (`docs/SPEC.md` sections 3.5 and
-//! 4.11): local, no sign-in, one record per `.msg` in each items zip,
-//! read in memory in central-directory order and never extracted.
-//! Records are JSON Lines on stdout, or one JSON document with `--json`; a
-//! terminal stdout is refused, because bodies are colleagues' and outside
-//! senders' mail.
+//! `purview export read <items.zip>... [--report <…>]` (`docs/SPEC.md`
+//! sections 3.5 and 4.11): local, no sign-in and no configuration read,
+//! one record per `.msg` in each items zip, read in memory in
+//! central-directory order and never extracted. Records are JSON Lines on
+//! stdout, or one JSON document with `--json`; a terminal stdout is
+//! refused, because bodies are colleagues' and outside senders' mail.
 //!
-//! The pipeline of section 4.11: one reader thread walks the zips and
-//! reads each `.msg` into memory once it holds one of `2 × jobs` permits;
-//! `jobs` worker threads parse the items; the calling thread puts the
-//! records back in zip order, writes them and returns each permit once its
-//! item is written. At most `2 × jobs` items are therefore read and not
-//! yet written, however slow one of them is, and the output is the same
-//! for every `--jobs`.
+//! Every zip is opened and the report read whole before anything is
+//! written, so that an input that cannot be read leaves stdout and stderr
+//! to its error alone. Then the pipeline of section 4.11: one reader thread
+//! walks the zips, joins each `.msg` to its report row, applies the
+//! selection and the filters, and reads the item into memory once it holds
+//! one of `2 × jobs` permits; `jobs` worker threads parse the items; the
+//! calling thread puts the records back in zip order, drops repeats under
+//! `--thread-dedup`, writes them and returns each permit once its item is
+//! written. At most `2 × jobs` items are therefore read and not yet
+//! written, however slow one of them is, and the output is the same for
+//! every `--jobs`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs::File;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
+use regex::Regex;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::commands::Produced;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
-use crate::msg::{parse_msg, Mailbox, MsgItem};
+use crate::export::index::{read_report, refuse_report_files, unreadable_zip, Parts};
+use crate::export::join::{Join, Left};
+use crate::msg::body::Body;
+use crate::msg::{parse_msg_with, Mailbox, MsgItem, ParseOptions};
 use crate::output::OutputOptions;
 use crate::redact::Redactor;
+use crate::report::items::{Filters, ItemRow};
+use crate::report::ReportLimits;
 use crate::zipread::{read_error, ZipLimits, ZipReader, EXPORT_ZIP_ENTRIES, MAX_RATIO};
 
 /// `--max-entry-bytes` by default: 64 MiB per `.msg`.
 pub const DEFAULT_MAX_ENTRY_BYTES: u64 = 64 << 20;
 /// `--max-body-chars` by default.
 pub const DEFAULT_MAX_BODY_CHARS: usize = 200_000;
-/// `--json` buffers every record; above this many it is refused.
+/// `--json` buffers every record; above this many it is refused unless
+/// `--force-buffer` is given.
 pub const JSON_MAX_ITEMS: usize = 10_000;
 /// `--jobs` by default.
 pub const DEFAULT_JOBS: usize = 4;
@@ -42,19 +55,44 @@ pub const DEFAULT_JOBS: usize = 4;
 /// to `--max-entry-bytes`.
 pub const MAX_JOBS: usize = 16;
 
+/// The fields a record takes from its report row, `null` without one.
+const ROW_FIELDS: &[&str] = &[
+    "date",
+    "workload",
+    "conversationName",
+    "immutableId",
+    "locationId",
+    "exportStatus",
+];
+
 /// The checked arguments.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ReadRequest {
     pub zips: Vec<PathBuf>,
     pub max_entry_bytes: u64,
     pub max_body_chars: usize,
     pub json: bool,
+    /// With `--json`, a document of more than `JSON_MAX_ITEMS` records.
+    pub force_buffer: bool,
     /// Parse threads, 1 to `MAX_JOBS`.
     pub jobs: usize,
+    /// The export's report: its `Reports-…zip` part, or an `Items_N_*.csv`
+    /// file taken out of it.
+    pub report: Option<PathBuf>,
+    /// The body wanted and whether to read the transport headers.
+    pub options: ParseOptions,
+    pub cut_quoted: bool,
+    pub thread_dedup: bool,
+    /// On the report's rows; empty without `--report`.
+    pub filters: Filters,
+    /// `--entry`: read only these entries.
+    pub entries: BTreeSet<String>,
+    /// `--immutable-id`: read only the items whose row has one of these.
+    pub immutable_ids: BTreeSet<String>,
 }
 
 /// A test's hook, called with an item's place in the output (its index
-/// among the `.msg` entries of every zip given).
+/// among the `.msg` entries read from every zip given).
 pub type ItemHook = Arc<dyn Fn(usize) + Send + Sync>;
 
 /// Test hooks for the pipeline, all off in production.
@@ -93,7 +131,27 @@ struct Tally {
     read: usize,
     failed: usize,
     by_class: BTreeMap<&'static str, (usize, usize)>,
+    /// Records dropped by `--thread-dedup`.
+    repeats: usize,
+    walked: Walked,
+}
+
+/// What the reader thread counted, sent once it has walked every zip.
+#[derive(Debug, Default)]
+struct Walked {
+    /// Entries that are not a `.msg`.
     skipped: usize,
+    /// Items with a report row, and without one, of those read.
+    joined: usize,
+    unjoined: usize,
+    /// Items left out by the filters.
+    filtered: usize,
+    /// Items not named by `--entry` or `--immutable-id`.
+    unselected: usize,
+    /// `--entry` and `--immutable-id` values that matched no item.
+    unmatched: usize,
+    /// The report rows no item took.
+    left: Option<Left>,
 }
 
 /// A `.msg` read into memory, for a worker to parse.
@@ -101,19 +159,33 @@ struct Job {
     index: usize,
     entry: String,
     part: Arc<str>,
+    row: Row,
     bytes: Vec<u8>,
 }
+
+/// An item's report row: `None` without `--report`, `Some(None)` when the
+/// report has no row for it.
+type Row = Option<Option<ItemRow>>;
 
 /// What reaches the output thread.
 enum Event {
     /// The record of the item at `index`.
     Record(usize, Value),
-    /// The entries that were not a `.msg`, skipped; sent once, when the
-    /// reader has walked every zip.
-    Skipped(usize),
-    /// An items zip that could not be opened; the items before `index` are
-    /// written, then the run fails.
+    /// The reader's counts, sent once, when it has walked every zip.
+    Walked(Walked),
+    /// An items zip that could not be opened again; the items before
+    /// `index` are written, then the run fails.
     Failed(usize, PurviewError),
+}
+
+/// The inputs, opened and read before anything is written.
+struct Inputs {
+    /// Each items zip's open file and part name.
+    parts: Vec<(File, Arc<str>)>,
+    join: Option<Join>,
+    warnings: Vec<String>,
+    /// The `.msg` entries of every zip.
+    items: usize,
 }
 
 pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Result<Produced> {
@@ -124,15 +196,35 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
              in the data directory",
         ));
     }
-    // One marker id for a JSON Lines run, with its notice on stderr once;
-    // a `--json` document carries its own marker and notice.
-    let marker = if output.wrap_untrusted && !request.json {
-        let id = crate::output::untrusted_id()?;
-        let _ = writeln!(env.stderr, "{}", crate::output::untrusted_notice(&id));
-        Some(id)
-    } else {
-        None
+    let limits = ZipLimits {
+        entries: EXPORT_ZIP_ENTRIES as usize,
+        entry_bytes: request.max_entry_bytes,
+        total_bytes: u64::MAX,
+        ratio: MAX_RATIO,
     };
+    let inputs = open_inputs(request, limits)?;
+    // A document past the limit is certain to be refused when every item
+    // is read: refuse it now, before any warning.
+    let selecting = !request.entries.is_empty()
+        || !request.immutable_ids.is_empty()
+        || !request.filters.is_empty();
+    if request.json && !request.force_buffer && !selecting && inputs.items > JSON_MAX_ITEMS {
+        return Err(too_many());
+    }
+    // One marker id for a JSON Lines run, with its notice on stderr once;
+    // a `--json` document carries its own marker and notice. The id is made
+    // before anything is written, as making it can fail.
+    let marker = match output.wrap_untrusted && !request.json {
+        true => Some(crate::output::untrusted_id()?),
+        false => None,
+    };
+    for warning in &inputs.warnings {
+        let _ = writeln!(env.stderr, "warning: {warning}");
+    }
+    if let Some(id) = &marker {
+        let _ = writeln!(env.stderr, "{}", crate::output::untrusted_notice(id));
+    }
+    let joining = inputs.join.is_some();
     let jobs = request.jobs.clamp(1, MAX_JOBS);
     let window = 2 * jobs;
     let redactor = env.redactor.clone();
@@ -159,9 +251,11 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         };
         let mut started = {
             let (event_tx, probe, stopped) = (event_tx.clone(), probe.clone(), &stopped);
+            let (parts, join) = (inputs.parts, inputs.join);
             std::thread::Builder::new()
                 .spawn_scoped(scope, move || {
-                    read_zips(request, &probe, stopped, &permit_rx, &job_tx, &event_tx)
+                    let channels = (&permit_rx, &job_tx, &event_tx);
+                    read_zips(request, limits, parts, join, &probe, stopped, channels)
                 })
                 .map(drop)
                 .map_err(refused)
@@ -201,8 +295,10 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         written
     });
     written?;
-    summary(&mut env.stderr, &tally);
-    let exit_code = if tally.failed > 0 { 4 } else { 0 };
+    summary(&mut env.stderr, &tally, joining);
+    let walked = &tally.walked;
+    let incomplete = tally.failed > 0 || walked.unjoined > 0 || walked.unmatched > 0;
+    let exit_code = if incomplete { 4 } else { 0 };
     if request.json {
         let count = buffered.len();
         let document = output.untrusted_json_value(Value::Array(buffered), count, &env.redactor)?;
@@ -217,38 +313,84 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     })
 }
 
-/// The reader thread: each zip in turn, each `.msg` entry read once it
-/// holds a permit. An entry refused before parsing gets its record here.
+fn too_many() -> PurviewError {
+    PurviewError::message(format!(
+        "--json holds every record in memory and stops at {JSON_MAX_ITEMS}; use JSON Lines \
+         (the default, or --jsonl), or add --force-buffer"
+    ))
+}
+
+/// Opens every items zip, names its part as `export index` does, checks
+/// that it is an items zip and counts its `.msg` entries; then reads the
+/// report whole, under the built-in report limits.
+fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
+    let mut names = Parts::default();
+    let mut parts = Vec::with_capacity(request.zips.len());
+    let mut items = 0;
+    for given in &request.zips {
+        let (file, part) = names.open(given)?;
+        // The listing is read from a second handle on the same open file;
+        // the reader thread reads the entries through the first.
+        let listing = file.try_clone().map_err(unreadable_zip)?;
+        let zip = ZipReader::from_file(listing, limits).map_err(|error| match error {
+            PurviewError::Io(io) => unreadable_zip(io),
+            other => other,
+        })?;
+        refuse_report_files(zip.names())?;
+        items += zip.names().iter().filter(|name| is_msg(name)).count();
+        parts.push((file, Arc::from(part)));
+    }
+    let mut warnings = names.warnings();
+    let join = match &request.report {
+        None => None,
+        Some(path) => {
+            let limits = ReportLimits::from_config(&BTreeMap::new())?;
+            Some(read_report(path, limits, &mut warnings)?)
+        }
+    };
+    Ok(Inputs {
+        parts,
+        join,
+        warnings,
+        items,
+    })
+}
+
+/// Whether an entry is read as an item.
+fn is_msg(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".msg")
+}
+
+/// The reader thread's channels: the permits, the jobs for the workers,
+/// and the events for the output thread.
+type Channels<'a> = (&'a Receiver<()>, &'a Sender<Job>, &'a Sender<Event>);
+
+/// The reader thread: each zip in turn, each `.msg` entry joined to its
+/// row, selected, filtered, then read once it holds a permit. An entry
+/// refused before parsing gets its record here.
 fn read_zips(
     request: &ReadRequest,
+    limits: ZipLimits,
+    parts: Vec<(File, Arc<str>)>,
+    mut join: Option<Join>,
     probe: &ReadProbe,
     stopped: &AtomicBool,
-    permits: &Receiver<()>,
-    jobs: &Sender<Job>,
-    events: &Sender<Event>,
+    (permits, jobs, events): Channels<'_>,
 ) {
-    let limits = ZipLimits {
-        entries: EXPORT_ZIP_ENTRIES as usize,
-        entry_bytes: request.max_entry_bytes,
-        total_bytes: u64::MAX,
-        ratio: MAX_RATIO,
-    };
+    let mut walked = Walked::default();
     let mut index = 0;
-    let mut skipped = 0;
-    for path in &request.zips {
+    let mut entries_seen: BTreeSet<&str> = BTreeSet::new();
+    let mut ids_seen: BTreeSet<&str> = BTreeSet::new();
+    let given: BTreeSet<String> = parts.iter().map(|(_, part)| part.to_string()).collect();
+    for (file, part) in parts {
         if stopped.load(Ordering::Relaxed) {
             return;
         }
-        let part: Arc<str> = part_name(path).into();
-        // The path is the user's own argument and is not repeated.
-        let mut zip = match ZipReader::open(path, limits) {
+        let mut zip = match ZipReader::from_file(file, limits) {
             Ok(zip) => zip,
             Err(error) => {
                 let error = match error {
-                    PurviewError::Io(io) => PurviewError::message(format!(
-                        "an items zip given cannot be read: {}",
-                        io.kind()
-                    )),
+                    PurviewError::Io(io) => unreadable_zip(io),
                     other => other,
                 };
                 let _ = events.send(Event::Failed(index, error));
@@ -257,12 +399,46 @@ fn read_zips(
         };
         let names: Vec<String> = zip.names().to_vec();
         for (at, name) in names.into_iter().enumerate() {
-            if !name.to_ascii_lowercase().ends_with(".msg") {
-                if stopped.load(Ordering::Relaxed) {
-                    return;
-                }
-                skipped += 1;
+            if stopped.load(Ordering::Relaxed) {
+                return;
+            }
+            if !is_msg(&name) {
+                walked.skipped += 1;
                 continue;
+            }
+            // The row is taken whether or not the item is then read, so
+            // that it does not count as a row with no item.
+            let row: Row = join.as_mut().map(|join| join.take(&part, &name));
+            if !request.entries.is_empty() || !request.immutable_ids.is_empty() {
+                let entry = request.entries.get(name.as_str());
+                let id = row
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .and_then(|row| row.item.immutable_id.as_deref())
+                    .and_then(|id| request.immutable_ids.get(id));
+                if let Some(entry) = entry {
+                    entries_seen.insert(entry);
+                }
+                if let Some(id) = id {
+                    ids_seen.insert(id);
+                }
+                if entry.is_none() && id.is_none() {
+                    walked.unselected += 1;
+                    continue;
+                }
+            }
+            // An item with no row is read, so that it is reported as
+            // unjoined rather than left out unseen.
+            if let Some(Some(row)) = &row {
+                if !request.filters.is_empty() && !request.filters.matches(row) {
+                    walked.filtered += 1;
+                    continue;
+                }
+            }
+            match &row {
+                Some(Some(_)) => walked.joined += 1,
+                Some(None) => walked.unjoined += 1,
+                None => {}
             }
             // No permit, or one left over once the output has stopped,
             // means nothing more will be written.
@@ -283,11 +459,12 @@ fn read_zips(
                         index,
                         entry: name,
                         part: part.clone(),
+                        row,
                         bytes,
                     })
                     .is_ok(),
                 Err((code, detail)) => {
-                    let record = failed(base_record(&name, &part), code, &detail);
+                    let record = failed(base_record(&name, &part, &row), code, &detail);
                     events.send(Event::Record(index, record)).is_ok()
                 }
             };
@@ -297,7 +474,10 @@ fn read_zips(
             index += 1;
         }
     }
-    let _ = events.send(Event::Skipped(skipped));
+    walked.unmatched = (request.entries.len() - entries_seen.len())
+        + (request.immutable_ids.len() - ids_seen.len());
+    walked.left = join.as_ref().map(|join| join.left(&given));
+    let _ = events.send(Event::Walked(walked));
 }
 
 /// A worker thread: parses each item it is given. A panic while parsing
@@ -314,11 +494,11 @@ fn parse_jobs(
             if let Some(hook) = &probe.parsing {
                 hook(job.index);
             }
-            parse_item(&job, request.max_body_chars, redactor)
+            parse_item(&job, request, redactor)
         }));
         let record = parsed.unwrap_or_else(|_| {
             failed(
-                base_record(&job.entry, &job.part),
+                base_record(&job.entry, &job.part, &job.row),
                 "cfbInvalid",
                 "the item could not be read: the reader failed on it",
             )
@@ -329,8 +509,9 @@ fn parse_jobs(
     }
 }
 
-/// The calling thread: records put back in zip order and written, each
-/// permit returned once its item is written.
+/// The calling thread: records put back in zip order, repeats dropped
+/// under `--thread-dedup`, the rest written, each permit returned once its
+/// item is done with.
 #[allow(clippy::too_many_arguments)]
 fn write_in_order(
     env: &mut Env,
@@ -346,9 +527,12 @@ fn write_in_order(
     // Records that arrived before an earlier one; the permits bound it to
     // the window.
     let mut waiting: BTreeMap<usize, Result<Value>> = BTreeMap::new();
+    // The thread keys seen, as SHA-256 digests, so that each costs the
+    // same whatever its text.
+    let mut threads: HashSet<[u8; 32]> = HashSet::new();
     for event in events.iter() {
         match event {
-            Event::Skipped(count) => tally.skipped += count,
+            Event::Walked(walked) => tally.walked = walked,
             Event::Record(index, record) => {
                 waiting.insert(index, Ok(record));
             }
@@ -360,21 +544,23 @@ fn write_in_order(
             let record = record?;
             let class = class_label(record["class"].as_str());
             let mut failed = !record["error"].is_null();
-            if request.json {
-                if buffered.len() == JSON_MAX_ITEMS {
-                    return Err(PurviewError::message(format!(
-                        "--json holds every record in memory and stops at {JSON_MAX_ITEMS}; \
-                         use JSON Lines (the default) for larger exports"
-                    )));
+            let counts = tally.by_class.entry(class).or_default();
+            counts.0 += 1;
+            tally.read += 1;
+            let repeat =
+                request.thread_dedup && thread_key(&record).is_some_and(|key| !threads.insert(key));
+            if repeat {
+                tally.repeats += 1;
+            } else if request.json {
+                if !request.force_buffer && buffered.len() == JSON_MAX_ITEMS {
+                    return Err(too_many());
                 }
                 buffered.push(record);
             } else if !write_line(env, marker, record)? {
                 failed = true;
             }
-            let counts = tally.by_class.entry(class).or_default();
-            counts.0 += 1;
-            tally.read += 1;
             if failed {
+                let counts = tally.by_class.entry(class).or_default();
                 counts.1 += 1;
                 tally.failed += 1;
             }
@@ -393,6 +579,64 @@ fn write_in_order(
             "export read lost track of an item; nothing after it was written",
         ))
     }
+}
+
+/// The key `--thread-dedup` compares (`docs/SPEC.md` section 4.11,
+/// "Reading threads"): the report's `Conversation name`, else the
+/// normalised subject; the report's date, else the sent time; and the
+/// address the item is from, lowercased. `None` for an item with an error,
+/// or with none of the three, which is never dropped.
+fn thread_key(record: &Value) -> Option<[u8; 32]> {
+    if !record["error"].is_null() {
+        return None;
+    }
+    fn text(value: &Value) -> Option<&str> {
+        value.as_str().filter(|text| !text.trim().is_empty())
+    }
+    let conversation = text(&record["conversationName"])
+        .map(|name| name.trim().to_lowercase())
+        .or_else(|| text(&record["subject"]).map(normalise_subject));
+    let date = text(&record["date"]).or_else(|| text(&record["sent"]));
+    let from = text(&record["from"]["address"])
+        .or_else(|| text(&record["sender"]["address"]))
+        .map(|address| address.trim().to_lowercase());
+    if conversation.is_none() && date.is_none() && from.is_none() {
+        return None;
+    }
+    let key = json!([conversation, date, from]).to_string();
+    Some(Sha256::digest(key.as_bytes()).into())
+}
+
+/// A subject with its reply and forward prefixes (`RE:`, `FW:`, `FWD:`, in
+/// any case and any number) removed, its runs of white space made one
+/// space, and lowercased.
+fn normalise_subject(subject: &str) -> String {
+    static PREFIX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^\s*(?:re|fwd?)\s*:\s*").expect("a valid pattern"));
+    let mut subject = subject.trim();
+    while let Some(found) = PREFIX.find(subject) {
+        subject = &subject[found.end()..];
+    }
+    subject
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// The first line that starts quoted reply history (`docs/SPEC.md` section
+/// 4.11, "Reading threads").
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^(?:From: .+|-----\s*Original Message\s*-----|On .+ wrote:|_{32})$")
+        .expect("a valid pattern")
+});
+
+/// `text` up to the first quoted-reply marker, with the white space before
+/// it removed; `None` when it has no marker.
+fn cut_quoted(text: &str) -> Option<&str> {
+    QUOTED
+        .find(text)
+        .map(|found| text[..found.start()].trim_end())
 }
 
 /// The summary's label for an item class: one of the classes seen in
@@ -422,17 +666,33 @@ fn class_label(class: Option<&str>) -> &'static str {
     }
 }
 
-/// The zip's own file name, as `export index` matches parts by it.
-fn part_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-fn base_record(entry: &str, part: &str) -> Map<String, Value> {
+/// The fields every record has: the entry, its part, whether it joined
+/// (`null` without `--report`), and the row's fields (`null` without a
+/// row).
+fn base_record(entry: &str, part: &str, row: &Row) -> Map<String, Value> {
     let mut record = Map::new();
     record.insert("entry".into(), Value::String(entry.to_owned()));
     record.insert("part".into(), Value::String(part.to_owned()));
+    let joined = match row {
+        None => Value::Null,
+        Some(row) => Value::Bool(row.is_some()),
+    };
+    record.insert("joined".into(), joined);
+    let row = row.as_ref().and_then(Option::as_ref);
+    let fields = row.map(|row| {
+        let mut fields = row.record();
+        fields["conversationName"] = json!(row.item.conversation_name);
+        fields["exportStatus"] = json!(row.status);
+        fields
+    });
+    for key in ROW_FIELDS {
+        let value = fields
+            .as_ref()
+            .and_then(|fields| fields.get(key))
+            .cloned()
+            .unwrap_or(Value::Null);
+        record.insert((*key).into(), value);
+    }
     record
 }
 
@@ -487,13 +747,13 @@ fn read_entry_bytes(
 }
 
 /// One record: the item's fields, or its error.
-fn parse_item(job: &Job, max_body_chars: usize, redactor: &Redactor) -> Value {
-    let mut record = base_record(&job.entry, &job.part);
-    let item = match parse_msg(&job.bytes) {
+fn parse_item(job: &Job, request: &ReadRequest, redactor: &Redactor) -> Value {
+    let mut record = base_record(&job.entry, &job.part, &job.row);
+    let item = match parse_msg_with(&job.bytes, request.options) {
         Ok(item) => item,
         Err(error) => return failed(record, error.code(), error.detail()),
     };
-    fill(&mut record, &item, max_body_chars, redactor);
+    fill(&mut record, &item, request, redactor);
     Value::Object(record)
 }
 
@@ -538,19 +798,31 @@ fn cut_body(text: &str, max: usize) -> String {
 fn fill(
     record: &mut Map<String, Value>,
     item: &MsgItem,
-    max_body_chars: usize,
+    request: &ReadRequest,
     redactor: &Redactor,
 ) {
     let time = |time: &Option<chrono::DateTime<chrono::Utc>>| {
         time.map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
     };
+    // Quoted history is cut from text, never from HTML, which `cli`
+    // refuses with `--cut-quoted`.
+    let mut quoted_cut = false;
+    let text = item.body.text().map(|text| match &item.body {
+        Body::HtmlSource(_) => text,
+        _ if request.cut_quoted => match cut_quoted(text) {
+            Some(cut) => {
+                quoted_cut = true;
+                cut
+            }
+            None => text,
+        },
+        _ => text,
+    });
     // Every URL in the body loses its query here, before the body is cut,
     // so that a query neither survives as an OData option of a body that
     // is one URL alone nor takes the place of text under the cap.
-    let text = item
-        .body
-        .text()
-        .map(|text| crate::redact::urls_in_free_text(text, redactor));
+    let text = text.map(|text| crate::redact::urls_in_free_text(text, redactor));
+    let max_body_chars = request.max_body_chars;
     let (body, truncated) = match text.as_deref() {
         Some(text) if text.chars().count() > max_body_chars => {
             (Some(cut_body(text, max_body_chars)), true)
@@ -583,9 +855,11 @@ fn fill(
                     .collect(),
             ),
         ),
+        ("headers", json!(item.headers)),
         ("body", json!(body)),
         ("bodySource", json!(item.body.source())),
         ("bodyTruncated", json!(truncated)),
+        ("quotedCut", json!(quoted_cut)),
         ("error", json!(error)),
         ("errorDetail", json!(detail)),
     ] {
@@ -603,19 +877,62 @@ fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool
     )
 }
 
-fn summary(log: &mut dyn Write, tally: &Tally) {
+fn summary(log: &mut dyn Write, tally: &Tally, joining: bool) {
+    let walked = &tally.walked;
     let _ = writeln!(
         log,
         "export read: {} item{} read, {} with an error{}",
         tally.read,
         if tally.read == 1 { "" } else { "s" },
         tally.failed,
-        if tally.skipped > 0 {
-            format!("; {} entries that are not .msg skipped", tally.skipped)
+        if walked.skipped > 0 {
+            format!("; {} entries that are not .msg skipped", walked.skipped)
         } else {
             String::new()
         }
     );
+    if joining {
+        let _ = writeln!(
+            log,
+            "  joined to the report: {}; with no report row: {}",
+            walked.joined, walked.unjoined
+        );
+        if let Some(left) = &walked.left {
+            if left.unjoined > 0 {
+                let _ = writeln!(
+                    log,
+                    "  report rows with no item in the parts given: {}",
+                    left.unjoined
+                );
+            }
+            if left.part_missing > 0 {
+                let _ = writeln!(
+                    log,
+                    "  report rows for parts not given: {} (in {} part{})",
+                    left.part_missing,
+                    left.parts_missing,
+                    if left.parts_missing == 1 { "" } else { "s" }
+                );
+            }
+        }
+    }
+    if walked.filtered > 0 {
+        let _ = writeln!(log, "  left out by the filters: {}", walked.filtered);
+    }
+    if walked.unselected > 0 || walked.unmatched > 0 {
+        let _ = writeln!(
+            log,
+            "  not asked for: {}; asked for and not found: {}",
+            walked.unselected, walked.unmatched
+        );
+    }
+    if tally.repeats > 0 {
+        let _ = writeln!(
+            log,
+            "  repeats dropped by --thread-dedup: {}",
+            tally.repeats
+        );
+    }
     for (class, (read, failed)) in &tally.by_class {
         let _ = writeln!(log, "  {}: {read} read, {failed} with an error", class);
     }

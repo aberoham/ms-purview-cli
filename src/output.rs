@@ -107,6 +107,7 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     "bcc",
     "attachments",
     "body",
+    "headers",
     "entry",
     "part",
     "errorDetail",

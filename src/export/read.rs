@@ -257,10 +257,11 @@ fn read_zips(
             if let Some(hook) = &probe.admitted {
                 hook(index);
             }
-            let entry = read_entry(&mut zip, at, request.max_entry_bytes);
-            if let Some(hook) = &probe.read {
-                hook(index);
-            }
+            let entry = read_entry(&mut zip, at, request.max_entry_bytes, || {
+                if let Some(hook) = &probe.read {
+                    hook(index);
+                }
+            });
             let sent = match entry {
                 Ok(bytes) => jobs
                     .send(Job {
@@ -420,8 +421,20 @@ fn base_record(entry: &str, part: &str) -> Map<String, Value> {
     record
 }
 
-/// Entry `index`'s bytes, or the error its record gets.
+/// Entry `index`'s bytes, or the error its record gets; `done` is called
+/// once either is known.
 fn read_entry(
+    zip: &mut ZipReader,
+    index: usize,
+    max_entry_bytes: u64,
+    done: impl FnOnce(),
+) -> std::result::Result<Vec<u8>, (&'static str, String)> {
+    let read = read_entry_bytes(zip, index, max_entry_bytes);
+    done();
+    read
+}
+
+fn read_entry_bytes(
     zip: &mut ZipReader,
     index: usize,
     max_entry_bytes: u64,

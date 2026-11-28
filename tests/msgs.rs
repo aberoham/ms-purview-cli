@@ -597,6 +597,8 @@ async fn a_slow_first_item_stops_admission_at_twice_the_jobs() {
     let admitted = Arc::new(AtomicUsize::new(0));
     let written = Arc::new(AtomicUsize::new(0));
     let most = Arc::new(AtomicUsize::new(0));
+    let read = Arc::new(AtomicUsize::new(0));
+    let most_read = Arc::new(AtomicUsize::new(0));
     let while_slow = Arc::new(AtomicUsize::new(0));
     let probe = ms_purview_cli::export::read::ReadProbe {
         admitted: Some({
@@ -604,6 +606,13 @@ async fn a_slow_first_item_stops_admission_at_twice_the_jobs() {
             Arc::new(move |_| {
                 let now = admitted.fetch_add(1, Ordering::SeqCst) + 1;
                 most.fetch_max(now - written.load(Ordering::SeqCst), Ordering::SeqCst);
+            })
+        }),
+        read: Some({
+            let (read, written, most_read) = (read.clone(), written.clone(), most_read.clone());
+            Arc::new(move |_| {
+                let now = read.fetch_add(1, Ordering::SeqCst) + 1;
+                most_read.fetch_max(now - written.load(Ordering::SeqCst), Ordering::SeqCst);
             })
         }),
         parsing: Some({
@@ -637,6 +646,8 @@ async fn a_slow_first_item_stops_admission_at_twice_the_jobs() {
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
     assert_eq!(while_slow.load(Ordering::SeqCst), 4);
     assert_eq!(most.load(Ordering::SeqCst), 4);
+    // No item is read into memory before it holds its permit.
+    assert_eq!(most_read.load(Ordering::SeqCst), 4);
     let records = lines(&run);
     assert_eq!(records.len(), 1_001);
     for (n, record) in records.iter().enumerate() {
@@ -713,7 +724,7 @@ async fn a_panic_while_parsing_is_that_items_error_and_the_rest_are_read() {
 async fn jobs_outside_one_to_sixteen_is_refused_before_any_zip_is_read() {
     let harness = Harness::new().await;
     let path = write_zip(&harness, "Items.1.001.export.zip", zip_of(&many_notes(1)));
-    for jobs in ["0", "17", "", " ", "four"] {
+    for jobs in ["0", "17", "543219", "", " ", "four"] {
         let run = harness
             .run(&["--json", "export", "read", &path, "--jobs", jobs])
             .await;
@@ -721,6 +732,10 @@ async fn jobs_outside_one_to_sixteen_is_refused_before_any_zip_is_read() {
         let document: Value = serde_json::from_str(&run.stdout()).unwrap();
         assert_eq!(document["error"]["code"], "CommandFailed", "{jobs:?}");
         assert!(run.stderr().is_empty(), "{jobs:?}");
+        // The value given is never repeated.
+        if jobs.len() > 2 {
+            assert!(!run.stdout().contains(jobs), "{jobs:?}");
+        }
     }
     let run = harness
         .run(&["export", "read", &path, "--jobs", "16"])
@@ -802,7 +817,13 @@ fn memory_stays_under_300_mb_for_20000_items_of_300_kb() {
         zips.push(path);
     }
     assert_eq!(n, 20_000);
-    let run = std::process::Command::new(assert_cmd::cargo::cargo_bin!("purview"))
+    let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin!("purview"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("PURVIEW_") {
+            command.env_remove(name);
+        }
+    }
+    let run = command
         .args(["export", "read"])
         .args(&zips)
         .env("PURVIEW_CONFIG_DIR", root.path().join("purview"))

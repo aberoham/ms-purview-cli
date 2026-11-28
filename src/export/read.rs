@@ -63,6 +63,9 @@ pub struct ReadProbe {
     /// Called on the reader thread once an item holds its permit, before
     /// it is read.
     pub admitted: Option<ItemHook>,
+    /// Called on the reader thread once an item's bytes are in memory, or
+    /// it has been refused unread.
+    pub read: Option<ItemHook>,
     /// Called on a worker thread just before an item is parsed. A panic
     /// here is a panic while parsing that item.
     pub parsing: Option<ItemHook>,
@@ -76,6 +79,7 @@ impl std::fmt::Debug for ReadProbe {
         formatter
             .debug_struct("ReadProbe")
             .field("admitted", &self.admitted.is_some())
+            .field("read", &self.read.is_some())
             .field("parsing", &self.parsing.is_some())
             .field("written", &self.written.is_some())
             .finish()
@@ -103,8 +107,9 @@ struct Job {
 enum Event {
     /// The record of the item at `index`.
     Record(usize, Value),
-    /// An entry that is not a `.msg`, skipped.
-    Skipped,
+    /// The entries that were not a `.msg`, skipped; sent once, when the
+    /// reader has walked every zip.
+    Skipped(usize),
     /// An items zip that could not be opened; the items before `index` are
     /// written, then the run fails.
     Failed(usize, PurviewError),
@@ -142,16 +147,39 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     let mut tally = Tally::default();
     let mut buffered: Vec<Value> = Vec::new();
     let written = std::thread::scope(|scope| {
-        {
+        // A thread the system refuses is the command's error. Returning
+        // drops the permits and the receiver, so the threads already
+        // started end.
+        let refused = |_: std::io::Error| {
+            PurviewError::message("export read could not start its threads; try a lower --jobs")
+        };
+        let mut started = {
             let (event_tx, probe) = (event_tx.clone(), probe.clone());
-            scope.spawn(move || read_zips(request, &probe, &permit_rx, &job_tx, &event_tx));
-        }
+            std::thread::Builder::new()
+                .spawn_scoped(scope, move || {
+                    read_zips(request, &probe, &permit_rx, &job_tx, &event_tx)
+                })
+                .map(drop)
+                .map_err(refused)
+        };
         for _ in 0..jobs {
+            if started.is_err() {
+                break;
+            }
             let (job_rx, event_tx) = (job_rx.clone(), event_tx.clone());
             let (redactor, probe) = (&redactor, &probe);
-            scope.spawn(move || parse_jobs(request, redactor, probe, &job_rx, &event_tx));
+            started = std::thread::Builder::new()
+                .spawn_scoped(scope, move || {
+                    parse_jobs(request, redactor, probe, &job_rx, &event_tx)
+                })
+                .map(drop)
+                .map_err(refused);
         }
         drop((job_rx, event_tx));
+        if let Err(error) = started {
+            drop((permit_tx, event_rx));
+            return Err(error);
+        }
         // Returning drops the receiver and the permits, which ends every
         // thread: a worker's send fails, and the reader's next permit.
         write_in_order(
@@ -198,6 +226,7 @@ fn read_zips(
         ratio: MAX_RATIO,
     };
     let mut index = 0;
+    let mut skipped = 0;
     for path in &request.zips {
         let part: Arc<str> = part_name(path).into();
         // The path is the user's own argument and is not repeated.
@@ -218,9 +247,7 @@ fn read_zips(
         let names: Vec<String> = zip.names().to_vec();
         for (at, name) in names.into_iter().enumerate() {
             if !name.to_ascii_lowercase().ends_with(".msg") {
-                if events.send(Event::Skipped).is_err() {
-                    return;
-                }
+                skipped += 1;
                 continue;
             }
             // No permit means the output thread has stopped.
@@ -230,7 +257,11 @@ fn read_zips(
             if let Some(hook) = &probe.admitted {
                 hook(index);
             }
-            let sent = match read_entry(&mut zip, at, request.max_entry_bytes) {
+            let entry = read_entry(&mut zip, at, request.max_entry_bytes);
+            if let Some(hook) = &probe.read {
+                hook(index);
+            }
+            let sent = match entry {
                 Ok(bytes) => jobs
                     .send(Job {
                         index,
@@ -250,6 +281,7 @@ fn read_zips(
             index += 1;
         }
     }
+    let _ = events.send(Event::Skipped(skipped));
 }
 
 /// A worker thread: parses each item it is given. A panic while parsing
@@ -300,7 +332,7 @@ fn write_in_order(
     let mut waiting: BTreeMap<usize, Result<Value>> = BTreeMap::new();
     for event in events.iter() {
         match event {
-            Event::Skipped => tally.skipped += 1,
+            Event::Skipped(count) => tally.skipped += count,
             Event::Record(index, record) => {
                 waiting.insert(index, Ok(record));
             }

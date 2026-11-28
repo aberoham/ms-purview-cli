@@ -1005,13 +1005,15 @@ Settled in the first `.msg` reader PR (PR 5.1 with the body selection of PR 5.2)
   The `msg-crosscheck` CI job waits for PR 5.3.
 
 Settled in PR 5.2a (the pipeline of section 4.11):
-- `--jobs` takes 1 to 16, default 4. The window is `2 × jobs` items, each up to
+- `--jobs` takes 1 to 16, default 4; any other value is refused with a fixed message that
+  does not repeat it. A thread the system will not start is the command's error. The window is `2 × jobs` items, each up to
   `--max-entry-bytes`, so the largest window is 32 items. Records are unchanged, and the
   output, stdout and stderr, is byte for byte the same for every `--jobs`: on the
   maintainer's private export it was the same as before the pipeline for 1, 4 and 16
   (Observed).
-- A permit is taken for each `.msg` entry, including one refused before parsing
-  (`entryTooLarge`, `entryUnreadable`); an entry that is not a `.msg` takes none.
+- A permit is taken for each `.msg` entry, before it is read, including one refused before
+  parsing (`entryTooLarge`, `entryUnreadable`); an entry that is not a `.msg` takes none
+  and is counted on the reader thread, so skipped entries queue nothing.
 - A panic while an item is parsed gives that item `cfbInvalid` with a fixed `errorDetail`,
   and the run goes on. The panic's own message still goes to the process's stderr through
   Rust's panic hook, outside the redacting writer, as a panic in `html2text` did before.
@@ -3027,7 +3029,8 @@ The `aberoham/homebrew-tap` formula `purview` reads releases, as it does for `en
 | `encoding_rs` | | 5.2 |
 | `html2text` | | 5.2 |
 
-Dev-dependencies: `wiremock`, `assert_cmd`, `predicates`, `tempfile`.
+Dev-dependencies: `wiremock`, `assert_cmd`, `predicates`, `tempfile`, and `libc` for the
+memory test's peak resident memory (PR 5.2a).
 
 The release profile is `lto = true`, `codegen-units = 1`, `strip = true`. `Cargo.toml` declares the
 minimum Rust version; local rustup builds and CI use the release pinned in

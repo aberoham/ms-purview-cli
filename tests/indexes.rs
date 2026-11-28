@@ -598,7 +598,7 @@ async fn a_whole_export_package_is_refused_as_an_items_zip() {
         &dir.path().join("package.zip"),
         &[
             ("Items_1_a.csv".to_owned(), b"Target path\n".to_vec()),
-            (format!("{PART}"), b"PK".to_vec()),
+            (PART.to_owned(), b"PK".to_vec()),
         ],
     );
     let run = run(dir.path(), &["--json", "export", "index", path(&package)]).await;

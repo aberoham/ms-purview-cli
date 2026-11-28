@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
@@ -146,6 +147,9 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     let (event_tx, event_rx) = unbounded::<Event>();
     let mut tally = Tally::default();
     let mut buffered: Vec<Value> = Vec::new();
+    // Set once the output has stopped, so that the reader opens no more
+    // zips and walks no more entries for nothing.
+    let stopped = AtomicBool::new(false);
     let written = std::thread::scope(|scope| {
         // A thread the system refuses is the command's error. Returning
         // drops the permits and the receiver, so the threads already
@@ -154,10 +158,10 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
             PurviewError::message("export read could not start its threads; try a lower --jobs")
         };
         let mut started = {
-            let (event_tx, probe) = (event_tx.clone(), probe.clone());
+            let (event_tx, probe, stopped) = (event_tx.clone(), probe.clone(), &stopped);
             std::thread::Builder::new()
                 .spawn_scoped(scope, move || {
-                    read_zips(request, &probe, &permit_rx, &job_tx, &event_tx)
+                    read_zips(request, &probe, stopped, &permit_rx, &job_tx, &event_tx)
                 })
                 .map(drop)
                 .map_err(refused)
@@ -177,12 +181,13 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         }
         drop((job_rx, event_tx));
         if let Err(error) = started {
+            stopped.store(true, Ordering::Relaxed);
             drop((permit_tx, event_rx));
             return Err(error);
         }
         // Returning drops the receiver and the permits, which ends every
         // thread: a worker's send fails, and the reader's next permit.
-        write_in_order(
+        let written = write_in_order(
             env,
             request,
             marker.as_deref(),
@@ -191,7 +196,9 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
             permit_tx,
             &mut tally,
             &mut buffered,
-        )
+        );
+        stopped.store(true, Ordering::Relaxed);
+        written
     });
     written?;
     summary(&mut env.stderr, &tally);
@@ -215,6 +222,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
 fn read_zips(
     request: &ReadRequest,
     probe: &ReadProbe,
+    stopped: &AtomicBool,
     permits: &Receiver<()>,
     jobs: &Sender<Job>,
     events: &Sender<Event>,
@@ -228,6 +236,9 @@ fn read_zips(
     let mut index = 0;
     let mut skipped = 0;
     for path in &request.zips {
+        if stopped.load(Ordering::Relaxed) {
+            return;
+        }
         let part: Arc<str> = part_name(path).into();
         // The path is the user's own argument and is not repeated.
         let mut zip = match ZipReader::open(path, limits) {
@@ -247,6 +258,9 @@ fn read_zips(
         let names: Vec<String> = zip.names().to_vec();
         for (at, name) in names.into_iter().enumerate() {
             if !name.to_ascii_lowercase().ends_with(".msg") {
+                if stopped.load(Ordering::Relaxed) {
+                    return;
+                }
                 skipped += 1;
                 continue;
             }

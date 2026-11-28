@@ -1444,6 +1444,7 @@ struct ExportReadArgs {
     #[arg(
         long,
         value_name = "N",
+        allow_negative_numbers = true,
         help = "Threads that parse items, 1 to 16 (default 4); the output is the same for every value"
     )]
     jobs: Option<String>,

@@ -600,6 +600,8 @@ async fn a_slow_first_item_stops_admission_at_twice_the_jobs() {
     let read = Arc::new(AtomicUsize::new(0));
     let most_read = Arc::new(AtomicUsize::new(0));
     let while_slow = Arc::new(AtomicUsize::new(0));
+    let others = Arc::new(AtomicUsize::new(0));
+    let others_while_slow = Arc::new(AtomicUsize::new(0));
     let probe = ms_purview_cli::export::read::ReadProbe {
         admitted: Some({
             let (admitted, written, most) = (admitted.clone(), written.clone(), most.clone());
@@ -617,18 +619,24 @@ async fn a_slow_first_item_stops_admission_at_twice_the_jobs() {
         }),
         parsing: Some({
             let (admitted, while_slow) = (admitted.clone(), while_slow.clone());
+            let (others, others_while_slow) = (others.clone(), others_while_slow.clone());
             Arc::new(move |index| {
                 if index != 0 {
+                    others.fetch_add(1, Ordering::SeqCst);
                     return;
                 }
-                // Held until the window is full, then a while longer, so
-                // that an item admitted past the window would be seen.
+                // Held until the window is full and the other worker has
+                // parsed the items behind it, then a while longer, so that
+                // an item admitted past the window would be seen.
                 let deadline = Instant::now() + Duration::from_secs(10);
-                while admitted.load(Ordering::SeqCst) < 4 && Instant::now() < deadline {
+                while (admitted.load(Ordering::SeqCst) < 4 || others.load(Ordering::SeqCst) < 3)
+                    && Instant::now() < deadline
+                {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 std::thread::sleep(Duration::from_millis(200));
                 while_slow.store(admitted.load(Ordering::SeqCst), Ordering::SeqCst);
+                others_while_slow.store(others.load(Ordering::SeqCst), Ordering::SeqCst);
             })
         }),
         written: Some({
@@ -645,6 +653,8 @@ async fn a_slow_first_item_stops_admission_at_twice_the_jobs() {
         .await;
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
     assert_eq!(while_slow.load(Ordering::SeqCst), 4);
+    // The second worker parsed the three items behind the slow one.
+    assert_eq!(others_while_slow.load(Ordering::SeqCst), 3);
     assert_eq!(most.load(Ordering::SeqCst), 4);
     // No item is read into memory before it holds its permit.
     assert_eq!(most_read.load(Ordering::SeqCst), 4);
@@ -724,7 +734,7 @@ async fn a_panic_while_parsing_is_that_items_error_and_the_rest_are_read() {
 async fn jobs_outside_one_to_sixteen_is_refused_before_any_zip_is_read() {
     let harness = Harness::new().await;
     let path = write_zip(&harness, "Items.1.001.export.zip", zip_of(&many_notes(1)));
-    for jobs in ["0", "17", "543219", "", " ", "four"] {
+    for jobs in ["0", "17", "543219", "-1", "", " ", "four"] {
         let run = harness
             .run(&["--json", "export", "read", &path, "--jobs", jobs])
             .await;
@@ -735,6 +745,15 @@ async fn jobs_outside_one_to_sixteen_is_refused_before_any_zip_is_read() {
         // The value given is never repeated.
         if jobs.len() > 2 {
             assert!(!run.stdout().contains(jobs), "{jobs:?}");
+        }
+        if !jobs.trim().is_empty() {
+            assert!(
+                document["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--jobs must be a whole number from 1 to 16"),
+                "{jobs:?}"
+            );
         }
     }
     let run = harness

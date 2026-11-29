@@ -2371,9 +2371,14 @@ it.
 observed for `report` (PR 2.5) and stays experimental for `export create` until observed
 (section 3.5). The plan always shows the setting.
 
-The `report` plan warns that rows can far exceed the estimate. In one observed tenant:
+With Teams context on, the `report` plan warns that rows can far exceed the estimate. In
+one observed tenant, with Teams context on:
 - a small report held about 10 rows per estimated item;
 - a large one about 37, or about 3 unique items per estimated item.
+
+With Teams context off (`--no-teams-context` or `defaults.teams_context: false`), the plan
+says instead that the one report observed without it held one row per estimated item
+(PR 2.5, Observed), and gives that many rows for the latest estimate.
 
 The estimate seems to count a Teams conversation once, while the report lists each message
 and each mailbox copy (Derived).

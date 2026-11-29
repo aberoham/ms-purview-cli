@@ -282,21 +282,14 @@ fn in_list(word: &str) -> bool {
         .is_ok()
 }
 
-/// Whether a word is on the list, or is a plural of one that is: `-s`,
-/// `-es` and `-ies` (for `-y`) are tried, so that `headcounts` and `KPIs`
-/// count as their singular does.
+/// Whether a word is on the list, or is the plural in `-s` of one that
+/// is. SCOWL lists its own plurals; this covers the hand-kept words and
+/// abbreviations, so that `headcounts` and `KPIs` count as their singular.
 fn listed(word: &str) -> bool {
-    let short = |stem: &str| stem.chars().count() < 4;
     in_list(word)
         || word
-            .strip_suffix("ies")
-            .is_some_and(|stem| short(stem) || in_list(&format!("{stem}y")))
-        || word
-            .strip_suffix("es")
-            .is_some_and(|stem| short(stem) || in_list(stem))
-        || word
             .strip_suffix('s')
-            .is_some_and(|stem| short(stem) || in_list(stem))
+            .is_some_and(|stem| stem.chars().count() < 4 || in_list(stem))
 }
 
 /// The endings of English contractions and possessives, after `’` has

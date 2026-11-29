@@ -2130,7 +2130,7 @@ audit log, not to a log inside the case (Docs).
   `export create` and `operation get --check`) is assumed to leave no audit record of who
   fetched it (Assumption). The tool's own records of a download are the `manifest.json` in
   the download directory and, only under `--trace DIR`, one file per download request in
-  that directory (section 4.9). Both are local to the machine that made the download.
+  `DIR` (section 4.9). Both are local to the machine that made the download.
 
 ### 6.2 Plan, approve, send
 

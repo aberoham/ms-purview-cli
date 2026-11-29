@@ -435,9 +435,12 @@ classified. The first rule that matches wins:
    is not evidence of a name.
 7. A token that is not made of common English words → specific: it is
    taken for a name. The token is split into words at anything that is not
-   a letter (KQL may read such a character as a space, Docs). A
-   contraction or possessive loses its ending, so `doesn't` is looked up as
-   `does`, and accents are ignored. Each word is looked up, ignoring case,
+   a letter, an apostrophe or a combining mark (KQL may read such a
+   character as a space, Docs). A contraction or possessive loses its
+   endings in turn, so `doesn't` is looked up as `does` and `wouldn't've` as
+   `would`; an apostrophe left inside splits the word again; a plural in
+   `-s` counts as its singular (`KPIs`); and accents, combining marks and
+   ligatures (`ﬁ`, `œ`) are folded. Each word is looked up, ignoring case,
    in two bundled lists:
    - SCOWL at its standard size: about 90,000 words of four letters or
      more, with days, months, places, common first names and well-known
@@ -463,7 +466,8 @@ Rule 1 compares the whole text, not each token: `guard.specific_terms:
 Rule 1 also takes `--agreed-term TEXT` (repeatable) on `kql`, `search
 create`, `estimate`, `report` and `export create`: a phrase or word the
 requester agrees is a name, compared with the whole text as the lists
-are, for that one command. `guard.generic_terms` still wins over it. The
+are, for that one command. `guard.generic_terms` still wins over it: such a
+term is reported in the plan as not applied, and is not recorded. The
 plan lists the agreed terms, and `search create`, `report` and `export
 create` record them in the search's or report's description. Nothing is
 read back from Purview, so each later action needs its own

@@ -349,6 +349,7 @@ mod tests {
         assert!(words("orders-api AND NOT Brindlewick").is_empty());
         assert!(words("orders-api OR retention").is_empty());
         assert_eq!(words("Brindlewick OR Brindlewick"), ["Brindlewick"]);
+        assert_eq!(words("\"DOESN'T\u{2013}Brindlewick\""), ["Brindlewick"]);
     }
 
     #[test]

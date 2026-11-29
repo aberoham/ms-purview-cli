@@ -321,10 +321,12 @@ pub fn uncommon_parts(token: &str) -> Vec<String> {
         .flat_map(|word| {
             // Endings in turn, as in `wouldn't've`.
             let mut word = word;
-            while let Some(shorter) = CONTRACTIONS
-                .iter()
-                .find_map(|ending| word.strip_suffix(ending))
-            {
+            // Compared ignoring case, as a plan names words as written.
+            while let Some(shorter) = CONTRACTIONS.iter().find_map(|ending| {
+                let cut = word.len().checked_sub(ending.len())?;
+                (word.is_char_boundary(cut) && word[cut..].eq_ignore_ascii_case(ending))
+                    .then(|| &word[..cut])
+            }) {
                 word = shorter;
             }
             word.split('\'')

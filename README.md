@@ -6,7 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/aberoham/ms-purview-cli/ci.yml?branch=main&label=CI)](https://github.com/aberoham/ms-purview-cli/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/github/license/aberoham/ms-purview-cli)](LICENSE)
 
-Status: `v0.5.0`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
+Status: `v0.5.1`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
 
 Sibling project of [ms-entra-cli](https://github.com/aberoham/ms-entra-cli), sharing output, configuration and credential-storage conventions.
 
@@ -95,6 +95,12 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 - `purview parse items <zip>`: an item report's unique items as JSON Lines, with the copies of each and the number of mailboxes holding them, filtered by date, subject, class, sender or workload; `--all-rows` writes every row instead.
 - `purview parse profile <zip>` (`--top`, `--bucket day|week|month`, `--merge-local-part`, and the filters of `parse items`): count an item report's unique items by class, workload, sender, sender domain, Teams conversation and date, with the copies per item. Senders are normalised through `identity` in `config.json`. `purview report --profile` adds the same profile to the report's result.
 - `purview export index <items.zip>... --report <Reports-…zip>`: list the items in an export's items zips as JSON Lines, each joined to its row of the export's report, without reading any message; it exits 4 when an item and its row do not match up.
+
+**Added in `v0.5.1` (2026-11-29):**
+
+- The guard takes a single word that is not a common English word for a name, whatever its case; `--agreed-term TEXT` on `kql` and the write commands marks a phrase the requester agrees is a name.
+- The local readers leave out Microsoft 365 Copilot conversations that a Teams search finds, and count them; `--include-copilot` keeps them. Plans warn when a query can match Teams messages.
+- `purview --version` and `-V`; `locationsWithHits` in the `estimate` result; a plan warning for a search with no end date.
 
 **Planned roadmap (not yet built, no dates):**
 

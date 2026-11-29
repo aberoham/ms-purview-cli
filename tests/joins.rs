@@ -1038,12 +1038,13 @@ async fn copilot_conversations_are_left_out_unless_asked_for() {
         &harness,
         &[
             (1, note("One", "Text").build()),
-            (2, copilot.clone()),
+            (2, note("Two", "Prompt text").build()),
             (3, copilot),
         ],
     );
-    // Item 2 is a Copilot conversation by its row; item 3 has no row and
-    // is one by its own class.
+    // Item 2 is a Copilot conversation by its row alone (its own class is
+    // IPM.Note), so it is skipped unread; item 3 has no row and is one by
+    // its own class.
     let report = report(&harness, &[row(1, PART, "IPM.Note"), row(2, PART, COPILOT)]);
     let run = harness
         .run(&["export", "read", &zip, "--report", &report])
@@ -1074,11 +1075,11 @@ async fn copilot_conversations_are_left_out_unless_asked_for() {
     assert_eq!(lines(&run).len(), 3, "{}", run.stdout());
     assert!(!run.stderr().contains("Copilot"), "{}", run.stderr());
 
-    // Without a report, the class is the item's own.
+    // Without a report, the class is the item's own: only item 3 is one.
     let run = harness.run(&["export", "read", &zip]).await;
-    assert_eq!(lines(&run).len(), 1, "{}", run.stdout());
+    assert_eq!(lines(&run).len(), 2, "{}", run.stdout());
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
-    assert!(run.stderr().contains("Copilot conversations not read: 2"));
+    assert!(run.stderr().contains("Copilot conversations not read: 1"));
 }
 
 /// `export index` does not list an entry whose row is a Copilot

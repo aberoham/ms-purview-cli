@@ -396,8 +396,11 @@ impl ItemsGate {
     }
 
     /// Why the items parts are not to be downloaded, or `None` when they
-    /// may be.
+    /// may be, as when there are none.
     fn refusal(&self, counted: &ExportCount) -> Option<String> {
+        if counted.parts == 0 {
+            return None;
+        }
         let Some(max_items) = self.max_items else {
             return Some(format!("no item limit is set: {}", self.source));
         };
@@ -464,8 +467,15 @@ fn items_parts_done(record: &OperationRecord, done: &[super::download::Done]) ->
         .unwrap_or_default()
         .iter()
         .filter_map(|file| file.file_name.as_deref())
-        .filter(|name| is_items_part(name))
+        .filter(|name| beyond_report(name))
         .all(|name| done.iter().any(|done| done.server_name == name))
+}
+
+/// Whether the second fetch, not the report part's, downloads a file
+/// named `name`: every items part, and any other file that is not a
+/// `Reports-` one, so that the limits cover all of them.
+fn beyond_report(name: &str) -> bool {
+    !name.is_empty() && !super::download::Keep::Reports.allows(name)
 }
 
 /// The `download` command that fetches an export's items parts, as the
@@ -512,7 +522,7 @@ impl ExportCount {
             .map(|detail| detail.files().to_vec())
             .unwrap_or_default()
             .iter()
-            .filter(|file| file.file_name.as_deref().is_some_and(is_items_part))
+            .filter(|file| file.file_name.as_deref().is_some_and(beyond_report))
             .map(|file| file.size)
             .collect();
         let mut count = Self {

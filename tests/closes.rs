@@ -723,6 +723,50 @@ async fn a_folder_named_like_an_items_part_is_not_message_content() {
 }
 
 #[tokio::test]
+async fn an_empty_case_folder_gets_no_notice() {
+    let harness = ready(&[case("closed", MARKED)]).await;
+    let root = harness.root.path().join("data");
+    std::fs::create_dir_all(root.join("cases").join(CASE)).unwrap();
+    let run = harness
+        .run_with(&close(&["--json", "--yes"]), |env, _| {
+            env.data_dir = Some(root.clone());
+        })
+        .await;
+    assert!(
+        !run.stderr().contains("this computer holds"),
+        "{}",
+        run.stderr()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_cases_folder_above_the_case_is_not_followed() {
+    let harness = ready(&[case("closed", MARKED)]).await;
+    let root = harness.root.path().join("data");
+    let elsewhere = harness.root.path().join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join(CASE).join("op")).unwrap();
+    std::fs::write(
+        elsewhere.join(CASE).join("op").join("Items.1.001.zip"),
+        b"zip",
+    )
+    .unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("cases")).unwrap();
+    let run = harness
+        .run_with(&close(&["--json", "--yes"]), |env, _| {
+            env.data_dir = Some(root.clone());
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(
+        !run.stderr().contains("this computer holds"),
+        "{}",
+        run.stderr()
+    );
+}
+
+#[tokio::test]
 async fn a_bad_download_limit_does_not_stop_a_close() {
     let harness = ready(&[case("closed", MARKED)]).await;
     let file = harness.config_dir().join("config.json");

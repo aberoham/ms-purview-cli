@@ -556,15 +556,28 @@ pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
     // names it from any working directory.
     let root = std::path::absolute(crate::config::normalise(root)).ok()?;
     let dir = root.join("cases").join(case.to_string());
-    // A link is not followed: only a directory the tool made is named.
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+    // No link is followed, here or above: only directories the tool made
+    // are named, as downloads refuse a link (on Windows, any reparse
+    // point) at each of them.
+    for step in [root.clone(), root.join("cases"), dir.clone()] {
+        if !matches!(crate::config::check_dir_kind(&step), Ok(Some(_))) {
+            return None;
+        }
+    }
+    let operations: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| matches!(crate::config::check_dir_kind(path), Ok(Some(_))))
+        .collect();
+    // An empty case folder holds nothing to remove.
+    if operations.is_empty() {
         return None;
     }
-    let operations = std::fs::read_dir(&dir).ok()?.flatten();
     let with_items = operations
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter(|entry| {
-            std::fs::read_dir(entry.path()).is_ok_and(|files| {
+        .iter()
+        .filter(|operation| {
+            std::fs::read_dir(operation).is_ok_and(|files| {
                 files.flatten().any(|file| {
                     file.file_type().is_ok_and(|kind| kind.is_file())
                         && file

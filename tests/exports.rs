@@ -1511,3 +1511,39 @@ async fn a_bad_ratio_does_not_stop_the_runs_that_do_not_use_it() {
     let run = setup.run(&["--json", "--dry-run"]).await;
     assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
 }
+
+#[tokio::test]
+async fn an_export_with_no_items_part_is_not_refused() {
+    let mut setup = Setup::new().await;
+    setup.parts.truncate(1);
+    // No estimated count, so no limit could be set; there is nothing past
+    // the report part to limit.
+    setup.parts[0].bytes = report_with_rows(0, 0);
+    let mut latest = estimate(json!(GIB));
+    latest.as_object_mut().unwrap().remove("indexedItemCount");
+    setup.preflight(json!({"value": []}), latest).await;
+    setup.accept().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    setup.serve().await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.json()["results"]["result"]["items"]["itemsParts"], 0);
+}
+
+#[tokio::test]
+async fn a_file_that_is_neither_report_nor_items_counts_towards_max_size() {
+    let mut setup = Setup::new().await;
+    setup.parts.push(Part {
+        name: "Other-part.zip",
+        key: "other",
+        bytes: items_part(),
+    });
+    setup.ready_with(2, 1, 0).await;
+    let items_only = setup.parts[1].bytes.len().to_string();
+    let run = setup
+        .run(&["--json", "--yes", "--max-size", &items_only])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    assert_eq!(run.json()["results"]["result"]["items"]["itemsParts"], 2);
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+}

@@ -2378,7 +2378,8 @@ one observed tenant, with Teams context on:
 
 With Teams context off (`--no-teams-context` or `defaults.teams_context: false`), the plan
 says instead that the one report observed without it held one row per estimated item
-(PR 2.5, Observed), and gives that many rows for the latest estimate.
+(PR 2.5, Observed), and, when the latest estimate includes an item count, gives that many
+rows.
 
 The estimate seems to count a Teams conversation once, while the report lists each message
 and each mailbox copy (Derived).

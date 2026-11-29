@@ -700,6 +700,39 @@ async fn a_close_names_the_local_copies_of_the_case_and_how_to_remove_them() {
     assert!(stderr.contains("in 2 operation folders"), "{stderr}");
 }
 
+#[tokio::test]
+async fn a_folder_named_like_an_items_part_is_not_message_content() {
+    let harness = ready(&[case("closed", MARKED)]).await;
+    let root = harness.root.path().join("data");
+    let operation = root
+        .join("cases")
+        .join(CASE)
+        .join("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001");
+    std::fs::create_dir_all(operation.join("Items.1.001.zip")).unwrap();
+    let run = harness
+        .run_with(&close(&["--json", "--yes"]), |env, _| {
+            env.data_dir = Some(root.clone());
+        })
+        .await;
+    assert!(
+        run.stderr()
+            .contains("holds reports downloaded for this case"),
+        "{}",
+        run.stderr()
+    );
+}
+
+#[tokio::test]
+async fn a_bad_download_limit_does_not_stop_a_close() {
+    let harness = ready(&[case("closed", MARKED)]).await;
+    let file = harness.config_dir().join("config.json");
+    let mut config = harness.config();
+    config["download"] = json!({"max_size": "lots"});
+    std::fs::write(&file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let run = harness.run(&close(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_linked_case_folder_is_not_named() {

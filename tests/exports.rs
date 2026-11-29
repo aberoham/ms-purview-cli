@@ -1193,9 +1193,10 @@ async fn the_items_are_downloaded_at_ten_times_the_estimate_and_not_above() {
         "{message}"
     );
     assert!(
-        message.contains(&format!("'purview download {CASE} {OP}'")),
+        message.contains(&format!(" download {CASE} {OP}'")),
         "{message}"
     );
+    assert!(message.contains("'purview --account="), "{message}");
     let result = &run.json()["results"]["result"];
     assert_eq!(result["items"]["itemsDownloaded"], false);
     // The report part was still read for the collection.
@@ -1364,4 +1365,149 @@ async fn the_limits_need_the_download() {
     let run = setup.run(&["--json", "--dry-run", "--no-download"]).await;
     let preflight = run.json()["results"]["plan"]["preflight"].to_string();
     assert!(!preflight.contains("items download"), "{preflight}");
+}
+
+#[tokio::test]
+async fn the_report_part_keeps_its_status_after_the_items_are_downloaded() {
+    let mut setup = Setup::new().await;
+    setup.ready_with(2, 1, 0).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let files = run.json()["results"]["result"]["files"].clone();
+    let statuses: Vec<(&str, &str)> = files
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            (
+                file["fileName"].as_str().unwrap(),
+                file["status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        statuses,
+        [(REPORT_NAME, "downloaded"), (ITEMS_1, "downloaded")]
+    );
+}
+
+#[tokio::test]
+async fn every_report_part_counts_towards_the_limit() {
+    let mut setup = Setup::new().await;
+    setup.parts.insert(
+        1,
+        Part {
+            name: "Reports-second.zip",
+            key: "report2",
+            bytes: report_with_rows(11, 0),
+        },
+    );
+    // 11 + 11 rows against a limit of 20.
+    setup.ready_with(2, 11, 0).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    assert_eq!(run.json()["results"]["result"]["items"]["reportItems"], 22);
+    assert!(!setup.downloaded_keys().await.contains(&"items1".to_owned()));
+}
+
+#[tokio::test]
+async fn a_report_part_that_is_not_an_item_report_adds_nothing_and_one_unreadable_stops() {
+    let mut setup = Setup::new().await;
+    setup.parts.insert(
+        1,
+        Part {
+            name: "Reports-summary-only.zip",
+            key: "report2",
+            bytes: zip_of(&[(
+                "Summary-2026-01-05_09-00-00.csv",
+                b"\xef\xbb\xbfJob ID,j,x\r\n",
+            )]),
+        },
+    );
+    setup.ready_with(2, 3, 0).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.json()["results"]["result"]["items"]["reportItems"], 3);
+
+    let mut setup = Setup::new().await;
+    setup.parts.insert(
+        1,
+        Part {
+            name: "Reports-hostile.zip",
+            key: "report2",
+            // A zip the reader refuses (HostileZip), not one with no items
+            // file.
+            bytes: zip_of(&[("../Items_0_2026-01-05_09-00-00.csv", b"x\r\n")]),
+        },
+    );
+    setup.ready_with(2, 3, 0).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let codes = run.json()["outcome"]["reasons"].to_string();
+    assert!(codes.contains("ItemsNotDownloaded"), "{codes}");
+    assert!(codes.contains("HostileZip"), "{codes}");
+    assert!(!setup.downloaded_keys().await.contains(&"items1".to_owned()));
+}
+
+#[tokio::test]
+async fn items_downloaded_is_false_when_an_items_part_cannot_be_fetched() {
+    let mut setup = Setup::new().await;
+    setup.parts[0].bytes = report_with_rows(1, 0);
+    setup.parts.push(Part {
+        name: ITEMS_2,
+        key: "items2",
+        bytes: items_part(),
+    });
+    setup.preflight(json!({"value": []}), estimate_of(2)).await;
+    setup.accept().await;
+    let mut record = setup.succeeded();
+    record["exportFileMetadata"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("downloadUrl");
+    setup.get(&operation_path(), record).await;
+    setup.serve().await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    assert_eq!(
+        run.json()["results"]["result"]["items"]["itemsDownloaded"],
+        false
+    );
+    assert_eq!(setup.downloaded_keys().await, ["report", "items1"]);
+}
+
+#[tokio::test]
+async fn the_download_command_keeps_the_out_directory() {
+    let mut setup = Setup::new().await;
+    setup.ready_with(2, 21, 0).await;
+    let out = setup.harness.root.path().join("my evidence");
+    let out_text = out.to_string_lossy().into_owned();
+    let run = setup.run(&["--json", "--yes", "--out", &out_text]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let message = run.json()["outcome"]["reasons"][0]["message"].to_string();
+    assert!(
+        message.contains(&format!(" --out '{out_text}'")),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_bad_ratio_does_not_stop_the_runs_that_do_not_use_it() {
+    let setup = Setup::new().await;
+    set_config(
+        &setup.harness,
+        "volume",
+        json!({"export_items_per_estimated_item": "lots"}),
+    );
+    setup.ready().await;
+    for args in [
+        &["--json", "--dry-run", "--max-items", "5"][..],
+        &["--json", "--dry-run", "--no-download"][..],
+        &["--json", "--dry-run", "--no-wait"][..],
+    ] {
+        let run = setup.run(args).await;
+        assert_eq!(run.outcome.exit_code, 0, "{args:?} {}", run.stdout());
+    }
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
 }

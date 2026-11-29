@@ -436,6 +436,57 @@ impl ItemsGate {
     }
 }
 
+/// The two fetches of an export as one: the first's files keep their
+/// status (the second finds them again in the manifest), the second's are
+/// added, and the second's reasons replace the first's, which it repeats.
+fn merged(
+    first: super::download::Fetched,
+    second: super::download::Fetched,
+) -> super::download::Fetched {
+    let mut done = first.done;
+    for file in second.done {
+        if !done.iter().any(|kept| kept.server_name == file.server_name) {
+            done.push(file);
+        }
+    }
+    super::download::Fetched {
+        done,
+        reasons: second.reasons,
+        interrupted: second.interrupted,
+    }
+}
+
+/// Whether every items part `record` names was downloaded.
+fn items_parts_done(record: &OperationRecord, done: &[super::download::Done]) -> bool {
+    record
+        .detail()
+        .map(|detail| detail.files().to_vec())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|file| file.file_name.as_deref())
+        .filter(|name| is_items_part(name))
+        .all(|name| done.iter().any(|done| done.server_name == name))
+}
+
+/// The `download` command that fetches an export's items parts, as the
+/// signed-in account and into the directory `export create` used.
+fn download_command(
+    after: &After<'_>,
+    case: CaseId,
+    operation: &OperationId,
+    out: &Option<PathBuf>,
+) -> String {
+    let account = super::operation::shell_word(&after.session.account.email);
+    let out = out.as_ref().map_or(String::new(), |out| {
+        let out = std::path::absolute(crate::config::normalise(out)).unwrap_or(out.clone());
+        format!(
+            " --out {}",
+            super::operation::shell_word(&out.to_string_lossy())
+        )
+    });
+    format!("purview --account={account} download {case} {operation}{out}")
+}
+
 /// An export's counts, read before its items parts are downloaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ExportCount {
@@ -466,7 +517,10 @@ impl ExportCount {
             .collect();
         let mut count = Self {
             parts: parts.len(),
-            bytes: parts.iter().copied().sum(),
+            // `None` when a part has no size or the total overflows.
+            bytes: parts.iter().try_fold(0u64, |total, size| {
+                size.and_then(|size| total.checked_add(size))
+            }),
             ..Self::default()
         };
         let names = evidence_files(record)
@@ -476,12 +530,20 @@ impl ExportCount {
             include_copilot: true,
             ..Default::default()
         };
-        count.why = Some("no report part was downloaded".into());
-        // The first report part that reads as an item report is counted,
-        // in Graph's order, as the collection check takes the first with a
-        // Locations file.
-        for report in done.iter().filter(|done| names.contains(&done.server_name)) {
-            let mut copilot = 0u64;
+        // Every report part is counted, and the counts added, so that a
+        // second part cannot hold items the limit did not see. A part that
+        // is not an item report (no `Items_N_*.csv`) adds nothing; one that
+        // was not downloaded, or cannot be read, leaves the count unknown.
+        if names.is_empty() {
+            count.why = Some("no report part was downloaded".into());
+            return count;
+        }
+        let (mut items, mut copilot, mut counted) = (0u64, 0u64, false);
+        for name in &names {
+            let Some(report) = done.iter().find(|done| done.server_name == *name) else {
+                count.why = Some("a report part was not downloaded".into());
+                return count;
+            };
             let read = crate::report::items::read(&report.path, limits, &filters, |row| {
                 if row
                     .item
@@ -495,13 +557,21 @@ impl ExportCount {
             });
             match read {
                 Ok(tally) => {
-                    count.items = Some(tally.rows);
-                    count.copilot = copilot;
-                    count.why = None;
-                    break;
+                    items = items.saturating_add(tally.rows);
+                    counted = true;
                 }
-                Err(error) => count.why = Some(error.metadata().0.to_owned()),
+                Err(PurviewError::NotAReportZip(_)) => {}
+                Err(error) => {
+                    count.why = Some(error.metadata().0.to_owned());
+                    return count;
+                }
             }
+        }
+        if counted {
+            count.items = Some(items);
+            count.copilot = copilot;
+        } else {
+            count.why = Some("no report part holds an items file".into());
         }
         count
     }
@@ -732,22 +802,22 @@ impl ActionRun {
             let mut fetched = fetch(&mut after.session, case, &record, &request, context).await?;
             if let (Some(gate), false) = (&self.gate, fetched.interrupted) {
                 let counted = ExportCount::of(&record, &fetched.done, limits);
+                let command = download_command(after, case, &operation, &self.out);
                 let log = &mut after.session.env.stderr;
                 let _ = writeln!(log, "{}", counted.line(&operation));
                 match gate.refusal(&counted) {
                     None => {
                         request.keep = super::download::Keep::Every;
-                        // The report part is found again in the manifest,
-                        // so this fetch's files and reasons are the whole.
-                        fetched =
+                        let second =
                             fetch(&mut after.session, case, &record, &request, context).await?;
-                        items = Some(counted.to_json(gate, !fetched.interrupted));
+                        fetched = merged(fetched, second);
+                        let every = items_parts_done(&record, &fetched.done);
+                        items = Some(counted.to_json(gate, every && !fetched.interrupted));
                     }
                     Some(why) => {
                         let message = format!(
                             "the items parts of export {operation} were not downloaded: {why}. \
-                             To download them after the requester agrees: 'purview download \
-                             {case} {operation}'"
+                             To download them after the requester agrees: '{command}'"
                         );
                         let _ = writeln!(log, "warning: {message}");
                         reasons.push(json!({"code": "ItemsNotDownloaded", "message": message}));

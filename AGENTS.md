@@ -130,8 +130,11 @@ run with `python3`.
   30-second not-found grace), the check that the operation is of the
   action sent, the download through `commands::download::fetch` and the
   collection check, with `Finished::finish` for `--strict`. An export
-  downloads every part (`download::Keep::Every`); an estimate or item
-  report never an items part (`Keep::NoItems`). `evidence_files` is the
+  downloads its `Reports-` parts first (`download::Keep::Reports`), counts
+  their items (`ExportCount`), and downloads every part
+  (`download::Keep::Every`) only when its `ItemsGate` allows, else exits 4
+  with `ItemsNotDownloaded`; an estimate or item report never downloads an
+  items part (`Keep::NoItems`). `evidence_files` is the
   one rule for which files may be evidence, shared with `operation get
   --check`: action and detail must agree, an export's are its `Reports-`
   files, and no `Items.*.zip` part (`is_items_part`) ever is. A stopped

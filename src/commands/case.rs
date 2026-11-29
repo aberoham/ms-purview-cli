@@ -552,6 +552,9 @@ impl CaseClose {
 /// and the command that moves them to the Trash. `None` when there is no
 /// such directory.
 pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
+    // The same absolute path downloads use, so that the command given
+    // names it from any working directory.
+    let root = std::path::absolute(crate::config::normalise(root)).ok()?;
     let dir = root.join("cases").join(case.to_string());
     // A link is not followed: only a directory the tool made is named.
     if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
@@ -563,9 +566,11 @@ pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
         .filter(|entry| {
             std::fs::read_dir(entry.path()).is_ok_and(|files| {
                 files.flatten().any(|file| {
-                    file.file_name()
-                        .to_str()
-                        .is_some_and(super::action::is_items_part)
+                    file.file_type().is_ok_and(|kind| kind.is_file())
+                        && file
+                            .file_name()
+                            .to_str()
+                            .is_some_and(super::action::is_items_part)
                 })
             })
         })
@@ -581,11 +586,20 @@ pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
              folders)"
         ),
     };
-    let shown = dir.to_string_lossy();
+    let exact = dir.to_string_lossy();
+    let shown = crate::output::sanitize(&exact);
+    // A path that does not show as it is gets no command to copy.
+    let how = if shown == exact {
+        format!(
+            ", for example with: trash {}",
+            super::operation::shell_word(&exact)
+        )
+    } else {
+        String::new()
+    };
     Some(format!(
-        "notice: this computer holds {what} in {shown}; when the work is done, remove the folder, \
-         for example with: trash {}",
-        super::operation::shell_word(&shown)
+        "notice: this computer holds {what} in {shown}; when the work is done, remove the \
+         folder{how}"
     ))
 }
 

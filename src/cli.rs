@@ -3041,8 +3041,10 @@ async fn write_command(
         } else {
             None
         },
+        // Only `defaults.data_dir`, so that a bad download limit does not
+        // stop a command that downloads nothing.
         data_root: if command.reads_data_root() {
-            download_setup(env)?.1
+            data_root_setting(env, &stored.extra)?
         } else {
             None
         },
@@ -4087,8 +4089,17 @@ fn download_setup(env: &mut Env) -> Result<(crate::download::Limits, Option<Path
     let dir = configuration_dir(env)?;
     let stored = load_config(env, &dir)?;
     let limits = crate::download::Limits::from_config(&stored.extra)?;
+    Ok((limits, data_root_setting(env, &stored.extra)?))
+}
+
+/// The data root: `defaults.data_dir` in `config.json`, else `Env`'s,
+/// which is `None` for the platform's own.
+fn data_root_setting(
+    env: &Env,
+    extra: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> Result<Option<PathBuf>> {
     // A missing object and `null` both mean unset, as in `download`.
-    let defaults = match stored.extra.get("defaults") {
+    let defaults = match extra.get("defaults") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::Object(defaults)) => Some(defaults),
         Some(_) => {
@@ -4110,7 +4121,7 @@ fn download_setup(env: &mut Env) -> Result<(crate::download::Limits, Option<Path
     };
     // The platform directory is looked up only when it is used, so --out
     // works where there is none.
-    Ok((limits, configured.or_else(|| env.data_dir.clone())))
+    Ok(configured.or_else(|| env.data_dir.clone()))
 }
 
 /// The Graph client for a command.

@@ -381,7 +381,10 @@ computer downloaded for it. After Graph accepts the close, when the data root
 directory, not a link, a `notice:` line on stderr names it, says whether any operation
 folder in it holds an `Items.*.zip` part (message bodies and attachments) or only reports,
 whose `Conversation name` column can hold the first words of messages (Observed), and gives
-`trash <folder>` with the path quoted for a shell. The tool deletes nothing itself. `--out`
+`trash <folder>` with the absolute path quoted for a shell; a path that does not show as it
+is (a control character, say) gets no command. Only a regular file counts as an items part.
+The root is read from `defaults.data_dir` alone, so a bad download limit does not stop a
+close. The tool deletes nothing itself. `--out`
 directories are not known to it and are not named.
 
 #### `purview search list <case>`, `purview search get <case> <search>` (read)
@@ -648,8 +651,12 @@ within a limit the plan states.
   total; a part with no size then stops the download. A limit is passed only above it.
 - Past a limit, or when the report part cannot be counted, the items parts are not downloaded,
   `collection` still comes from the report part, and the command exits 4 with reason
-  `ItemsNotDownloaded`, whose message names the counts and `purview download <case> <op>`,
-  which fetches the items after the requester agrees. `--max-items` and `--max-size` need the
+  `ItemsNotDownloaded`, whose message names the counts and `purview --account=<account>
+  download <case> <op>` (with `--out` when one was given), which fetches the items after the
+  requester agrees. Every report part is counted and the counts added; a part with no items
+  file adds nothing, and one not downloaded or unreadable stops the items download.
+  `volume.export_items_per_estimated_item` is read only when it sets the limit, so a bad
+  value does not stop `--max-items`, `--no-download` or `--no-wait`. `--max-items` and `--max-size` need the
   download, so they conflict with `--no-download` and `--no-wait`. A stopped export resumes as
   before, with `operation get --wait --check` and then `download`, which no limit checks.
 
@@ -664,8 +671,8 @@ Settled in PR 4.1:
   `UnexpectedLocation`.
 - Every file the operation lists is downloaded, report part first and items parts within the
   limit above, into the data directory unless `--out` is given (a directory the command creates is 0700; an existing one keeps its mode, section
-  5.4). Only a file whose server name starts with `Reports-` is read, and only its
-  `Locations-*.csv`. The download checks every zip's central directory, but no entry of an
+  5.4). Only a file whose server name starts with `Reports-` is read: its
+  `Locations-*.csv` for `collection`, and its `Items_N_*.csv` rows for the item limit. The download checks every zip's central directory, but no entry of an
   `Items.*.zip` part is read, so item content is never printed. With no `Reports-` file,
   `collection` is `unchecked`.
 - One rule chooses the evidence files, for every action and for `operation get --check`: the

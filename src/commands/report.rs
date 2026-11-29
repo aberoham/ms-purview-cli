@@ -680,9 +680,12 @@ impl WriteCommand for Report {
     }
 
     fn volume_use(&self) -> VolumeUse {
+        // The ratio is read only when it sets the item limit.
         match self.flags.collect {
-            Collect::Report => VolumeUse::ExportSize,
-            Collect::Export => VolumeUse::Export,
+            Collect::Export if self.downloads() && self.flags.max_items.is_none() => {
+                VolumeUse::Export
+            }
+            _ => VolumeUse::ExportSize,
         }
     }
 

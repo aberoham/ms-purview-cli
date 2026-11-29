@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.1 - 2026-11-29
 
 - The guard takes a single word that is not a common English word for a name, using a bundled list of about 90,000 words from SCOWL (licence in NOTICE), so `Brindlewick` or `Okta` passes and `retention` does not, whatever their case; a short hand-kept list adds workplace words SCOWL lacks, such as `onboarding` and `roadmap`. The rule that counted mixed capitals as a name is gone: KQL ignores case, so respelling a word passed it. A `*` stem is generic when a common word starts with it. Every plan names the words that passed only this way, because an ordinary word in another language passes too.
 - Add `--agreed-term TEXT` to `kql`, `search create`, `estimate`, `report` and `export create`: a phrase the requester agrees is a name, such as `"Silver Lantern"`, counts as specific for that command, is listed in the plan, and is recorded in the search's or report's description. `guard.generic_terms` still wins over it.

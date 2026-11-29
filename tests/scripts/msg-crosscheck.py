@@ -10,21 +10,31 @@
 """Cross-check `purview export read` against extract-msg (development only).
 
     uv run tests/scripts/msg-crosscheck.py <items.zip> <export-read.jsonl>
+        [--exact-body] [--expect-error ENTRY=CODE]...
 
 Reads every .msg in the items zip with extract-msg, from memory, and compares
 subject, sender address, To and CC addresses (local parts, as sets), sent time
 and body text with the records `purview export read` wrote for the same zip.
-A field empty in both readers is counted apart, not as agreeing. Prints counts
-only, never a value, so it can run on a private export: items compared,
-agreements and differences per field, and items either reader could not read.
-Exits 1 when a field differs on an item both readers read, a record is
-missing, extract-msg cannot read an item or a field (apart from an item
-`export read` gives as `unsupportedClass`, the one exemption in
-docs/SPEC.md section 8.7), or no field was compared at all.
+The body compared is the HTML body's text when there is one, else the text
+body, as `export read` chooses; the HTML is decoded with its code page. Body
+text is compared as lower-case words: equal under --exact-body (for generated
+items), otherwise at least 80% alike, because the two readers turn HTML into
+text differently. A field empty in both readers is counted apart, not as
+agreeing. Prints counts only, never a value, so it can run on a private
+export: items compared, agreements and differences per field, and items
+either reader could not read.
+
+Exits 1 when a field differs on an item both readers read; an entry has no
+record, more than one, or a record names no entry in the zip; extract-msg
+cannot read an item or a field (apart from an item `export read` gives as
+`unsupportedClass`, the one exemption in docs/SPEC.md section 8.7); no field
+was compared at all; or, when any --expect-error is given, a record's error
+is not the one expected for its entry (none for an entry not named).
 
 The shipped binary never needs this script or Python (AGENTS.md).
 """
 
+import argparse
 import difflib
 import html
 import io
@@ -43,8 +53,21 @@ def words(text):
     return re.sub(r"\s+", " ", re.sub(r"[^\w@.]+", " ", text or "")).strip().lower()
 
 
+# The error codes `export read` writes; any other value is counted as
+# "other", so that a record's text never reaches the output.
+ERRORS = {
+    "cfbInvalid",
+    "entryTooLarge",
+    "entryUnreadable",
+    "noBody",
+    "redactionFailed",
+    "unsupportedClass",
+}
+
+
 def html_text(raw):
-    """extract-msg's HTML body as rough text, for the word comparison."""
+    """extract-msg's HTML body, decoded with its code page (extract-msg's
+    prepared body is UTF-8), as rough text for the word comparison."""
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8", "replace")
     raw = re.sub(r"(?is)<(head|style|script)\b.*?</\1\s*>|<!--.*?-->", " ", raw or "")
@@ -66,7 +89,12 @@ def their_fields(message):
             if message.date
             else ""
         ),
-        "body": lambda: message.body or html_text(message.htmlBody),
+        # HTML first, as `export read` chooses.
+        "body": lambda: (
+            html_text(message.htmlBodyPrepared)
+            if message.htmlBody
+            else message.body or ""
+        ),
     }
     fields = {}
     for field, get in getters.items():
@@ -158,9 +186,11 @@ def compare_recipients(record, field, their_listed, counts):
     return None
 
 
-def compare_body(record, their_body, counts):
+def compare_body(record, their_body, counts, exact):
     ours_body = (record.get("body") or "").strip()
     if their_body.strip():
+        if exact:
+            return words(ours_body) == words(their_body)
         ratio = difflib.SequenceMatcher(
             None, words(ours_body), words(their_body), autojunk=False
         ).ratio()
@@ -180,7 +210,7 @@ def compare_text(record, field, theirs, counts):
     return None
 
 
-def compare(record, theirs, counts):
+def compare(record, theirs, counts, exact):
     """Counts each field of one item as agreeing, differing, or apart. A
     field extract-msg could not read (None) is counted as such."""
     comparers = {
@@ -189,7 +219,7 @@ def compare(record, theirs, counts):
         "from": lambda value: compare_from(record, value, counts),
         "to": lambda value: compare_recipients(record, "to", value, counts),
         "cc": lambda value: compare_recipients(record, "cc", value, counts),
-        "body": lambda value: compare_body(record, value, counts),
+        "body": lambda value: compare_body(record, value, counts, exact),
     }
     for field, compare_field in comparers.items():
         if theirs[field] is None:
@@ -200,28 +230,61 @@ def compare(record, theirs, counts):
             counts[f"{field}: {'agree' if same else 'differ'}"] += 1
 
 
-def main(argv):
-    if len(argv) != 2:
-        print(__doc__, file=sys.stderr)
-        return 2
-    zip_path, jsonl_path = argv
+def arguments(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("zip_path", metavar="items.zip")
+    parser.add_argument("jsonl_path", metavar="export-read.jsonl")
+    parser.add_argument("--exact-body", action="store_true")
+    parser.add_argument(
+        "--expect-error", action="append", default=[], metavar="ENTRY=CODE"
+    )
+    args = parser.parse_args(argv)
+    expected = {}
+    for pair in args.expect_error:
+        entry, separator, code = pair.partition("=")
+        if not separator or not entry or code not in ERRORS:
+            parser.error("--expect-error takes ENTRY=CODE with a known error code")
+        expected[entry] = code
+    return args, expected
+
+
+def read_records(jsonl_path, counts):
+    """The records by entry. A repeated entry is counted and keeps its first
+    record."""
     ours = {}
     with open(jsonl_path, encoding="utf-8") as handle:
         for line in handle:
             record = json.loads(line)
-            ours[record["entry"]] = record
+            if record["entry"] in ours:
+                counts["records repeated"] += 1
+            else:
+                ours[record["entry"]] = record
+    return ours
+
+
+def check_error(record, expected, counts):
+    error = record.get("error")
+    if error:
+        label = error if error in ERRORS else "other"
+        counts[f"export read error: {label}"] += 1
+    if expected is not None and error != expected.get(record["entry"]):
+        counts["export read error not as expected"] += 1
+
+
+def main(argv):
+    args, expected = arguments(argv)
     counts = Counter()
-    with zipfile.ZipFile(zip_path) as archive:
-        for name in archive.namelist():
-            if not name.lower().endswith(".msg"):
-                continue
+    ours = read_records(args.jsonl_path, counts)
+    with zipfile.ZipFile(args.zip_path) as archive:
+        names = [name for name in archive.namelist() if name.lower().endswith(".msg")]
+        counts["records for no entry"] += len(set(ours) - set(names))
+        for name in names:
             counts["items"] += 1
             record = ours.get(name)
             if record is None:
                 counts["missing from export read"] += 1
                 continue
-            if record.get("error"):
-                counts["export read error: " + record["error"]] += 1
+            check_error(record, expected or None, counts)
             try:
                 message = extract_msg.openMsg(io.BytesIO(archive.read(name)))
             except Exception:  # noqa: BLE001 - any failure is a count
@@ -230,12 +293,20 @@ def main(argv):
                 else:
                     counts["extract-msg could not read"] += 1
                 continue
-            compare(record, their_fields(message), counts)
-    for key in sorted(counts):
+            compare(record, their_fields(message), counts, args.exact_body)
+    for key in sorted(key for key in counts if counts[key]):
         print(f"{key}: {counts[key]}")
     failed = (
         any(key.endswith(": differ") for key in counts)
-        or counts["missing from export read"]
+        or any(
+            counts[key]
+            for key in (
+                "missing from export read",
+                "records repeated",
+                "records for no entry",
+                "export read error not as expected",
+            )
+        )
         or any(
             key.startswith("extract-msg could not read")
             for key in counts

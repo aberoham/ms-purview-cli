@@ -124,5 +124,14 @@ jobs:
             echo "export read exited ${status}, expected 4" >&2
             exit 1
           fi
+      # The generated bodies must agree word for word, and only the two
+      # items named may have an error.
       - name: Compare with extract-msg
-        run: uv run tests/scripts/msg-crosscheck.py "${RUNNER_TEMP}/crosscheck/Items.1.001.zip" "${RUNNER_TEMP}/crosscheck/read.jsonl"
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/crosscheck"
+          uv run tests/scripts/msg-crosscheck.py "${dir}/Items.1.001.zip" "${dir}/read.jsonl" \
+            --exact-body \
+            --expect-error Exchange/Items/rtf-plain.msg=noBody \
+            --expect-error Exchange/Items/teams-system.msg=unsupportedClass

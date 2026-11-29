@@ -1103,7 +1103,8 @@ Settled in PR 5.3 (the CI cross-check):
   ignored test, writes `Items.1.001.zip` of `msggen` items to `$PURVIEW_CROSSCHECK_DIR`.
   The job runs it with `--ignored`, then `purview export read` on the zip, which must exit
   4 exactly (the fixture holds one `unsupportedClass` item), then the script. The items
-  cover an HTML body with CC recipients, a text body, both bodies, a cp1252 HTML body, VML
+  cover an HTML body with CC recipients, a text body, both bodies with different words, a
+  cp1252 HTML body, VML
   leftovers, a message sent on behalf of another mailbox, a message whose strings are all
   8-bit, an RTF-only body without HTML, and a Teams system message.
 - `extract-msg` 0.55.0 read `msggen` items as it reads exported ones, with three
@@ -1121,9 +1122,19 @@ Settled in PR 5.3 (the CI cross-check):
     only that item is in the fixture. Reading RTF is a later PR of its own (Abe's decision,
     29 November 2026); it adds the encapsulated item to the fixture.
 - The script reads each field on its own, so a field `extract-msg` cannot read is counted
-  and the other fields are still compared. It exits 1 when a field differs, a record is
-  missing, `extract-msg` cannot read an item or a field (apart from an item `export read`
-  gives as `unsupportedClass`, the one exemption of section 8.7), or no field was compared.
+  and the other fields are still compared. The body it compares is the HTML body's text
+  when there is one, else the text body, as `export read` chooses, with the HTML decoded
+  by `extract-msg` with its code page. It exits 1 when a field differs; an entry has no
+  record or more than one, or a record names no entry; `extract-msg` cannot read an item
+  or a field (apart from an item `export read` gives as `unsupportedClass`, the one
+  exemption of section 8.7); or no field was compared. Error codes are printed only from
+  the fixed list `export read` writes, others as `other`.
+- Bodies are compared as lower-case words. On an export they need only be 80% alike,
+  because `html2text` and the script's own tag stripping turn HTML into text differently:
+  on the private export every body was alike and none equal (Observed). The job passes
+  `--exact-body`, under which the generated bodies must be equal, and `--expect-error`
+  for the two items with an error (`noBody` for the RTF item, `unsupportedClass` for the
+  Teams one), so that any other item with an error fails it.
   On the maintainer's private export it gave the counts recorded for the first `.msg`
   reader PR and exited 0 (Observed).
 - `extract-msg`'s own dependencies are held by `exclude-newer` in the script's metadata,
@@ -3080,7 +3091,8 @@ runs are never cancelled.
 - **`msg-crosscheck`** (from PR 5.3): Ubuntu, `astral-sh/setup-uv` pinned by SHA and `uv`
   by version; generates the items zip (`cargo test --test crosscheck -- --ignored`), runs
   `purview export read` on it, which must exit 4, and runs
-  `tests/scripts/msg-crosscheck.py` on both, which must exit 0.
+  `tests/scripts/msg-crosscheck.py` on both with `--exact-body` and the expected errors,
+  which must exit 0.
 
 **`public-data.yml`** (from PR 0.1). It runs on every pull request and every push to `main`,
 with no path filter, so docs-only changes are checked. It runs the public-data lint only

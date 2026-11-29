@@ -41,7 +41,7 @@ fn items() -> Vec<(&'static str, Message)> {
         (
             "html-and-text",
             html("Both bodies", "<p>The <i>HTML</i> body wins.</p>")
-                .with(BODY, P::Unicode("The HTML body wins.".into())),
+                .with(BODY, P::Unicode("A different text body.".into())),
         ),
         (
             "cp1252",

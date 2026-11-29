@@ -840,6 +840,9 @@ mod tests {
             ("IPM.SkypeTeams.Message.Copilot", true),
             ("IPM.SkypeTeams.Message", false),
             ("IPM.SkypeTeams.Message.CopilotX", false),
+            // As long as the prefix, or longer with a dot where it ends.
+            ("IPM.SkypeTeams.Message.Xxxxxxx", false),
+            ("IPM.SkypeTeams.Message.Xxxxxxx.BizChat", false),
             ("IPM.Note", false),
             ("", false),
         ] {

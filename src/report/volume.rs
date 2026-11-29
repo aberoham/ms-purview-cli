@@ -14,8 +14,14 @@
 //! - `max_export_size`, 10 GiB of `indexedItemsSize`: the size threshold
 //!   of the same report. An export held items on the order of gigabytes
 //!   for a few thousand items (Observed), and, with Teams context on,
-//!   about four times the estimated count (Observed, one run), so an
-//!   export can be several times larger than this size.
+//!   between four and about fifty times the estimated count (Observed, two
+//!   runs), so an export can be several times larger than this size.
+//! - `export_items_per_estimated_item`, 10: `export create` downloads its
+//!   items parts only when the export's report lists at most this many
+//!   items per item the latest estimate counted. With Teams context on,
+//!   one export held about four times the estimated count and another
+//!   about fifty-two times (Observed, two runs); ten lets the first through
+//!   and stops the second, whose approval was given on the estimate.
 
 use std::collections::BTreeMap;
 
@@ -27,6 +33,7 @@ use crate::error::{PurviewError, Result};
 pub const DEFAULT_WARN_HITS: u64 = 5_000;
 pub const DEFAULT_WARN_HITS_PER_LOCATION: u64 = 1_000;
 pub const DEFAULT_MAX_EXPORT_SIZE: u64 = 10 << 30;
+pub const DEFAULT_EXPORT_ITEMS_PER_ESTIMATED_ITEM: u64 = 10;
 
 /// The limits, from `config.json`'s `volume`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +41,7 @@ pub struct VolumeLimits {
     pub warn_hits: u64,
     pub warn_hits_per_location: u64,
     pub max_export_size: u64,
+    pub export_items_per_estimated_item: u64,
 }
 
 impl Default for VolumeLimits {
@@ -42,6 +50,7 @@ impl Default for VolumeLimits {
             warn_hits: DEFAULT_WARN_HITS,
             warn_hits_per_location: DEFAULT_WARN_HITS_PER_LOCATION,
             max_export_size: DEFAULT_MAX_EXPORT_SIZE,
+            export_items_per_estimated_item: DEFAULT_EXPORT_ITEMS_PER_ESTIMATED_ITEM,
         }
     }
 }
@@ -91,11 +100,24 @@ impl VolumeLimits {
                     )
                 })?,
         };
-        if used == VolumeUse::ExportSize {
-            return Ok(Self {
-                max_export_size,
-                ..Self::default()
-            });
+        match used {
+            VolumeUse::ExportSize => {
+                return Ok(Self {
+                    max_export_size,
+                    ..Self::default()
+                })
+            }
+            VolumeUse::Export => {
+                return Ok(Self {
+                    max_export_size,
+                    export_items_per_estimated_item: count(
+                        "export_items_per_estimated_item",
+                        DEFAULT_EXPORT_ITEMS_PER_ESTIMATED_ITEM,
+                    )?,
+                    ..Self::default()
+                })
+            }
+            VolumeUse::None | VolumeUse::All => {}
         }
         Ok(Self {
             warn_hits: count("warn_hits", DEFAULT_WARN_HITS)?,
@@ -104,6 +126,7 @@ impl VolumeLimits {
                 DEFAULT_WARN_HITS_PER_LOCATION,
             )?,
             max_export_size,
+            ..Self::default()
         })
     }
 }
@@ -115,7 +138,10 @@ pub enum VolumeUse {
     None,
     /// `max_export_size` only: `report`.
     ExportSize,
-    /// Every key: `estimate`.
+    /// `max_export_size` and `export_items_per_estimated_item`: `export
+    /// create`.
+    Export,
+    /// Every key `estimate` reads: all but `export_items_per_estimated_item`.
     All,
 }
 
@@ -379,6 +405,7 @@ mod tests {
                 warn_hits: 200,
                 warn_hits_per_location: 50,
                 max_export_size: 2 << 30,
+                export_items_per_estimated_item: 10,
             }
         );
         for (bad, key) in [
@@ -404,11 +431,45 @@ mod tests {
     }
 
     #[test]
+    fn only_export_create_reads_the_export_ratio() {
+        let set = config(json!({"export_items_per_estimated_item": 3}));
+        assert_eq!(
+            VolumeLimits::read(&set, VolumeUse::Export)
+                .unwrap()
+                .export_items_per_estimated_item,
+            3
+        );
+        let bad = config(json!({"export_items_per_estimated_item": "secret-value"}));
+        let message = VolumeLimits::read(&bad, VolumeUse::Export)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("volume.export_items_per_estimated_item"),
+            "{message}"
+        );
+        assert!(!message.contains("secret-value"), "{message}");
+        for zero in [json!(0), json!(-1), json!(2.5)] {
+            let zero = config(json!({ "export_items_per_estimated_item": zero }));
+            assert!(VolumeLimits::read(&zero, VolumeUse::Export).is_err());
+        }
+        // A bad value does not stop the commands that do not use it.
+        for used in [VolumeUse::None, VolumeUse::ExportSize, VolumeUse::All] {
+            assert_eq!(
+                VolumeLimits::read(&bad, used)
+                    .unwrap()
+                    .export_items_per_estimated_item,
+                DEFAULT_EXPORT_ITEMS_PER_ESTIMATED_ITEM
+            );
+        }
+    }
+
+    #[test]
     fn each_limit_is_passed_only_above_it() {
         let limits = VolumeLimits {
             warn_hits: 10,
             warn_hits_per_location: 5,
             max_export_size: 100,
+            export_items_per_estimated_item: 10,
         };
         let at = Locations {
             rows: vec![row(Some(5)), row(None)],
@@ -490,6 +551,7 @@ mod tests {
             warn_hits: 100,
             warn_hits_per_location: 5,
             max_export_size: 100,
+            export_items_per_estimated_item: 10,
         };
         let one_over = || Locations {
             rows: vec![row(Some(9))],

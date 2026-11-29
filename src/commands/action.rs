@@ -20,6 +20,7 @@ use crate::model::wire::{Action, OperationDetail, OperationRecord, OperationStat
 use crate::output::sanitize;
 use crate::poll::{elapsed_text, PollEnd, Poller, Timing};
 use crate::report::estimate::Collection;
+use crate::report::volume::{grouped, size_text, size_texts};
 use crate::report::{EvidenceOf, ReportFiles, ReportLimits};
 use crate::routes::{CaseId, OperationId, Query, ReadRoute, SearchSources};
 use crate::safety::After;
@@ -350,6 +351,309 @@ pub struct ActionRun {
     pub timing: Timing,
     pub out: Option<PathBuf>,
     pub limits: Option<ReportLimits>,
+    /// An export's check between its report part and its items parts;
+    /// `None` for an estimate or item report.
+    pub gate: Option<ItemsGate>,
+}
+
+/// What `export create` checks after downloading its report part and
+/// before downloading its items parts (`docs/SPEC.md` section 3.5): the
+/// items its report lists, and the items parts' total size. The plan shows
+/// both limits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemsGate {
+    /// The most items the report may list; `None` when no limit could be
+    /// set, so that the items parts are never downloaded.
+    pub max_items: Option<u64>,
+    /// Where `max_items` came from, or why there is none, for messages.
+    pub source: String,
+    /// `--max-size`.
+    pub max_size: Option<u64>,
+}
+
+impl ItemsGate {
+    /// The plan's preflight line.
+    pub fn plan_line(&self) -> String {
+        let size = self.max_size.map_or(String::new(), |size| {
+            format!(
+                ", and the items parts total at most {} (--max-size)",
+                size_text(size)
+            )
+        });
+        match self.max_items {
+            Some(items) => format!(
+                "items download: after the report part, only if the export's report lists at \
+                 most {} items ({}){size}",
+                grouped(items),
+                self.source
+            ),
+            None => format!(
+                "items download: none; the report part alone is downloaded and counted, because \
+                 {}. Pass --max-items to download the items",
+                self.source
+            ),
+        }
+    }
+
+    /// Why the items parts are not to be downloaded, or `None` when they
+    /// may be, as when there are none.
+    fn refusal(&self, counted: &ExportCount) -> Option<String> {
+        if counted.parts == 0 {
+            return None;
+        }
+        let Some(max_items) = self.max_items else {
+            return Some(format!("no item limit is set: {}", self.source));
+        };
+        let Some(items) = counted.items else {
+            return Some(format!(
+                "the export's report could not be counted ({})",
+                counted
+                    .why
+                    .as_deref()
+                    .unwrap_or("no report part was downloaded")
+            ));
+        };
+        if items > max_items {
+            return Some(format!(
+                "its report lists {} items, more than the {} allowed ({})",
+                grouped(items),
+                grouped(max_items),
+                self.source
+            ));
+        }
+        let max_size = self.max_size?;
+        match counted.bytes {
+            None => Some(
+                "the operation does not give the size of every items part, so --max-size cannot \
+                 be checked"
+                    .into(),
+            ),
+            Some(bytes) if bytes > max_size => {
+                let (shown, limit) = size_texts(bytes, max_size);
+                Some(format!(
+                    "its items parts total {shown}, more than --max-size ({limit})"
+                ))
+            }
+            Some(_) => None,
+        }
+    }
+}
+
+/// The two fetches of an export as one: the first's files keep their
+/// status (the second finds them again in the manifest), the second's are
+/// added, and the second's reasons replace the first's, which it repeats.
+fn merged(
+    first: super::download::Fetched,
+    second: super::download::Fetched,
+) -> super::download::Fetched {
+    let mut done = first.done;
+    for file in second.done {
+        if !done.iter().any(|kept| kept.server_name == file.server_name) {
+            done.push(file);
+        }
+    }
+    super::download::Fetched {
+        done,
+        reasons: second.reasons,
+        interrupted: second.interrupted,
+    }
+}
+
+/// Whether the zip at `path` names an `Items_N_*.csv` file; `true` when
+/// it cannot be opened, so that doubt stops the items download.
+fn has_items_file(path: &std::path::Path, limits: ReportLimits) -> bool {
+    match crate::zipread::ZipReader::open(path, limits.zip) {
+        Ok(zip) => zip.names().iter().any(|name| {
+            crate::report::items_file_number(name.rsplit('/').next().unwrap_or(name)).is_some()
+        }),
+        Err(_) => true,
+    }
+}
+
+/// Whether every items part `record` names was downloaded.
+fn items_parts_done(record: &OperationRecord, done: &[super::download::Done]) -> bool {
+    record
+        .detail()
+        .map(|detail| detail.files().to_vec())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|file| file.file_name.as_deref())
+        .filter(|name| beyond_report(name))
+        .all(|name| done.iter().any(|done| done.server_name == name))
+}
+
+/// Whether the second fetch, not the report part's, downloads a file
+/// named `name`: every items part, and any other file that is not a
+/// `Reports-` one, so that the limits cover all of them.
+fn beyond_report(name: &str) -> bool {
+    !name.is_empty() && !super::download::Keep::Reports.allows(name)
+}
+
+/// The `download` command that fetches an export's items parts, as the
+/// signed-in account and into the directory `export create` used.
+fn download_command(
+    after: &After<'_>,
+    case: CaseId,
+    operation: &OperationId,
+    out: &Option<PathBuf>,
+) -> String {
+    let account = super::operation::shell_word(&after.session.account.email);
+    let out = out.as_ref().map_or(String::new(), |out| {
+        let out = std::path::absolute(crate::config::normalise(out)).unwrap_or(out.clone());
+        format!(
+            " --out {}",
+            super::operation::shell_word(&out.to_string_lossy())
+        )
+    });
+    format!("purview --account={account} download {case} {operation}{out}")
+}
+
+/// The count line `export create` prints before its items parts, for
+/// `operation get --check` on an export, which resumes one: the count to
+/// show the requester before `download` fetches the items, since no limit
+/// is checked on that path.
+pub(crate) fn export_count_notice(
+    record: &OperationRecord,
+    done: &[super::download::Done],
+    limits: ReportLimits,
+    operation: &OperationId,
+) -> String {
+    let counted = ExportCount::of(record, done, limits);
+    format!(
+        "notice: {}; 'purview download' fetches the items parts with no limit, so show these \
+         counts to the requester first",
+        counted.line(operation)
+    )
+}
+
+/// An export's counts, read before its items parts are downloaded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ExportCount {
+    /// The rows of the report part's `Items_N_*.csv` files: one per
+    /// exported file (Observed).
+    items: Option<u64>,
+    /// Of those, Copilot conversations.
+    copilot: u64,
+    /// Why `items` is `None`.
+    why: Option<String>,
+    /// The items parts the operation names.
+    parts: usize,
+    /// Their total size; `None` when one has no size.
+    bytes: Option<u64>,
+}
+
+impl ExportCount {
+    /// Counts the report part among `done`, and the items parts `record`
+    /// names.
+    fn of(record: &OperationRecord, done: &[super::download::Done], limits: ReportLimits) -> Self {
+        let parts: Vec<Option<u64>> = record
+            .detail()
+            .map(|detail| detail.files().to_vec())
+            .unwrap_or_default()
+            .iter()
+            .filter(|file| file.file_name.as_deref().is_some_and(beyond_report))
+            .map(|file| file.size)
+            .collect();
+        let mut count = Self {
+            parts: parts.len(),
+            // `None` when a part has no size or the total overflows.
+            bytes: parts.iter().try_fold(0u64, |total, size| {
+                size.and_then(|size| total.checked_add(size))
+            }),
+            ..Self::default()
+        };
+        let names = evidence_files(record)
+            .map(|(_, names)| names)
+            .unwrap_or_default();
+        let filters = crate::report::items::Filters {
+            include_copilot: true,
+            ..Default::default()
+        };
+        // Every report part is counted, and the counts added, so that a
+        // second part cannot hold items the limit did not see. A part that
+        // is not an item report (no `Items_N_*.csv`) adds nothing; one that
+        // was not downloaded, or cannot be read, leaves the count unknown.
+        if names.is_empty() {
+            count.why = Some("no report part was downloaded".into());
+            return count;
+        }
+        let (mut items, mut copilot, mut counted) = (0u64, 0u64, false);
+        for name in &names {
+            let Some(report) = done.iter().find(|done| done.server_name == *name) else {
+                count.why = Some("a report part was not downloaded".into());
+                return count;
+            };
+            let read = crate::report::items::read(&report.path, limits, &filters, |row| {
+                if row
+                    .item
+                    .class
+                    .as_deref()
+                    .is_some_and(crate::report::items::is_copilot_class)
+                {
+                    copilot += 1;
+                }
+                Ok(())
+            });
+            match read {
+                Ok(tally) => {
+                    items = items.saturating_add(tally.rows);
+                    counted = true;
+                }
+                // Only a part that holds no items file adds nothing; one
+                // that holds one but reads as another kind (with a
+                // Statistics file, say) leaves the count unknown.
+                Err(PurviewError::NotAReportZip(_)) if !has_items_file(&report.path, limits) => {}
+                Err(error) => {
+                    count.why = Some(error.metadata().0.to_owned());
+                    return count;
+                }
+            }
+        }
+        if counted {
+            count.items = Some(items);
+            count.copilot = copilot;
+        } else {
+            count.why = Some("no report part holds an items file".into());
+        }
+        count
+    }
+
+    fn to_json(&self, gate: &ItemsGate, downloaded: bool) -> Value {
+        json!({
+            "reportItems": self.items,
+            "copilotItems": self.items.map(|_| self.copilot),
+            "itemsParts": self.parts,
+            "itemsPartsSize": self.bytes,
+            "maxItems": gate.max_items,
+            "maxSize": gate.max_size,
+            "itemsDownloaded": downloaded,
+        })
+    }
+
+    /// The line on stderr, before the items parts are downloaded or not.
+    fn line(&self, operation: &OperationId) -> String {
+        let items = match self.items {
+            Some(items) => format!(
+                "its report lists {} items{}",
+                grouped(items),
+                if self.copilot > 0 {
+                    format!(" ({} of them Copilot conversations)", grouped(self.copilot))
+                } else {
+                    String::new()
+                }
+            ),
+            None => "its report could not be counted".into(),
+        };
+        let size = match self.bytes {
+            Some(bytes) => size_text(bytes),
+            None => "a size the operation does not give".into(),
+        };
+        format!(
+            "export {operation}: {items}, in {} items part{} of {size}",
+            self.parts,
+            if self.parts == 1 { "" } else { "s" }
+        )
+    }
 }
 
 /// How the run after the send ended.
@@ -378,6 +682,8 @@ pub struct Finished {
     /// Exit-4 reasons so far.
     pub reasons: Vec<Value>,
     pub collection: Collection,
+    /// An export's counts and limits, when a gate checked them.
+    pub items: Option<Value>,
 }
 
 impl ActionRun {
@@ -509,6 +815,7 @@ impl ActionRun {
         let mut evidence: Option<ReportFiles> = None;
         let mut evidence_path: Option<PathBuf> = None;
         let mut evidence_note: Option<String> = None;
+        let mut items: Option<Value> = None;
         if self.no_download {
             reasons.extend(incomplete_reason(&record));
             evidence_note = Some("--no-download: the report zip was not read".into());
@@ -516,22 +823,52 @@ impl ActionRun {
             let context = after
                 .download
                 .ok_or_else(|| PurviewError::message(format!("{label} has no download client")))?;
-            let request = Request {
+            let limits = self.limits.unwrap_or_else(|| {
+                ReportLimits::from_config(&Default::default()).expect("the defaults are valid")
+            });
+            let mut request = Request {
                 case: CaseKey::Id(case),
                 operation: operation.clone(),
                 out: self.out.clone(),
                 file: None,
                 overwrite: false,
-                // An export collects its parts; an estimate or item report
-                // fetches only what can be its evidence, never an items
-                // part.
-                keep: if self.action == "exportResult" {
-                    super::download::Keep::Every
-                } else {
-                    super::download::Keep::NoItems
+                // An export collects its parts, its report part first when
+                // a gate checks it; an estimate or item report fetches only
+                // what can be its evidence, never an items part.
+                keep: match (self.action, &self.gate) {
+                    ("exportResult", Some(_)) => super::download::Keep::Reports,
+                    ("exportResult", None) => super::download::Keep::Every,
+                    _ => super::download::Keep::NoItems,
                 },
             };
-            let fetched = fetch(&mut after.session, case, &record, &request, context).await?;
+            let mut fetched = fetch(&mut after.session, case, &record, &request, context).await?;
+            if let (Some(gate), false) = (&self.gate, fetched.interrupted) {
+                let counted = ExportCount::of(&record, &fetched.done, limits);
+                let command = download_command(after, case, &operation, &self.out);
+                let log = &mut after.session.env.stderr;
+                let _ = writeln!(log, "{}", counted.line(&operation));
+                match gate.refusal(&counted) {
+                    // Nothing past the report part: no second fetch.
+                    None if counted.parts == 0 => items = Some(counted.to_json(gate, false)),
+                    None => {
+                        request.keep = super::download::Keep::Every;
+                        let second =
+                            fetch(&mut after.session, case, &record, &request, context).await?;
+                        fetched = merged(fetched, second);
+                        let every = items_parts_done(&record, &fetched.done);
+                        items = Some(counted.to_json(gate, every && !fetched.interrupted));
+                    }
+                    Some(why) => {
+                        let message = format!(
+                            "the items parts of export {operation} were not downloaded: {why}. \
+                             To download them after the requester agrees: '{command}'"
+                        );
+                        let _ = writeln!(log, "warning: {message}");
+                        reasons.push(json!({"code": "ItemsNotDownloaded", "message": message}));
+                        items = Some(counted.to_json(gate, false));
+                    }
+                }
+            }
             // The deadline covers the wait; the download has its own
             // timeouts (`docs/SPEC.md` section 4.7). Ctrl-C during it
             // reports the time since the action was sent.
@@ -552,9 +889,6 @@ impl ActionRun {
             let evidence_names = evidence_files(&record)
                 .map(|(_, names)| names)
                 .unwrap_or_default();
-            let limits = self.limits.unwrap_or_else(|| {
-                ReportLimits::from_config(&Default::default()).expect("the defaults are valid")
-            });
             for done in &fetched.done {
                 files.push(json!({
                     "fileName": done.server_name,
@@ -617,6 +951,7 @@ impl ActionRun {
             files,
             reasons,
             collection,
+            items,
         }))
     }
 }

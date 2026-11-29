@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `export create` downloads the export's report part first, prints the items it lists and the items parts' total size, and downloads the items parts only when the report lists at most 10 times the latest estimate's count (`volume.export_items_per_estimated_item` in `config.json`). `--max-items N` sets the limit instead, and `--max-size SIZE` also limits the items parts' size. Past the limit it exits 4 with `ItemsNotDownloaded`, naming the `purview download` command that fetches the items; the result's `items` holds the counts. With no estimated count and no `--max-items`, only the report part is downloaded. `operation get --check` on an export, which resumes a stopped one, prints the same counts before `download` fetches the items, which it does with no limit.
+- The `export create` plan quotes the observed range, about 4 to 52 times the estimated count with Teams context on, instead of "about four times".
+- `case close` names the case's folder in the data directory on stderr when this computer holds downloads for the case, says whether they include message content, and gives the `trash` command that removes them (on Windows, it says to delete the folder in File Explorer).
+- SKILL.md: Teams context off for a large item report used to count, on for an export to be read; what to do when the export passes its limit; and removing local copies after the close.
+
 ## v0.5.1 - 2026-11-29
 
 - The guard takes a single word that is not a common English word for a name, using a bundled list of about 90,000 words from SCOWL (licence in NOTICE), so `Brindlewick` or `Okta` passes and `retention` does not, whatever their case; a short hand-kept list adds workplace words SCOWL lacks, such as `onboarding` and `roadmap`. The rule that counted mixed capitals as a name is gone: KQL ignores case, so respelling a word passed it. A `*` stem is generic when a common word starts with it. Every plan names the words that passed only this way, because an ordinary word in another language passes too.

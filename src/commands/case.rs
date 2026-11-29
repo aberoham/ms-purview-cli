@@ -23,6 +23,7 @@ use crate::safety::{
     WriteSettings,
 };
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::json;
@@ -523,6 +524,9 @@ pub struct CaseClose {
     any_case: bool,
     wait: Option<Timing>,
     marker: Option<String>,
+    /// `defaults.data_dir`, else the platform's data directory when
+    /// `None`, for the notice of local copies.
+    data_root: Option<PathBuf>,
     /// The case planned, for the recheck, the result and reconciliation.
     planned: Option<CaseId>,
 }
@@ -536,9 +540,97 @@ impl CaseClose {
             any_case,
             wait,
             marker: None,
+            data_root: None,
             planned: None,
         }
     }
+}
+
+/// The notice after a close when this computer holds files downloaded for
+/// `case` below `root` (`docs/SPEC.md` section 3.5): their directory,
+/// whether an items part (message bodies and attachments) is among them,
+/// and the command that moves them to the Trash. `None` when there is no
+/// such directory.
+pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
+    // The same absolute path downloads use, so that the command given
+    // names it from any working directory.
+    let root = std::path::absolute(crate::config::normalise(root)).ok()?;
+    let dir = root.join("cases").join(case.to_string());
+    // No link is followed, here or above: only directories the tool made
+    // are named, as downloads refuse a link (on Windows, any reparse
+    // point) at each of them.
+    for step in [root.clone(), root.join("cases"), dir.clone()] {
+        if !matches!(crate::config::check_dir_kind(&step), Ok(Some(_))) {
+            return None;
+        }
+    }
+    let operations: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| matches!(crate::config::check_dir_kind(path), Ok(Some(_))))
+        .collect();
+    // A folder with no file in it, such as one a cancelled download
+    // left, holds nothing to remove.
+    let holds_file = |operation: &PathBuf| {
+        std::fs::read_dir(operation).is_ok_and(|files| {
+            // The download lock is left even when nothing was published.
+            files.flatten().any(|file| {
+                file.file_type().is_ok_and(|kind| kind.is_file())
+                    && file.file_name() != crate::download::LOCK_FILE
+            })
+        })
+    };
+    if !operations.iter().any(holds_file) {
+        return None;
+    }
+    let with_items = operations
+        .iter()
+        .filter(|operation| {
+            std::fs::read_dir(operation).is_ok_and(|files| {
+                files.flatten().any(|file| {
+                    file.file_type().is_ok_and(|kind| kind.is_file())
+                        && file
+                            .file_name()
+                            .to_str()
+                            .is_some_and(super::action::is_items_part)
+                })
+            })
+        })
+        .count();
+    let what = match with_items {
+        // Without an items part the folder can still hold `export read`
+        // output written beside the downloads, so nothing is promised.
+        0 => "files downloaded or written for this case (no export items part), which can hold \
+              message text"
+            .to_owned(),
+        1 => "message bodies and attachments of this case (an export's items, in 1 operation \
+              folder)"
+            .to_owned(),
+        count => format!(
+            "message bodies and attachments of this case (exports' items, in {count} operation \
+             folders)"
+        ),
+    };
+    let exact = dir.to_string_lossy();
+    let shown = crate::output::sanitize(&exact);
+    // A path that does not show as it is gets no command to copy.
+    // Windows has no `trash` command: the folder is deleted in File
+    // Explorer.
+    let how = if cfg!(windows) {
+        ", for example by deleting it in File Explorer".to_owned()
+    } else if shown == exact {
+        format!(
+            ", for example with: trash {}",
+            super::operation::shell_word(&exact)
+        )
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "notice: this computer holds {what} in {shown}; when the work is done, remove the \
+         folder{how}"
+    ))
 }
 
 /// The three reads that show a case holds nothing, by the names Graph
@@ -687,7 +779,12 @@ async fn active_case(
 impl WriteCommand for CaseClose {
     fn check(&mut self, settings: &WriteSettings) -> Result<()> {
         self.marker = Some(settings.naming.marker.clone());
+        self.data_root = settings.data_root.clone();
         Ok(())
+    }
+
+    fn reads_data_root(&self) -> bool {
+        true
     }
 
     async fn plan(&mut self, preflight: &mut Preflight<'_>) -> Result<Planned> {
@@ -768,6 +865,14 @@ impl WriteCommand for CaseClose {
                 "warning: Graph answered HTTP {}, where 204 was observed",
                 response.status
             );
+        }
+        // Closing the case does not touch what this computer downloaded.
+        let root = self
+            .data_root
+            .clone()
+            .or_else(|| crate::config::data_dir().ok());
+        if let Some(notice) = root.and_then(|root| local_copies_notice(&root, case)) {
+            let _ = writeln!(session.env.stderr, "{notice}");
         }
         let route = ReadRoute::Case(case);
         let Some(timing) = self.wait else {

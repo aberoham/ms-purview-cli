@@ -61,7 +61,7 @@ error.
 | `search create` | A search over every tenant mailbox in an active case. Nothing runs until an estimate, report or export is started. No custodians, data sources or holds. |
 | `estimate` | Runs a search over every tenant mailbox, adding an estimate operation and its report file to the case. Reads no item content and places no hold. |
 | `report` | Runs a search over every tenant mailbox, adding an item report operation and its zip to the case: one row of metadata (sender, recipients, subject, dates, location) per copy of each item found. Collects no message bodies or attachments and places no hold. |
-| `export create` | Runs a search over every tenant mailbox, adding an export operation to the case that collects a copy of every item found, with its body and attachments, as `.msg` files, and the item report beside them. The command downloads every part into the data directory. Changes no mailbox and places no hold. |
+| `export create` | Runs a search over every tenant mailbox, adding an export operation to the case that collects a copy of every item found, with its body and attachments, as `.msg` files, and the item report beside them. The command downloads the report part into the data directory, then the items parts if the export is within the item limit its plan states. Changes no mailbox and places no hold. |
 
 ### `case create`
 
@@ -239,15 +239,34 @@ A stopped report resumes with `operation get <case> <op> --wait --check`
 and posts `exportResult` with `exportFormat: msg` and `additionalOptions:
 teamsAndYammerConversations,includeReport` (Observed);
 `--no-teams-context` sends `includeReport` alone, which has not been
-observed. The plan warns that an export can hold several times the items
-the estimate counts (about four times in one run with Teams context on,
-Observed) and that the download is large and holds message content. The
-command downloads every part, into the data directory unless `--out` is
+observed. The plan warns that an export can hold many times the items
+the estimate counts (about 4 and 52 times in two runs with Teams context
+on, Observed) and that the download is large and holds message content.
+
+Approval is given on the estimate, so the command downloads the
+`Reports-…zip` part first, into the data directory unless `--out` is
 given (a directory it creates is mode 0700; an existing one keeps its
-mode), and reads only the `Reports-…zip` part's Locations file for
+mode). It counts the rows of the report's items files and sums the
+`Items.*.zip` parts' sizes, prints both on stderr, and downloads the
+items parts only within the limit the plan states: `--max-items N`, else
+`volume.export_items_per_estimated_item` (default 10) times the latest
+estimate's item count, and `--max-size SIZE` when given. With no
+estimated count and no `--max-items`, or a report part it cannot count,
+it downloads no items part. Past the limit it exits 4 with
+`ItemsNotDownloaded`, and the message names `purview download <case>
+<op>`, to run once the requester agrees. A stopped export resumes with
+`operation get --wait --check`, which prints the same counts on stderr
+before any items part is fetched, and then `download`, which checks no
+limit, so the counts go to the requester first.
+
+The command reads only the `Reports-…zip` part's Locations file for
 `collection`. The download checks each zip's central directory, but no
 entry of an `Items.*.zip` part is read, and item content is never
-printed. Remove the directory when the work is done.
+printed. Closing the case does not remove the files: `case close` names
+the case's folder in the data directory on stderr, says whether it holds
+an items part, and gives a `trash` command for it (on Windows, it says
+to delete the folder in File Explorer). Remove the folder when
+the work is done.
 
 `purview operation get <case> <op> --check` runs the same collection
 check on an existing operation, downloading its evidence file into the

@@ -375,6 +375,22 @@ Settled in PR 2.7:
   found it `closed`. A status the tool does not know ends the wait with exit 4 and
   `UnknownStatus`; a read with no status ends it with exit 1. `--wait-timeout` and `--poll-interval` need `--wait`.
 
+Settled in the export-limits PR (backlog item F28): closing a case does not touch what this
+computer downloaded for it. After Graph accepts the close, when the data root
+(`defaults.data_dir`, else the platform's, section 5.4) holds `cases/<case-id>/` as a
+directory, not a link, a `notice:` line on stderr names it, says whether any operation
+folder in it holds an `Items.*.zip` part (message bodies and attachments) or only reports,
+whose `Conversation name` column can hold the first words of messages (Observed), and gives
+`trash <folder>` with the absolute path quoted for a shell; a path that does not show as it
+is (a control character, say) gets no command, and on Windows, which has no `trash`, the
+notice says to delete the folder in File Explorer. With no items part, the notice says only
+that the folder holds files downloaded or written for the case, since `export read` output
+may sit beside the reports. A case
+folder with no file in any operation folder gets no notice. Only a regular file counts as an items part.
+The root is read from `defaults.data_dir` alone, so a bad download limit does not stop a
+close. The tool deletes nothing itself. `--out`
+directories are not known to it and are not named.
+
 #### `purview search list <case>`, `purview search get <case> <search>` (read)
 
 Columns: `ID`, `NAME`, `SCOPE`, `CREATED`, `QUERY` (cut to 80 characters in the table; full
@@ -598,7 +614,8 @@ Settled in PR 3.2:
 
 #### `purview export create <case> <search>` (write: action; phase 4)
 
-Further flags: `--name`, `--no-teams-context`, `--no-download`, `--strict`.
+Further flags: `--name`, `--no-teams-context`, `--no-download`, `--strict`, `--max-items N`,
+`--max-size SIZE`.
 
 Body: `exportCriteria: searchHits`, `exportLocation: responsiveLocations`,
 `exportFormat: msg`, `additionalOptions: teamsAndYammerConversations,includeReport`
@@ -619,8 +636,36 @@ offered. There is no `--no-report`: the report part of the package carries the m
 
 In the observed run, posting the export and downloading both files took about ten minutes
 (Observed). The plan warns about two things. The estimate undercounts: with Teams context on,
-the export held roughly four times the estimated count (Observed, one run). And the download
-is large: on the order of a few hundred kilobytes per item (Derived from one run).
+one export held about four times the estimated count and another about fifty-two times, in
+an items part about sixty times the estimated size (Observed, two runs); the context appears
+to be whole days of each conversation with a hit (Derived). And the download is large: on the
+order of a few hundred kilobytes per item (Derived from one run).
+
+Settled in the export-limits PR (backlog item F24): approval is given on the estimate, so
+`export create` downloads the report part first and its items parts only when the export is
+within a limit the plan states.
+- The report part's `Items_N_*.csv` rows are counted (one per exported file, Observed),
+  Copilot conversations among them, and the `Items.*.zip` parts' sizes from
+  `exportFileMetadata` are summed. A line on stderr gives both before any items part is
+  fetched, and `result.items` carries `reportItems`, `copilotItems`, `itemsParts`,
+  `itemsPartsSize`, `maxItems`, `maxSize` and `itemsDownloaded`.
+- The item limit is `--max-items N`, else `volume.export_items_per_estimated_item` (default 10,
+  section 6.9) times the latest estimate's `indexedItemCount`. With neither, no limit can be
+  set, and only the report part is downloaded. `--max-size SIZE` also limits the items parts'
+  total; a part with no size then stops the download. A limit is passed only above it.
+- Past a limit, or when the report part cannot be counted, the items parts are not downloaded,
+  `collection` still comes from the report part, and the command exits 4 with reason
+  `ItemsNotDownloaded`, whose message names the counts and `purview --account=<account>
+  download <case> <op>` (with `--out` when one was given), which fetches the items after the
+  requester agrees. Every report part is counted and the counts added; a part with no items
+  file adds nothing; one that holds an items file but does not read as an item report, one
+  not downloaded and one unreadable each stop the items download.
+  `volume.export_items_per_estimated_item` is read only when it sets the limit, so a bad
+  value does not stop `--max-items`, `--no-download` or `--no-wait`. `--max-items` and `--max-size` need the
+  download, so they conflict with `--no-download` and `--no-wait`. A stopped export resumes as
+  before, with `operation get --wait --check` and then `download`, which checks no limit.
+  `--check` on an export therefore prints the same count line on stderr, with a notice to
+  show the counts to the requester before `download`.
 
 Settled in PR 4.1:
 - `export create` runs the preflight, the size limit, the recheck and the reconciliation of
@@ -631,10 +676,10 @@ Settled in PR 4.1:
 - The answer must be 202, and the operation the `Location` header names must be an
   `exportResult` operation with export detail before any file is fetched; anything else is
   `UnexpectedLocation`.
-- Every file the operation lists is downloaded, into the data directory unless `--out` is
-  given (a directory the command creates is 0700; an existing one keeps its mode, section
-  5.4). Only a file whose server name starts with `Reports-` is read, and only its
-  `Locations-*.csv`. The download checks every zip's central directory, but no entry of an
+- Every file the operation lists is downloaded, report part first and items parts within the
+  limit above, into the data directory unless `--out` is given (a directory the command creates is 0700; an existing one keeps its mode, section
+  5.4). Only a file whose server name starts with `Reports-` is read: its
+  `Locations-*.csv` for `collection`, and its `Items_N_*.csv` rows for the item limit. The download checks every zip's central directory, but no entry of an
   `Items.*.zip` part is read, so item content is never printed. With no `Reports-` file,
   `collection` is `unchecked`.
 - One rule chooses the evidence files, for every action and for `operation get --check`: the
@@ -2080,7 +2125,8 @@ repository on purpose. Every command that writes a file prints its full path.
   "identity": { "internal_domains": [], "domain_aliases": {} },
   "download": { "max_size": "64GiB", "max_unknown_size": "1GiB" },
   "limits": { "report_zip_entries": 1000, "export_zip_entries": 1000000, "csv_max_record_bytes": "64MiB" },
-  "volume": { "warn_hits": 5000, "warn_hits_per_location": 1000, "max_export_size": "10GiB" }
+  "volume": { "warn_hits": 5000, "warn_hits_per_location": 1000, "max_export_size": "10GiB",
+              "export_items_per_estimated_item": 10 }
 }
 ```
 
@@ -2510,8 +2556,9 @@ Settled in the volume-warning PR: `estimate` warns loudly when a search finds mo
 person can work with, so that the query is narrowed or the scope confirmed before a report
 or an export collects it. The limits are under `volume` in `config.json` (section 5.5), each
 read as `limits` is: `null` or missing keeps the default, any other value of the wrong type
-is an error before sign-in that names the key and not the value. Only `estimate` reads every
-key, and `report` only `max_export_size` (from PR 2.4), so a bad value there stops no other
+is an error before sign-in that names the key and not the value. `estimate` reads the first
+three keys, `report` only `max_export_size` (from PR 2.4), and `export create`
+`max_export_size` and `export_items_per_estimated_item`, so a bad value there stops no other
 write.
 
 | Key | Default | Compared with | Evidence |
@@ -2519,6 +2566,7 @@ write.
 | `warn_hits` | 5,000 | `indexedItemCount` | A team running subject access requests stopped for a person above 5,000 items (issue #15; Assumption for other tenants) |
 | `warn_hits_per_location` | 1,000 | each `Locations-*.csv` row's `Count` | One mailbox with that many hits usually means the query matches a person's own name or address (Assumption) |
 | `max_export_size` | `10GiB` | `indexedItemsSize` | The size threshold of the same team; an export held items on the order of gigabytes for a few thousand items (Observed) |
+| `export_items_per_estimated_item` | 10 | the export report's rows, against `indexedItemCount` | Exports with Teams context on held about 4 and 52 times the estimated count (Observed, two runs); 10 lets the first through and stops the second (section 3.5) |
 
 A value above its limit, not equal to it, passes it. Each limit passed is a line on stderr
 starting `warning: VOLUME:`, then one line on what to do; the lines give counts, never a
@@ -2531,8 +2579,8 @@ file with no `Count` column and a second Locations file all leave it `unchecked`
 partly succeed has every limit `unchecked` and prints no volume warning: its counts are not
 used. The warning never changes the exit code, `--strict` included.
 
-The estimate undercounts what a report or export collects. With Teams context on, an export
-held about four times the estimated count (Observed, one run), and a report about 10 to 37
+The estimate undercounts what a report or export collects. With Teams context on, exports
+held about 4 and 52 times the estimated count (Observed, two runs), and a report about 10 to 37
 rows per estimated item (section 6.6). So `max_export_size` compares the estimate's size, and
 the export can be several times larger.
 

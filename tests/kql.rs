@@ -150,14 +150,13 @@ async fn a_query_outside_the_grammar_is_an_error_naming_only_the_column() {
 
 #[tokio::test]
 async fn the_configured_lists_change_the_verdict_and_generic_wins() {
-    let config =
-        r#"{"guard": {"specific_terms": ["Okta", "orders-api"], "generic_terms": ["orders-api"]}}"#;
-    let (code, _, stderr, _) = run(Some(config), &["kql", "--term", "okta"]).await;
+    let config = r#"{"guard": {"specific_terms": ["Slack", "orders-api"], "generic_terms": ["orders-api"]}}"#;
+    let (code, _, stderr, _) = run(Some(config), &["kql", "--term", "slack"]).await;
     assert_eq!(code, 0, "{stderr}");
     let (code, stdout, _, _) = run(Some(config), &["kql", "--term", "orders-api"]).await;
     assert_eq!(code, 1);
     assert!(stdout.contains("1: in guard.generic_terms"), "{stdout}");
-    let (code, _, _, _) = run(None, &["kql", "--term", "okta"]).await;
+    let (code, _, _, _) = run(None, &["kql", "--term", "slack"]).await;
     assert_eq!(code, 1);
     // Nulls are unset.
     let (code, _, stderr, _) = run(
@@ -478,4 +477,76 @@ async fn a_pattern_naming_no_address_is_an_ordinary_phrase() {
     let (code, stdout, stderr, _) = run(None, &args).await;
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains(&pattern), "{stdout}");
+}
+
+/// A single word that is not a common English word is taken for a name,
+/// whatever its case, and the report says so; a common word is not.
+#[tokio::test]
+async fn an_uncommon_word_is_a_name_and_the_report_says_why() {
+    for term in ["Brindlewick", "brindlewick", "BRINDLEWICK"] {
+        let (code, stdout, stderr, _) = run(None, &["kql", "--term", term]).await;
+        assert_eq!(code, 0, "{term}: {stderr}");
+        assert!(stdout.contains("7: not a common English word"), "{stdout}");
+    }
+    // A word that narrows only by rule 7 is named under the verdict, even
+    // inside a phrase that rule 6 decided.
+    let (code, stdout, _, _) = run(None, &["kql", "--term", "orders-api brindlewick"]).await;
+    assert_eq!(code, 0);
+    assert!(
+        stdout.contains(
+            "warning: taken as names because they are not common English words: \"brindlewick\""
+        ),
+        "{stdout}"
+    );
+    for term in ["retention", "Retention", "RETENTION", "invoices"] {
+        let (code, _, _, _) = run(None, &["kql", "--term", term]).await;
+        assert_eq!(code, 1, "{term}");
+    }
+}
+
+/// `--agreed-term` makes the phrase it names specific for this one run,
+/// and the report names the rule; a blank one is refused before anything.
+#[tokio::test]
+async fn an_agreed_term_is_specific_for_the_run() {
+    let (code, _, _, _) = run(None, &["kql", "--term", "Silver Lantern"]).await;
+    assert_eq!(code, 1);
+    let (code, stdout, stderr, _) = run(
+        None,
+        &[
+            "kql",
+            "--term",
+            "Silver Lantern",
+            "--agreed-term",
+            "silver lantern",
+        ],
+    )
+    .await;
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("1: agreed as specific with --agreed-term"),
+        "{stdout}"
+    );
+    // With --kql too.
+    let (code, _, stderr, _) = run(
+        None,
+        &[
+            "kql",
+            "--kql",
+            "\"silver lantern\"",
+            "--agreed-term",
+            "Silver Lantern",
+        ],
+    )
+    .await;
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr, _) = run(
+        None,
+        &["kql", "--term", "Silver Lantern", "--agreed-term", " "],
+    )
+    .await;
+    assert_eq!(code, 1);
+    assert!(
+        stderr.contains("--agreed-term was given an empty value"),
+        "{stderr}"
+    );
 }

@@ -433,9 +433,24 @@ classified. The first rule that matches wins:
    digit on each side of it (`orders-api`, `export_bucket`, `svc2`; not `retention-`) →
    specific. KQL may read such a separator as a space (Docs), so one at the edge of a word
    is not evidence of a name.
-7. A token with at least one lower-case letter and an upper-case letter
-   after its first character (`PagerDuty`, `GitHub`; not `RETENTION`) →
-   specific.
+7. A token that is not made of common English words → specific: it is
+   taken for a name. The token is split into words at anything that is not
+   a letter (KQL may read such a character as a space, Docs). A
+   contraction or possessive loses its ending, so `doesn't` is looked up as
+   `does`, and accents are ignored. Each word is looked up, ignoring case,
+   in two bundled lists:
+   - SCOWL at its standard size: about 90,000 words of four letters or
+     more, with days, months, places, common first names and well-known
+     brands (`src/kql/common-words.txt`, made by
+     `tests/scripts/common-words.py`; licence in NOTICE);
+   - workplace and IT words that SCOWL writes as two words or with a
+     hyphen, such as `onboarding` and `roadmap`
+     (`src/kql/workplace-words.txt`, kept by hand).
+
+   Changing either list needs a `CHANGELOG.md` entry. `Brindlewick`,
+   `PagerDuty` and `Okta` are specific; `retention`, `Monday` and
+   `invoices` are not, in any case. A `*` stem (rule 5) is common when a
+   common word starts with it, so `retenti*` is generic.
 8. Otherwise → generic.
 
 A phrase is specific if at least one of its tokens is specific. For
@@ -443,7 +458,16 @@ example, `"orders-api migration"` is specific; `"2025 contract"`,
 `"stock report"` and `"follow-up meeting"` are generic.
 
 Rule 1 compares the whole text, not each token: `guard.specific_terms:
-["Okta"]` makes `Okta` specific, but not `"Okta rollout"`.
+["Slack"]` makes `Slack` specific, but not `"Slack rollout"`.
+
+Rule 1 also takes `--agreed-term TEXT` (repeatable) on `kql`, `search
+create`, `estimate`, `report` and `export create`: a phrase or word the
+requester agrees is a name, compared with the whole text as the lists
+are, for that one command. `guard.generic_terms` still wins over it. The
+plan lists the agreed terms, and `search create`, `report` and `export
+create` record them in the search's or report's description. Nothing is
+read back from Purview, so each later action needs its own
+`--agreed-term`, shown in its own plan.
 
 #### Built-in generic list
 
@@ -512,8 +536,18 @@ strings is an error.
 
 ### Known errors
 
-- Single-word product names, such as `Okta`, are refused. Add them to
+- A name that is also a common English word, such as `Slack` or `Apple`,
+  and a name of two or more common words, such as `"Silver Lantern"`, are
+  refused. Agree them for one command with `--agreed-term`, add them to
   `guard.specific_terms`, or search with `--participant`.
+- A word that is not on the English list is taken for a name, so an
+  ordinary word in another language, such as a French word for invoice,
+  passes as specific and is searched for in every mailbox. Every plan, and
+  `purview kql`, names each word that passed only this way ("taken as names
+  because they are not common English words"); check each before
+  approving, and add words your organisation uses often to
+  `guard.generic_terms`. A word of fewer than four characters, in any
+  script, is generic by rule 3.
 - Some broad hyphenated or numbered words that are not on the built-in
   list are accepted, such as `pre-approval` or `q3-2025`. Add them to
   `guard.generic_terms`.

@@ -73,6 +73,15 @@ pub fn run(
                 "not narrowed"
             }
         )?;
+        // Every word that narrows only by rule 7, even inside a phrase
+        // another rule decided, as the write plans name them.
+        if let Some(warning) = crate::kql::guard::uncommon_warning(&analysis.uncommon_words()) {
+            writeln!(
+                env.stdout,
+                "warning: {}",
+                sanitize(&crate::redact::shown(&warning, &env.redactor))
+            )?;
+        }
     }
     if analysis.narrowed {
         Ok(Produced::success(None))

@@ -519,6 +519,51 @@ async fn a_latest_estimate_graph_does_not_have_is_refused_unless_allow_large() {
     }
 }
 
+/// A query narrowed only by a word that is not a common English word is
+/// named in the plan, for the approver to check.
+#[tokio::test]
+async fn an_uncommon_word_in_the_query_is_named_in_the_plan() {
+    let setup = Setup::new().await;
+    let mut search = setup.search();
+    search["contentQuery"] = json!("\"Brindlewick\"");
+    setup
+        .preflight(
+            search,
+            json!({"value": []}),
+            estimate("succeeded", json!(GIB)),
+        )
+        .await;
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(warnings.contains("not common English words"), "{warnings}");
+}
+
+/// An agreed term is shown in the plan and sent in the report's
+/// description, after any override's reason.
+#[tokio::test]
+async fn an_agreed_term_is_shown_and_recorded() {
+    let mut setup = Setup::new().await;
+    setup.ready(false).await;
+    let run = setup
+        .run(&[
+            "--json",
+            "--yes",
+            "--no-download",
+            "--agreed-term",
+            "orders-api",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(
+        setup.post_body().await["description"],
+        "Agreed as specific with --agreed-term: \"orders-api\""
+    );
+    assert!(run.json()["results"]["plan"]["warnings"]
+        .to_string()
+        .contains("agreed as specific with --agreed-term"));
+}
+
 #[tokio::test]
 async fn teams_context_is_left_out_by_the_flag_or_the_setting() {
     let mut setup = Setup::new().await;

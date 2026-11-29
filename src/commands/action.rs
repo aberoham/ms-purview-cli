@@ -69,6 +69,8 @@ pub struct Checked {
     /// Whether the guard found it narrowed; `false` means the override
     /// let it through.
     pub narrowed: bool,
+    /// The words that narrowed it only by not being common English words.
+    pub uncommon: Vec<String>,
 }
 
 /// Steps 1 to 4 of section 6.4: the search by id or unique name, read by
@@ -159,6 +161,7 @@ pub async fn check_search(
         search,
         query,
         narrowed: analysis.narrowed,
+        uncommon: analysis.uncommon_words(),
     })
 }
 

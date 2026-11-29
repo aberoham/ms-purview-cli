@@ -57,6 +57,60 @@ impl GuardConfig {
             lists: TermLists::new(&list("specific_terms")?, &list("generic_terms")?),
         })
     }
+
+    /// The configuration with `terms` agreed as specific (`--agreed-term`),
+    /// for one command. `guard.generic_terms` still wins over them.
+    pub fn with_agreed(&self, terms: &[String]) -> Self {
+        Self {
+            lists: self.lists.with_agreed(terms),
+        }
+    }
+}
+
+impl Analysis {
+    /// The words the query is narrowed by only because they are not common
+    /// English words (rule 7), once each, as written: a plan names them so
+    /// that whoever approves can check each is a name and not an ordinary
+    /// word in another language. Negated leaves do not narrow and are left
+    /// out.
+    pub fn uncommon_words(&self) -> Vec<String> {
+        let mut words: Vec<String> = Vec::new();
+        for leaf in self.leaves.iter().filter(|leaf| !leaf.negated) {
+            for token in leaf.tokens.iter().filter(|token| token.rule == 7) {
+                if !words.contains(&token.token) {
+                    words.push(token.token.clone());
+                }
+            }
+        }
+        words
+    }
+}
+
+/// The plan warning for `Analysis::uncommon_words`, or `None` when there are
+/// none.
+pub fn uncommon_warning(words: &[String]) -> Option<String> {
+    if words.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = words.iter().map(|word| format!("{word:?}")).collect();
+    Some(format!(
+        "taken as names because they are not common English words: {}. Check that each is \
+         a name, not an ordinary word in another language: an ordinary word would be searched \
+         for in every mailbox",
+        listed.join(", ")
+    ))
+}
+
+/// The plan's line for `--agreed-term`, or `None` without any.
+pub fn agreed_line(terms: &[String]) -> Option<String> {
+    if terms.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = terms.iter().map(|term| format!("{term:?}")).collect();
+    Some(format!(
+        "guard: agreed as specific with --agreed-term: {}",
+        listed.join(", ")
+    ))
 }
 
 /// What the guard found in a query.

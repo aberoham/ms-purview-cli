@@ -987,6 +987,20 @@ async fn a_count_graph_gives_as_another_type_is_unchecked_and_named() {
     );
 }
 
+/// A query narrowed only by a word that is not a common English word is
+/// named in the estimate's plan.
+#[tokio::test]
+async fn an_uncommon_word_in_the_query_is_named_in_the_estimate_plan() {
+    let setup = Setup::new().await;
+    let mut search = fixture_value(&setup.harness, "search-get-mailboxes.json");
+    search["contentQuery"] = json!("\"Brindlewick\"");
+    setup.preflight(search, json!({"value": []})).await;
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(warnings.contains("not common English words"), "{warnings}");
+}
+
 /// Without a Count column the locations with hits are unknown, so
 /// `locationsWithHits` is null rather than zero.
 #[tokio::test]

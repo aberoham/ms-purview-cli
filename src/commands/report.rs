@@ -97,6 +97,9 @@ pub struct ReportFlags {
     pub allow_large: bool,
     /// `--reason`, for either override.
     pub reason: Option<String>,
+    /// `--agreed-term`, checked; recorded in the description with the
+    /// reason.
+    pub agreed_terms: Vec<String>,
     pub allow_concurrent: bool,
     pub no_wait: bool,
     pub no_download: bool,
@@ -231,7 +234,6 @@ impl Report {
     /// The reason the overrides given carry, for the plan and the
     /// operation's `description`.
     fn description(&self) -> Option<String> {
-        let reason = self.flags.reason.as_deref()?;
         let flags: Vec<&str> = [
             (self.flags.allow_generic, "--allow-generic"),
             (self.flags.allow_large, "--allow-large"),
@@ -239,7 +241,26 @@ impl Report {
         .into_iter()
         .filter_map(|(given, flag)| given.then_some(flag))
         .collect();
-        (!flags.is_empty()).then(|| format!("{}: {reason}", flags.join(" and ")))
+        let overridden = match (self.flags.reason.as_deref(), flags.is_empty()) {
+            (Some(reason), false) => Some(format!("{}: {reason}", flags.join(" and "))),
+            _ => None,
+        };
+        let agreed = (!self.flags.agreed_terms.is_empty()).then(|| {
+            let listed: Vec<String> = self
+                .flags
+                .agreed_terms
+                .iter()
+                .map(|term| format!("{term:?}"))
+                .collect();
+            format!(
+                "Agreed as specific with --agreed-term: {}",
+                listed.join(", ")
+            )
+        });
+        match (overridden, agreed) {
+            (Some(overridden), Some(agreed)) => Some(format!("{overridden} {agreed}")),
+            (overridden, agreed) => overridden.or(agreed),
+        }
     }
 }
 
@@ -595,7 +616,7 @@ fn concurrent_message(case: CaseId, active: &[Active]) -> String {
 impl WriteCommand for Report {
     fn check(&mut self, settings: &WriteSettings) -> Result<()> {
         self.naming = Some(settings.naming.clone());
-        self.guard = Some(settings.guard.clone());
+        self.guard = Some(settings.guard.with_agreed(&self.flags.agreed_terms));
         self.limits = Some(settings.report);
         self.volume = Some(settings.volume);
         self.teams_context_default = settings.teams_context;
@@ -636,6 +657,7 @@ impl WriteCommand for Report {
             search,
             query,
             narrowed,
+            uncommon,
         } = check_search(
             preflight.graph,
             &self.flags.case,
@@ -681,6 +703,8 @@ impl WriteCommand for Report {
             ));
         }
         warnings.extend(size_warning);
+        warnings.extend(crate::kql::guard::agreed_line(&self.flags.agreed_terms));
+        warnings.extend(crate::kql::guard::uncommon_warning(&uncommon));
         warnings.extend(super::action::copilot_warning(&query));
         let collect = self.flags.collect;
         match collect {

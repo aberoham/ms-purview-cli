@@ -45,6 +45,8 @@ pub struct EstimateFlags {
     pub search: SearchKey,
     /// `--allow-generic --reason TEXT`.
     pub override_reason: Option<String>,
+    /// `--agreed-term`, checked.
+    pub agreed_terms: Vec<String>,
     pub allow_concurrent: bool,
     pub no_wait: bool,
     pub no_download: bool,
@@ -81,7 +83,7 @@ impl Estimate {
 #[async_trait]
 impl WriteCommand for Estimate {
     fn check(&mut self, settings: &WriteSettings) -> Result<()> {
-        self.guard = Some(settings.guard.clone());
+        self.guard = Some(settings.guard.with_agreed(&self.flags.agreed_terms));
         self.limits = Some(settings.report);
         self.volume = Some(settings.volume);
         Ok(())
@@ -105,6 +107,7 @@ impl WriteCommand for Estimate {
             search,
             query,
             narrowed,
+            uncommon,
         } = check_search(
             preflight.graph,
             &self.flags.case,
@@ -136,6 +139,8 @@ impl WriteCommand for Estimate {
                 operation.describe()
             ));
         }
+        warnings.extend(crate::kql::guard::agreed_line(&self.flags.agreed_terms));
+        warnings.extend(crate::kql::guard::uncommon_warning(&uncommon));
         warnings.extend(super::action::copilot_warning(&query));
         let blocked = (!active.is_empty() && !self.flags.allow_concurrent).then(|| {
             Blocked::Concurrent(format!(

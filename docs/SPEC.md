@@ -2295,8 +2295,13 @@ whitespace. Each token is trimmed of leading and trailing `.,;:!?'"()`, then cla
 First match wins:
 
 1. Exact, case-insensitive match of the whole phrase:
-   - in `guard.generic_terms` → generic (the generic list wins over the specific list);
-   - in `guard.specific_terms` → specific.
+   - in `guard.generic_terms` → generic (the generic list wins over the specific list and
+     over an agreed term);
+   - in `guard.specific_terms` → specific;
+   - given with `--agreed-term` to this command (`kql`, `search create`, `estimate`,
+     `report`, `export create`) → specific. The plan lists the agreed terms, and `search
+     create`, `report` and `export create` record them in the description; nothing is read
+     back from Purview, so each action needs its own `--agreed-term`.
 2. A token in the built-in generic list below, compared case-insensitively after trimming →
    generic.
 3. A token shorter than 4 characters → generic.
@@ -2307,8 +2312,17 @@ First match wins:
    digit on each side of it (`orders-api`, `export_bucket`, `svc2`; not `retention-`) →
    specific. KQL may read such a separator as a space (Docs), so one at the edge of a word
    is not evidence of a name.
-7. A token with at least one lower-case letter and an upper-case letter after its first
-   character (`PagerDuty`, `GitHub`; not `RETENTION`) → specific.
+7. A token that is not made of common English words → specific (taken for a name). It is
+   split into words at anything that is not a letter, a possessive or contraction counts by
+   the part before its apostrophe, and each word is looked up, ignoring case, in two bundled
+   lists. `src/kql/common-words.txt` is SCOWL (en-wl/wordlist, tag rel-2026.02.25) at size
+   60, American and British spellings, lower-case entries of four letters or more, made by
+   `tests/scripts/common-words.py`; its licence is in NOTICE. `src/kql/workplace-words.txt`,
+   kept by hand, adds workplace and IT words that SCOWL writes as two words or hyphenated
+   (`onboarding`, `roadmap`, `headcount`). A `*` stem (rule 5) is common
+   when a common word starts with it. This replaced, on 29 November 2026, a rule that called
+   a word with mixed capitals specific: KQL ignores case, so respelling a word passed it
+   (field test, Abe's decision to fix the guard offline).
 8. Otherwise → generic.
 
 **Built-in generic list** (authoritative; `src/kql/classify.rs` holds it as a constant, and
@@ -2359,7 +2373,10 @@ tool enforces names `participants:`. And how `from:` and `to:` treat Teams messa
 been observed. To restrict by sender, write `participants:x AND from:x`.
 
 Known errors:
-- single-word product names (`Okta`) are refused;
+- a name that is a common word (`Slack`) or several (`"Silver Lantern"`) is refused without
+  `--agreed-term` or `guard.specific_terms`;
+- an ordinary word in another language is not on the English list and passes as a name;
+  every plan names each word that passed only by rule 7, so the approver can check it;
 - some broad hyphenated words not on the list are accepted.
 
 The remedies are the config lists and the reasoned override. `purview kql` shows each leaf's

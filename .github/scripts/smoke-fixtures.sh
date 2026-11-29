@@ -12,7 +12,13 @@ set -euo pipefail
 purview="$1"
 fixtures="$2"
 out="$(mktemp -d)"
-export PURVIEW_CONFIG_DIR="${out}/no-config"
+config_dir="${out}/no-config"
+# Git Bash on Windows does not translate this variable for purview.exe, so
+# both the binary and the check below get the Windows form of the path.
+if command -v cygpath >/dev/null 2>&1; then
+  config_dir="$(cygpath -m "$config_dir")"
+fi
+export PURVIEW_CONFIG_DIR="$config_dir"
 items="${fixtures}/Items.1.001.zip"
 report="${fixtures}/Reports-generated-export.zip"
 

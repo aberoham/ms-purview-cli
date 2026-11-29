@@ -457,7 +457,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   is its signing helper, and `docs/macos-signing.md` lists the GitHub
   settings it depends on. Its `fixtures` job runs `tests/generated.rs`,
   and `.github/scripts/smoke-fixtures.sh` runs the local commands on those
-  fixtures from each unpacked archive (and the signed Apple silicon one);
+  fixtures from each unpacked archive (and the signed Apple silicon one),
+  as CI's `test` job does on each platform's release build;
   a change to a smoke-tested command's exit code or output needs a change
   there. The Homebrew formula lives in the separate
   `aberoham/homebrew-tap` repository, which reads new releases by itself.

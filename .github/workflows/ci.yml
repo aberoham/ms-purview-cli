@@ -85,6 +85,21 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo test --all-targets --locked
       - run: cargo build --release --locked
+      # The release smoke test on the generated fixtures, run here on each
+      # platform so that a pull request finds what a tagged release would.
+      - name: Generate the fixtures
+        run: cargo test --locked --test generated -- --ignored
+        env:
+          PURVIEW_FIXTURES_DIR: ${{ runner.temp }}/fixtures
+      - name: Smoke-test the release build on the fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=target/release/purview
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary="${binary}.exe"
+          fi
+          .github/scripts/smoke-fixtures.sh "$binary" "${RUNNER_TEMP}/fixtures"
 
   # docs/SPEC.md section 8.7: export read and extract-msg must agree on the
   # generated items. The script prints counts only.

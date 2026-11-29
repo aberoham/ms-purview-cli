@@ -3100,7 +3100,9 @@ runs are never cancelled.
   - from PR 1.2: `shellcheck contrib/*.sh` and the fake-`az` provisioning tests;
   - from PR 1.7: the signing-script test.
 - **`test`:** a matrix of Ubuntu, macOS and Windows, running
-  `cargo test --all-targets --locked` and `cargo build --release --locked`.
+  `cargo test --all-targets --locked` and `cargo build --release --locked`, then (from
+  v0.5.0) the release smoke test, `.github/scripts/smoke-fixtures.sh`, on that build and
+  the generated fixtures, so that a pull request finds what a tagged release would.
 - **`msg-crosscheck`** (from PR 5.3): Ubuntu, `astral-sh/setup-uv` pinned by SHA and `uv`
   by version; generates the items zip (`cargo test --test generated -- --ignored`), runs
   `purview export read` on it, which must exit 4, and runs

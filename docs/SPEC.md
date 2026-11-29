@@ -860,6 +860,21 @@ Filters: `--since`, `--until` (on `Date`, both inclusive, UTC), `--subject-regex
 `Subject/Title` or `Conversation name`), `--class PREFIX`, `--sender ADDR`,
 `--exclude-sender ADDR`, `--workload W`.
 
+Copilot conversations (an `Item class` that is `IPM.SkypeTeams.Message.Copilot` or starts
+`IPM.SkypeTeams.Message.Copilot.`, ignoring case; `report::items::is_copilot_class`) are a
+person's prompts to Microsoft 365 Copilot and its answers, which a Teams search finds
+(Observed, 29 November 2026; `docs/api-notes.md`). `parse items`, `parse profile`, `export
+index` and `export read` leave them out by default, before the filters, and count them on
+stderr (`parse profile` also as `copilotRowsLeftOut`); `--include-copilot` keeps them. The
+exit code is unchanged. `--class` matches by prefix, so `--class IPM.SkypeTeams.Message`
+alone would match them. `export index` does not list an entry whose row is one, because
+its title can hold the prompt, but the entry still joins. `export read` skips one known by
+its row before reading it, and drops one known only from the `.msg` before writing. The
+report read for a join keeps every row. Every action plan (`search create`, `estimate`,
+`report`, `export create`) whose query can match Teams messages (`kql::parser::
+excludes_teams` is false) warns that the search finds them and that an export downloads
+them; a query cannot leave them out yet (issue #34).
+
 #### `purview export index <items.zip>... [--report <Reports-…zip | Items_0_*.csv>]` (local; phase 4)
 
 Joins items zips to the report CSV through `Target path` (section 4.8), without parsing any
@@ -933,6 +948,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--entry NAME`, `--immutable-id ID` (repeatable) | read only these items |
 | `--jsonl` (default), `--json [--force-buffer]` | as for `parse items`: `--json` is refused above 10,000 items unless `--force-buffer` |
 | filters | as for `parse items` |
+| `--include-copilot` | read Copilot conversations too; left out and counted by default (see `parse items`) |
 
 At the end it writes a summary to stderr: items read, joined, unjoined and failed, each
 broken down by item class. Exit 4 if any item failed to parse or join; those items still get

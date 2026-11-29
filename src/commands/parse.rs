@@ -505,6 +505,13 @@ pub fn items_summary(
         plural(tally.files as u64, "Items file"),
         tally.matched,
     );
+    if tally.copilot > 0 {
+        let _ = writeln!(
+            log,
+            "  Copilot conversations left out: {} (--include-copilot keeps them)",
+            plural(tally.copilot, "row")
+        );
+    }
     if !tally.missing_columns.is_empty() {
         let names: Vec<&str> = tally.missing_columns.iter().copied().collect();
         let _ = writeln!(

@@ -52,6 +52,10 @@ pub struct IndexRequest {
     /// One document rather than JSON Lines.
     pub json: bool,
     pub force_buffer: bool,
+    /// List Copilot conversations too; without it, an entry whose row's
+    /// class is one is counted and not listed, because its title can hold
+    /// the prompt.
+    pub include_copilot: bool,
 }
 
 /// One zip's item entries, with their compressed and decompressed sizes,
@@ -68,6 +72,8 @@ struct Tally {
     /// Entries that are not items, such as directories.
     skipped: usize,
     unprinted: usize,
+    /// Copilot conversations not listed, without `--include-copilot`.
+    copilot: usize,
 }
 
 /// `export index`. `report_limits` reads the report; `items_limits` the
@@ -122,6 +128,14 @@ pub fn run(
                 Value::Bool(true) => tally.joined += 1,
                 Value::Bool(false) => tally.unjoined += 1,
                 _ => {}
+            }
+            let copilot = row
+                .as_ref()
+                .and_then(|row| row.item.class.as_deref())
+                .is_some_and(crate::report::items::is_copilot_class);
+            if copilot && !request.include_copilot {
+                tally.copilot += 1;
+                continue;
             }
             tally.listed += 1;
             let record = record(name, part, compressed, size, joined, row.as_ref());
@@ -371,6 +385,16 @@ fn holds_report_files(names: &[String]) -> bool {
 
 /// Reads the export's report: a zip, by its `.zip` extension in any
 /// ASCII case, or else one items CSV file.
+/// The filters for reading a report into the join: none, Copilot rows
+/// included, so that every item finds its row. `export read` and
+/// `export index` leave Copilot items out themselves.
+fn every_row() -> Filters {
+    Filters {
+        include_copilot: true,
+        ..Filters::default()
+    }
+}
+
 pub(crate) fn read_report(
     path: &Path,
     limits: ReportLimits,
@@ -386,9 +410,9 @@ pub(crate) fn read_report(
     };
     // The path is the user's own argument and is not repeated.
     let read = if is_zip {
-        items::read(path, limits, &Filters::default(), each)
+        items::read(path, limits, &every_row(), each)
     } else {
-        items::read_csv(path, limits, &Filters::default(), each)
+        items::read_csv(path, limits, &every_row(), each)
     };
     let tally = read.map_err(|error| match error {
         PurviewError::Io(io) => {
@@ -535,6 +559,13 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
         );
     }
     let _ = writeln!(log);
+    if tally.copilot > 0 {
+        let _ = writeln!(
+            log,
+            "  Copilot conversations not listed: {} (--include-copilot lists them)",
+            tally.copilot
+        );
+    }
     for reason in reasons {
         let _ = writeln!(
             log,

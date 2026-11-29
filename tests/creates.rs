@@ -665,6 +665,25 @@ async fn a_search_without_an_end_date_is_marked_open_ended_in_the_plan() {
     assert!(!open_ended(&run), "{}", run.stdout());
 }
 
+/// A search that can match Teams messages warns that it finds Copilot
+/// conversations; one restricted to email does not.
+#[tokio::test]
+async fn a_search_that_can_match_teams_warns_of_copilot_conversations() {
+    let copilot = |run: &Run| {
+        run.json()["plan"]["warnings"]
+            .to_string()
+            .contains("Microsoft 365 Copilot conversations")
+    };
+    let harness = ready_for_search(created_search("x")).await;
+    let run = harness.run(&search_create(&["--json"])).await;
+    assert!(copilot(&run), "{}", run.stdout());
+    let harness = ready_for_search(created_search("x")).await;
+    let run = harness
+        .run(&search_create(&["--json", "--kind", "email"]))
+        .await;
+    assert!(!copilot(&run), "{}", run.stdout());
+}
+
 #[tokio::test]
 async fn an_echoed_query_that_differs_is_a_warning() {
     let harness = ready_for_search(created_search("\"orders-api\"")).await;

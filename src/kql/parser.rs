@@ -12,7 +12,7 @@
 //! Two operands with no operator between them (juxtaposition) are
 //! refused, as is nesting deeper than `MAX_DEPTH`.
 
-use super::lexer::{tokens, Comparison, KqlError, Restriction, Token, TokenKind};
+use super::lexer::{tokens, Comparison, KindValue, KqlError, Restriction, Token, TokenKind};
 
 /// The deepest nesting of parentheses and `NOT` the parser accepts, so that
 /// a hostile query cannot exhaust the stack.
@@ -208,35 +208,75 @@ pub fn parse(query: &str) -> Result<Node, KqlError> {
 /// swaps AND and OR (De Morgan). A query without one also matches items
 /// sent after the search was created.
 pub fn has_end_date(node: &Node) -> bool {
-    bounded(node, false)
-}
-
-fn bounded(node: &Node, negated: bool) -> bool {
-    match node {
-        Node::Leaf(Leaf {
-            kind: LeafKind::Restriction(Restriction::Sent { comparison, .. }),
-            ..
-        }) => match comparison {
+    every_match(node, false, &|restriction, negated| match restriction {
+        Restriction::Sent { comparison, .. } => match comparison {
             Comparison::AtMost => !negated,
             Comparison::AtLeast => negated,
         },
+        _ => false,
+    })
+}
+
+/// Whether no item the query matches is a Teams message: each branch of an
+/// OR needs `kind:email` or a negated `kind:microsoftteams`, and one in any
+/// part of an AND is enough, as for `has_end_date`.
+pub fn excludes_teams(node: &Node) -> bool {
+    every_match(node, false, &|restriction, negated| match restriction {
+        Restriction::Kind(KindValue::Email) => !negated,
+        Restriction::Kind(KindValue::MicrosoftTeams) => negated,
+        _ => false,
+    })
+}
+
+/// Whether every item `node` matches is held to a condition that `holds`
+/// decides for one restriction, given whether it is negated. A NOT flips
+/// the polarity and swaps AND and OR (De Morgan); words and phrases never
+/// hold it.
+fn every_match(node: &Node, negated: bool, holds: &dyn Fn(&Restriction, bool) -> bool) -> bool {
+    let all = |children: &[Node], negated| {
+        !children.is_empty()
+            && children
+                .iter()
+                .all(|child| every_match(child, negated, holds))
+    };
+    let any = |children: &[Node], negated| {
+        children
+            .iter()
+            .any(|child| every_match(child, negated, holds))
+    };
+    match node {
+        Node::Leaf(Leaf {
+            kind: LeafKind::Restriction(restriction),
+            ..
+        }) => holds(restriction, negated),
         Node::Leaf(_) => false,
-        Node::Not { inner, .. } => bounded(inner, !negated),
-        Node::Group { inner, .. } => bounded(inner, negated),
-        Node::And(children) if negated => {
-            !children.is_empty() && children.iter().all(|child| bounded(child, true))
-        }
-        Node::Or(children) if negated => children.iter().any(|child| bounded(child, true)),
-        Node::And(children) => children.iter().any(|child| bounded(child, false)),
-        Node::Or(children) => {
-            !children.is_empty() && children.iter().all(|child| bounded(child, false))
-        }
+        Node::Not { inner, .. } => every_match(inner, !negated, holds),
+        Node::Group { inner, .. } => every_match(inner, negated, holds),
+        Node::And(children) if negated => all(children, true),
+        Node::Or(children) if negated => any(children, true),
+        Node::And(children) => any(children, false),
+        Node::Or(children) => all(children, false),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_query_excludes_teams_only_when_every_branch_is_email() {
+        for (query, excludes) in [
+            ("orders-api", false),
+            ("orders-api AND kind:email", true),
+            ("orders-api AND kind:microsoftteams", false),
+            ("orders-api AND NOT kind:microsoftteams", true),
+            ("(orders-api AND kind:email) OR billing-api", false),
+            ("(orders-api OR billing-api) AND kind:email", true),
+            ("orders-api AND NOT kind:email", false),
+        ] {
+            assert_eq!(excludes_teams(&parse(query).unwrap()), excludes, "{query}");
+        }
+    }
 
     #[test]
     fn a_query_ends_only_when_every_branch_has_a_sent_at_most() {

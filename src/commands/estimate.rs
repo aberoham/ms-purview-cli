@@ -136,6 +136,7 @@ impl WriteCommand for Estimate {
                 operation.describe()
             ));
         }
+        warnings.extend(super::action::copilot_warning(&query));
         let blocked = (!active.is_empty() && !self.flags.allow_concurrent).then(|| {
             Blocked::Concurrent(format!(
                 "case {case} has {} estimate{} not yet finished that may be a duplicate ({}); \

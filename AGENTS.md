@@ -214,7 +214,9 @@ run with `python3`.
   record at a time; the key by Internet message ID, Immutable ID or a
   SHA-256 of five fields; `Filters`; `Dedup`, with copies, interned
   distinct `Location ID`s and `TooManyUnique`; `is_thread_id` and
-  `is_address_list`, the senders that name no person), `profile.rs` (the
+  `is_address_list`, the senders that name no person; `is_copilot_class`,
+  the Copilot conversations every local reader leaves out unless
+  `--include-copilot`), `profile.rs` (the
   profile of section 4.8 over `Dedup`'s unique items: `Identity`, the
   `identity` section of `config.json` with one-step domain aliases,
   `top_setting` for `defaults.top`, sender normalisation, Teams items by

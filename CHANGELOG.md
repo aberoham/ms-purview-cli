@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A Teams search also finds colleagues' Microsoft 365 Copilot conversations (Item class `IPM.SkypeTeams.Message.Copilot.*`). `parse items`, `parse profile`, `export index` and `export read` now leave them out and count them on stderr, and `parse profile` gives `copilotRowsLeftOut`; `--include-copilot` keeps them. The plans of `search create`, `estimate`, `report` and `export create` warn when the query can match Teams messages, because an export still downloads them.
 - `purview --version` and `-V`, after any command too, print what `purview version` prints, as plain text, like `--help`; `purview --json version` gives JSON.
 - The `estimate` result adds `locationsWithHits`, the locations in its Locations file with a hit. `mailboxCount` is Graph's own count, which was smaller in one observed estimate; `operation get` now labels it "Mailbox count" instead of "Locations with hits".
 - The `search create` plan warns when the query has no end date, so that a later estimate, report or export also finds items sent after today.

@@ -1022,3 +1022,101 @@ async fn an_immutable_id_that_matches_nothing_exits_4_and_a_blank_zip_is_refused
         .stderr()
         .contains("<ITEMS_ZIP> was given an empty value"));
 }
+
+const COPILOT: &str = "IPM.SkypeTeams.Message.Copilot.BizChat";
+
+/// A Copilot conversation, by its row's class or, with no row, its own, is
+/// left out and counted unless `--include-copilot`; the other items are
+/// read as before, and the exit code is unchanged.
+#[tokio::test]
+async fn copilot_conversations_are_left_out_unless_asked_for() {
+    let harness = Harness::new().await;
+    let copilot = note("Copilot prompt", "Prompt text")
+        .with(0x001A, P::Unicode(COPILOT.into()))
+        .build();
+    let zip = items(
+        &harness,
+        &[
+            (1, note("One", "Text").build()),
+            (2, copilot.clone()),
+            (3, copilot),
+        ],
+    );
+    // Item 2 is a Copilot conversation by its row; item 3 has no row and
+    // is one by its own class.
+    let report = report(&harness, &[row(1, PART, "IPM.Note"), row(2, PART, COPILOT)]);
+    let run = harness
+        .run(&["export", "read", &zip, "--report", &report])
+        .await;
+    let records = lines(&run);
+    assert_eq!(records.len(), 1, "{}", run.stdout());
+    assert_eq!(records[0]["entry"], entry(1));
+    assert!(!run.stdout().contains("Prompt text"));
+    // Item 3 has no row, so the run is still incomplete (exit 4) for that.
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    assert!(
+        run.stderr()
+            .contains("Copilot conversations not read: 2 (--include-copilot reads them)"),
+        "{}",
+        run.stderr()
+    );
+
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--report",
+            &report,
+            "--include-copilot",
+        ])
+        .await;
+    assert_eq!(lines(&run).len(), 3, "{}", run.stdout());
+    assert!(!run.stderr().contains("Copilot"), "{}", run.stderr());
+
+    // Without a report, the class is the item's own.
+    let run = harness.run(&["export", "read", &zip]).await;
+    assert_eq!(lines(&run).len(), 1, "{}", run.stdout());
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(run.stderr().contains("Copilot conversations not read: 2"));
+}
+
+/// `export index` does not list an entry whose row is a Copilot
+/// conversation, because its title can hold the prompt; it still joins.
+#[tokio::test]
+async fn export_index_does_not_list_copilot_conversations_unless_asked_for() {
+    let harness = Harness::new().await;
+    let zip = items(
+        &harness,
+        &[
+            (1, note("One", "Text").build()),
+            (2, note("Two", "Text").build()),
+        ],
+    );
+    let report = report(&harness, &[row(1, PART, "IPM.Note"), row(2, PART, COPILOT)]);
+    let run = harness
+        .run(&["export", "index", &zip, "--report", &report])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records.len(), 1, "{}", run.stdout());
+    assert_eq!(records[0]["entry"], entry(1));
+    assert!(!run.stdout().contains("Orders 2"));
+    assert!(
+        run.stderr()
+            .contains("Copilot conversations not listed: 1 (--include-copilot lists them)"),
+        "{}",
+        run.stderr()
+    );
+    let run = harness
+        .run(&[
+            "export",
+            "index",
+            &zip,
+            "--report",
+            &report,
+            "--include-copilot",
+        ])
+        .await;
+    assert_eq!(lines(&run).len(), 2, "{}", run.stdout());
+}

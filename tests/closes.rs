@@ -676,12 +676,9 @@ async fn a_close_names_the_local_copies_of_the_case_and_how_to_remove_them() {
 
     let report = ("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001", &["Reports-x.zip"][..]);
     let (stderr, case_dir) = close_with_local(&[report]).await;
-    assert!(
-        stderr.contains("holds reports downloaded for this case"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("(no export items part)"), "{stderr}");
     if cfg!(windows) {
-        assert!(stderr.contains("Recycle Bin"), "{stderr}");
+        assert!(stderr.contains("File Explorer"), "{stderr}");
     } else {
         let quoted = format!("trash '{}'", case_dir.to_string_lossy());
         assert!(stderr.contains(&quoted), "{stderr}");
@@ -720,8 +717,7 @@ async fn a_folder_named_like_an_items_part_is_not_message_content() {
         })
         .await;
     assert!(
-        run.stderr()
-            .contains("holds reports downloaded for this case"),
+        run.stderr().contains("(no export items part)"),
         "{}",
         run.stderr()
     );

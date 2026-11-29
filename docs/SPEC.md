@@ -383,7 +383,9 @@ folder in it holds an `Items.*.zip` part (message bodies and attachments) or onl
 whose `Conversation name` column can hold the first words of messages (Observed), and gives
 `trash <folder>` with the absolute path quoted for a shell; a path that does not show as it
 is (a control character, say) gets no command, and on Windows, which has no `trash`, the
-notice says to delete the folder in File Explorer, which moves it to the Recycle Bin. A case
+notice says to delete the folder in File Explorer. With no items part, the notice says only
+that the folder holds files downloaded or written for the case, since `export read` output
+may sit beside the reports. A case
 folder with no file in any operation folder gets no notice. Only a regular file counts as an items part.
 The root is read from `defaults.data_dir` alone, so a bad download limit does not stop a
 close. The tool deletes nothing itself. `--out`

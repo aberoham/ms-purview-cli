@@ -599,7 +599,10 @@ pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
         })
         .count();
     let what = match with_items {
-        0 => "reports downloaded for this case, which can hold the first words of messages"
+        // Without an items part the folder can still hold `export read`
+        // output written beside the downloads, so nothing is promised.
+        0 => "files downloaded or written for this case (no export items part), which can hold \
+              message text"
             .to_owned(),
         1 => "message bodies and attachments of this case (an export's items, in 1 operation \
               folder)"
@@ -612,11 +615,10 @@ pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
     let exact = dir.to_string_lossy();
     let shown = crate::output::sanitize(&exact);
     // A path that does not show as it is gets no command to copy.
-    // Windows has no `trash` command: the folder goes to the Recycle Bin
-    // from File Explorer.
+    // Windows has no `trash` command: the folder is deleted in File
+    // Explorer.
     let how = if cfg!(windows) {
-        ", for example by deleting it in File Explorer, which moves it to the Recycle Bin"
-            .to_owned()
+        ", for example by deleting it in File Explorer".to_owned()
     } else if shown == exact {
         format!(
             ", for example with: trash {}",

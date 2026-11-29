@@ -3,6 +3,7 @@
 //! `join`; `read` is `export read`; `attachment` is `export attachment`.
 
 pub mod attachment;
+pub mod hits;
 pub mod index;
 pub mod join;
 pub mod read;

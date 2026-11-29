@@ -757,7 +757,7 @@ async fn body_html_gives_the_html_and_body_none_reads_no_body() {
     assert_eq!(records[0]["bodySource"], "html");
     assert_eq!(records[1]["body"], "Plain");
     assert_eq!(records[1]["bodySource"], "text");
-    assert_eq!(records[2]["error"], "noBody");
+    assert_eq!(records[2]["error"], "rtfOnly");
     let run = harness
         .run(&["export", "read", &zip, "--body", "none"])
         .await;

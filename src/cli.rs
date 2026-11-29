@@ -1413,8 +1413,12 @@ Examples:
 Read each .msg in one or more Items.*.zip parts that 'purview download' or \
 'export create' wrote, with no sign-in: from and sender, recipients, subject, dates, \
 class, attachment names and sizes, and the body. The body is the HTML body \
-converted to text when there is one, else the plain-text body; an item with \
-only a compressed RTF body, or none, gets error noBody. Each zip is read in \
+converted to text when there is one, else the plain-text body. An item with \
+no body text gets error rtfOnly (only a compressed RTF body, not decoded), \
+attachmentOnly (its content is in its attachments, which 'export attachment' \
+writes out), emptyBody or noBody, and the summary lists each item with an \
+error by entry: it was not read, and may be what the search matched, since \
+Purview's index reads text in images and attached files. Each zip is read in \
 memory through limits on entries and sizes, and nothing is extracted.
 
 A body keeps a link's text but not where it points, and every web address in \
@@ -1475,6 +1479,65 @@ Examples:
   purview --json export index <items.zip> --report <Items_0_….csv>"
     )]
     Index(ExportIndexArgs),
+    #[command(
+        about = "Write one attachment of one item in an export's items zip into a directory",
+        long_about = "\
+Write one attachment of one .msg in an export's Items.*.zip part into the \
+directory --out names, with no sign-in, so that an item export read could \
+not read (error attachmentOnly, say) can be looked at. Purview's search \
+matches text inside images and attached files, so such an item may be a \
+hit. --entry is the record's entry, and --index the attachment's place in \
+its attachments list (needed when there is more than one).
+
+Only an image (PNG, JPEG, GIF, BMP, WebP, TIFF), a PDF or UTF-8 text is \
+written, judged from its bytes, never its name; anything else, such as a \
+program, an archive, an office file or a script starting #!, is refused. \
+Other text, script source among it, is written as .txt. The file is \
+named from the entry and the index, with the extension of what was found, \
+is private to you, and never replaces an existing file. Nothing of the \
+attachment is printed. None of these kinds is safe to open as such: look \
+at the file raw first ('file', 'xxd | head', 'strings'); a PDF can run \
+JavaScript, so read its text with 'pdftotext', and the result's \
+activeContent names the markers found.",
+        after_help = "\
+Examples:
+  purview export attachment <Items.1.001.zip> --entry Exchange/Items/<id>.msg --out <dir>
+  purview --json export attachment <items.zip> --entry <entry> --index 1 --out <dir>"
+    )]
+    Attachment(ExportAttachmentArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+struct ExportAttachmentArgs {
+    #[arg(value_name = "ITEMS_ZIP", help = "An export's Items.*.zip part")]
+    zip: PathBuf,
+    #[arg(
+        long,
+        value_name = "ENTRY",
+        help = "The item's entry, as export read gives it, such as Exchange/Items/<id>.msg"
+    )]
+    entry: String,
+    #[arg(
+        long,
+        value_name = "N",
+        allow_negative_numbers = true,
+        help = "The attachment's place in the record's attachments, from 0; needed when the \
+item has more than one"
+    )]
+    index: Option<String>,
+    #[arg(
+        long,
+        value_name = "SIZE",
+        help = "Largest .msg to read, such as 64MiB (default), as for export read"
+    )]
+    max_entry_bytes: Option<String>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "An existing directory to write the attachment into, such as the export's own \
+directory in the data directory"
+    )]
+    out: PathBuf,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -2384,6 +2447,9 @@ async fn run(
         Command::Export(ExportArgs {
             command: ExportCommand::Index(args),
         }) => export_index(env, output, args),
+        Command::Export(ExportArgs {
+            command: ExportCommand::Attachment(args),
+        }) => export_attachment(env, output, args),
         Command::Parse(parse) => parse_zip(env, output, parse.command),
         Command::Version => version(env, output),
     }
@@ -2589,6 +2655,57 @@ fn parse_profile(env: &mut Env, output: &OutputOptions, args: ParseProfileArgs) 
         },
     };
     let produced = commands::parse::profile(env, output, &request, limits)?;
+    Ok(Outcome {
+        exit_code: produced.exit_code,
+        stdout_value: produced.document,
+    })
+}
+
+/// `purview export attachment`: local, no sign-in and no configuration
+/// read.
+fn export_attachment(
+    env: &mut Env,
+    output: &OutputOptions,
+    args: ExportAttachmentArgs,
+) -> Result<Outcome> {
+    let blank = |path: &PathBuf| {
+        path.as_os_str().is_empty() || path.to_str().is_some_and(|text| text.trim().is_empty())
+    };
+    if blank(&args.zip) {
+        return Err(PurviewError::message(
+            "<ITEMS_ZIP> was given an empty value",
+        ));
+    }
+    if blank(&args.out) {
+        return Err(PurviewError::message("--out was given an empty value"));
+    }
+    let entry = not_blank("--entry", args.entry)?.trim().to_owned();
+    let max_entry_bytes = match args.max_entry_bytes {
+        None => crate::export::read::DEFAULT_MAX_ENTRY_BYTES,
+        Some(text) => crate::download::parse_size(&not_blank("--max-entry-bytes", text)?)
+            .filter(|size| *size > 0)
+            .ok_or_else(|| {
+                PurviewError::message("--max-entry-bytes must be a size above zero, such as 64MiB")
+            })?,
+    };
+    // Parsed here rather than by Clap, whose error repeats the value.
+    let index = args
+        .index
+        .map(|text| {
+            not_blank("--index", text)?
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| PurviewError::message("--index must be a whole number from 0"))
+        })
+        .transpose()?;
+    let request = crate::export::attachment::AttachmentRequest {
+        zip: args.zip,
+        entry,
+        index,
+        out: args.out,
+        max_entry_bytes,
+    };
+    let produced = crate::export::attachment::run(env, output, &request)?;
     Ok(Outcome {
         exit_code: produced.exit_code,
         stdout_value: produced.document,

@@ -126,7 +126,7 @@ jobs:
         env:
           PURVIEW_FIXTURES_DIR: ${{ runner.temp }}/fixtures
       - run: cargo build --release --locked
-      # Two generated items have an error (noBody and unsupportedClass), so
+      # Two generated items have an error (rtfOnly and unsupportedClass), so
       # export read must exit 4, and any other exit code fails the job.
       - name: Read the items with export read
         shell: bash
@@ -149,5 +149,5 @@ jobs:
           dir="${RUNNER_TEMP}/fixtures"
           uv run tests/scripts/msg-crosscheck.py "${dir}/Items.1.001.zip" "${dir}/read.jsonl" \
             --strict \
-            --expect-error Exchange/Items/0000000000000000000000000000000b.msg=noBody \
+            --expect-error Exchange/Items/0000000000000000000000000000000b.msg=rtfOnly \
             --expect-error Exchange/Items/0000000000000000000000000000000c.msg=unsupportedClass

@@ -1177,7 +1177,7 @@ Settled in PR 5.3 (the CI cross-check):
   Entries are named with 32 hexadecimal digits, as exports name them; the job names items
   11 (RTF) and 12 (Teams) by entry.
   The job runs it with `--ignored`, then `purview export read` on the zip, which must exit
-  4 exactly (two items have an error, `noBody` and `unsupportedClass`), then the script. The items
+  4 exactly (two items have an error, `rtfOnly` and `unsupportedClass`), then the script. The items
   cover an HTML body with CC recipients, a text body, both bodies with different words, a
   cp1252 HTML body, a Windows-1251 HTML body with no charset declaration, VML style
   rules in a `<style>` element and a conditional comment (the VML text left in visible
@@ -1196,7 +1196,8 @@ Settled in PR 5.3 (the CI cross-check):
     subject. The item's strings are therefore all 8-bit; the mixed case stays covered by
     `tests/msgs.rs` alone.
   - An RTF-only body (`PidTagRtfCompressed`): `extract-msg` takes a body from RTF that
-    encapsulates HTML (`\fromhtml1`), which `export read` gives as `noBody`, because RTF is
+    encapsulates HTML (`\fromhtml1`), which `export read` gives as `rtfOnly` (`noBody` before
+    the unread-items PR), because RTF is
     not decompressed. RTF without encapsulated HTML gives no body in either reader, so
     only that item is in the fixture. Reading RTF is a later PR of its own (Abe's decision,
     29 November 2026); it adds the encapsulated item to the fixture.
@@ -1217,7 +1218,7 @@ Settled in PR 5.3 (the CI cross-check):
   `--strict`, under which the generated bodies must be equal, every field must agree on
   at least one item, and no item may be counted apart for a reason only real exports
   explain (a sender with no SMTP address or in another domain, recipients without
-  addresses). It also passes `--expect-error` for the two items with an error (`noBody`
+  addresses). It also passes `--expect-error` for the two items with an error (`rtfOnly`
   for the RTF item, `unsupportedClass` for the Teams one), so that any other item with an
   error fails it, and an entry it names that is not in the zip fails it too.
   On the maintainer's private export it gave the counts recorded for the first `.msg`
@@ -1804,15 +1805,18 @@ An entry over the cap gets
  "sender":{"name":"Alex Example","address":"alex@contoso.example"},
  "to":[{"name":"Sam Example","address":"sam@contoso.example"}],"cc":[],
  "sent":"2025-03-02T09:13:58Z","received":"2025-03-02T09:14:00Z",
- "attachments":[{"name":"plan.xlsx","size":48211}],
+ "attachments":[{"name":"plan.xlsx","size":48211,"contentType":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","embedded":false}],
  "headers":null,"body":"…","bodySource":"html","bodyTruncated":false,"quotedCut":true,
  "error":null}
 ```
 
 `date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` come
 from the CSV; the other fields, `class` included, come from the `.msg` (decided for PR 5.2b:
-the `.msg`'s class is kept so that adding `--report` changes no field already written). `error` is one of `cfbInvalid`, `noBody`, `bodyDecode`, `entryTooLarge`,
-`unsupportedClass`, with `errorDetail` explaining.
+the `.msg`'s class is kept so that adding `--report` changes no field already written). `error` is one of `cfbInvalid`, `rtfOnly`, `attachmentOnly`, `emptyBody`, `noBody`,
+`bodyDecode`, `entryTooLarge`, `entryUnreadable`, `unsupportedClass`, with `errorDetail`
+explaining. Each attachment in `attachments` has `name`, `size`, `contentType`
+(`PidTagAttachMimeTag`, as the sender's client declared it) and `embedded` (an embedded
+message, `PidTagAttachMethod` 5).
 
 **Parser choice.**
 
@@ -1845,7 +1849,9 @@ the `.msg`'s class is kept so that adding `--report` changes no field already wr
    - **Recipients:** `PidTagRecipientType` 0x0C15, `PidTagDisplayName` 0x3001,
      `PidTagSmtpAddress` 0x39FE, then `PidTagEmailAddress` 0x3003.
    - **Attachments:** `PidTagAttachLongFilename` 0x3707, then `PidTagAttachFilename` 0x3704,
-     and `PidTagAttachSize` 0x0E20, for names and sizes only.
+     `PidTagAttachSize` 0x0E20 (else the data stream's length), `PidTagAttachMimeTag` 0x370E
+     and `PidTagAttachMethod` 0x3705. `export read` reads no attachment's content;
+     `export attachment` reads one, `PidTagAttachDataBinary` 0x3701.
 
    Unknown properties are ignored.
 2. **Not used: `msg_parser`.** We need to read `PidTagHtml` as binary with its code page,
@@ -1872,10 +1878,45 @@ the `.msg`'s class is kept so that adding `--report` changes no field already wr
    - convert with `html2text` at a width larger than the HTML, so nothing wraps;
    - set `bodySource: "html"`.
 2. Else `PidTagBody`, with `bodySource: "text"`.
-3. Else `PidTagRtfCompressed` only: `error: "noBody"`, `errorDetail: "compressed RTF only"`.
-   Decompressing it (MS-OXRTFCP and MS-OXRTFEX) waits until such an item turns up in real
-   data.
-4. Else `error: "noBody"`.
+3. Else `PidTagRtfCompressed` only: `error: "rtfOnly"`. Decompressing it (MS-OXRTFCP and
+   MS-OXRTFEX) waits until such an item turns up in real data.
+4. Else, when the item has an attachment: `error: "attachmentOnly"`. In the v0.5.0 field
+   test such items were Teams posts of a screenshot or an attached text file, and the
+   search's terms were inside them (Observed), so Purview's index reads text in images and
+   files (Derived) and such an item may be the hit.
+5. Else, when an HTML or plain-text body exists but holds no text: `error: "emptyBody"`
+   (Observed: a 136-byte HTML body in the same export).
+6. Else `error: "noBody"`.
+
+Settled in the unread-items PR (backlog item F29): the stderr summary lists the items with
+an error, up to 20 by entry and part with their error, attachment count, class and date,
+then a count of the rest; it names no attachment, and offers `export attachment` when one
+of them has an attachment.
+
+#### `purview export attachment <items.zip> --entry <entry> [--index N] --out <dir>` (local)
+
+Writes one attachment of one `.msg` into `--out`, an existing directory that is not a link
+(on Windows, not a reparse point), with no sign-in. `--entry` is matched exactly against the
+zip's entry names, and `--index` is the attachment's place in the record's `attachments`,
+from 0, needed when there is more than one. The entry is read under the limits of `export
+read`, `--max-entry-bytes` included. Only content recognised from its leading bytes is written: PNG, JPEG, GIF, BMP (with
+a known header size), WebP, TIFF, PDF, and UTF-8 text with no control character but tab,
+line feed, carriage return and form feed, and not starting `#!`. Anything else (programs,
+archives, office files with possible macros, scripts starting `#!`) is refused, as are an
+embedded message and an attachment with no data. Other text, script source among it, is
+written as `.txt`. The attachment's name decides nothing: the file is
+`<entry stem>-attachment-<index>.<extension of the kind found>`, created new with mode 0600
+on Unix, and an existing file is never replaced. The result gives `entry`, `index`,
+`attachmentName` and `declaredType` (both wrapped by `--wrap-untrusted`), `type`, `size`,
+`sha256`, `path`, `caution` and, for a PDF, `activeContent`; nothing of the content is
+printed. None of the kinds written is safe to open as such (an image or text can carry a
+parser exploit, a PDF script and embedded files), so `caution`, also a `warning:` line on
+stderr, says to look at the file raw first. `activeContent` lists the PDF names `/JavaScript`,
+`/JS`, `/OpenAction`, `/AA`, `/Launch`, `/EmbeddedFile` and `/EmbeddedFiles` found in the uncompressed bytes;
+a marker inside a compressed object stream is not seen, so an empty list proves nothing.
+Abe's decision of 29 November 2026: tell the reader to be careful with every type and to
+read it raw first, rather than refuse PDF. Messages never repeat `--entry` or
+`--index`.
 
 `IPM.SkypeTeams.SystemMessage` items failed in `extract-msg` (Observed). Here they produce
 whatever properties can be read, with `error: "unsupportedClass"` when they have no body.

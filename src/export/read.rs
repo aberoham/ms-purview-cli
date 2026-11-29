@@ -135,7 +135,86 @@ struct Tally {
     repeats: usize,
     /// Copilot conversations known only from the `.msg`, dropped unwritten.
     copilot: usize,
+    /// The items with an error, for the summary.
+    unread: UnreadList,
     walked: Walked,
+}
+
+/// The summary lists at most this many items with an error.
+const UNREAD_SHOWN: usize = 20;
+
+/// The items with an error: the first `UNREAD_SHOWN` of them, in zip
+/// order, and counts, so that memory stays bounded whatever the export.
+#[derive(Debug, Default)]
+struct UnreadList {
+    shown: Vec<Unread>,
+    total: usize,
+    /// Whether any of them has an attachment.
+    attachments: bool,
+    /// The part names in the order the zips were given, so that a part is
+    /// shown by its number: its name embeds the export's name.
+    parts: Vec<String>,
+}
+
+impl UnreadList {
+    /// The number of `record`'s part, from 1, noting it when new.
+    fn part(&mut self, record: &Value) -> usize {
+        let part = record["part"].as_str().unwrap_or_default();
+        match self.parts.iter().position(|seen| seen == part) {
+            Some(at) => at + 1,
+            None => {
+                self.parts.push(part.to_owned());
+                self.parts.len()
+            }
+        }
+    }
+
+    fn note(&mut self, item: Unread) {
+        self.total += 1;
+        self.attachments |= item.attachments.is_some_and(|count| count > 0);
+        if self.shown.len() < UNREAD_SHOWN {
+            self.shown.push(item);
+        }
+    }
+}
+
+/// An item with an error, as the summary shows it.
+#[derive(Debug)]
+struct Unread {
+    /// Its place among the items read, from 1.
+    item: usize,
+    /// The entry, only when it has the form exports give (`Exchange/Items/`
+    /// and 32 hexadecimal digits, Observed), which holds no tenant text.
+    entry: Option<String>,
+    part: usize,
+    error: String,
+    /// `None` when the item was not read far enough to list them.
+    attachments: Option<usize>,
+    class: &'static str,
+    date: Option<String>,
+}
+
+impl Unread {
+    fn of(record: &Value, item: usize, part: usize) -> Self {
+        static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^Exchange/Items/[0-9A-Fa-f]{32}\.msg$").expect("a valid pattern")
+        });
+        Self {
+            item,
+            entry: record["entry"]
+                .as_str()
+                .filter(|entry| ENTRY.is_match(entry))
+                .map(str::to_owned),
+            part,
+            error: record["error"].as_str().unwrap_or_default().to_owned(),
+            attachments: record["attachments"].as_array().map(Vec::len),
+            class: class_label(record["class"].as_str()),
+            date: text(&record["date"])
+                .or_else(|| text(&record["sent"]))
+                .filter(|date| chrono::DateTime::parse_from_rfc3339(date).is_ok())
+                .map(str::to_owned),
+        }
+    }
 }
 
 /// What the reader thread counted, sent once it has walked every zip.
@@ -252,6 +331,13 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     let (job_tx, job_rx) = bounded::<Job>(window);
     let (event_tx, event_rx) = unbounded::<Event>();
     let mut tally = Tally::default();
+    // Parts are numbered in the order the zips were given, whatever the
+    // selection leaves of them.
+    tally.unread.parts = inputs
+        .parts
+        .iter()
+        .map(|(_, name)| name.to_string())
+        .collect();
     let mut buffered: Vec<Value> = Vec::new();
     // Set once the output has stopped, so that the reader opens no more
     // zips and walks no more entries for nothing.
@@ -593,6 +679,8 @@ fn write_in_order(
                     .entry(class_label(record["class"].as_str()))
                     .or_default();
                 counts.0 += 1;
+                // Counted, but not listed: the command leaves the item out,
+                // so it offers nothing to look at.
                 if !record["error"].is_null() {
                     counts.1 += 1;
                     tally.failed += 1;
@@ -606,6 +694,10 @@ fn write_in_order(
             }
             let class = class_label(record["class"].as_str());
             let mut failed = !record["error"].is_null();
+            let part = tally.unread.part(&record);
+            // Taken before the record is written, which moves it; a record
+            // the writer refuses is shown with that error.
+            let mut unread = Unread::of(&record, next + 1, part);
             let counts = tally.by_class.entry(class).or_default();
             counts.0 += 1;
             tally.read += 1;
@@ -619,11 +711,13 @@ fn write_in_order(
                 buffered.push(record);
             } else if !write_line(env, marker, record)? {
                 failed = true;
+                unread.error = "redactionFailed".into();
             }
             if failed {
                 let counts = tally.by_class.entry(class).or_default();
                 counts.1 += 1;
                 tally.failed += 1;
+                tally.unread.note(unread);
             }
             if let Some(hook) = &probe.written {
                 hook(next);
@@ -880,7 +974,7 @@ fn read_entry(
     read
 }
 
-fn read_entry_bytes(
+pub(crate) fn read_entry_bytes(
     zip: &mut ZipReader,
     index: usize,
     max_entry_bytes: u64,
@@ -1025,7 +1119,14 @@ fn fill(
             Value::Array(
                 item.attachments
                     .iter()
-                    .map(|attachment| json!({"name": attachment.name, "size": attachment.size}))
+                    .map(|attachment| {
+                        json!({
+                            "name": attachment.name,
+                            "size": attachment.size,
+                            "contentType": attachment.content_type,
+                            "embedded": attachment.embedded,
+                        })
+                    })
                     .collect(),
             ),
         ),
@@ -1080,6 +1181,53 @@ fn reasons(tally: &Tally) -> Vec<Value> {
         "--entry or --immutable-id values matched no item",
     );
     reasons
+}
+
+/// The items with an error: each was not read, and may be what the
+/// search matched, since Purview's index reads text in images and attached
+/// files (docs/api-notes.md; Derived). Each is shown by its place, its
+/// part's number and, in the form exports give, its entry; no name from
+/// the export or the message.
+fn unread_lines(log: &mut dyn Write, unread: &UnreadList) {
+    if unread.total == 0 {
+        return;
+    }
+    let _ = writeln!(
+        log,
+        "  not read, so look at each or report it as unread before the export is removed: {}",
+        unread.total
+    );
+    for item in &unread.shown {
+        let attachments = match item.attachments {
+            None => "attachment count unknown".to_owned(),
+            Some(0) => "no attachment".to_owned(),
+            Some(1) => "1 attachment".to_owned(),
+            Some(count) => format!("{count} attachments"),
+        };
+        let entry = item
+            .entry
+            .as_deref()
+            .map_or(String::new(), |entry| format!(" ({entry})"));
+        let _ = writeln!(
+            log,
+            "    item {}{entry} in part {}: {}, {attachments}, {}, {}",
+            item.item,
+            item.part,
+            item.error,
+            item.class,
+            item.date.as_deref().unwrap_or("no date")
+        );
+    }
+    if unread.total > unread.shown.len() {
+        let _ = writeln!(log, "    and {} more", unread.total - unread.shown.len());
+    }
+    if unread.attachments {
+        let _ = writeln!(
+            log,
+            "  'purview export attachment <items.zip> --entry <entry> --out <dir>' writes an \
+             attachment out; or open the .msg the entry names"
+        );
+    }
 }
 
 fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value]) {
@@ -1156,6 +1304,7 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
     for (class, (read, failed)) in &tally.by_class {
         let _ = writeln!(log, "  {}: {read} read, {failed} with an error", class);
     }
+    unread_lines(log, &tally.unread);
     for reason in reasons {
         let _ = writeln!(
             log,

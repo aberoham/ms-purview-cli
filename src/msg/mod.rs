@@ -69,11 +69,36 @@ pub struct Mailbox {
     pub address: Option<String>,
 }
 
-/// An attachment's name and size; its content is never read.
+/// An attachment's name, size and declared content type; its content is
+/// not read here (`attachment` reads one).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AttachmentInfo {
     pub name: Option<String>,
     pub size: Option<u64>,
+    /// `PidTagAttachMimeTag`, as the sender's client declared it.
+    pub content_type: Option<String>,
+    /// An embedded message (`PidTagAttachMethod` 5) rather than a file.
+    pub embedded: bool,
+}
+
+/// One attachment's content, as `attachment` reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentData {
+    pub info: AttachmentInfo,
+    pub data: Vec<u8>,
+}
+
+/// Why `attachment` gives no content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachmentError {
+    /// The item cannot be read.
+    Msg(MsgError),
+    /// The item has no attachment at that index; holds how many it has.
+    NoSuchAttachment(usize),
+    /// An embedded message, which is not a file to write.
+    Embedded,
+    /// The attachment has no data stream (a link, say).
+    NoData,
 }
 
 /// Why an item could not be read at all.
@@ -120,7 +145,9 @@ mod id {
     pub const DISPLAY_NAME: u16 = 0x3001;
     pub const EMAIL_ADDRESS: u16 = 0x3003;
     pub const ATTACH_FILENAME: u16 = 0x3704;
+    pub const ATTACH_METHOD: u16 = 0x3705;
     pub const ATTACH_LONG_FILENAME: u16 = 0x3707;
+    pub const ATTACH_MIME_TAG: u16 = 0x370E;
     pub const SMTP_ADDRESS: u16 = 0x39FE;
     pub const INTERNET_CODEPAGE: u16 = 0x3FDE;
     pub const MESSAGE_CODEPAGE: u16 = 0x3FFD;
@@ -182,7 +209,15 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
                     let html = html.filter(|_| wanted != BodyWanted::Html);
                     let text = message.string(id::BODY);
                     let rtf = message.exists(id::RTF_COMPRESSED);
-                    body::select(html, text, rtf, internet_codepage, class.as_deref())
+                    let present = message.exists(id::BODY) || message.exists(id::HTML);
+                    body::select(
+                        html,
+                        text,
+                        rtf,
+                        internet_codepage,
+                        class.as_deref(),
+                        present,
+                    )
                 }
             }
         }
@@ -227,28 +262,84 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
             _ => item.to.push(mailbox),
         }
     }
-    for storage in container.children("", "__attach_version1.0_#") {
-        let mut attachment = Props::open(&mut container, &storage, Header::Attachment)?;
-        attachment.set_string_codepage(string_codepage);
-        item.attachments.push(AttachmentInfo {
-            name: attachment
-                .string(id::ATTACH_LONG_FILENAME)
-                .or_else(|| attachment.string(id::ATTACH_FILENAME)),
-            size: attachment.long(id::ATTACH_SIZE).map(u64::from),
-        });
-        drop(attachment);
-        // Exported attachments carry no PidTagAttachSize (Observed), so the
-        // length of the data stream stands in for it.
-        if let Some(last) = item.attachments.last_mut() {
-            if last.size.is_none() {
-                last.size = container.stream_len(&storage, "__substg1.0_37010102");
-            }
-        }
+    for storage in container.children("", ATTACHMENT_PREFIX) {
+        let info = attachment_info(&mut container, &storage, string_codepage)?;
+        item.attachments.push(info);
     }
     if container.unreadable() {
         return Err(MsgError::CfbInvalid(
             "a property stream of the item could not be read in full".into(),
         ));
     }
+    // An item whose body holds no text, or has none, and that has
+    // attachments, keeps its content in them.
+    if matches!(item.body, Body::Empty | Body::Missing) && !item.attachments.is_empty() {
+        item.body = Body::AttachmentOnly;
+    }
     Ok(item)
+}
+
+/// The prefix of an attachment's storage; `children` sorts them, so the
+/// index of an attachment is the same here and in `attachment`.
+const ATTACHMENT_PREFIX: &str = "__attach_version1.0_#";
+
+/// The data stream of an attachment by value (`PidTagAttachDataBinary`).
+const ATTACHMENT_DATA: &str = "__substg1.0_37010102";
+
+/// One attachment's properties, from its storage.
+fn attachment_info(
+    container: &mut Container<'_>,
+    storage: &str,
+    string_codepage: Option<u32>,
+) -> Result<AttachmentInfo, MsgError> {
+    let mut attachment = Props::open(container, storage, Header::Attachment)?;
+    attachment.set_string_codepage(string_codepage);
+    let mut info = AttachmentInfo {
+        name: attachment
+            .string(id::ATTACH_LONG_FILENAME)
+            .or_else(|| attachment.string(id::ATTACH_FILENAME)),
+        size: attachment.long(id::ATTACH_SIZE).map(u64::from),
+        content_type: attachment.string(id::ATTACH_MIME_TAG),
+        // ATTACH_EMBEDDED_MSG (Docs: MS-OXCMSG 2.2.2.9).
+        embedded: attachment.long(id::ATTACH_METHOD) == Some(5),
+    };
+    drop(attachment);
+    // Exported attachments carry no PidTagAttachSize (Observed), so the
+    // length of the data stream stands in for it.
+    if info.size.is_none() {
+        info.size = container.stream_len(storage, ATTACHMENT_DATA);
+    }
+    Ok(info)
+}
+
+/// How many attachments one `.msg` has, without reading any of them.
+pub fn attachment_count(bytes: &[u8]) -> Result<usize, MsgError> {
+    let container = Container::open(bytes)?;
+    Ok(container.children("", ATTACHMENT_PREFIX).len())
+}
+
+/// Reads attachment `index` (in the order `parse_msg` lists them) of one
+/// `.msg` from memory, with its content.
+pub fn attachment(bytes: &[u8], index: usize) -> Result<AttachmentData, AttachmentError> {
+    let mut container = Container::open(bytes).map_err(AttachmentError::Msg)?;
+    let message = Props::open(&mut container, "", Header::Message).map_err(AttachmentError::Msg)?;
+    let string_codepage = message.long(id::MESSAGE_CODEPAGE);
+    drop(message);
+    let storages = container.children("", ATTACHMENT_PREFIX);
+    let Some(storage) = storages.get(index) else {
+        return Err(AttachmentError::NoSuchAttachment(storages.len()));
+    };
+    let info =
+        attachment_info(&mut container, storage, string_codepage).map_err(AttachmentError::Msg)?;
+    if info.embedded {
+        return Err(AttachmentError::Embedded);
+    }
+    let data = container.stream(storage, ATTACHMENT_DATA);
+    if container.unreadable() {
+        return Err(AttachmentError::Msg(MsgError::CfbInvalid(
+            "the attachment's data could not be read in full".into(),
+        )));
+    }
+    let data = data.ok_or(AttachmentError::NoData)?;
+    Ok(AttachmentData { info, data })
 }

@@ -44,7 +44,13 @@ pub enum Body {
     UnsupportedClass,
     /// An HTML body that could not be converted, and no plain-text body.
     Unconvertible,
-    /// No body property at all.
+    /// An HTML or plain-text body that holds no text, and no attachment
+    /// (Observed: a 136-byte HTML body in an export).
+    Empty,
+    /// No body text, and one or more attachments, which hold the content
+    /// (Observed: Teams posts of an image or a file).
+    AttachmentOnly,
+    /// No body property at all, and no attachment.
     #[default]
     Missing,
 }
@@ -69,7 +75,16 @@ impl Body {
     /// `error` and `errorDetail` for an item without a body.
     pub fn error(&self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::RtfOnly => Some(("noBody", "compressed RTF only")),
+            Self::RtfOnly => Some((
+                "rtfOnly",
+                "the only body is compressed RTF, which this release does not decode",
+            )),
+            Self::AttachmentOnly => Some((
+                "attachmentOnly",
+                "no body text; the content is in the attachments, which 'purview export \
+                 attachment' writes out",
+            )),
+            Self::Empty => Some(("emptyBody", "the body holds no text")),
             Self::UnsupportedClass => {
                 Some(("unsupportedClass", "a Teams system message with no body"))
             }
@@ -98,7 +113,11 @@ pub fn select(
     rtf: bool,
     internet_codepage: Option<u32>,
     class: Option<&str>,
+    body_present: bool,
 ) -> Body {
+    // A body property that exists but reads as nothing (an empty or NUL
+    // string) is still a body: the item is `Empty`, not `Missing`.
+    let had_body = body_present || html.is_some() || text.is_some();
     if let Some(html) = html {
         let source = decode_html(html, internet_codepage);
         match html_to_text(&source) {
@@ -125,6 +144,9 @@ pub fn select(
     }
     if rtf {
         return Body::RtfOnly;
+    }
+    if had_body {
+        return Body::Empty;
     }
     Body::Missing
 }
@@ -258,6 +280,7 @@ mod tests {
             true,
             Some(65001),
             Some("IPM.Note"),
+            true,
         );
         let Body::Html(text) = body else {
             panic!("{body:?}")
@@ -398,7 +421,14 @@ mod tests {
     fn a_cp1252_html_body_decodes() {
         // "café – €5" in windows-1252.
         let bytes = b"<p>caf\xe9 \x96 \x805</p>".to_vec();
-        let body = select(Some(Html::Bytes(bytes)), None, false, Some(1252), None);
+        let body = select(
+            Some(Html::Bytes(bytes)),
+            None,
+            false,
+            Some(1252),
+            None,
+            true,
+        );
         assert_eq!(body, Body::Html("café – €5".into()));
     }
 
@@ -439,18 +469,21 @@ mod tests {
     #[test]
     fn text_then_rtf_then_nothing() {
         assert_eq!(
-            select(None, Some("a\r\nb".into()), true, None, None),
+            select(None, Some("a\r\nb".into()), true, None, None, true),
             Body::Text("a\nb".into())
         );
-        assert_eq!(select(None, None, true, None, None), Body::RtfOnly);
-        assert_eq!(select(None, None, false, None, None), Body::Missing);
+        assert_eq!(select(None, None, true, None, None, false), Body::RtfOnly);
+        assert_eq!(select(None, None, false, None, None, false), Body::Missing);
+        // A body property that reads as nothing is an empty body.
+        assert_eq!(select(None, None, false, None, None, true), Body::Empty);
         assert_eq!(
             select(
                 None,
                 None,
                 false,
                 None,
-                Some("IPM.SkypeTeams.SystemMessage")
+                Some("IPM.SkypeTeams.SystemMessage"),
+                false
             ),
             Body::UnsupportedClass
         );
@@ -461,7 +494,8 @@ mod tests {
                 Some("plain".into()),
                 false,
                 None,
-                None
+                None,
+                true
             ),
             Body::Text("plain".into())
         );

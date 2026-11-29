@@ -1603,3 +1603,31 @@ async fn the_resume_check_prints_the_export_s_counts_before_any_items_part() {
     );
     assert_eq!(setup.downloaded_keys().await, ["report"]);
 }
+
+#[tokio::test]
+async fn the_resume_check_gives_the_size_and_the_warning_when_the_report_cannot_be_read() {
+    let mut setup = Setup::new().await;
+    setup.parts[0].bytes = zip_of(&[(
+        "Summary-2026-01-05_09-00-00.csv",
+        b"\xef\xbb\xbfJob ID,j,x\r\n",
+    )]);
+    setup.get(&operation_path(), setup.succeeded()).await;
+    setup.serve().await;
+    let run = setup.check().await;
+    assert_eq!(
+        run.json()["results"]["collection"],
+        "unchecked",
+        "{}",
+        run.stdout()
+    );
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains("its report could not be counted, in 1 items part of"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("show these counts to the requester first"),
+        "{stderr}"
+    );
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+}

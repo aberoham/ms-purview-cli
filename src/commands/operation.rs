@@ -487,6 +487,8 @@ async fn check_collection(
     }
     // Each candidate in Graph's order, fetched on its own, until one holds
     // the evidence: a later file that fails cannot hide an earlier result.
+    let export = record.action(Source::Single) == Action::ExportResult;
+    let mut fetched_reports: Vec<super::download::Done> = Vec::new();
     for name in names {
         let request = super::download::Request {
             case: CaseKey::Id(case),
@@ -502,7 +504,10 @@ async fn check_collection(
         if fetched.interrupted {
             return Ok(None);
         }
-        for done in &fetched.done {
+        // Only this fetch's files are read; earlier ones were.
+        let start = fetched_reports.len();
+        fetched_reports.extend(fetched.done);
+        for done in &fetched_reports[start..] {
             match crate::report::ReportFiles::read_for(&done.path, check.limits, evidence_of) {
                 Ok(files) if files.has_evidence_for(evidence_of) => {
                     super::parse::warn_missing_columns(&mut session.env.stderr, &files);
@@ -511,16 +516,17 @@ async fn check_collection(
                         "notice: checked {}",
                         sanitize(&done.path.display().to_string())
                     );
-                    if record.action(Source::Single) == Action::ExportResult {
+                    let collection = files.collection(evidence_of);
+                    if export {
                         let notice = super::action::export_count_notice(
                             record,
-                            &fetched.done,
+                            &fetched_reports,
                             check.limits,
                             operation,
                         );
                         let _ = writeln!(session.env.stderr, "{notice}");
                     }
-                    return Ok(Some(files.collection(evidence_of)));
+                    return Ok(Some(collection));
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -537,6 +543,12 @@ async fn check_collection(
         session.env.stderr,
         "warning: collection unchecked: no downloaded evidence file is a report zip"
     );
+    // The size, and the warning about `download`, are still owed.
+    if export {
+        let notice =
+            super::action::export_count_notice(record, &fetched_reports, check.limits, operation);
+        let _ = writeln!(session.env.stderr, "{notice}");
+    }
     Ok(Some(Collection::Unchecked))
 }
 

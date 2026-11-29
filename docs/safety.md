@@ -255,8 +255,9 @@ estimated count and no `--max-items`, or a report part it cannot count,
 it downloads no items part. Past the limit it exits 4 with
 `ItemsNotDownloaded`, and the message names `purview download <case>
 <op>`, to run once the requester agrees. A stopped export resumes with
-`operation get --wait --check` and then `download`, which no limit
-checks.
+`operation get --wait --check`, which prints the same counts on stderr
+before any items part is fetched, and then `download`, which checks no
+limit, so the counts go to the requester first.
 
 The command reads only the `Reports-…zip` part's Locations file for
 `collection`. The download checks each zip's central directory, but no

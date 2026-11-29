@@ -1581,3 +1581,25 @@ async fn a_report_part_with_statistics_and_items_files_stops_the_items() {
     assert!(codes.contains("ItemsNotDownloaded"), "{codes}");
     assert!(!setup.downloaded_keys().await.contains(&"items1".to_owned()));
 }
+
+#[tokio::test]
+async fn the_resume_check_prints_the_export_s_counts_before_any_items_part() {
+    let mut setup = Setup::new().await;
+    setup.parts[0].bytes = report_with_rows(21, 1);
+    setup.get(&operation_path(), setup.succeeded()).await;
+    setup.serve().await;
+    let run = setup.check().await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains(
+            "its report lists 21 items (1 of them Copilot conversations), in 1 items part"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("show these counts to the requester first"),
+        "{stderr}"
+    );
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+}

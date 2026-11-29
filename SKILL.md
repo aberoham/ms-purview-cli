@@ -170,8 +170,11 @@ collection is a lower bound.
 
 Exit 5 means the wait ended before the operation finished; the service
 carries on. Resume with `purview operation get <case> <op> --wait --check`.
-For an export, that fetches only the report part; then run
-`purview download <case> <op>` for the items.
+For an export, that fetches only the report part and prints, on stderr,
+how many items its report lists and the items parts' size. `purview
+download <case> <op>` then fetches the items with no limit, so compare the
+count with the estimate, as `export create` does (at most 10 times it), and
+show it to the requester before you run `download`.
 
 ## Deduplicate before you count
 

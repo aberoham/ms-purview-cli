@@ -511,6 +511,15 @@ async fn check_collection(
                         "notice: checked {}",
                         sanitize(&done.path.display().to_string())
                     );
+                    if record.action(Source::Single) == Action::ExportResult {
+                        let notice = super::action::export_count_notice(
+                            record,
+                            &fetched.done,
+                            check.limits,
+                            operation,
+                        );
+                        let _ = writeln!(session.env.stderr, "{notice}");
+                    }
                     return Ok(Some(files.collection(evidence_of)));
                 }
                 Ok(_) => {}

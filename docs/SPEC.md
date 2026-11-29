@@ -663,7 +663,9 @@ within a limit the plan states.
   `volume.export_items_per_estimated_item` is read only when it sets the limit, so a bad
   value does not stop `--max-items`, `--no-download` or `--no-wait`. `--max-items` and `--max-size` need the
   download, so they conflict with `--no-download` and `--no-wait`. A stopped export resumes as
-  before, with `operation get --wait --check` and then `download`, which no limit checks.
+  before, with `operation get --wait --check` and then `download`, which checks no limit.
+  `--check` on an export therefore prints the same count line on stderr, with a notice to
+  show the counts to the requester before `download`.
 
 Settled in PR 4.1:
 - `export create` runs the preflight, the size limit, the recheck and the reconciliation of

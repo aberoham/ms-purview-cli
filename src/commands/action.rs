@@ -508,6 +508,24 @@ fn download_command(
     format!("purview --account={account} download {case} {operation}{out}")
 }
 
+/// The count line `export create` prints before its items parts, for
+/// `operation get --check` on an export, which resumes one: the count to
+/// show the requester before `download` fetches the items, since no limit
+/// is checked on that path.
+pub(crate) fn export_count_notice(
+    record: &OperationRecord,
+    done: &[super::download::Done],
+    limits: ReportLimits,
+    operation: &OperationId,
+) -> String {
+    let counted = ExportCount::of(record, done, limits);
+    format!(
+        "notice: {}; 'purview download' fetches the items parts with no limit, so show these \
+         counts to the requester first",
+        counted.line(operation)
+    )
+}
+
 /// An export's counts, read before its items parts are downloaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ExportCount {

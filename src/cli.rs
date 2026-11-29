@@ -1397,8 +1397,8 @@ command that fetches them. With Teams context on, exports held about 4 and \
 collection: complete when every location was searched, incomplete when one \
 failed, and unchecked when the report was not read. Item content is never \
 printed. --strict makes incomplete or unchecked exit 4. A stopped export resumes with 'operation get --wait \
---check', which fetches only the report part; 'download' then fetches the \
-items. This command changes Purview: it shows a plan and sends it only \
+--check', which fetches only the report part and prints its counts; \
+'download' then fetches the items with no limit. This command changes Purview: it shows a plan and sends it only \
 when approved, by --yes or by answering y at a terminal.",
         after_help = "\
 Examples:

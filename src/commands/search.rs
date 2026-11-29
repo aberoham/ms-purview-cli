@@ -246,10 +246,16 @@ pub struct SearchCreate {
     description: Option<String>,
     /// `--reason` with `--allow-generic`.
     override_reason: Option<String>,
+    /// `--agreed-term`, checked; after `check`, only those the guard applies.
+    agreed_terms: Vec<String>,
+    /// `--agreed-term` values that `guard.generic_terms` overrides.
+    overridden_agreed: Vec<String>,
     now: DateTime<Utc>,
     naming: Option<Naming>,
     /// Whether the guard found the query narrowed; known after `check`.
     narrowed: Option<bool>,
+    /// The words that narrowed it only by not being common English words.
+    uncommon: Vec<String>,
     /// The case the plan writes to, for reconciliation.
     planned_case: Option<CaseId>,
 }
@@ -263,6 +269,8 @@ pub struct SearchCreateFlags {
     pub description: Option<String>,
     /// `--allow-generic --reason TEXT`.
     pub override_reason: Option<String>,
+    /// `--agreed-term`, checked.
+    pub agreed_terms: Vec<String>,
 }
 
 impl SearchCreate {
@@ -282,9 +290,12 @@ impl SearchCreate {
                 .override_reason
                 .map(|reason| sent_text("--reason", &reason))
                 .transpose()?,
+            agreed_terms: flags.agreed_terms,
+            overridden_agreed: Vec::new(),
             now,
             naming: None,
             narrowed: None,
+            uncommon: Vec::new(),
             planned_case: None,
         })
     }
@@ -315,6 +326,18 @@ impl SearchCreate {
                 description.push_str("Guard overridden with --allow-generic: ");
                 description.push_str(reason);
             }
+        }
+        if !self.agreed_terms.is_empty() {
+            if !description.is_empty() {
+                description.push(' ');
+            }
+            let listed: Vec<String> = self
+                .agreed_terms
+                .iter()
+                .map(|term| format!("{term:?}"))
+                .collect();
+            description.push_str("Agreed as specific with --agreed-term: ");
+            description.push_str(&listed.join(", "));
         }
         let description = with_marker(description, &naming.marker);
         check_sent_text(
@@ -363,8 +386,13 @@ impl WriteCommand for SearchCreate {
             Some(reason) => Override::AllowGeneric { reason },
             None => Override::None,
         };
-        let analysis = enforce(&self.kql, &settings.guard, allow)?;
+        let (applied, overridden) = settings.guard.split_agreed(&self.agreed_terms);
+        self.agreed_terms = applied;
+        self.overridden_agreed = overridden;
+        let guard = settings.guard.with_agreed(&self.agreed_terms);
+        let analysis = enforce(&self.kql, &guard, allow)?;
         self.narrowed = Some(analysis.narrowed);
+        self.uncommon = analysis.uncommon_words();
         self.naming = Some(settings.naming.clone());
         Ok(())
     }
@@ -425,6 +453,11 @@ impl WriteCommand for SearchCreate {
                     .to_owned(),
             );
         }
+        warnings.extend(crate::kql::guard::agreed_line(&self.agreed_terms));
+        warnings.extend(crate::kql::guard::overridden_agreed_warning(
+            &self.overridden_agreed,
+        ));
+        warnings.extend(crate::kql::guard::uncommon_warning(&self.uncommon));
         warnings.extend(super::action::copilot_warning(&self.kql));
         if !crate::kql::parser::parse(&self.kql)
             .is_ok_and(|node| crate::kql::parser::has_end_date(&node))

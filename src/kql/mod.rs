@@ -334,15 +334,44 @@ mod tests {
     }
 
     #[test]
+    fn the_plan_names_only_the_uncommon_words_that_narrow() {
+        let words = |kql: &str| {
+            analyse(kql, &GuardConfig::default())
+                .unwrap()
+                .uncommon_words()
+        };
+        assert_eq!(
+            words("Brindlewick OR \"brwick deals\""),
+            ["Brindlewick", "brwick"]
+        );
+        // A negated word narrows nothing, and a word decided by another
+        // rule is not named.
+        assert!(words("orders-api AND NOT Brindlewick").is_empty());
+        assert!(words("orders-api OR retention").is_empty());
+        assert_eq!(words("Brindlewick OR Brindlewick"), ["Brindlewick"]);
+        assert_eq!(words("\"DOESN'T\u{2013}Brindlewick\""), ["Brindlewick"]);
+    }
+
+    #[test]
     fn configured_terms_change_the_verdict() {
         let config = GuardConfig {
-            lists: TermLists::new(&["Okta".to_owned()], &["orders-api".to_owned()]),
+            lists: TermLists::new(&["Slack".to_owned()], &["orders-api".to_owned()]),
         };
         let narrowed = |kql: &str| analyse(kql, &config).unwrap().narrowed;
-        assert!(narrowed("Okta"));
-        assert!(narrowed("subject:okta"));
+        assert!(narrowed("Slack"));
+        assert!(narrowed("subject:slack"));
         assert!(!narrowed("\"orders-api\""));
-        assert!(!verdict("Okta"));
+        // A product name that is also a common word needs the list.
+        assert!(!verdict("Slack"));
+        // One that is not a common word does not.
+        assert!(verdict("Okta"));
+        // An agreed term counts for the one command it is given to.
+        let agreed = GuardConfig::default().with_agreed(&["Silver Lantern".to_owned()]);
+        assert!(analyse("\"silver lantern\"", &agreed).unwrap().narrowed);
+        assert!(!verdict("\"silver lantern\""));
+        // The generic list wins over an agreed term.
+        let both = config.with_agreed(&["orders-api".to_owned()]);
+        assert!(!analyse("\"orders-api\"", &both).unwrap().narrowed);
     }
 
     /// Every guard bypass that the reviews of the first specification
@@ -429,10 +458,10 @@ mod tests {
 
     #[test]
     fn the_refusal_names_a_column_and_never_the_query() {
-        let analysis = analyse("orders-api OR secretword", &GuardConfig::default()).unwrap();
+        let analysis = analyse("orders-api OR confidential", &GuardConfig::default()).unwrap();
         let message = guard::generic_query(&analysis).to_string();
         assert!(message.contains("column 15"), "{message}");
-        assert!(!message.contains("secretword"), "{message}");
+        assert!(!message.contains("confidential"), "{message}");
         assert_eq!(
             guard::generic_query(&analysis).metadata(),
             ("GenericQuery", 0)

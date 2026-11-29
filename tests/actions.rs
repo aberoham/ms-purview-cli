@@ -987,6 +987,39 @@ async fn a_count_graph_gives_as_another_type_is_unchecked_and_named() {
     );
 }
 
+/// A query narrowed only by a word that is not a common English word is
+/// named in the estimate's plan.
+#[tokio::test]
+async fn an_uncommon_word_in_the_query_is_named_in_the_estimate_plan() {
+    let setup = Setup::new().await;
+    let mut search = fixture_value(&setup.harness, "search-get-mailboxes.json");
+    search["contentQuery"] = json!("\"Brindlewick\"");
+    setup.preflight(search, json!({"value": []})).await;
+    let run = setup
+        .run(&["--json", "--wrap-untrusted", "--dry-run"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let plan = &run.json()["results"]["plan"];
+    let warnings = plan["warnings"].to_string();
+    // The warning counts the words; they are tenant text, so only the
+    // wrapped preflight entry holds them.
+    assert!(
+        warnings.contains("1 word of the search's query narrows it only by not being common"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("Brindlewick"), "{warnings}");
+    let words = plan["preflight"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|entry| entry.get("uncommonWords"))
+        .expect("an uncommonWords entry")
+        .clone();
+    let word = words[0].as_str().unwrap();
+    assert!(word.starts_with("[UNTRUSTED:"), "{word}");
+    assert!(word.contains("Brindlewick"), "{word}");
+}
+
 /// Without a Count column the locations with hits are unknown, so
 /// `locationsWithHits` is null rather than zero.
 #[tokio::test]

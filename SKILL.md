@@ -54,6 +54,17 @@ Do not create a case from a guess.
 - Check the query locally first, with no sign-in:
   `purview kql --term orders-api --participant alex@contoso.example`. Exit 0
   means narrowed; exit 1 with `GenericQuery` means it is not.
+- A vendor or product name that is also a common word, such as `Slack`, or
+  a name made only of common words, such as `"Silver Lantern"`, is refused
+  as generic. When the requester agrees it is a name, pass `--agreed-term
+  "Silver Lantern"` on `search create` and again on each `estimate`,
+  `report` and `export create`. Each plan lists it; `search create`,
+  `report` and `export create` also record it in the description. Prefer
+  this to `--allow-generic`, which overrides the whole query.
+- A single word that is not a common English word counts as a name, so an
+  ordinary word in another language passes the guard. Each plan names the
+  words that passed only this way; check every one with the requester
+  before approving.
 - Pass `--allow-generic` only when the requester has approved the broad
   search, with their reason in `--reason`. Never use it just to get past
   the guard. Every command shows the reason in its plan; `search create`

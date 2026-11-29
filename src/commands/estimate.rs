@@ -45,6 +45,8 @@ pub struct EstimateFlags {
     pub search: SearchKey,
     /// `--allow-generic --reason TEXT`.
     pub override_reason: Option<String>,
+    /// `--agreed-term`, checked.
+    pub agreed_terms: Vec<String>,
     pub allow_concurrent: bool,
     pub no_wait: bool,
     pub no_download: bool,
@@ -56,6 +58,8 @@ pub struct EstimateFlags {
 pub struct Estimate {
     flags: EstimateFlags,
     guard: Option<GuardConfig>,
+    /// `--agreed-term` values that `guard.generic_terms` overrides.
+    overridden_agreed: Vec<String>,
     limits: Option<ReportLimits>,
     volume: Option<VolumeLimits>,
     /// What the plan sends to, and when preflight ended, for
@@ -70,6 +74,7 @@ impl Estimate {
         Self {
             flags,
             guard: None,
+            overridden_agreed: Vec::new(),
             limits: None,
             volume: None,
             planned: None,
@@ -81,7 +86,10 @@ impl Estimate {
 #[async_trait]
 impl WriteCommand for Estimate {
     fn check(&mut self, settings: &WriteSettings) -> Result<()> {
-        self.guard = Some(settings.guard.clone());
+        let (applied, overridden) = settings.guard.split_agreed(&self.flags.agreed_terms);
+        self.flags.agreed_terms = applied;
+        self.overridden_agreed = overridden;
+        self.guard = Some(settings.guard.with_agreed(&self.flags.agreed_terms));
         self.limits = Some(settings.report);
         self.volume = Some(settings.volume);
         Ok(())
@@ -105,6 +113,7 @@ impl WriteCommand for Estimate {
             search,
             query,
             narrowed,
+            uncommon,
         } = check_search(
             preflight.graph,
             &self.flags.case,
@@ -136,6 +145,11 @@ impl WriteCommand for Estimate {
                 operation.describe()
             ));
         }
+        warnings.extend(crate::kql::guard::agreed_line(&self.flags.agreed_terms));
+        warnings.extend(crate::kql::guard::overridden_agreed_warning(
+            &self.overridden_agreed,
+        ));
+        warnings.extend(crate::kql::guard::uncommon_count_warning(uncommon.len()));
         warnings.extend(super::action::copilot_warning(&query));
         let blocked = (!active.is_empty() && !self.flags.allow_concurrent).then(|| {
             Blocked::Concurrent(format!(
@@ -182,8 +196,9 @@ impl WriteCommand for Estimate {
                     "sources: the custodian, non-custodial and additional source lists are empty"
                         .into(),
                 ),
-                // An object, so that --wrap-untrusted marks the query.
-                json!({ "contentQuery": query }),
+                // An object, so that --wrap-untrusted marks the query and
+                // the words of it the plan warns about.
+                json!({ "contentQuery": query, "uncommonWords": uncommon }),
                 Value::String(if narrowed {
                     "guard: the query is narrowed".into()
                 } else {

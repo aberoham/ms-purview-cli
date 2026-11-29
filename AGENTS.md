@@ -227,7 +227,9 @@ run with `python3`.
   each restriction (`participants:…`, `subject:…`, `kind:…`, `sent>=…`)
   as one token with its value checked; `parser.rs` is the
   recursive-descent parser, with nesting bounded at 64; `classify.rs` holds
-  the eight classification rules, the address pattern and
+  the eight classification rules (rule 7 looks words up in the bundled
+  `common-words.txt`, from SCOWL by `tests/scripts/common-words.py`; its
+  licence is in NOTICE), the address pattern and
   `BUILT_IN_GENERIC`, which `docs/safety.md` and `docs/SPEC.md` reproduce
   between `built-in-generic-list` markers (a test compares the three);
   `guard.rs` holds `GuardConfig`, the verdict (`analyse`) and `enforce`,

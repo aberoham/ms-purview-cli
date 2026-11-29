@@ -57,6 +57,100 @@ impl GuardConfig {
             lists: TermLists::new(&list("specific_terms")?, &list("generic_terms")?),
         })
     }
+
+    /// The agreed terms split into those that apply and those that
+    /// `guard.generic_terms` overrides, so that a plan and a description
+    /// never claim an agreement the guard did not apply.
+    pub fn split_agreed(&self, terms: &[String]) -> (Vec<String>, Vec<String>) {
+        terms
+            .iter()
+            .cloned()
+            .partition(|term| !self.lists.is_configured_generic(term))
+    }
+
+    /// The configuration with `terms` agreed as specific (`--agreed-term`),
+    /// for one command. `guard.generic_terms` still wins over them.
+    pub fn with_agreed(&self, terms: &[String]) -> Self {
+        Self {
+            lists: self.lists.with_agreed(terms),
+        }
+    }
+}
+
+impl Analysis {
+    /// The words the query is narrowed by only because they are not common
+    /// English words (rule 7), once each, as written: a plan names them so
+    /// that whoever approves can check each is a name and not an ordinary
+    /// word in another language. Negated leaves do not narrow and are left
+    /// out.
+    pub fn uncommon_words(&self) -> Vec<String> {
+        let mut words: Vec<String> = Vec::new();
+        for leaf in self.leaves.iter().filter(|leaf| !leaf.negated) {
+            for token in leaf.tokens.iter().filter(|token| token.rule == 7) {
+                for word in super::classify::uncommon_parts(&token.token) {
+                    if !words.contains(&word) {
+                        words.push(word);
+                    }
+                }
+            }
+        }
+        words
+    }
+}
+
+/// The plan warning for `Analysis::uncommon_words`, or `None` when there are
+/// none.
+pub fn uncommon_warning(words: &[String]) -> Option<String> {
+    if words.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = words.iter().map(|word| format!("{word:?}")).collect();
+    Some(format!(
+        "taken as names because they are not common English words: {}. Check that each is \
+         a name, not an ordinary word in another language: an ordinary word would be searched \
+         for in every mailbox",
+        listed.join(", ")
+    ))
+}
+
+/// The plan warning for a saved search's query, whose words are tenant
+/// text: it gives their number only, and the plan carries the words under
+/// `uncommonWords`, which `--wrap-untrusted` wraps.
+pub fn uncommon_count_warning(count: usize) -> Option<String> {
+    (count > 0).then(|| {
+        format!(
+            "{count} word{} of the search's query narrow{} it only by not being common English \
+             words (listed as uncommonWords in the preflight). Check that each is a name, not an \
+             ordinary word in another language: an ordinary word would be searched for in every \
+             mailbox",
+            if count == 1 { "" } else { "s" },
+            if count == 1 { "s" } else { "" }
+        )
+    })
+}
+
+/// The plan warning for agreed terms that `guard.generic_terms` overrides.
+pub fn overridden_agreed_warning(terms: &[String]) -> Option<String> {
+    if terms.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = terms.iter().map(|term| format!("{term:?}")).collect();
+    Some(format!(
+        "not applied: --agreed-term {} is in guard.generic_terms, which wins",
+        listed.join(", ")
+    ))
+}
+
+/// The plan's line for `--agreed-term`, or `None` without any.
+pub fn agreed_line(terms: &[String]) -> Option<String> {
+    if terms.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = terms.iter().map(|term| format!("{term:?}")).collect();
+    Some(format!(
+        "guard: agreed as specific with --agreed-term: {}",
+        listed.join(", ")
+    ))
 }
 
 /// What the guard found in a query.

@@ -86,6 +86,7 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     "description",
     "externalId",
     "contentQuery",
+    "uncommonWords",
     "fileName",
     // Report files: location names, the messages beside them, and the
     // summary and settings, which repeat case, search and query text.

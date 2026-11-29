@@ -684,6 +684,87 @@ async fn a_search_that_can_match_teams_warns_of_copilot_conversations() {
     assert!(!copilot(&run), "{}", run.stdout());
 }
 
+/// A term that narrows only by not being a common English word is named in
+/// the plan; an agreed term is shown and recorded in the description.
+#[tokio::test]
+async fn uncommon_and_agreed_terms_are_shown_in_the_plan() {
+    let args = |extra: &[&'static str]| {
+        let mut args = vec![
+            "--json",
+            "search",
+            "create",
+            CASE,
+            "--name",
+            "orders-api-mail",
+        ];
+        args.extend_from_slice(extra);
+        args
+    };
+    let harness = ready_for_search(created_search("x")).await;
+    let run = harness.run(&args(&["--term", "Brindlewick"])).await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    let warnings = run.json()["plan"]["warnings"].to_string();
+    assert!(
+        warnings.contains("not common English words: \\\"Brindlewick\\\""),
+        "{warnings}"
+    );
+
+    let harness = ready_for_search(created_search("x")).await;
+    let run = harness
+        .run(&args(&[
+            "--term",
+            "Silver Lantern",
+            "--agreed-term",
+            "Silver Lantern",
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    let plan = &run.json()["plan"];
+    assert!(plan["warnings"]
+        .to_string()
+        .contains("agreed as specific with --agreed-term"));
+    assert!(!plan["warnings"].to_string().contains("not common English"));
+    let description = plan["body"]["description"].as_str().unwrap();
+    assert!(
+        description.contains("Agreed as specific with --agreed-term: \"Silver Lantern\""),
+        "{description}"
+    );
+
+    // An agreed term that guard.generic_terms overrides is reported as not
+    // applied, and not recorded.
+    let harness = ready_for_search(created_search("x")).await;
+    let file = harness.config_dir().join("config.json");
+    let mut config = harness.config();
+    config["guard"] = json!({"generic_terms": ["retention"]});
+    std::fs::write(&file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let run = harness
+        .run(&args(&[
+            "--term",
+            "retention",
+            "--participant",
+            "alex@contoso.example",
+            "--agreed-term",
+            "retention",
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    let plan = &run.json()["plan"];
+    assert!(plan["warnings"]
+        .to_string()
+        .contains("not applied: --agreed-term"));
+    assert!(!plan["warnings"].to_string().contains("agreed as specific"));
+    assert!(!plan["body"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("Agreed as specific"));
+
+    // Without the agreement the same phrase is refused.
+    let harness = ready_for_search(created_search("x")).await;
+    let run = harness.run(&args(&["--term", "Silver Lantern"])).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "GenericQuery");
+}
+
 #[tokio::test]
 async fn an_echoed_query_that_differs_is_a_warning() {
     let harness = ready_for_search(created_search("\"orders-api\"")).await;

@@ -1,9 +1,11 @@
 //! Term and address classification (`docs/SPEC.md` section 6.3).
 //!
 //! A phrase or word is specific when at least one of its tokens is, and a
-//! token is classified by the first of eight rules that matches. The rules
-//! err towards "generic": a refused term can be added to
-//! `guard.specific_terms` or searched with a participant.
+//! token is classified by the first of eight rules that matches. A word on
+//! the bundled list of common English words is generic, and one that is not
+//! counts as a name; case never matters, as KQL ignores it. A refused term
+//! can be agreed with `--agreed-term`, added to `guard.specific_terms` or
+//! searched with a participant.
 
 use std::sync::LazyLock;
 
@@ -129,6 +131,8 @@ pub enum Rule {
     ConfiguredGeneric,
     /// 1: the whole phrase is in `guard.specific_terms`.
     ConfiguredSpecific,
+    /// 1: the whole phrase was given with `--agreed-term`.
+    Agreed,
     /// 2: the token is in the built-in generic list.
     BuiltInList,
     /// 3: the token is shorter than 4 characters.
@@ -139,23 +143,23 @@ pub enum Rule {
     ShortStem,
     /// 6: a letter plus punctuation from `- _ . / @ :` or a digit.
     Punctuated,
-    /// 7: a lower-case letter and an upper-case letter after the first
-    /// character.
-    MixedCase,
-    /// 8: none of the above.
+    /// 7: not on the list of common English words (`common-words.txt`),
+    /// so taken for a name.
+    Uncommon,
+    /// 8: a common English word.
     Plain,
 }
 
 impl Rule {
     pub fn number(self) -> u8 {
         match self {
-            Self::ConfiguredGeneric | Self::ConfiguredSpecific => 1,
+            Self::ConfiguredGeneric | Self::ConfiguredSpecific | Self::Agreed => 1,
             Self::BuiltInList => 2,
             Self::Short => 3,
             Self::DigitsOnly => 4,
             Self::ShortStem => 5,
             Self::Punctuated => 6,
-            Self::MixedCase => 7,
+            Self::Uncommon => 7,
             Self::Plain => 8,
         }
     }
@@ -164,19 +168,22 @@ impl Rule {
         match self {
             Self::ConfiguredGeneric => "in guard.generic_terms",
             Self::ConfiguredSpecific => "in guard.specific_terms",
+            Self::Agreed => "agreed as specific with --agreed-term",
             Self::BuiltInList => "a common word on the built-in list",
             Self::Short => "shorter than 4 characters",
             Self::DigitsOnly => "digits only",
             Self::ShortStem => "a * stem shorter than 6 characters",
             Self::Punctuated => "a letter with a digit, or with - _ . / @ : between two characters",
-            Self::MixedCase => "mixed case inside the word",
-            Self::Plain => "an ordinary word",
+            Self::Uncommon => "not a common English word",
+            Self::Plain => "a common English word",
         }
     }
 
     pub fn class(self) -> Class {
         match self {
-            Self::ConfiguredSpecific | Self::Punctuated | Self::MixedCase => Class::Specific,
+            Self::ConfiguredSpecific | Self::Agreed | Self::Punctuated | Self::Uncommon => {
+                Class::Specific
+            }
             _ => Class::Generic,
         }
     }
@@ -187,6 +194,8 @@ impl Rule {
 pub struct TermLists {
     specific: Vec<String>,
     generic: Vec<String>,
+    /// `--agreed-term` values: specific for this one command.
+    agreed: Vec<String>,
 }
 
 impl TermLists {
@@ -195,8 +204,165 @@ impl TermLists {
         Self {
             specific: fold(specific),
             generic: fold(generic),
+            agreed: Vec::new(),
         }
     }
+
+    /// Whether `term` is in `guard.generic_terms`, which wins over an
+    /// agreed term.
+    pub fn is_configured_generic(&self, term: &str) -> bool {
+        self.generic.contains(&fold(term))
+    }
+
+    /// The lists with `terms` agreed as specific, for one command.
+    pub fn with_agreed(&self, terms: &[String]) -> Self {
+        Self {
+            agreed: terms.iter().map(|term| fold(term)).collect(),
+            ..self.clone()
+        }
+    }
+}
+
+/// The bundled list of common English words: SCOWL at its standard size, in
+/// lower case, four letters or more, sorted (`tests/scripts/common-words.py`;
+/// its licence is in NOTICE).
+static COMMON_WORDS: &str = include_str!("common-words.txt");
+
+/// Common workplace and IT words that SCOWL writes as two words or with a
+/// hyphen, such as `onboarding` and `roadmap`, kept by hand in the same
+/// form: lower case, four letters or more, sorted, once each.
+static WORKPLACE_WORDS: &str = include_str!("workplace-words.txt");
+
+/// Both lists, without accents (`plain`), sorted, for `binary_search`.
+static WORDS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let mut words: Vec<String> = COMMON_WORDS
+        .lines()
+        .chain(WORKPLACE_WORDS.lines())
+        .map(plain)
+        .collect();
+    words.sort_unstable();
+    words.dedup();
+    words
+});
+
+/// A word in lower case without its accents: combining marks are dropped
+/// and accented Latin letters become their base letters, so that a word
+/// typed with a precomposed letter or with a combining mark reads the same.
+fn plain(word: &str) -> String {
+    let mut out = String::with_capacity(word.len());
+    for character in word.chars().flat_map(char::to_lowercase) {
+        match character {
+            '\u{0300}'..='\u{036F}' => {}
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => out.push('a'),
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            'ç' => out.push('c'),
+            'è' | 'é' | 'ê' | 'ë' => out.push('e'),
+            'ì' | 'í' | 'î' | 'ï' => out.push('i'),
+            'ñ' => out.push('n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => out.push('o'),
+            'ù' | 'ú' | 'û' | 'ü' => out.push('u'),
+            'ý' | 'ÿ' => out.push('y'),
+            'ß' => out.push_str("ss"),
+            // Typographic ligatures, as text copied from a document has.
+            'ﬀ' => out.push_str("ff"),
+            'ﬁ' => out.push_str("fi"),
+            'ﬂ' => out.push_str("fl"),
+            'ﬃ' => out.push_str("ffi"),
+            'ﬄ' => out.push_str("ffl"),
+            'ﬅ' | 'ﬆ' => out.push_str("st"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn in_list(word: &str) -> bool {
+    WORDS
+        .binary_search_by(|listed| listed.as_str().cmp(word))
+        .is_ok()
+}
+
+/// Whether a word is on the list, or is the plural in `-s` of one that
+/// is. SCOWL lists its own plurals; this covers the hand-kept words and
+/// abbreviations, so that `headcounts` and `KPIs` count as their singular.
+fn listed(word: &str) -> bool {
+    in_list(word)
+        || word
+            .strip_suffix('s')
+            .is_some_and(|stem| stem.chars().count() < 4 || in_list(stem))
+}
+
+/// The endings of English contractions and possessives, after `’` has
+/// become `'`.
+const CONTRACTIONS: [&str; 8] = ["n't", "'s", "'re", "'ve", "'ll", "'d", "'m", "'"];
+
+/// Whether a token, in lower case, is made of common words. It is split
+/// into words at anything that is not a letter, an apostrophe or a
+/// combining mark, as KQL may read such a character as a space (Docs). A
+/// contraction or possessive loses its ending (`doesn't` is `does`), and an
+/// apostrophe left inside splits the word again (`o'neil` is `o` and
+/// `neil`). Each word, without accents, must be on the list or be shorter
+/// than the list's four letters. A token with no letter is common.
+fn is_common(token: &str) -> bool {
+    uncommon_parts(token).is_empty()
+}
+
+/// The words of a token that are not common, as `is_common` splits it and
+/// as written, so that a plan names `Brindlewick` in `invoice–Brindlewick`.
+pub fn uncommon_parts(token: &str) -> Vec<String> {
+    let token = token.replace('\u{2019}', "'");
+    token
+        .split(|character: char| {
+            !character.is_alphabetic()
+                && character != '\''
+                && !('\u{0300}'..='\u{036F}').contains(&character)
+        })
+        .flat_map(|word| {
+            // Endings in turn, as in `wouldn't've`.
+            let mut word = word;
+            // Compared ignoring case, as a plan names words as written.
+            while let Some(shorter) = CONTRACTIONS.iter().find_map(|ending| {
+                let cut = word.len().checked_sub(ending.len())?;
+                (word.is_char_boundary(cut) && word[cut..].eq_ignore_ascii_case(ending))
+                    .then(|| &word[..cut])
+            }) {
+                word = shorter;
+            }
+            word.split('\'')
+        })
+        .filter(|word| {
+            let word = plain(word);
+            !word.is_empty() && word.chars().count() >= 4 && !listed(&word)
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a common word starts with `stem`, in lower case: a `*` search
+/// on that stem can match common words.
+fn begins_a_common_word(stem: &str) -> bool {
+    // KQL may read a separator as a space, so the stem is the words before
+    // its last one, which must be common, and that last one, which the `*`
+    // completes. A separator at the end, as in `invoic-*`, ends no word.
+    // Folded first, so that a letter whose lower case has a combining mark
+    // (`İ`) splits nothing.
+    let stem = plain(stem);
+    let stem = stem.trim_end_matches(|character: char| !character.is_alphabetic());
+    let Some(at) = stem.rfind(|character: char| !character.is_alphabetic()) else {
+        return begins_word(stem);
+    };
+    let (before, last) = stem.split_at(at);
+    let last = &last[last.chars().next().map_or(0, char::len_utf8)..];
+    is_common(before) && begins_word(last)
+}
+
+fn begins_word(start: &str) -> bool {
+    if start.is_empty() {
+        return true;
+    }
+    let at = WORDS.partition_point(|word| word.as_str() < start);
+    WORDS.get(at).is_some_and(|word| word.starts_with(start))
 }
 
 /// The form rule 1 compares: trimmed, lower case.
@@ -246,11 +412,13 @@ impl TermClass {
 /// Classifies a phrase, a word or a `subject:` value.
 pub fn classify(text: &str, lists: &TermLists) -> TermClass {
     let whole = fold(text);
-    // The generic list wins over the specific list.
+    // The generic list wins over the specific list and over an agreed term.
     let configured = if lists.generic.contains(&whole) {
         Some(Rule::ConfiguredGeneric)
     } else if lists.specific.contains(&whole) {
         Some(Rule::ConfiguredSpecific)
+    } else if lists.agreed.contains(&whole) {
+        Some(Rule::Agreed)
     } else {
         None
     };
@@ -299,13 +467,17 @@ pub fn classify_token(token: &str) -> Rule {
         return Rule::DigitsOnly;
     }
     // Rule 5 classifies the stem of a trailing `*` by the same rules, after
-    // its own check of the stem's length.
+    // its own check of the stem's length; for rules 7 and 8 the stem is
+    // common when it begins a common word.
     if let Some(stem) = token.strip_suffix('*') {
         let stem = stem.trim_matches(TRIMMED);
         if stem.chars().count() < 6 {
             return Rule::ShortStem;
         }
-        return classify_token(stem);
+        return match classify_token(stem) {
+            Rule::Uncommon if begins_a_common_word(&stem.to_lowercase()) => Rule::Plain,
+            rule => rule,
+        };
     }
     let chars: Vec<char> = token.chars().collect();
     let has_letter = chars.iter().any(|character| character.is_alphabetic());
@@ -320,10 +492,8 @@ pub fn classify_token(token: &str) -> Rule {
     if has_letter && (has_digit || joined) {
         return Rule::Punctuated;
     }
-    let has_lower = token.chars().any(char::is_lowercase);
-    let upper_after_first = token.chars().skip(1).any(char::is_uppercase);
-    if has_lower && upper_after_first {
-        return Rule::MixedCase;
+    if !is_common(&token.to_lowercase()) {
+        return Rule::Uncommon;
     }
     Rule::Plain
 }
@@ -368,16 +538,80 @@ mod tests {
             ("export_bucket", Rule::Punctuated),
             ("svc2", Rule::Punctuated),
             ("contoso.example", Rule::Punctuated),
-            ("PagerDuty", Rule::MixedCase),
-            ("GitHub", Rule::MixedCase),
-            ("iPhone", Rule::MixedCase),
+            ("PagerDuty", Rule::Uncommon),
+            ("pagerduty", Rule::Uncommon),
+            ("GitHub", Rule::Plain),
+            ("Brindlewick", Rule::Uncommon),
+            ("BRINDLEWICK", Rule::Uncommon),
+            ("Okta", Rule::Uncommon),
+            // Two characters: rule 3, whatever the script.
+            ("数据", Rule::Short),
+            ("数据中心", Rule::Uncommon),
             ("RETENTION", Rule::Plain),
             ("Retention", Rule::Plain),
+            ("ReTeNtIoN", Rule::Plain),
             ("retention", Rule::Plain),
-            ("Okta", Rule::Plain),
+            ("invoices", Rule::Plain),
+            ("customer's", Rule::Plain),
+            ("customers'", Rule::Plain),
+            ("can't", Rule::Plain),
+            ("doesn't", Rule::Plain),
+            ("shouldn\u{2019}t", Rule::Plain),
+            ("Monday", Rule::Plain),
+            ("January", Rule::Plain),
+            ("ASAP", Rule::Plain),
+            ("café", Rule::Plain),
+            ("cafe\u{301}", Rule::Plain),
+            ("résumé", Rule::Plain),
+            ("re\u{301}sume\u{301}", Rule::Plain),
+            ("invoic-*", Rule::Plain),
+            ("invoic/*", Rule::Plain),
+            ("retention--polic*", Rule::Plain),
+            ("brindlewick--polic*", Rule::Uncommon),
+            ("headcounts", Rule::Plain),
+            ("wouldn\u{2019}t\u{2019}ve", Rule::Plain),
+            ("manœuvre", Rule::Plain),
+            ("İnvoic*", Rule::Plain),
+            ("signins", Rule::Plain),
+            ("ediscovery", Rule::Plain),
+            ("KPIs", Rule::Plain),
+            ("SLAs", Rule::Plain),
+            ("lifecycles", Rule::Plain),
+            ("policies", Rule::Plain),
+            ("ﬁnance", Rule::Plain),
+            ("oﬃce", Rule::Plain),
+            ("brindlewicks", Rule::Uncommon),
+            ("o'brindlewick", Rule::Uncommon),
             ("2025-01", Rule::Plain),
+            ("retenti*", Rule::Plain),
+            ("brindlew*", Rule::Uncommon),
         ] {
             assert_eq!(classify_token(token), rule, "{token}");
+        }
+    }
+
+    #[test]
+    fn the_word_lists_are_in_the_form_the_lookup_needs() {
+        for list in [COMMON_WORDS, WORKPLACE_WORDS] {
+            let words: Vec<&str> = list.lines().collect();
+            assert!(words.len() > 100);
+            assert!(
+                words.windows(2).all(|pair| pair[0] < pair[1]),
+                "sorted, once each"
+            );
+            for word in words {
+                assert!(word.chars().count() >= 4, "{word}");
+                assert!(word.chars().all(char::is_lowercase), "{word}");
+            }
+        }
+        for word in [
+            "onboarding",
+            "roadmap",
+            "headcount",
+            "timesheets",
+            "retention",
+        ] {
+            assert_eq!(classify_token(word), Rule::Plain, "{word}");
         }
     }
 
@@ -396,7 +630,7 @@ mod tests {
     fn configured_lists_match_the_whole_text_and_generic_wins() {
         let lists = TermLists::new(
             &[
-                "Okta".to_owned(),
+                "Slack".to_owned(),
                 " Stock Report ".to_owned(),
                 "orders-api".to_owned(),
                 "sign-in".to_owned(),
@@ -407,7 +641,7 @@ mod tests {
             let result = classify(text, &lists);
             assert_eq!((result.class, result.whole), (class, whole), "{text}");
         };
-        check("okta", Class::Specific, Some(Rule::ConfiguredSpecific));
+        check("slack", Class::Specific, Some(Rule::ConfiguredSpecific));
         check(
             "stock report",
             Class::Specific,
@@ -419,9 +653,9 @@ mod tests {
         // The generic list overrides rule 7.
         check("pagerduty", Class::Generic, Some(Rule::ConfiguredGeneric));
         // Rule 1 compares the whole text, not each token.
-        check("okta rollout", Class::Generic, None);
-        check("pagerduty incident", Class::Generic, None);
-        check("PagerDuty incident", Class::Specific, None);
+        check("slack rollout", Class::Generic, None);
+        // Not decided whole, but `pagerduty` is not a common word.
+        check("pagerduty incident", Class::Specific, None);
     }
 
     #[test]

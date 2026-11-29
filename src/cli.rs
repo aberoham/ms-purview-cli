@@ -304,8 +304,10 @@ branch of the query that can match a message must be narrowed, by a \
 specific term or by participants: on a full address. Prints the query, each \
 term and restriction with its class and the rule that decided it, and the \
 verdict. Exits 0 if the query is narrowed and 1 otherwise. Runs locally, \
-with no sign-in; guard.specific_terms and guard.generic_terms in \
-config.json change how terms are classified. docs/safety.md has the rules.",
+with no sign-in; --agreed-term, and guard.specific_terms and \
+guard.generic_terms in config.json, change how terms are classified. A \
+single word that is not a common English word counts as a name, so check \
+words in other languages. docs/safety.md has the rules.",
         after_help = "\
 Examples:
   purview kql --term orders-api --participant alex@contoso.example
@@ -576,6 +578,36 @@ enum SubTypeArg {
     System,
 }
 
+/// `--agreed-term`: a word or phrase the requester has agreed is a name,
+/// which the guard then counts as specific for this command
+/// (`docs/safety.md`, "Term classification").
+#[derive(Debug, Clone, Args)]
+struct AgreedArgs {
+    #[arg(
+        long = "agreed-term",
+        value_name = "TEXT",
+        help = "A word or phrase, as the query has it, that the requester agrees is a name, so the \
+                guard counts it as specific for this command; repeatable. A write shows it in its \
+                plan; search create, report and export create also record it in the description"
+    )]
+    agreed_terms: Vec<String>,
+}
+
+impl AgreedArgs {
+    /// The terms trimmed and once each; a blank one, or one with a control
+    /// or invisible character, is refused without being repeated.
+    fn checked(&self) -> Result<Vec<String>> {
+        let mut terms: Vec<String> = Vec::new();
+        for term in &self.agreed_terms {
+            let term = commands::sent_text("--agreed-term", term)?;
+            if !terms.iter().any(|seen| seen.eq_ignore_ascii_case(&term)) {
+                terms.push(term);
+            }
+        }
+        Ok(terms)
+    }
+}
+
 /// The query flags, shared with `search create` (`docs/SPEC.md` section
 /// 3.5). The groups are ANDed in this order.
 #[derive(Debug, Clone, Args)]
@@ -614,6 +646,8 @@ struct QueryArgs {
         help = "Leave out items from this full address; repeat for more"
     )]
     exclude_from: Vec<String>,
+    #[command(flatten)]
+    agreed: AgreedArgs,
     #[arg(
         long,
         value_name = "KQL",
@@ -1175,6 +1209,8 @@ struct EstimateArgs {
         help = "Why a query that is not narrowed is needed; shown in the plan"
     )]
     reason: Option<String>,
+    #[command(flatten)]
+    agreed: AgreedArgs,
     #[arg(
         long,
         help = "Run even though an estimate of the case is not yet finished and may be a duplicate"
@@ -1255,6 +1291,8 @@ compared with it; needs --reason"
         help = "Why the override is needed; shown in the plan and sent as the report's description"
     )]
     reason: Option<String>,
+    #[command(flatten)]
+    agreed: AgreedArgs,
     #[arg(
         long,
         help = "Run even though an item report or export of the case is not yet finished and may \
@@ -1576,6 +1614,8 @@ compared with it; needs --reason"
         help = "Why the override is needed; shown in the plan and sent as the export's description"
     )]
     reason: Option<String>,
+    #[command(flatten)]
+    agreed: AgreedArgs,
     #[arg(
         long,
         help = "Run even though an item report or export of the case is not yet finished and may \
@@ -2158,12 +2198,14 @@ async fn run(
             command: SearchCommand::Create(args),
         }) => {
             let case = CaseKey::parse(&args.case)?;
+            let agreed_terms = args.query.agreed.checked()?;
             let kql = crate::kql::build::build(&args.query.flags())?;
             let mut command = commands::search::SearchCreate::new(
                 commands::search::SearchCreateFlags {
                     case,
                     name: args.name,
                     kql,
+                    agreed_terms,
                     description: args.description,
                     override_reason: if args.allow_generic {
                         args.reason
@@ -2200,6 +2242,7 @@ async fn run(
                     case: CaseKey::parse(&args.case)?,
                     search: SearchKey::parse(&args.search)?,
                     override_reason,
+                    agreed_terms: args.agreed.checked()?,
                     allow_concurrent: args.allow_concurrent,
                     no_wait: args.no_wait,
                     no_download: args.no_download,
@@ -2235,6 +2278,7 @@ async fn run(
                 allow_generic: args.allow_generic,
                 allow_large: args.allow_large,
                 reason,
+                agreed_terms: args.agreed.checked()?,
                 allow_concurrent: args.allow_concurrent,
                 no_wait: args.no_wait,
                 no_download: args.no_download,
@@ -2273,6 +2317,7 @@ async fn run(
                 allow_generic: args.allow_generic,
                 allow_large: args.allow_large,
                 reason,
+                agreed_terms: args.agreed.checked()?,
                 allow_concurrent: args.allow_concurrent,
                 no_wait: args.no_wait,
                 no_download: args.no_download,
@@ -2305,11 +2350,12 @@ async fn run(
 /// `purview kql`: local. The query is built, and so checked as arguments,
 /// before config.json is read.
 fn kql(env: &mut Env, output: &OutputOptions, query: QueryArgs) -> Result<Outcome> {
+    let agreed = query.agreed.checked()?;
     let kql = crate::kql::build::build(&query.flags())?;
     crate::output::selected_indices(&output.select, commands::kql::COLUMNS)?;
     let dir = configuration_dir(env)?;
     let stored = load_config(env, &dir)?;
-    let guard = crate::kql::GuardConfig::from_config(&stored.extra)?;
+    let guard = crate::kql::GuardConfig::from_config(&stored.extra)?.with_agreed(&agreed);
     let produced = commands::kql::run(env, output, &kql, &guard)?;
     Ok(Outcome {
         exit_code: produced.exit_code,

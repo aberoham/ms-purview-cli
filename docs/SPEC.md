@@ -2129,8 +2129,27 @@ In the prototype the caller's local time ended up in that file name (Observed).
 | `case close` | state | Moves the case to `closing`, then `closed` |
 | `contrib/create-purview-app.sh --apply` | tenant directory | Creates or updates directory objects, assignments and consent grants (section 5.2) |
 
-Every Purview change is assumed to appear in the tenant's audit log under the signed-in
-account (Docs).
+**What the tenant records.** The tool reads no audit log. Microsoft documents eDiscovery
+activity performed in the Purview portal as going to the tenant-wide Microsoft 365 unified
+audit log, not to a log inside the case (Docs).
+
+- **Changes.** Microsoft's audit activity list names an operation for creating a case
+  (`CaseAdded`), creating a search (`PurviewSearchAdded`), running statistics
+  (`PurviewSearchStatisticsJobSubmitted`), exporting from a search
+  (`PurviewSearchExportJobSubmitted`) and closing a case (`CaseClosed`) (Docs). It lists no
+  separate operation for submitting an item report (Docs); whether `report` produces the
+  export operation is not known. That a request sent through Graph is recorded under the
+  signed-in account, as one made in the portal is, is an Assumption: no audit record of
+  this tool's requests has been read.
+- **Reads.** The list names operations for viewing a case, a search and statistics results
+  (`CaseViewed`, `PurviewSearchViewed`, `StatisticsResultsViewed`) (Docs). Whether the
+  tool's `GET`s produce them is not known.
+- **Downloads.** The list names no operation for downloading an export or report file
+  (Docs). So any command that fetches a file (`download`, `estimate`, `report`,
+  `export create` and `operation get --check`) is assumed to leave no audit record of who
+  fetched it (Assumption). The tool's own records of a download are the `manifest.json` in
+  the download directory and, only under `--trace DIR`, one file per download request in
+  `DIR` (section 4.9). Both are local to the machine that made the download.
 
 ### 6.2 Plan, approve, send
 

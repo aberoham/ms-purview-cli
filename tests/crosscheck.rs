@@ -50,6 +50,11 @@ fn items() -> Vec<(&'static str, Message)> {
                 .with(CODEPAGE, P::Long(1252)),
         ),
         (
+            "html-empty",
+            html("Empty shell", "<html><body><p> </p></body></html>")
+                .with(BODY, P::Unicode("Only the text body has words.".into())),
+        ),
+        (
             // No charset in the markup: only the code page says what it is.
             "cp1251",
             Message::note("Cyrillic")

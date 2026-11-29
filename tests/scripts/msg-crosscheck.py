@@ -15,8 +15,8 @@
 Reads every .msg in the items zip with extract-msg, from memory, and compares
 subject, sender address, To and CC addresses (local parts, as sets), sent time
 and body text with the records `purview export read` wrote for the same zip.
-The body compared is the HTML body's text when there is one, else the text
-body, as `export read` chooses; the HTML is decoded with its code page. Body
+The body compared is the HTML body's text when it has any words, else the
+text body, as `export read` chooses; the HTML is decoded with its code page. Body
 text is compared as lower-case words: equal under --strict (for generated
 items), otherwise at least 80% alike, because the two readers turn HTML into
 text differently. A field empty in both readers is counted apart, not as
@@ -84,6 +84,9 @@ CODECS = {
     50221: "iso2022_jp",
     50222: "iso2022_jp",
     51932: "euc_jp",
+    54936: "gb18030",
+    28603: "iso8859_13",
+    28605: "iso8859_15",
     **{28590 + n: f"iso8859_{n}" for n in range(1, 10)},
 }
 
@@ -107,6 +110,16 @@ def html_text(raw):
     return html.unescape(re.sub(r"<[^>]+>", " ", raw))
 
 
+def their_body(message):
+    """The HTML body's text when it has any words, else the text body, as
+    `export read` chooses."""
+    if message.htmlBody:
+        text = html_text(html_source(message))
+        if words(text):
+            return text
+    return message.body or ""
+
+
 def their_fields(message):
     """The fields compared, each read on its own: a field extract-msg cannot
     read is None, and the others are still compared."""
@@ -122,10 +135,7 @@ def their_fields(message):
             if message.date
             else ""
         ),
-        # HTML first, as `export read` chooses.
-        "body": lambda: (
-            html_text(html_source(message)) if message.htmlBody else message.body or ""
-        ),
+        "body": lambda: their_body(message),
     }
     fields = {}
     for field, get in getters.items():

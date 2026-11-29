@@ -39,6 +39,9 @@ use crate::trace::TraceSink;
     // Fixed, so usage reads `purview` and not `purview.exe` on Windows.
     bin_name = "purview",
     about = "Microsoft Purview eDiscovery (Premium) from the terminal, through Microsoft Graph",
+    // `--version` and `-V` print what `purview version` prints (version_line).
+    version = VERSION,
+    propagate_version = true,
     after_help = "\
 Examples:
   purview auth login --client-id <application-client-id> --tenant-id <tenant-id>
@@ -2013,7 +2016,11 @@ impl Printer {
         json_default: bool,
         error: clap::Error,
     ) -> Outcome {
-        let rendered = error.render().to_string();
+        let rendered = if error.kind() == ErrorKind::DisplayVersion {
+            format!("{}\n", version_line())
+        } else {
+            error.render().to_string()
+        };
         if matches!(
             error.kind(),
             ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
@@ -4248,13 +4255,19 @@ fn version(env: &mut Env, output: &OutputOptions) -> Result<Outcome> {
         });
         return Ok(Outcome::success(Some(output.json_value(&result, 1)?)));
     }
-    writeln!(
-        env.stdout,
+    writeln!(env.stdout, "{}", version_line())?;
+    Ok(Outcome::success(None))
+}
+
+/// `purview <version> <commit> <target>`, as `purview version` and
+/// `purview --version` print it.
+fn version_line() -> String {
+    let commit = BUILD_COMMIT.filter(|value| !value.is_empty());
+    format!(
         "purview {VERSION} {} {}",
         sanitize(commit.unwrap_or("unknown")),
         sanitize(BUILD_TARGET)
-    )?;
-    Ok(Outcome::success(None))
+    )
 }
 
 #[cfg(test)]

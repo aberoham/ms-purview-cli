@@ -63,6 +63,32 @@ fn version_prints_name_version_commit_and_target() {
     assert_eq!(std::fs::read_dir(temporary.path()).unwrap().count(), 0);
 }
 
+/// `--version` and `-V`, at the top or after a command, print what
+/// `purview version` prints and exit 0.
+#[test]
+fn the_version_flag_prints_the_version_line() {
+    let line = |args: &[&str]| {
+        let output = purview()
+            .args(args)
+            .assert()
+            .success()
+            .stderr(predicate::str::is_empty())
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(output).unwrap()
+    };
+    let expected = line(&["version"]);
+    for args in [
+        &["--version"][..],
+        &["-V"][..],
+        &["case", "--version"][..],
+        &["export", "read", "--version"][..],
+    ] {
+        assert_eq!(line(args), expected, "{args:?}");
+    }
+}
+
 #[test]
 fn version_json_has_the_envelope_and_three_fields() {
     let output = purview()

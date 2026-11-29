@@ -651,14 +651,14 @@ async fn operation_get_shows_counts_files_and_an_unchecked_collection() {
     let human = harness.run(&["operation", "get", CASE, ESTIMATE]).await;
     let text = human.stdout();
     for line in [
-        "Action:              estimate\n",
-        "Status:              succeeded\n",
-        "Completed:           2026-01-02T10:26:00Z\n",
-        "Indexed items:       1234\n",
-        "Unindexed items:     0\n",
-        "Locations with hits: 17\n",
-        "File:                Orders API mentions_Estimate.zip (size unknown)\n",
-        "Collection:          unchecked\n",
+        "Action:          estimate\n",
+        "Status:          succeeded\n",
+        "Completed:       2026-01-02T10:26:00Z\n",
+        "Indexed items:   1234\n",
+        "Unindexed items: 0\n",
+        "Mailbox count:   17\n",
+        "File:            Orders API mentions_Estimate.zip (size unknown)\n",
+        "Collection:      unchecked\n",
     ] {
         assert!(text.contains(line), "{line:?} in {text}");
     }

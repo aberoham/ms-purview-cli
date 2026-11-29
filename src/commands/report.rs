@@ -514,6 +514,23 @@ fn row_warning(basis: &Basis, teams_context: bool) -> String {
         } => Some(*items),
         _ => None,
     };
+    if !teams_context {
+        // Without Teams context, the one report observed held one row per
+        // estimated item (docs/api-notes.md, PR 2.5; Observed).
+        let counted = match items {
+            Some(items) => format!(
+                "; the latest estimate counted {} items, so the report may hold about {} rows",
+                grouped(items),
+                grouped(items)
+            ),
+            None => String::new(),
+        };
+        return format!(
+            "an item report has one row per copy of an item: without Teams context, the one \
+             report observed held one row per estimated item{counted}; with Teams context on, \
+             one tenant's reports held about {low} to {high}"
+        );
+    }
     let counted = match items {
         Some(items) => format!(
             "; the latest estimate counted {} items, so the report may hold on the order of {} \
@@ -525,13 +542,8 @@ fn row_warning(basis: &Basis, teams_context: bool) -> String {
         None => String::new(),
     };
     format!(
-        "an item report can hold far more rows than the estimate counts: one tenant's reports{} \
-         held about {low} to {high} rows per estimated item{counted}",
-        if teams_context {
-            " with Teams context on"
-        } else {
-            ", with Teams context on,"
-        }
+        "an item report can hold far more rows than the estimate counts: one tenant's reports \
+         with Teams context on held about {low} to {high} rows per estimated item{counted}"
     )
 }
 

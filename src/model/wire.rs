@@ -462,7 +462,8 @@ pub struct EstimateDetail {
     pub indexed_items_size: Option<u64>,
     pub unindexed_item_count: Option<u64>,
     pub unindexed_items_size: Option<u64>,
-    /// Locations with hits (Observed meaning).
+    /// Graph's `mailboxCount`. Not the number of locations with hits,
+    /// which was larger in one estimate (docs/api-notes.md; Observed).
     pub mailbox_count: Option<u64>,
     pub site_count: Option<u64>,
     pub report_file_metadata: Vec<FileRecord>,

@@ -217,6 +217,8 @@ again after approval and must be the one the plan showed
 (`SearchChanged`). The estimate can undercount what a report collects: one
 tenant's reports held about 10 to 37 rows per estimated item with Teams
 context on (Observed), and the plan says so with the estimate's count.
+Without Teams context the one report observed held one row per estimated
+item (Observed), and that plan says so instead.
 
 A report asks for the messages around each Teams hit
 (`additionalOptions: teamsAndYammerConversations`, Observed).

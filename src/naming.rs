@@ -25,8 +25,37 @@ pub const VARIABLES: &[&str] = &[
     "marker",
 ];
 
-/// The characters of the query that `{query_summary}` keeps.
+/// The characters of the query that `{query_summary}` keeps at most.
 pub const QUERY_SUMMARY_CHARS: usize = 200;
+
+/// `{query_summary}`: the query on one line (a line break or tab becomes a
+/// space), whole when it fits in `QUERY_SUMMARY_CHARS` characters. A longer
+/// one is cut at the last space that leaves room for ` …`, so that no term
+/// is cut in two, or on a character boundary when it has no such space; the
+/// whole query is the search's `contentQuery`.
+fn query_summary(query: &str) -> String {
+    let line: Vec<char> = query
+        .chars()
+        .map(|character| {
+            if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    if line.len() <= QUERY_SUMMARY_CHARS {
+        return line.into_iter().collect();
+    }
+    let room = QUERY_SUMMARY_CHARS - 2;
+    let cut = line[..=room]
+        .iter()
+        .rposition(|character| *character == ' ')
+        .filter(|position| *position > 0)
+        .unwrap_or(room);
+    let kept: String = line[..cut].iter().collect();
+    format!("{} …", kept.trim_end())
+}
 
 pub const DEFAULT_CASE_NAME: &str = "Records research - {topic} {yyyy_mm}";
 pub const DEFAULT_CASE_DESCRIPTION: &str =
@@ -219,23 +248,7 @@ fn value_of(name: &str, values: &Values<'_>, marker: &str) -> Option<String> {
         "topic" => values.topic.map(str::to_owned),
         "requester" => Some(values.requester.unwrap_or(values.user).to_owned()),
         "user" => Some(values.user.to_owned()),
-        "query_summary" => values
-            .query
-            // A line break or tab between the query's tokens becomes a
-            // space: a description holds one line.
-            .map(|query| {
-                query
-                    .chars()
-                    .take(QUERY_SUMMARY_CHARS)
-                    .map(|character| {
-                        if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
-                            ' '
-                        } else {
-                            character
-                        }
-                    })
-                    .collect()
-            }),
+        "query_summary" => values.query.map(query_summary),
         "yyyy_mm" => date("%Y-%m"),
         "utc_date" => date("%Y-%m-%d"),
         "utc_hhmm" => date("%H%M"),
@@ -337,7 +350,29 @@ mod tests {
         };
         let rendered = template.render(&values, "m").unwrap();
         assert_eq!(rendered.chars().count(), QUERY_SUMMARY_CHARS);
-        assert!(rendered.chars().all(|character| character == 'é'));
+        assert_eq!(
+            rendered,
+            format!("{} …", "é".repeat(QUERY_SUMMARY_CHARS - 2))
+        );
+    }
+
+    #[test]
+    fn a_long_query_summary_is_cut_between_terms_and_marked() {
+        // 30 terms of 8 characters with spaces: 269 characters.
+        let query = (0..30)
+            .map(|n| format!("\"term{n:02}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let summary = query_summary(&query);
+        assert!(summary.chars().count() <= QUERY_SUMMARY_CHARS, "{summary}");
+        assert!(summary.ends_with(" …"), "{summary}");
+        let kept = summary.trim_end_matches(" …");
+        assert!(query.starts_with(kept), "{summary}");
+        // The cut falls between tokens, so the next character is a space.
+        assert_eq!(query[kept.len()..].chars().next(), Some(' '), "{summary}");
+        let short = "\"orders-api\" AND sent<=2026-01-31";
+        assert_eq!(query_summary(short), short);
+        assert_eq!(query_summary("a\tb"), "a b");
     }
 
     #[test]

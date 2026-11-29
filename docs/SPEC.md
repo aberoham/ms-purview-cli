@@ -469,7 +469,10 @@ Output:
 - `collection: complete | incomplete | unchecked`. `incomplete` means at least one location
   failed. `unchecked` means the zip was not read (`--no-download`);
 - `indexedItemCount`, `indexedItemsSize`, `unindexedItemCount`;
-- `mailboxCount`, labelled "locations with hits" (Observed meaning);
+- `mailboxCount`, Graph's own count, and `locationsWithHits`, the rows of `Locations-*.csv`
+  with a count above zero. They differ: one estimate's `mailboxCount` was about three
+  quarters of its locations with hits (Observed, 29 November 2026), so `mailboxCount` is not
+  the number of locations with hits;
 - `locationsSearched`, from `LocationCount` in `Summary-*.csv`;
 - the 10 locations with most hits, and `failedLocations`;
 - the path of every file written.
@@ -486,7 +489,8 @@ Settled in PR 2.3:
   `blocked`: a dry run prints it with a warning per operation, and any other run fails with
   `ConcurrentOperation` before anyone is asked, unless `--allow-concurrent` is given.
 - `result` is `{"operationId", "operationStatus", "collection", "indexedItemCount",
-  "indexedItemsSize", "unindexedItemCount", "mailboxCount", "locationsSearched",
+  "indexedItemsSize", "unindexedItemCount", "mailboxCount", "locationsWithHits",
+  "locationsSearched",
   "topLocations", "failedLocations", "files"}`: the 10 locations with most hits (at least
   one), each failed location with `sources` (`locations`, `statistics` or both), and each
   file with its path, size, SHA-256 and download status. `--no-wait` gives `operationId`,
@@ -2072,7 +2076,7 @@ Template variables:
 | `{topic}` | `--topic` |
 | `{requester}` | `--requester`, or `{user}` when absent |
 | `{user}` | the signed-in account |
-| `{query_summary}` | the first 200 characters of the KQL, cut on a character boundary |
+| `{query_summary}` | the KQL on one line, whole up to 200 characters; a longer query is cut at the last space that leaves room for ` …`, which marks the cut (on a character boundary when there is no space) |
 | `{yyyy_mm}` | e.g. `2026-11` |
 | `{utc_date}`, `{utc_hhmm}` | e.g. `2026-03-14`, `0930` |
 | `{action}` | `estimate`, `report` or `export` |

@@ -420,6 +420,15 @@ fn result_value(
         ),
         _ => (None, None, None, None),
     };
+    let with_hits = evidence
+        .and_then(|files| files.locations.as_ref())
+        .map(|locations| {
+            locations
+                .rows
+                .iter()
+                .filter(|row| row.count.is_some_and(|count| count > 0))
+                .count()
+        });
     let mut top = evidence
         .and_then(|files| files.locations.as_ref())
         .map(|locations| {
@@ -440,8 +449,12 @@ fn result_value(
         "indexedItemCount": indexed,
         "indexedItemsSize": indexed_size,
         "unindexedItemCount": unindexed,
-        // Locations with hits (Observed meaning).
+        // Graph's own count. It is not the number of locations with hits:
+        // one estimate gave about three quarters of the Locations file's
+        // rows with hits (docs/api-notes.md; Observed), so that number is
+        // given apart.
         "mailboxCount": mailboxes,
+        "locationsWithHits": with_hits,
         "locationsSearched": evidence
             .and_then(|files| files.summary.as_ref())
             .and_then(|summary| summary.location_count()),

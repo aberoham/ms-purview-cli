@@ -464,6 +464,7 @@ async fn an_estimate_posts_once_polls_downloads_and_checks_the_collection() {
     assert_eq!(result["collection"], "complete");
     assert_eq!(result["indexedItemCount"], 15);
     assert_eq!(result["mailboxCount"], 2);
+    assert_eq!(result["locationsWithHits"], 2);
     assert_eq!(result["locationsSearched"], 3);
     assert_eq!(result["topLocations"].as_array().unwrap().len(), 2);
     assert_eq!(

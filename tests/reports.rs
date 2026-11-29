@@ -528,7 +528,13 @@ async fn teams_context_is_left_out_by_the_flag_or_the_setting() {
     let warnings = plan["warnings"].to_string();
     assert!(!warnings.contains("Teams context is off"), "{warnings}");
     assert!(!warnings.contains("experimental"), "{warnings}");
-    assert!(warnings.contains("rows per estimated item"), "{warnings}");
+    assert!(
+        warnings.contains(
+            "without Teams context, the one report observed held one row per estimated item"
+        ),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("far more rows"), "{warnings}");
     assert!(plan["preflight"]
         .to_string()
         .contains("Teams context: off (no additionalOptions)"));

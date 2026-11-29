@@ -399,8 +399,12 @@ traces and the report zip stayed outside the repository.
 - **Collection:** one location failed, in both files, with a message saying the failure
   could be transient; the operation still reported `succeeded`, and the command warned and
   reported `collection: incomplete`. (Observed) This is the case `--strict` exists for.
-- **Counts:** the result's `mailboxCount` (locations with hits) was a few dozen, with a
-  few hundred indexed items and no unindexed items. (Observed)
+- **Counts:** the result's `mailboxCount` was a few dozen, with a few hundred indexed items
+  and no unindexed items. (Observed) It was first taken to be the number of locations with
+  hits. On 29 November 2026 a tenant-wide estimate of a supplier search gave a
+  `mailboxCount` about three quarters of the rows with hits in its `Locations-*.csv`
+  (Observed), so the two are not the same; what `mailboxCount` counts is not known. The
+  estimate result gives `locationsWithHits` apart from it.
 
 ### PR 2.4: `report`
 

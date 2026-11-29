@@ -643,7 +643,7 @@ fn show(
             ("Indexed size", count(estimate.indexed_items_size)),
             ("Unindexed items", count(estimate.unindexed_item_count)),
             ("Unindexed size", count(estimate.unindexed_items_size)),
-            ("Locations with hits", count(estimate.mailbox_count)),
+            ("Mailbox count", count(estimate.mailbox_count)),
             ("Sites with hits", count(estimate.site_count)),
         ]),
         Some(OperationDetail::SearchExport(export)) => fields.extend([

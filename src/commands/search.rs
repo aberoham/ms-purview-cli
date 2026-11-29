@@ -425,6 +425,15 @@ impl WriteCommand for SearchCreate {
                     .to_owned(),
             );
         }
+        if !crate::kql::parser::parse(&self.kql)
+            .is_ok_and(|node| crate::kql::parser::has_end_date(&node))
+        {
+            warnings.push(
+                "the query has no end date (no sent<= on every branch), so an estimate, report \
+                 or export run later also finds items sent after today"
+                    .to_owned(),
+            );
+        }
         Ok(Planned::Write(WritePlan::new(PlanInput {
             command: "search create",
             account: preflight.account.email.clone(),

@@ -642,6 +642,29 @@ async fn an_override_records_its_reason_and_warns() {
     );
 }
 
+/// A search with no `--until` keeps finding newer items, and the plan says
+/// so; with `--until` it does not.
+#[tokio::test]
+async fn a_search_without_an_end_date_is_marked_open_ended_in_the_plan() {
+    let open_ended = |run: &Run| {
+        run.json()["plan"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning.as_str().unwrap().contains("no end date"))
+    };
+    let harness = ready_for_search(created_search("x")).await;
+    let run = harness.run(&search_create(&["--json"])).await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    assert!(open_ended(&run), "{}", run.stdout());
+    let harness = ready_for_search(created_search("x")).await;
+    let run = harness
+        .run(&search_create(&["--json", "--until", "2026-01-31"]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    assert!(!open_ended(&run), "{}", run.stdout());
+}
+
 #[tokio::test]
 async fn an_echoed_query_that_differs_is_a_warning() {
     let harness = ready_for_search(created_search("\"orders-api\"")).await;

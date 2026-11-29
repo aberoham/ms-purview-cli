@@ -12,7 +12,7 @@
 //! Two operands with no operator between them (juxtaposition) are
 //! refused, as is nesting deeper than `MAX_DEPTH`.
 
-use super::lexer::{tokens, KqlError, Restriction, Token, TokenKind};
+use super::lexer::{tokens, Comparison, KqlError, Restriction, Token, TokenKind};
 
 /// The deepest nesting of parentheses and `NOT` the parser accepts, so that
 /// a hostile query cannot exhaust the stack.
@@ -202,9 +202,48 @@ pub fn parse(query: &str) -> Result<Node, KqlError> {
     Ok(node)
 }
 
+/// Whether every item the query matches was sent on or before some date:
+/// each branch of an OR needs a `sent<=` that is not negated, and one in
+/// any part of an AND is enough. A query without one also matches items
+/// sent after the search was created.
+pub fn has_end_date(node: &Node) -> bool {
+    match node {
+        Node::Leaf(Leaf {
+            kind:
+                LeafKind::Restriction(Restriction::Sent {
+                    comparison: Comparison::AtMost,
+                    ..
+                }),
+            ..
+        }) => true,
+        Node::Leaf(_) | Node::Not { .. } => false,
+        Node::And(children) => children.iter().any(has_end_date),
+        Node::Or(children) => children.iter().all(has_end_date),
+        Node::Group { inner, .. } => has_end_date(inner),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_query_ends_only_when_every_branch_has_a_sent_at_most() {
+        for (query, ends) in [
+            ("orders-api", false),
+            ("orders-api AND sent<=2026-01-31", true),
+            ("orders-api AND sent>=2026-01-01", false),
+            ("(orders-api AND sent<=2026-01-31) OR billing-api", false),
+            ("(orders-api OR billing-api) AND sent<=2026-01-31", true),
+            ("orders-api AND NOT sent<=2026-01-31", false),
+            (
+                "(orders-api AND sent<=2026-01-31) OR (billing-api AND sent<=2026-02-28)",
+                true,
+            ),
+        ] {
+            assert_eq!(has_end_date(&parse(query).unwrap()), ends, "{query}");
+        }
+    }
 
     fn word(column: usize, text: &str) -> Node {
         Node::Leaf(Leaf {

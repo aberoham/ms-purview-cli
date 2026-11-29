@@ -98,8 +98,8 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 
 **Added in `v0.5.1` (2026-11-29):**
 
-- The guard takes a single word that is not a common English word for a name, whatever its case; `--agreed-term TEXT` on `kql` and the write commands marks a phrase the requester agrees is a name.
-- The local readers leave out Microsoft 365 Copilot conversations that a Teams search finds, and count them; `--include-copilot` keeps them. Plans warn when a query can match Teams messages.
+- The guard takes a single word that is not a common English word for a name, whatever its case; `--agreed-term TEXT` on `kql`, `search create`, `estimate`, `report` and `export create` marks a phrase the requester agrees is a name.
+- `parse items`, `parse profile`, `export index` and `export read` leave out Microsoft 365 Copilot conversations that a Teams search finds, and count them; `--include-copilot` keeps them. Plans warn when a query can match Teams messages.
 - `purview --version` and `-V`; `locationsWithHits` in the `estimate` result; a plan warning for a search with no end date.
 
 **Planned roadmap (not yet built, no dates):**

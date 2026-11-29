@@ -234,6 +234,26 @@ static HR: LazyLock<Regex> =
 /// The HTML as plain text: cleaned, converted with no markers and no
 /// link footnotes, then with VML leftovers and trailing spaces removed.
 /// `None` when it cannot be converted, including a panic in the converter.
+/// The targets of the links in `html`: each `href` attribute's value, in
+/// the order the markup gives them. The text `html_to_text` makes never
+/// shows them, so local matching reads them here; they are never output.
+pub fn link_targets(html: &str) -> Vec<String> {
+    static HREF: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)[\s"'/]href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#)
+            .expect("a valid pattern")
+    });
+    HREF.captures_iter(html)
+        .filter_map(|captures| {
+            captures
+                .get(1)
+                .or_else(|| captures.get(2))
+                .or_else(|| captures.get(3))
+        })
+        .map(|target| target.as_str().to_owned())
+        .filter(|target| !target.trim().is_empty())
+        .collect()
+}
+
 pub fn html_to_text(html: &str) -> Option<String> {
     let cleaned = REMOVED_HTML.replace_all(html, "");
     let cleaned = VML_STYLE.replace_all(&cleaned, "");

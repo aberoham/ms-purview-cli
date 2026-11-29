@@ -37,6 +37,12 @@ pub struct MsgItem {
     pub body: Body,
     /// `PidTagTransportMessageHeaders`, read only when asked for.
     pub headers: Option<String>,
+    /// With `ParseOptions::match_text`, the body `BodyWanted::Text` gives,
+    /// when `body` is another: the text that local matching reads.
+    pub match_body: Option<Body>,
+    /// With `ParseOptions::match_text`, the targets of the HTML body's
+    /// links, which its text leaves out.
+    pub link_targets: Vec<String>,
 }
 
 /// What `parse_msg_with` reads beyond the headers and addresses.
@@ -45,6 +51,9 @@ pub struct ParseOptions {
     pub body: BodyWanted,
     /// Read the transport headers.
     pub headers: bool,
+    /// Also read what local matching needs: the text body whatever `body`
+    /// is, and the HTML body's link targets.
+    pub match_text: bool,
 }
 
 /// The body `--body` asks for.
@@ -191,36 +200,26 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
     )
     .or_else(|| sender.clone());
     let internet_codepage = message.long(id::INTERNET_CODEPAGE);
-    let body = match options.body {
-        BodyWanted::None => Body::NotRead,
-        wanted => {
-            let html = message.html(id::HTML);
-            // An HTML body with no text is passed over, as `select` does.
-            let source = match (wanted, &html) {
-                (BodyWanted::Html, Some(html)) => {
-                    Some(body::decode_html(html.clone(), internet_codepage))
-                        .filter(|source| !source.trim().is_empty())
-                }
-                _ => None,
-            };
-            match (source, html) {
-                (Some(source), _) => Body::HtmlSource(source),
-                (None, html) => {
-                    let html = html.filter(|_| wanted != BodyWanted::Html);
-                    let text = message.string(id::BODY);
-                    let rtf = message.exists(id::RTF_COMPRESSED);
-                    let present = message.exists(id::BODY) || message.exists(id::HTML);
-                    body::select(
-                        html,
-                        text,
-                        rtf,
-                        internet_codepage,
-                        class.as_deref(),
-                        present,
-                    )
-                }
-            }
-        }
+    let body = choose_body(
+        &mut message,
+        options.body,
+        internet_codepage,
+        class.as_deref(),
+    );
+    let match_body = (options.match_text && options.body != BodyWanted::Text).then(|| {
+        choose_body(
+            &mut message,
+            BodyWanted::Text,
+            internet_codepage,
+            class.as_deref(),
+        )
+    });
+    let link_targets = if options.match_text {
+        message.html(id::HTML).map_or_else(Vec::new, |html| {
+            body::link_targets(&body::decode_html(html, internet_codepage))
+        })
+    } else {
+        Vec::new()
     };
     let headers = options
         .headers
@@ -236,6 +235,8 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
         received: message.time(id::MESSAGE_DELIVERY_TIME),
         body,
         headers,
+        match_body,
+        link_targets,
         class,
         ..MsgItem::default()
     };
@@ -273,10 +274,44 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
     }
     // An item whose body holds no text, or has none, and that has
     // attachments, keeps its content in them.
-    if matches!(item.body, Body::Empty | Body::Missing) && !item.attachments.is_empty() {
-        item.body = Body::AttachmentOnly;
+    if !item.attachments.is_empty() {
+        for body in std::iter::once(&mut item.body).chain(item.match_body.as_mut()) {
+            if matches!(body, Body::Empty | Body::Missing) {
+                *body = Body::AttachmentOnly;
+            }
+        }
     }
     Ok(item)
+}
+
+/// The body `wanted`, or why there is none (`docs/SPEC.md` section 4.11,
+/// "Body selection").
+fn choose_body(
+    message: &mut Props<'_, '_>,
+    wanted: BodyWanted,
+    internet_codepage: Option<u32>,
+    class: Option<&str>,
+) -> Body {
+    if wanted == BodyWanted::None {
+        return Body::NotRead;
+    }
+    let html = message.html(id::HTML);
+    // An HTML body with no text is passed over, as `select` does.
+    let source = match (wanted, &html) {
+        (BodyWanted::Html, Some(html)) => Some(body::decode_html(html.clone(), internet_codepage))
+            .filter(|source| !source.trim().is_empty()),
+        _ => None,
+    };
+    match (source, html) {
+        (Some(source), _) => Body::HtmlSource(source),
+        (None, html) => {
+            let html = html.filter(|_| wanted != BodyWanted::Html);
+            let text = message.string(id::BODY);
+            let rtf = message.exists(id::RTF_COMPRESSED);
+            let present = message.exists(id::BODY) || message.exists(id::HTML);
+            body::select(html, text, rtf, internet_codepage, class, present)
+        }
+    }
 }
 
 /// The prefix of an attachment's storage; `children` sorts them, so the

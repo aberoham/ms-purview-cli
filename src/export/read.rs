@@ -32,6 +32,7 @@ use sha2::{Digest, Sha256};
 use crate::commands::Produced;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
+use crate::export::hits::{Mark, Matcher, Unchecked};
 use crate::export::index::{read_report, refuse_report_files, unreadable_zip, Parts};
 use crate::export::join::{Join, Left};
 use crate::msg::body::Body;
@@ -89,6 +90,8 @@ pub struct ReadRequest {
     pub entries: BTreeSet<String>,
     /// `--immutable-id`: read only the items whose row has one of these.
     pub immutable_ids: BTreeSet<String>,
+    /// `--match` and `--match-query`: mark each record's local match.
+    pub matcher: Option<Matcher>,
 }
 
 /// A test's hook, called with an item's place in the output (its index
@@ -138,6 +141,11 @@ struct Tally {
     /// The items with an error, for the summary.
     unread: UnreadList,
     walked: Walked,
+    /// Records marked by `--match` or `--match-query`, of those read and
+    /// not left out as Copilot conversations.
+    matched: usize,
+    not_matched: usize,
+    unchecked: BTreeMap<Unchecked, usize>,
 }
 
 /// The summary lists at most this many items with an error.
@@ -256,8 +264,9 @@ type Row = Option<Option<ItemRow>>;
 
 /// What reaches the output thread.
 enum Event {
-    /// The record of the item at `index`.
-    Record(usize, Value),
+    /// The record of the item at `index`, and why it is `unchecked` when
+    /// the worker marked it so.
+    Record(usize, Value, Option<Unchecked>),
     /// The reader's counts, sent once, when it has walked every zip.
     Walked(Walked),
     /// An items zip that could not be opened again; the items before
@@ -587,7 +596,7 @@ fn read_zips(
                     .is_ok(),
                 Err((code, detail)) => {
                     let record = failed(base_record(&name, &part, &row), code, &detail);
-                    events.send(Event::Record(index, record)).is_ok()
+                    events.send(Event::Record(index, record, None)).is_ok()
                 }
             };
             if !sent {
@@ -621,14 +630,18 @@ fn parse_jobs(
             }
             parse_item(&job, request, redactor)
         }));
-        let record = parsed.unwrap_or_else(|_| {
-            failed(
+        let (record, unchecked) = parsed.unwrap_or_else(|_| {
+            let record = failed(
                 base_record(&job.entry, &job.part, &job.row),
                 "cfbInvalid",
                 "the item could not be read: the reader failed on it",
-            )
+            );
+            (record, None)
         });
-        if events.send(Event::Record(job.index, record)).is_err() {
+        if events
+            .send(Event::Record(job.index, record, unchecked))
+            .is_err()
+        {
             return;
         }
     }
@@ -651,20 +664,20 @@ fn write_in_order(
     let mut next = 0;
     // Records that arrived before an earlier one; the permits bound it to
     // the window.
-    let mut waiting: BTreeMap<usize, Result<Value>> = BTreeMap::new();
+    let mut waiting: BTreeMap<usize, Result<(Value, Option<Unchecked>)>> = BTreeMap::new();
     let mut threads = Threads::default();
     for event in events.iter() {
         match event {
             Event::Walked(walked) => tally.walked = walked,
-            Event::Record(index, record) => {
-                waiting.insert(index, Ok(record));
+            Event::Record(index, record, unchecked) => {
+                waiting.insert(index, Ok((record, unchecked)));
             }
             Event::Failed(index, error) => {
                 waiting.insert(index, Err(error));
             }
         }
         while let Some(record) = waiting.remove(&next) {
-            let record = record?;
+            let (mut record, unchecked) = record?;
             // An item with no row is known to be a Copilot conversation only
             // once read; its record is dropped here, never written. It was
             // read, so it counts as read, and an error it had still counts,
@@ -691,6 +704,9 @@ fn write_in_order(
                 let _ = permits.send(());
                 next += 1;
                 continue;
+            }
+            if request.matcher.is_some() {
+                count_mark(tally, &mut record, unchecked);
             }
             let class = class_label(record["class"].as_str());
             let mut failed = !record["error"].is_null();
@@ -943,6 +959,10 @@ fn base_record(entry: &str, part: &str, row: &Row) -> Map<String, Value> {
         Some(row) => Value::Bool(row.is_some()),
     };
     record.insert("joined".into(), joined);
+    // Set by `mark` when matching; a record that could not be read is
+    // marked `unchecked` by the writer.
+    record.insert("localMatch".into(), Value::Null);
+    record.insert("matchedTerms".into(), Value::Null);
     let row = row.as_ref().and_then(Option::as_ref);
     let fields = row.map(|row| {
         let mut fields = row.record();
@@ -1011,15 +1031,103 @@ pub(crate) fn read_entry_bytes(
     })
 }
 
-/// One record: the item's fields, or its error.
-fn parse_item(job: &Job, request: &ReadRequest, redactor: &Redactor) -> Value {
+/// One record: the item's fields, or its error; and why it is
+/// `unchecked`, when it is.
+fn parse_item(job: &Job, request: &ReadRequest, redactor: &Redactor) -> (Value, Option<Unchecked>) {
     let mut record = base_record(&job.entry, &job.part, &job.row);
     let item = match parse_msg_with(&job.bytes, request.options) {
         Ok(item) => item,
-        Err(error) => return failed(record, error.code(), error.detail()),
+        Err(error) => return (failed(record, error.code(), error.detail()), None),
     };
     fill(&mut record, &item, request, redactor);
-    Value::Object(record)
+    let mut unchecked = None;
+    if let Some(matcher) = &request.matcher {
+        let row = job.row.as_ref().and_then(Option::as_ref);
+        let mark = mark(matcher, &item, row);
+        if let Mark::Unchecked(why) = mark {
+            unchecked = Some(why);
+        }
+        set_mark(&mut record, mark);
+    }
+    (Value::Object(record), unchecked)
+}
+
+/// An item's local match (`docs/SPEC.md` section 4.11, "Marking local
+/// matches"). Every field is matched on its own: the subject, the
+/// conversation topic, the text body before any cut, the HTML body's link
+/// targets, the attachments' names, each sender's and recipient's name and
+/// address, and the report row's title, sender and conversation name.
+fn mark(matcher: &Matcher, item: &MsgItem, row: Option<&ItemRow>) -> Mark {
+    let text = item.match_body.as_ref().unwrap_or(&item.body).text();
+    let mailboxes = item
+        .from
+        .iter()
+        .chain(&item.sender)
+        .chain(&item.to)
+        .chain(&item.cc)
+        .chain(&item.bcc)
+        .flat_map(|mailbox| [mailbox.name.as_deref(), mailbox.address.as_deref()]);
+    let row_fields = row.into_iter().flat_map(|row| {
+        [
+            row.item.title.as_deref(),
+            row.item.sender.as_deref(),
+            row.item.conversation_name.as_deref(),
+        ]
+    });
+    let fields = [
+        item.subject.as_deref(),
+        item.conversation_topic.as_deref(),
+        text,
+    ]
+    .into_iter()
+    .chain(item.link_targets.iter().map(|target| Some(target.as_str())))
+    .chain(
+        item.attachments
+            .iter()
+            .map(|attachment| attachment.name.as_deref()),
+    )
+    .chain(mailboxes)
+    .chain(row_fields)
+    .flatten();
+    let found = matcher.found(fields);
+    if !found.is_empty() {
+        Mark::Matched(found)
+    } else if text.is_none() {
+        Mark::Unchecked(Unchecked::NoText)
+    } else if !item.attachments.is_empty() {
+        Mark::Unchecked(Unchecked::Attachments)
+    } else if !matcher.decidable() {
+        Mark::Unchecked(Unchecked::Query)
+    } else {
+        Mark::NotMatched
+    }
+}
+
+fn set_mark(record: &mut Map<String, Value>, mark: Mark) {
+    record.insert("localMatch".into(), json!(mark.name()));
+    let terms = match mark {
+        Mark::Matched(terms) => terms,
+        _ => Vec::new(),
+    };
+    record.insert("matchedTerms".into(), json!(terms));
+}
+
+/// Counts a record's mark; one the worker did not mark could not be read,
+/// and is marked `unchecked` here.
+fn count_mark(tally: &mut Tally, record: &mut Value, unchecked: Option<Unchecked>) {
+    match record["localMatch"].as_str() {
+        Some("matched") => tally.matched += 1,
+        Some("notMatched") => tally.not_matched += 1,
+        _ => {
+            let why = unchecked.unwrap_or(Unchecked::NoText);
+            if let Value::Object(record) = record {
+                if record["localMatch"].is_null() {
+                    set_mark(record, Mark::Unchecked(why));
+                }
+            }
+            *tally.unchecked.entry(why).or_default() += 1;
+        }
+    }
 }
 
 fn failed(mut record: Map<String, Value>, code: &str, detail: &str) -> Value {
@@ -1292,6 +1400,20 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
             log,
             "  not asked for: {}; asked for and not found: {}",
             walked.unselected, walked.unmatched
+        );
+    }
+    if !tally.unchecked.is_empty() || tally.matched + tally.not_matched > 0 {
+        let unchecked = |why| tally.unchecked.get(&why).copied().unwrap_or(0);
+        let _ = writeln!(
+            log,
+            "  marked by local match: {} matched, {} not matched, {} unchecked ({} with no text \
+             read, {} with attachments not read, {} where the query can match without a term)",
+            tally.matched,
+            tally.not_matched,
+            tally.unchecked.values().sum::<usize>(),
+            unchecked(Unchecked::NoText),
+            unchecked(Unchecked::Attachments),
+            unchecked(Unchecked::Query),
         );
     }
     if tally.repeats > 0 {

@@ -248,7 +248,7 @@ static WORDS: LazyLock<Vec<String>> = LazyLock::new(|| {
 /// A word in lower case without its accents: combining marks are dropped
 /// and accented Latin letters become their base letters, so that a word
 /// typed with a precomposed letter or with a combining mark reads the same.
-fn plain(word: &str) -> String {
+pub(crate) fn plain(word: &str) -> String {
     let mut out = String::with_capacity(word.len());
     for character in word.chars().flat_map(char::to_lowercase) {
         match character {

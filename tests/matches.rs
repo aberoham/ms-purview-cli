@@ -702,3 +702,48 @@ async fn json_documents_carry_the_marks() {
     let term = record["matchedTerms"][0].as_str().unwrap();
     assert!(term.starts_with("[UNTRUSTED:"), "{term}");
 }
+
+/// Points the FAT entry of the sector where `marker` starts at a sector
+/// the file does not have, so that the stream holding it cannot be read.
+/// The sector size is named at 0x1E and the first FAT sector at 0x4C; the
+/// header fills the first sector of the file.
+fn break_chain(bytes: &mut [u8], marker: &str) {
+    let at = bytes
+        .windows(marker.len())
+        .position(|window| window == marker.as_bytes())
+        .expect("the marker is in the item");
+    let size = 1_usize << u16::from_le_bytes([bytes[0x1E], bytes[0x1F]]);
+    let sector = at / size - 1;
+    assert!(
+        sector < size / 4,
+        "the sector's entry is in the first FAT sector"
+    );
+    let fat = u32::from_le_bytes(bytes[0x4C..0x50].try_into().unwrap()) as usize;
+    let entry = size * (fat + 1) + 4 * sector;
+    bytes[entry..entry + 4].copy_from_slice(&0x00FF_FFF0_u32.to_le_bytes());
+}
+
+/// A text body that cannot be read changes nothing under `--body html`
+/// when the HTML serves: the text stream is read only when needed, as
+/// without matching.
+#[tokio::test]
+async fn an_unreadable_text_body_is_not_read_when_the_html_serves() {
+    let harness = Harness::new().await;
+    let mut bytes = Message::note("One")
+        .with(
+            HTML,
+            P::Binary(b"<html><body><p>the invoice</p></body></html>".to_vec()),
+        )
+        .with(BODY, P::Unicode("z".repeat(20_000)))
+        .build();
+    break_chain(&mut bytes, &"z\0".repeat(256));
+    let zip = items(&harness, &[(1, bytes)]);
+    let text = harness.run(&["export", "read", &zip]).await;
+    assert_eq!(lines(&text)[0]["error"], "cfbInvalid", "{}", text.stdout());
+    for args in [vec!["--body", "html"], vec!["--body", "none"]] {
+        let run = harness
+            .run(&[&["export", "read", &zip][..], &args].concat())
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{args:?}: {}", run.stdout());
+    }
+}

@@ -1163,6 +1163,7 @@ dependencies = [
  "html2text",
  "keyring",
  "libc",
+ "markup5ever",
  "predicates",
  "regex",
  "reqwest",

@@ -10,6 +10,7 @@
 
 use std::collections::VecDeque;
 
+use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::error::{PurviewError, Result};
@@ -84,6 +85,11 @@ fn fold(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.nfd().flat_map(char::to_lowercase) {
         match character {
+            // Every combining mark, in any script (Hebrew points among
+            // them), not only the Latin ones the guard drops.
+            mark if is_combining_mark(mark) => {}
+            // Final sigma, which lower-casing keeps apart from sigma.
+            'ς' => out.push('σ'),
             // Letters with a stroke, which NFD leaves whole.
             'ł' => out.push('l'),
             'đ' => out.push('d'),
@@ -392,6 +398,8 @@ mod tests {
         assert_eq!(words("čaj"), ["caj"]);
         assert_eq!(words("ﬁnance Straße"), ["finance", "strasse"]);
         assert_eq!(words("Łukasz Đorđe Dvořák"), ["lukasz", "dorde", "dvorak"]);
+        assert_eq!(words("ΌΡΟΣ"), words("όρος"));
+        assert_eq!(words("שָׁלוֹם"), words("שלום"));
     }
 
     #[test]

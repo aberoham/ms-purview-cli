@@ -200,33 +200,50 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
     )
     .or_else(|| sender.clone());
     let internet_codepage = message.long(id::INTERNET_CODEPAGE);
-    // Each body stream is read once, whatever is made of it: every read
-    // counts against the container's budget of twice the item's size.
-    let streams = (options.body != BodyWanted::None || options.match_text).then(|| Streams {
-        html: message.html(id::HTML),
-        text: message.string(id::BODY),
-        rtf: message.exists(id::RTF_COMPRESSED),
-        present: message.exists(id::BODY) || message.exists(id::HTML),
-        internet_codepage,
-        class: class.clone(),
-    });
-    let body = match &streams {
-        Some(streams) if options.body != BodyWanted::None => streams.body(options.body),
-        _ => Body::NotRead,
-    };
-    let match_body = streams
+    // Each body stream is read at most once, and only when a body made
+    // from it may be wanted, as without matching: every read counts against
+    // the container's budget of twice the item's size, and a stream that
+    // cannot be read fails the item. The HTML is decoded once.
+    let html = (options.body != BodyWanted::None || options.match_text)
+        .then(|| message.html(id::HTML))
+        .flatten()
+        .map(|html| body::decode_html(html, internet_codepage));
+    // The HTML as sent, for `--body html`, when it holds more than white
+    // space; else that mode falls back to the text body.
+    let source = html
         .as_ref()
-        .filter(|_| options.match_text && options.body != BodyWanted::Text)
-        .map(|streams| streams.body(BodyWanted::Text));
-    let link_targets = match &streams {
-        Some(Streams {
-            html: Some(html), ..
-        }) if options.match_text => {
-            body::link_targets(&body::decode_html(html.clone(), internet_codepage))
-        }
+        .filter(|html| options.body == BodyWanted::Html && !html.trim().is_empty())
+        .cloned();
+    let needs_text = match options.body {
+        BodyWanted::Text => true,
+        BodyWanted::Html => source.is_none() || options.match_text,
+        BodyWanted::None => options.match_text,
+    };
+    let text = needs_text.then(|| message.string(id::BODY)).flatten();
+    let rtf = message.exists(id::RTF_COMPRESSED);
+    let present = message.exists(id::BODY) || message.exists(id::HTML);
+    let select = |html: Option<&String>| {
+        body::select(
+            html.cloned().map(body::Html::Text),
+            text.clone(),
+            rtf,
+            internet_codepage,
+            class.as_deref(),
+            present,
+        )
+    };
+    let link_targets = match &html {
+        Some(html) if options.match_text => body::link_targets(html),
         _ => Vec::new(),
     };
-    drop(streams);
+    let text_body = || options.match_text.then(|| select(html.as_ref()));
+    let (body, match_body) = match (options.body, source) {
+        (BodyWanted::None, _) => (Body::NotRead, text_body()),
+        (BodyWanted::Text, _) => (select(html.as_ref()), None),
+        (BodyWanted::Html, Some(source)) => (Body::HtmlSource(source), text_body()),
+        (BodyWanted::Html, None) => (select(None), text_body()),
+    };
+    drop(html);
     let headers = options
         .headers
         .then(|| message.string(id::TRANSPORT_MESSAGE_HEADERS))
@@ -288,42 +305,6 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
         }
     }
     Ok(item)
-}
-
-/// The body streams of a message, read once.
-struct Streams {
-    html: Option<body::Html>,
-    text: Option<String>,
-    rtf: bool,
-    present: bool,
-    internet_codepage: Option<u32>,
-    class: Option<String>,
-}
-
-impl Streams {
-    /// The body `wanted` (not `BodyWanted::None`), or why there is none
-    /// (`docs/SPEC.md` section 4.11, "Body selection").
-    fn body(&self, wanted: BodyWanted) -> Body {
-        // An HTML body with no text is passed over, as `select` does.
-        let source = match (wanted, &self.html) {
-            (BodyWanted::Html, Some(html)) => {
-                Some(body::decode_html(html.clone(), self.internet_codepage))
-                    .filter(|source| !source.trim().is_empty())
-            }
-            _ => None,
-        };
-        match source {
-            Some(source) => Body::HtmlSource(source),
-            None => body::select(
-                self.html.clone().filter(|_| wanted != BodyWanted::Html),
-                self.text.clone(),
-                self.rtf,
-                self.internet_codepage,
-                self.class.as_deref(),
-                self.present,
-            ),
-        }
-    }
 }
 
 /// The prefix of an attachment's storage; `children` sorts them, so the

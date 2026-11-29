@@ -259,11 +259,13 @@ pub fn link_targets(html: &str) -> Vec<String> {
         .collect()
 }
 
-/// `text` with numeric character references and the five XML named ones
-/// decoded; any other `&` is kept.
+/// `text` with its character references decoded as HTML decodes them in
+/// an attribute: numeric ones, and every named one in HTML's table, with or
+/// without its `;` where HTML allows that. Anything else is kept.
 fn references_decoded(text: &str) -> String {
+    use markup5ever::data::NAMED_ENTITIES;
     static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)&(?:#x([0-9a-f]{1,6})|#([0-9]{1,7})|(amp|lt|gt|quot|apos));?")
+        Regex::new(r"(?i)&(?:#x([0-9a-f]{1,6});?|#([0-9]{1,7});?|([a-z][a-z0-9]{0,31};?))")
             .expect("a valid pattern")
     });
     REFERENCE
@@ -272,17 +274,17 @@ fn references_decoded(text: &str) -> String {
                 .get(1)
                 .and_then(|hex| u32::from_str_radix(hex.as_str(), 16).ok())
                 .or_else(|| captures.get(2).and_then(|dec| dec.as_str().parse().ok()));
-            match (code, captures.get(3)) {
-                (Some(code), _) => char::from_u32(code).unwrap_or(' ').to_string(),
-                (None, Some(name)) => match name.as_str().to_ascii_lowercase().as_str() {
-                    "amp" => "&",
-                    "lt" => "<",
-                    "gt" => ">",
-                    "quot" => "\"",
-                    _ => "'",
-                }
-                .to_owned(),
-                (None, None) => captures[0].to_owned(),
+            if let Some(code) = code {
+                return char::from_u32(code).unwrap_or(' ').to_string();
+            }
+            let name = captures.get(3).map_or("", |name| name.as_str());
+            match NAMED_ENTITIES.get(name) {
+                Some(&(first, second)) if first != 0 => [first, second]
+                    .into_iter()
+                    .filter(|code| *code != 0)
+                    .filter_map(char::from_u32)
+                    .collect(),
+                _ => captures[0].to_owned(),
             }
         })
         .into_owned()
@@ -357,7 +359,11 @@ mod tests {
         );
         // An unclosed comment hides the rest; a bad escape is kept.
         assert_eq!(link_targets(r#"<!-- <a href="/x">"#), Vec::<String>::new());
-        assert_eq!(link_targets(r#"<a href="/%zz&nbsp;">"#), ["/%zz&nbsp;"]);
+        assert_eq!(link_targets(r#"<a href="/%zz&nosuch;">"#), ["/%zz&nosuch;"]);
+        assert_eq!(
+            link_targets(r#"<a href="/caf&eacute;-&Eacute;t&eacute&#233">"#),
+            ["/café-Étéé"]
+        );
     }
 
     #[test]

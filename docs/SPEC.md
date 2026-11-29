@@ -1973,7 +1973,8 @@ Observed) and metadata the item does not show (Docs: partially indexed items).
   terms. Terms that fold to the same words are one, shown as first given, `--match`
   first.
 - **Words.** Text and terms are decomposed (Unicode NFD), then folded as the guard folds
-  words (lower case, accents and combining marks removed, ligatures split, and `ł`,
+  words (lower case, every combining mark removed in any script, final sigma read as
+  sigma, ligatures split, and `ł`,
   `đ`, `ħ` and `ı`, which NFD leaves whole, read as `l`, `d`, `h` and `i`), so a
   precomposed letter and the letter with its combining mark read the same, and split at every character that is not a
   letter or a digit, so `orders-api` and `brindlewick.example` are phrases of two words.
@@ -2005,7 +2006,17 @@ Observed) and metadata the item does not show (Docs: partially indexed items).
   a time, keeping only as many as the longest term has, so a body costs one folded copy.
   The text read for matching is dropped before the record leaves the worker.
 - A record replaced because it held a secret (`redactionFailed`) keeps `entry`, `part`,
-  `localMatch` and `matchedTerms`.
+  `localMatch` and `matchedTerms` (`null` without a match option), which changes the
+  shape PR 5.1 settled; if that record still holds a secret, it is `{"error":
+  "redactionFailed"}` alone, as before. A record for an item that could not be parsed
+  has `localMatch` `unchecked` and `matchedTerms` `[]` on a matching run.
+- The text body is read only when a body made from it may be wanted: always under
+  `--body text`, under `--body html` when the HTML is only white space, and under either
+  of the others with a match option. A text stream that cannot be read fails the item as
+  `cfbInvalid`, so with a match option an item whose text stream is damaged fails under
+  `--body none` and `--body html` too, where without one it does not (open item). Link
+  targets decode every named character reference of HTML's table (`&eacute;`), through
+  `markup5ever`, which `html2text` already uses.
 
 ---
 
@@ -3418,6 +3429,7 @@ The `aberoham/homebrew-tap` formula `purview` reads releases, as it does for `en
 | `encoding_rs` | | 5.2 |
 | `html2text` | | 5.2 |
 | `unicode-normalization` | | hit marking (`export read --match`) |
+| `markup5ever` | (the version `html2text` uses) | hit marking: HTML's named character references |
 
 Dev-dependencies: `wiremock`, `assert_cmd`, `predicates`, `tempfile`, and `libc` for the
 memory test's peak resident memory (PR 5.2a).

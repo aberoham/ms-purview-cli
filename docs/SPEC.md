@@ -1229,8 +1229,10 @@ Settled in PR 5.3 (the CI cross-check):
   not a lock file, because a lock file holds package index URLs that the public-data lint
   refuses. The job pins `uv` by version and `astral-sh/setup-uv` by SHA.
 
-Settled in the hit-marking PR (backlog item 1, part B1; Abe's decisions of 29 November
-2026):
+Settled in the hit-marking PR (backlog item F25, part B1). Abe decided on 29 November 2026
+that no record is left out for its mark, that `--match` and `--match-query` are both given,
+that any attachment makes a miss `unchecked`, and that `--body none` and `--body html` read
+the text for matching; the rest was settled in review:
 - `--match` and `--match-query` set `localMatch` and `matchedTerms` on every record
   (section 4.11, "Marking local matches"). Without either, both are `null`. The two may be
   given together; their terms are pooled. A record is never left out for its mark:
@@ -1259,7 +1261,7 @@ Settled in the hit-marking PR (backlog item 1, part B1; Abe's decisions of 29 No
   zeroes when nothing was read. The exit code does not change.
 - `matchedTerms` is in `UNTRUSTED_KEYS`: a query's terms are tenant text.
 - On the maintainer's private export (31 mail items), 14 items have attachments, 11 of
-  them only images (signature logos), so each of those 14 is `unchecked` unless it
+  them only image file names (by extension), so each of those 14 is `unchecked` unless it
   matches (Observed, counts only). The rate on Teams items is not observed.
 
 #### `purview inventory cases` (read; phase 6)
@@ -1965,8 +1967,10 @@ whatever properties can be read, with `error: "unsupportedClass"` when they have
 **Marking local matches.** `--match` and `--match-query` (`export/hits.rs`) mark whether an
 item's own text holds a term. A local match is evidence; a local miss is not evidence that
 Purview did not match the item, since Purview's index also reads attachments and text in
-images (F29 of the field test: terms inside a PNG screenshot and an attached text file,
-Observed) and metadata the item does not show (Docs: partially indexed items).
+images (Derived from F29 of the field test: the search terms were inside a PNG screenshot
+and an attached text file of items the export returned, Observed, though in an export with
+Teams context that alone does not show they were hits) and, Assumption, metadata the item
+does not show.
 - **Terms.** A term is a word, a phrase, or either ending in `*`, which makes its last word
   a prefix. From `--match-query`, the words, phrases and `subject:` values that are under
   an even number of `NOT`s, in the order the query writes them; restrictions are not
@@ -1974,14 +1978,15 @@ Observed) and metadata the item does not show (Docs: partially indexed items).
   first.
 - **Words.** Text and terms are decomposed (Unicode NFD), then folded as the guard folds
   words (lower case, every combining mark removed in any script, final sigma read as
-  sigma, ligatures split, and `ł`,
-  `đ`, `ħ` and `ı`, which NFD leaves whole, read as `l`, `d`, `h` and `i`), so a
-  precomposed letter and the letter with its combining mark read the same, and split at every character that is not a
-  letter or a digit, so `orders-api` and `brindlewick.example` are phrases of two words.
+  sigma, ligatures split, and `ł`, `đ`, `ħ` and `ı`, which NFD leaves whole, read as `l`,
+  `d`, `h` and `i`), so a precomposed letter and the letter with its combining mark read
+  the same; then split at every character that is not a letter or a digit, so
+  `orders-api` and `brindlewick.example` are phrases of two words.
   A phrase matches the same words in a row; a word matches a whole word. Assumption:
-  Purview's keyword matching is by whole words and case-insensitive (Docs), with language-
-  dependent word breaking that this does not copy: text without spaces between words,
-  such as Japanese, is one word here.
+  Purview's keyword matching is by whole words, case-insensitive and not stemmed, with
+  language-dependent word breaking that this does not copy. If Purview stems, a word it
+  matched by its stem is `notMatched` here, the unsafe direction. Text without spaces
+  between words, such as Japanese, is one word here.
 - **Fields.** Each is matched on its own, so a phrase never runs from one into the next:
   the subject, the conversation topic, the text body before `--cut-quoted` and
   `--max-body-chars` cut it and before its URLs lose their queries, the `href` targets of

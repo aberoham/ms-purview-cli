@@ -275,7 +275,10 @@ more messages than hold a search term. `--match <term>` (repeatable) or
 `matchedTerms`), `notMatched`, or `unchecked`. Read the `matched` records
 first, then the messages around each one in the same conversation and on
 the same day: context messages hold no term and can still hold what the
-question needs. Nothing is left out because of its mark.
+question needs. Nothing is left out because of its mark. No field names a
+Teams conversation yet: never group messages by `to` alone, which leaves
+out the sender, so that each person's messages look like a conversation of
+their own.
 
 - `unchecked` means the tool could not tell: no text was read, the item
   has attachments (Purview's index reads text in images and attached

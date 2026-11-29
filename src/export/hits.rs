@@ -83,7 +83,14 @@ fn ordinal(index: usize, count: usize) -> String {
 fn fold(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.nfd().flat_map(char::to_lowercase) {
-        crate::kql::classify::push_plain(character, &mut out);
+        match character {
+            // Letters with a stroke, which NFD leaves whole.
+            'ł' => out.push('l'),
+            'đ' => out.push('d'),
+            'ħ' => out.push('h'),
+            'ı' => out.push('i'),
+            other => crate::kql::classify::push_plain(other, &mut out),
+        }
     }
     out
 }
@@ -243,8 +250,11 @@ fn match_term(value: &str, index: usize, count: usize) -> Result<Term> {
             "--match{which} has a * that is not its last character; a * may only end a term"
         )));
     }
+    // Folded first, so that a combining mark before the `*` is not taken
+    // for the character it follows.
     if value.strip_suffix('*').is_some_and(|body| {
-        body.chars()
+        fold(body)
+            .chars()
             .last()
             .is_none_or(|last| !last.is_alphanumeric())
     }) {
@@ -381,6 +391,7 @@ mod tests {
         assert_eq!(words("čaj"), words("c\u{030C}aj"));
         assert_eq!(words("čaj"), ["caj"]);
         assert_eq!(words("ﬁnance Straße"), ["finance", "strasse"]);
+        assert_eq!(words("Łukasz Đorđe Dvořák"), ["lukasz", "dorde", "dvorak"]);
     }
 
     #[test]
@@ -393,6 +404,12 @@ mod tests {
         assert_eq!(m.found(["brin"]), Vec::<String>::new());
         assert_eq!(m.found(["invoices"]), Vec::<String>::new());
         assert_eq!(m.found(["the Invoice"]), ["invoice"]);
+    }
+
+    #[test]
+    fn a_decomposed_prefix_term_is_taken() {
+        let m = matcher(&["cafe\u{0301}*"], None);
+        assert_eq!(m.found(["Cafés nearby"]), ["cafe\u{0301}*"]);
     }
 
     #[test]

@@ -1973,7 +1973,8 @@ Observed) and metadata the item does not show (Docs: partially indexed items).
   terms. Terms that fold to the same words are one, shown as first given, `--match`
   first.
 - **Words.** Text and terms are decomposed (Unicode NFD), then folded as the guard folds
-  words (lower case, accents and combining marks removed, ligatures split), so a
+  words (lower case, accents and combining marks removed, ligatures split, and `ł`,
+  `đ`, `ħ` and `ı`, which NFD leaves whole, read as `l`, `d`, `h` and `i`), so a
   precomposed letter and the letter with its combining mark read the same, and split at every character that is not a
   letter or a digit, so `orders-api` and `brindlewick.example` are phrases of two words.
   A phrase matches the same words in a row; a word matches a whole word. Assumption:

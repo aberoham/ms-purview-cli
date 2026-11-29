@@ -617,3 +617,88 @@ async fn a_large_html_body_is_read_once() {
         );
     }
 }
+
+/// A record made on the reader thread (`entryTooLarge`) is `unchecked`
+/// and counted with no text read.
+#[tokio::test]
+async fn a_record_the_reader_refused_is_unchecked() {
+    let harness = Harness::new().await;
+    let big = note("Big", &"orders-api ".repeat(2_000)).build();
+    let small = note("Two", "x").build();
+    let limit = format!("{}", small.len() + 100);
+    let zip = items(&harness, &[(1, big), (2, small)]);
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--match",
+            "orders-api",
+            "--max-entry-bytes",
+            &limit,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records[0]["error"], "entryTooLarge");
+    assert_eq!(
+        marks(&run),
+        vec![
+            (json!("unchecked"), json!([])),
+            (json!("notMatched"), json!([])),
+        ]
+    );
+    assert!(
+        run.stderr().contains("1 unchecked (1 with no text read"),
+        "{}",
+        run.stderr()
+    );
+}
+
+/// A term only in a URL's query is matched, though the body written loses
+/// the query.
+#[tokio::test]
+async fn a_term_in_a_url_query_is_matched_before_redaction() {
+    let harness = Harness::new().await;
+    let zip = items(
+        &harness,
+        &[(
+            1,
+            note("One", "see https://contoso.example/p?ref=rollout now").build(),
+        )],
+    );
+    let run = harness
+        .run(&["export", "read", &zip, "--match", "rollout"])
+        .await;
+    let record = &lines(&run)[0];
+    assert_eq!(record["localMatch"], "matched", "{record}");
+    assert!(
+        !record["body"].as_str().unwrap().contains("rollout"),
+        "{record}"
+    );
+}
+
+/// Under `--json` the marks are in the document, and `--wrap-untrusted`
+/// wraps the terms there too.
+#[tokio::test]
+async fn json_documents_carry_the_marks() {
+    let harness = Harness::new().await;
+    let zip = items(&harness, &[(1, note("One", "orders-api").build())]);
+    let run = harness
+        .run(&[
+            "--json",
+            "--wrap-untrusted",
+            "export",
+            "read",
+            &zip,
+            "--match",
+            "orders-api",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    let record = &document["results"][0];
+    assert_eq!(record["localMatch"], "matched", "{document}");
+    let term = record["matchedTerms"][0].as_str().unwrap();
+    assert!(term.starts_with("[UNTRUSTED:"), "{term}");
+}

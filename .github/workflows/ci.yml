@@ -27,6 +27,7 @@ env:
   ACTIONLINT_VERSION: "1.7.12"
   ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
   ZIZMOR_VERSION: "1.32.0"
+  UV_VERSION: "0.13.9"
 
 jobs:
   quality:
@@ -84,3 +85,53 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo test --all-targets --locked
       - run: cargo build --release --locked
+
+  # docs/SPEC.md section 8.7: export read and extract-msg must agree on the
+  # generated items. The script prints counts only.
+  msg-crosscheck:
+    name: Cross-check .msg reading against extract-msg
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup installs the release named in rust-toolchain.toml.
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Generate the items zip
+        run: cargo test --locked --test crosscheck -- --ignored
+        env:
+          PURVIEW_CROSSCHECK_DIR: ${{ runner.temp }}/crosscheck
+      - run: cargo build --release --locked
+      # Two generated items have an error (noBody and unsupportedClass), so
+      # export read must exit 4, and any other exit code fails the job.
+      - name: Read the items with export read
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/crosscheck"
+          status=0
+          target/release/purview export read "${dir}/Items.1.001.zip" >"${dir}/read.jsonl" || status=$?
+          if [[ "$status" -ne 4 ]]; then
+            echo "export read exited ${status}, expected 4" >&2
+            exit 1
+          fi
+      # Under --strict every field must agree on some item, the bodies word
+      # for word, and only the two items named may have an error.
+      - name: Compare with extract-msg
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/crosscheck"
+          uv run tests/scripts/msg-crosscheck.py "${dir}/Items.1.001.zip" "${dir}/read.jsonl" \
+            --strict \
+            --expect-error Exchange/Items/rtf-plain.msg=noBody \
+            --expect-error Exchange/Items/teams-system.msg=unsupportedClass

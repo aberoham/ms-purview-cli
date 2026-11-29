@@ -1003,7 +1003,7 @@ Settled in the first `.msg` reader PR (PR 5.1 with the body selection of PR 5.2)
   compared whole and that case is counted apart; recipients are compared as sets of
   address local parts. A field empty in one reader never agrees with a
   filled one, and a field empty in both is counted apart.
-  The `msg-crosscheck` CI job waits for PR 5.3.
+  From PR 5.3 the `msg-crosscheck` CI job also runs it on generated items (below).
 
 Settled in PR 5.2a (the pipeline of section 4.11):
 - `--jobs` takes 1 to 16, default 4; any other value is refused with a fixed message that
@@ -1098,6 +1098,59 @@ Settled in PR 5.2b (the join, the selection and the thread options):
 - `--verbose-fields` is not added: `class` is the only field that both the `.msg` and the
   row give, and the record keeps the `.msg`'s.
 
+Settled in PR 5.3 (the CI cross-check):
+- The items are generated when the job runs, never committed: `tests/crosscheck.rs`, an
+  ignored test, writes `Items.1.001.zip` of `msggen` items to `$PURVIEW_CROSSCHECK_DIR`.
+  The job runs it with `--ignored`, then `purview export read` on the zip, which must exit
+  4 exactly (two items have an error, `noBody` and `unsupportedClass`), then the script. The items
+  cover an HTML body with CC recipients, a text body, both bodies with different words, a
+  cp1252 HTML body, a Windows-1251 HTML body with no charset declaration, VML style
+  rules in a `<style>` element and a conditional comment (the VML text left in visible
+  body text is covered by `tests/msgs.rs` alone, because checking it would copy the Rust
+  rule into the script), an HTML body with no text beside a text body, an HTML
+  reply of one emoji, a message sent on
+  behalf of another mailbox, a message whose strings are all 8-bit, an RTF-only body
+  without HTML, and a Teams system message.
+- `extract-msg` 0.55.0 read `msggen` items as it reads exported ones, with three
+  differences found in the generator's first items (Observed, 29 November 2026):
+  - A message sent on behalf of another mailbox with no transport headers: `extract-msg`
+    gives the delegate (`PidTagSender*`) as its sender, where `from` is the mailbox shown
+    (`PidTagSentRepresenting*`). It reads the From header when there is one, so the item
+    carries transport headers, as the exported items do.
+  - An 8-bit subject in a message whose other strings are Unicode: `extract-msg` gives no
+    subject. The item's strings are therefore all 8-bit; the mixed case stays covered by
+    `tests/msgs.rs` alone.
+  - An RTF-only body (`PidTagRtfCompressed`): `extract-msg` takes a body from RTF that
+    encapsulates HTML (`\fromhtml1`), which `export read` gives as `noBody`, because RTF is
+    not decompressed. RTF without encapsulated HTML gives no body in either reader, so
+    only that item is in the fixture. Reading RTF is a later PR of its own (Abe's decision,
+    29 November 2026); it adds the encapsulated item to the fixture.
+- The script reads each field on its own, so a field `extract-msg` cannot read is counted
+  and the other fields are still compared. The body it compares is the HTML body's text
+  unless it is only white space, else the text body, as `export read` chooses. A binary HTML body is
+  decoded by the script with Python's codec for `PidTagInternetCodepage` (UTF-8 when it is
+  missing), because `extract-msg` 0.55.0's prepared HTML guesses the encoding: a Windows-1251
+  body without a charset declaration came out as Windows-1252 (Observed, 29 November 2026).
+  An unknown code page leaves the body unread, which fails the run. It exits 1 when a field differs; an entry has no
+  record or more than one, or a record names no entry; `extract-msg` cannot read an item
+  or a field (apart from an item `export read` gives as `unsupportedClass`, the one
+  exemption of section 8.7); or no field was compared. Error codes are printed only from
+  the fixed list `export read` writes, others as `other`.
+- Bodies are compared as lower-case words. On an export they need only be 80% alike,
+  because `html2text` and the script's own tag stripping turn HTML into text differently:
+  on the private export every body was alike and none equal (Observed). The job passes
+  `--strict`, under which the generated bodies must be equal, every field must agree on
+  at least one item, and no item may be counted apart for a reason only real exports
+  explain (a sender with no SMTP address or in another domain, recipients without
+  addresses). It also passes `--expect-error` for the two items with an error (`noBody`
+  for the RTF item, `unsupportedClass` for the Teams one), so that any other item with an
+  error fails it, and an entry it names that is not in the zip fails it too.
+  On the maintainer's private export it gave the counts recorded for the first `.msg`
+  reader PR and exited 0 (Observed).
+- `extract-msg`'s own dependencies are held by `exclude-newer` in the script's metadata,
+  not a lock file, because a lock file holds package index URLs that the public-data lint
+  refuses. The job pins `uv` by version and `astral-sh/setup-uv` by SHA.
+
 #### `purview inventory cases` (read; phase 6)
 
 Flags: `--older-than DUR`, `--status S`, `--holds-only`, `--concurrency N` (default 4,
@@ -1172,6 +1225,7 @@ contrib/
   install.sh, resign.sh   from entra, identifier com.aberoham.purview
 tests/
   scripts/msg-crosscheck.py  development only: uv script with extract-msg pinned (phase 5)
+  crosscheck.rs  ignored: writes the generated items zip the msg-crosscheck job reads
   cli.rs         assert_cmd: offline process contracts only
   flows.rs       in-process flows through cli::execute_with against wiremock origins
   support/       origins, replay loader, zip and .msg generators, canary scanner
@@ -1729,8 +1783,8 @@ the `.msg`'s class is kept so that adding `--report` changes no field already wr
    `extract-msg` pinned that reads the same inputs and writes the fields the comparison
    needs. In the observed run, `extract-msg` read every item except the Teams system
    messages, all from the zip in memory (Observed). From PR 5.3, CI compares the two readers
-   on synthetic fixtures; until then, and on a private export, a maintainer compares them by
-   hand, reporting only counts.
+   on generated items; on a private export a maintainer compares them by hand, reporting
+   only counts.
 
 **Body selection.**
 1. `PidTagHtml`: a binary value is decoded with `PidTagInternetCodepage` through
@@ -2958,7 +3012,8 @@ Offline contracts only, as in `entra`:
   three items zips, read with peak resident memory under 300 MB.
 - **CI cross-check:** `tests/scripts/msg-crosscheck.py` runs on the generated zip. Subject, sender,
   sent date and normalised body text must match the Rust reader, apart from the documented
-  `unsupportedClass` cases.
+  `unsupportedClass` cases. To and CC are compared too, as sets of local parts. The
+  generated items are those of `tests/crosscheck.rs` (section 3.5, "Settled in PR 5.3").
 
 ---
 
@@ -3043,8 +3098,11 @@ runs are never cancelled.
   - from PR 1.7: the signing-script test.
 - **`test`:** a matrix of Ubuntu, macOS and Windows, running
   `cargo test --all-targets --locked` and `cargo build --release --locked`.
-- **`msg-crosscheck`** (from PR 5.3): Ubuntu, `astral-sh/setup-uv` pinned by SHA, runs
-  `tests/scripts/msg-crosscheck.py` on the generated zips and compares.
+- **`msg-crosscheck`** (from PR 5.3): Ubuntu, `astral-sh/setup-uv` pinned by SHA and `uv`
+  by version; generates the items zip (`cargo test --test crosscheck -- --ignored`), runs
+  `purview export read` on it, which must exit 4, and runs
+  `tests/scripts/msg-crosscheck.py` on both with `--strict` and the expected errors,
+  which must exit 0.
 
 **`public-data.yml`** (from PR 0.1). It runs on every pull request and every push to `main`,
 with no path filter, so docs-only changes are checked. It runs the public-data lint only
@@ -3334,6 +3392,8 @@ synthetic report zip.
   `msg-crosscheck` job, `SKILL.md` guidance on handling
   bodies.
 - Tests and acceptance: the section 8.7 cross-check passes in CI.
+- The release smoke test that reads generated fixtures belongs to the v0.5.0 release PR;
+  the generator here writes the items zip only.
 
 **Release v0.5.0.** Smoke test adds `export read` on a bundled synthetic export, written to
 a file.

@@ -60,12 +60,15 @@ def words(text):
 # The error codes `export read` writes; any other value is counted as
 # "other", so that a record's text never reaches the output.
 ERRORS = {
+    "attachmentOnly",
     "bodyDecode",
     "cfbInvalid",
+    "emptyBody",
     "entryTooLarge",
     "entryUnreadable",
     "noBody",
     "redactionFailed",
+    "rtfOnly",
     "unsupportedClass",
 }
 

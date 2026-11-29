@@ -44,7 +44,13 @@ pub enum Body {
     UnsupportedClass,
     /// An HTML body that could not be converted, and no plain-text body.
     Unconvertible,
-    /// No body property at all.
+    /// An HTML or plain-text body that holds no text, and no attachment
+    /// (Observed: a 136-byte HTML body in an export).
+    Empty,
+    /// No body text, and one or more attachments, which hold the content
+    /// (Observed: Teams posts of an image or a file).
+    AttachmentOnly,
+    /// No body property at all, and no attachment.
     #[default]
     Missing,
 }
@@ -69,7 +75,16 @@ impl Body {
     /// `error` and `errorDetail` for an item without a body.
     pub fn error(&self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::RtfOnly => Some(("noBody", "compressed RTF only")),
+            Self::RtfOnly => Some((
+                "rtfOnly",
+                "the only body is compressed RTF, which this release does not decode",
+            )),
+            Self::AttachmentOnly => Some((
+                "attachmentOnly",
+                "no body text; the content is in the attachments, which 'purview export \
+                 attachment' writes out",
+            )),
+            Self::Empty => Some(("emptyBody", "the body holds no text")),
             Self::UnsupportedClass => {
                 Some(("unsupportedClass", "a Teams system message with no body"))
             }
@@ -99,6 +114,7 @@ pub fn select(
     internet_codepage: Option<u32>,
     class: Option<&str>,
 ) -> Body {
+    let had_body = html.is_some() || text.is_some();
     if let Some(html) = html {
         let source = decode_html(html, internet_codepage);
         match html_to_text(&source) {
@@ -125,6 +141,9 @@ pub fn select(
     }
     if rtf {
         return Body::RtfOnly;
+    }
+    if had_body {
+        return Body::Empty;
     }
     Body::Missing
 }

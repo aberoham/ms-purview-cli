@@ -13,6 +13,7 @@ the binary has `purview version`, `purview auth login` (device code, or
 `--browser`), `auth refresh`, `auth status`, `auth list` and `auth logout`,
 `case list`, `case get`, `case create`, `search list`, `search get`,
 `case close`, `search create`, `estimate`, `report`, `export create`, `export index`, `export read`,
+`export attachment`,
 `operation list` and
 `operation get` (with
 `--wait` and `--check`), `download`, `parse locations`, `parse failures`,
@@ -176,7 +177,9 @@ run with `python3`.
   8 for a recipient or attachment), and `body.rs` the body selection of
   `docs/SPEC.md` section 4.11 (`PidTagHtml` decoded with
   `PidTagInternetCodepage`, cleaned and converted with `html2text`, then
-  `PidTagBody`, then `noBody`). `msg::parse_msg` is the entry point.
+  `PidTagBody`, then `rtfOnly`, `attachmentOnly`, `emptyBody` or
+  `noBody`); `export read`'s summary lists each item with an error
+  (`Unread`, at most `UNREAD_SHOWN` by name). `msg::parse_msg` is the entry point.
   `src/export/join.rs` is the export join of `docs/SPEC.md` section 4.8
   (`normalise_target_path`, `is_item_entry`, `Join`), and
   `src/export/index.rs` is `export index`: local, each items zip opened
@@ -186,6 +189,14 @@ run with `python3`.
   items CSV through `items::read_csv`) read whole through `items::read`
   before any record is written; exit 4 when an entry or row is unjoined
   or a part is missing.
+  `src/export/attachment.rs` is `export attachment`: local, one
+  attachment of one `.msg` (`msg::attachment`, by its index in the order
+  `parse_msg` lists them) written into an existing `--out` directory that
+  is not a link, only when `kind_of` recognises an image, a PDF or plain
+  text from its bytes; the file is named from the entry and index, created
+  new at 0600, and never replaces one. The attachment's name and declared
+  type go out only as `attachmentName` and `declaredType`, which
+  `--wrap-untrusted` wraps.
   `src/export/read.rs` is `export read`: local, a terminal stdout refused,
   each `.msg` of each items zip read in memory through `ZipReader` and
   written as one JSON Lines record (or one `--json` document), exit 4 when

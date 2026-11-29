@@ -93,7 +93,7 @@ fn an_rtf_only_note_has_no_body() {
     let message = Message::note("Rich").with(RTF, P::Binary(vec![1, 2, 3, 4]));
     let item = parse_msg(&message.build()).unwrap();
     assert_eq!(item.body, Body::RtfOnly);
-    assert_eq!(item.body.error(), Some(("noBody", "compressed RTF only")));
+    assert_eq!(item.body.error().map(|(code, _)| code), Some("rtfOnly"));
 }
 
 #[test]
@@ -211,8 +211,11 @@ async fn an_item_with_an_error_gets_a_record_and_the_run_exits_4() {
     let records = lines(&run);
     assert_eq!(records.len(), 3);
     assert_eq!(records[0]["error"], "cfbInvalid");
-    assert_eq!(records[1]["error"], "noBody");
-    assert_eq!(records[1]["errorDetail"], "compressed RTF only");
+    assert_eq!(records[1]["error"], "rtfOnly");
+    assert!(records[1]["errorDetail"]
+        .as_str()
+        .unwrap()
+        .contains("compressed RTF"));
     assert_eq!(records[2]["error"], Value::Null);
 }
 

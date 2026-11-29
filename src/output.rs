@@ -121,6 +121,10 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     "conversationName",
     // `export index`: the report row's `Status`, as the file gives it.
     "exportStatus",
+    // `export attachment`: the attachment's name and type as the sender's
+    // client gave them.
+    "attachmentName",
+    "declaredType",
 ];
 
 /// Wraps every non-empty string under a key in `UNTRUSTED_KEYS`, at any

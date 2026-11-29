@@ -535,6 +535,7 @@ async fn teams_context_is_left_out_by_the_flag_or_the_setting() {
         "{warnings}"
     );
     assert!(!warnings.contains("far more rows"), "{warnings}");
+    assert!(!warnings.contains("10 to 37"), "{warnings}");
     assert!(plan["preflight"]
         .to_string()
         .contains("Teams context: off (no additionalOptions)"));

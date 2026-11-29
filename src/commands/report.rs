@@ -527,8 +527,7 @@ fn row_warning(basis: &Basis, teams_context: bool) -> String {
         };
         return format!(
             "an item report has one row per copy of an item: without Teams context, the one \
-             report observed held one row per estimated item{counted}; with Teams context on, \
-             one tenant's reports held about {low} to {high}"
+             report observed held one row per estimated item{counted}"
         );
     }
     let counted = match items {

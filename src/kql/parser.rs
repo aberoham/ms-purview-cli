@@ -202,24 +202,35 @@ pub fn parse(query: &str) -> Result<Node, KqlError> {
     Ok(node)
 }
 
-/// Whether every item the query matches was sent on or before some date:
-/// each branch of an OR needs a `sent<=` that is not negated, and one in
-/// any part of an AND is enough. A query without one also matches items
+/// Whether every item the query matches was sent before some date: each
+/// branch of an OR needs an upper bound, and one in any part of an AND is
+/// enough. `sent<=` is an upper bound, and so is a negated `sent>=`; NOT
+/// swaps AND and OR (De Morgan). A query without one also matches items
 /// sent after the search was created.
 pub fn has_end_date(node: &Node) -> bool {
+    bounded(node, false)
+}
+
+fn bounded(node: &Node, negated: bool) -> bool {
     match node {
         Node::Leaf(Leaf {
-            kind:
-                LeafKind::Restriction(Restriction::Sent {
-                    comparison: Comparison::AtMost,
-                    ..
-                }),
+            kind: LeafKind::Restriction(Restriction::Sent { comparison, .. }),
             ..
-        }) => true,
-        Node::Leaf(_) | Node::Not { .. } => false,
-        Node::And(children) => children.iter().any(has_end_date),
-        Node::Or(children) => children.iter().all(has_end_date),
-        Node::Group { inner, .. } => has_end_date(inner),
+        }) => match comparison {
+            Comparison::AtMost => !negated,
+            Comparison::AtLeast => negated,
+        },
+        Node::Leaf(_) => false,
+        Node::Not { inner, .. } => bounded(inner, !negated),
+        Node::Group { inner, .. } => bounded(inner, negated),
+        Node::And(children) if negated => {
+            !children.is_empty() && children.iter().all(|child| bounded(child, true))
+        }
+        Node::Or(children) if negated => children.iter().any(|child| bounded(child, true)),
+        Node::And(children) => children.iter().any(|child| bounded(child, false)),
+        Node::Or(children) => {
+            !children.is_empty() && children.iter().all(|child| bounded(child, false))
+        }
     }
 }
 
@@ -236,6 +247,13 @@ mod tests {
             ("(orders-api AND sent<=2026-01-31) OR billing-api", false),
             ("(orders-api OR billing-api) AND sent<=2026-01-31", true),
             ("orders-api AND NOT sent<=2026-01-31", false),
+            ("orders-api AND NOT sent>=2026-01-01", true),
+            ("orders-api AND NOT NOT sent<=2026-01-31", true),
+            ("orders-api AND NOT (sent>=2026-01-01 OR kind:email)", true),
+            (
+                "orders-api AND NOT (sent>=2026-01-01 AND kind:email)",
+                false,
+            ),
             (
                 "(orders-api AND sent<=2026-01-31) OR (billing-api AND sent<=2026-02-28)",
                 true,

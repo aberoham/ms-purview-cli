@@ -29,12 +29,14 @@ pub const VARIABLES: &[&str] = &[
 pub const QUERY_SUMMARY_CHARS: usize = 200;
 
 /// `{query_summary}`: the query on one line (a line break or tab becomes a
-/// space), whole when it fits in `QUERY_SUMMARY_CHARS` characters. A longer
-/// one is cut at the last space that leaves room for ` …`, so that no term
-/// is cut in two, or on a character boundary when it has no such space; the
-/// whole query is the search's `contentQuery`.
+/// space, and white space at either end is dropped), whole when it fits in
+/// `QUERY_SUMMARY_CHARS` characters. A longer one is cut at the last space
+/// that leaves room for ` …`, or on a character boundary when it has no
+/// such space; a space inside a quoted phrase counts. The whole query is the
+/// search's `contentQuery`.
 fn query_summary(query: &str) -> String {
     let line: Vec<char> = query
+        .trim()
         .chars()
         .map(|character| {
             if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
@@ -373,6 +375,17 @@ mod tests {
         let short = "\"orders-api\" AND sent<=2026-01-31";
         assert_eq!(query_summary(short), short);
         assert_eq!(query_summary("a\tb"), "a b");
+        // Leading white space is dropped before the cut, so an indented
+        // query with a long first token keeps its text.
+        let indented = format!("\n    {}", "x".repeat(300));
+        let summary = query_summary(&indented);
+        assert_eq!(
+            summary,
+            format!("{} …", "x".repeat(QUERY_SUMMARY_CHARS - 2))
+        );
+        let exact = "y".repeat(QUERY_SUMMARY_CHARS);
+        assert_eq!(query_summary(&exact), exact);
+        assert_eq!(query_summary(&" ".repeat(300)), "");
     }
 
     #[test]

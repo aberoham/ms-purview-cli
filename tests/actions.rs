@@ -983,6 +983,31 @@ async fn a_count_graph_gives_as_another_type_is_unchecked_and_named() {
     );
 }
 
+/// Without a Count column the locations with hits are unknown, so
+/// `locationsWithHits` is null rather than zero.
+#[tokio::test]
+async fn locations_with_hits_is_null_without_a_count_column() {
+    let no_count = "\u{feff}DataSourceName,DataSourceType,Location,LocationId,LocationType,\
+                    LocationSubType,Size,Status,ErrorWarning,Query\r\n\
+                    Exchange,Mailbox,alex@contoso.example,1,Mailbox,PrimaryMailBox,10,Succeeded,,q\r\n";
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            fixture_value(&setup.harness, "search-get-mailboxes.json"),
+            json!({"value": []}),
+        )
+        .await;
+    setup.accept(&setup.key_form_location()).await;
+    setup.operation(0, setup.succeeded()).await;
+    setup
+        .serve(estimate_zip_replacing("Locations-", no_count))
+        .await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    let result = &run.json()["results"]["result"];
+    assert_eq!(result["locationsWithHits"], Value::Null, "{}", run.stdout());
+    assert_eq!(result["mailboxCount"], 2, "{}", run.stdout());
+}
+
 /// The estimate zip with the file whose name starts with `prefix`
 /// replaced by `body`.
 fn estimate_zip_replacing(prefix: &str, body: &str) -> Vec<u8> {

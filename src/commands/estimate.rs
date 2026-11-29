@@ -420,8 +420,11 @@ fn result_value(
         ),
         _ => (None, None, None, None),
     };
+    // Unknown, not zero, when the Locations file has no Count column, as
+    // for `report`.
     let with_hits = evidence
         .and_then(|files| files.locations.as_ref())
+        .filter(|locations| !locations.missing_columns.contains(&"Count"))
         .map(|locations| {
             locations
                 .rows

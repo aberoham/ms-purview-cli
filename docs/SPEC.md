@@ -414,8 +414,11 @@ Settled in PR 2.2:
   an answer whose id is not the case read, and refuses a case that is not `active` with
   `CaseNotActive`, then lists its searches. `SearchNameInUse` lists ids and creation dates,
   never the name; an entry whose name cannot be read refuses as for `case create`.
-- `{query_summary}` turns a line break or tab between the query's tokens into a space; the
-  query sent is the one the guard checked, unchanged.
+- `{query_summary}` turns a line break or tab between the query's tokens into a space and
+  drops white space at either end; the query sent is the one the guard checked, unchanged.
+- The plan warns when the query has no end date (`kql::parser::has_end_date`: every branch
+  of an OR needs a `sent<=`, or a negated `sent>=`), because a later estimate, report or
+  export also finds items sent after today.
 - The description is `--description`, or `naming.search_description`; with
   `--allow-generic`, `Guard overridden with --allow-generic: <reason>` follows it; then
   `naming.marker` is added when it is not there already. The plan carries a warning for an
@@ -470,7 +473,8 @@ Output:
   failed. `unchecked` means the zip was not read (`--no-download`);
 - `indexedItemCount`, `indexedItemsSize`, `unindexedItemCount`;
 - `mailboxCount`, Graph's own count, and `locationsWithHits`, the rows of `Locations-*.csv`
-  with a count above zero. They differ: one estimate's `mailboxCount` was about three
+  with a count above zero (`null` when the zip was not read or the file has no `Count`
+  column). They differ: one estimate's `mailboxCount` was about three
   quarters of its locations with hits (Observed, 29 November 2026), so `mailboxCount` is not
   the number of locations with hits;
 - `locationsSearched`, from `LocationCount` in `Summary-*.csv`;
@@ -2647,7 +2651,7 @@ pub struct EstimateDetail {               // "#microsoft.graph.security.ediscove
     #[serde(default, deserialize_with = "count_or_zero")] pub indexed_items_size: Option<u64>,
     #[serde(default, deserialize_with = "count_or_zero")] pub unindexed_item_count: Option<u64>,
     #[serde(default, deserialize_with = "count_or_zero")] pub unindexed_items_size: Option<u64>,
-    #[serde(default, deserialize_with = "count_or_zero")] pub mailbox_count: Option<u64>, // locations with hits
+    #[serde(default, deserialize_with = "count_or_zero")] pub mailbox_count: Option<u64>, // Graph's count; not the locations with hits
     #[serde(default, deserialize_with = "count_or_zero")] pub site_count: Option<u64>,
     #[serde(default)] pub report_file_metadata: Vec<FileRecord>,
 }

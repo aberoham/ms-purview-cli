@@ -115,9 +115,11 @@ error.
   (`SearchNameInUse` for the first).
 - The body's `dataSourceScopes` is always `allTenantMailboxes`: the request
   type has no other value and no field for custodians or other sources.
-- The description is `naming.search_description` (by default the first 200
-  characters of the query, then the marker), or `--description`, with the
-  marker added as for a case.
+- The description is `naming.search_description` (by default the query,
+  cut at a space and ended with ` …` past 200 characters, then the marker),
+  or `--description`, with the marker added as for a case.
+- The plan warns when the query has no end date, because an estimate,
+  report or export run later also finds items sent after today.
 - After a 201, the echoed `contentQuery` and `dataSourceScopes` are
   compared with what was sent; a difference is a warning on standard
   error. Check the search with `purview search get` before running an

@@ -68,9 +68,36 @@ jobs:
     name: Public data
     uses: ./.github/workflows/public-data.yml # zizmor: ignore[self-repository]
 
+  # The fixtures of the smoke tests (tests/generated.rs), generated once and
+  # read by every build: an estimate zip, an export's items zip and its
+  # report. No cache, as for the builds.
+  fixtures:
+    name: Generate smoke-test fixtures
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup installs the release named in rust-toolchain.toml.
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+      - name: Generate
+        run: cargo test --locked --test generated -- --ignored
+        env:
+          PURVIEW_FIXTURES_DIR: ${{ runner.temp }}/fixtures
+      - name: Upload the fixtures
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: generated-fixtures
+          path: ${{ runner.temp }}/fixtures
+          if-no-files-found: error
+
   build:
     name: Build ${{ matrix.target }}
-    needs: [verify-tag, ci, public-data]
+    needs: [verify-tag, ci, public-data, fixtures]
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -129,7 +156,7 @@ jobs:
           package="purview-${RELEASE_TAG}-${TARGET}"
           mkdir -p "dist/${package}/bin" "dist/${package}/share/doc/purview/contrib"
           cp "target/${TARGET}/release/purview" "dist/${package}/bin/purview"
-          cp README.md LICENSE NOTICE CHANGELOG.md "dist/${package}/share/doc/purview/"
+          cp README.md SKILL.md LICENSE NOTICE CHANGELOG.md "dist/${package}/share/doc/purview/"
           cp -R docs "dist/${package}/share/doc/purview/docs"
           # The app registration script (docs/auth.md), and resign.sh for
           # source builds. Signed releases must not be re-signed; see
@@ -145,7 +172,7 @@ jobs:
           $package = "purview-$env:RELEASE_TAG-$env:TARGET"
           New-Item -ItemType Directory -Force -Path "dist/$package/bin", "dist/$package/share/doc/purview/contrib" | Out-Null
           Copy-Item "target/$env:TARGET/release/purview.exe" "dist/$package/bin/purview.exe"
-          Copy-Item -Path @("README.md", "LICENSE", "NOTICE", "CHANGELOG.md") -Destination "dist/$package/share/doc/purview/"
+          Copy-Item -Path @("README.md", "SKILL.md", "LICENSE", "NOTICE", "CHANGELOG.md") -Destination "dist/$package/share/doc/purview/"
           Copy-Item "contrib/create-purview-app.sh" "dist/$package/share/doc/purview/contrib/"
           Copy-Item -Recurse "docs" "dist/$package/share/doc/purview/docs"
           Compress-Archive -Path "dist/$package" -DestinationPath "$package.zip"
@@ -171,7 +198,7 @@ jobs:
           # Local: no sign-in, no network, and no configuration directory.
           PURVIEW_CONFIG_DIR="$RUNNER_TEMP/no-config" "smoke/${package}/bin/purview" \
             kql --term orders-api --participant alex@contoso.example
-          for file in LICENSE NOTICE README.md CHANGELOG.md docs/macos-signing.md docs/safety.md; do
+          for file in LICENSE NOTICE README.md SKILL.md CHANGELOG.md docs/macos-signing.md docs/safety.md; do
             test -f "smoke/${package}/share/doc/purview/${file}"
           done
           test -x "smoke/${package}/share/doc/purview/contrib/resign.sh"
@@ -215,9 +242,27 @@ jobs:
           $env:PURVIEW_CONFIG_DIR = Join-Path $env:RUNNER_TEMP "no-config"
           & "smoke/$package/bin/purview.exe" kql --term orders-api --participant alex@contoso.example
           Remove-Item Env:PURVIEW_CONFIG_DIR
-          foreach ($file in @("LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "docs/macos-signing.md", "docs/safety.md", "contrib/create-purview-app.sh")) {
+          foreach ($file in @("LICENSE", "NOTICE", "README.md", "SKILL.md", "CHANGELOG.md", "docs/macos-signing.md", "docs/safety.md", "contrib/create-purview-app.sh")) {
             if (-not (Test-Path "smoke/$package/share/doc/purview/$file")) { throw "$file missing from $package.zip" }
           }
+
+      - name: Download the generated fixtures
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: generated-fixtures
+          path: fixtures
+
+      # The local commands of the v0.2.0 to v0.5.0 smoke tests
+      # (docs/SPEC.md section 11), run from the unpacked archive.
+      - name: Smoke-test the archive on the generated fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="smoke/purview-${RELEASE_TAG}-${TARGET}/bin/purview"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary="${binary}.exe"
+          fi
+          .github/scripts/smoke-fixtures.sh "$binary" fixtures
 
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -228,7 +273,7 @@ jobs:
 
   sign-macos:
     name: Sign macOS ${{ matrix.target }}
-    needs: build
+    needs: [build, fixtures]
     runs-on: macos-latest
     # Defense in depth; the environment reviewer and tag ruleset are the boundary.
     if: github.repository_owner_id == 586805 && github.actor == 'aberoham' && github.triggering_actor == 'aberoham'
@@ -278,6 +323,11 @@ jobs:
       # here, after the credentials are gone, with no secret in its
       # environment. This runner is Apple silicon, so only the native build
       # is run; the Intel build was run unsigned on an Intel runner.
+      - name: Download the generated fixtures
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: generated-fixtures
+          path: fixtures
       - name: Smoke-test the signed archive
         shell: bash
         run: |
@@ -294,6 +344,7 @@ jobs:
           "$signed/$package/bin/purview" --help >/dev/null
           PURVIEW_CONFIG_DIR="$RUNNER_TEMP/no-config" "$signed/$package/bin/purview" \
             kql --term orders-api --participant alex@contoso.example
+          .github/scripts/smoke-fixtures.sh "$signed/$package/bin/purview" fixtures
       - name: Replace the unsigned artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -311,10 +362,12 @@ jobs:
       id-token: write # sign the provenance attestation through Sigstore
       attestations: write # store the attestation against the repository
     steps:
-      - name: Download all artifacts
+      # The archives only: the generated fixtures are not release assets.
+      - name: Download all archives
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: artifacts
+          pattern: purview-*
           merge-multiple: true
 
       - name: Generate checksums

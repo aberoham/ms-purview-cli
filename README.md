@@ -1,20 +1,20 @@
 # purview
 
-**Drive Microsoft Purview eDiscovery (Premium) through Microsoft Graph v1.0 from a terminal. It signs in, stores credentials, checks the Purview role, lists and shows cases, searches and operations, downloads an operation's files, and checks a search query against the guard against generic tenant-wide searches; write, export and parsing commands are planned.**
+**Drive Microsoft Purview eDiscovery (Premium) through Microsoft Graph v1.0 from a terminal. It creates and closes cases, creates tenant-wide searches behind a guard against generic queries, runs estimates, item reports and exports after a plan you approve, downloads their files, and reads the zips on your computer: hit counts, failed locations, unique items and message bodies.**
 
 [![Latest release](https://img.shields.io/github/v/release/aberoham/ms-purview-cli)](https://github.com/aberoham/ms-purview-cli/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/aberoham/ms-purview-cli/ci.yml?branch=main&label=CI)](https://github.com/aberoham/ms-purview-cli/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/github/license/aberoham/ms-purview-cli)](LICENSE)
 
-Status: `v0.1.0` (read-only). The binary implements authentication (`purview auth login`, with a device code or `--browser`, `auth refresh`, `auth status`, `auth list` and `auth logout`), the read commands for cases, searches and operations (`case list`, `case get`, `search list`, `search get`, `operation list`, `operation get`), `download`, `kql` and `version`, with global options `--json`, `--results-only`, `--plain`, `--select`, `--account`, `--no-input`, `--verbose`, `--timeout`, `--trace` and `--wrap-untrusted`. Write, export and parsing commands are planned in [docs/SPEC.md](docs/SPEC.md).
+Status: `v0.5.0`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
 
 Sibling project of [ms-entra-cli](https://github.com/aberoham/ms-entra-cli), sharing output, configuration and credential-storage conventions.
 
-## What it will do
+## What it does
 
-`purview` is a command-line interface (CLI) for security, compliance and records staff holding the Purview eDiscovery Manager or eDiscovery Administrator role, and for artificial intelligence (AI) coding agents running under a skill file. Rules that an agent skill would otherwise state in prose are to be enforced in code by the write commands as they arrive.
+`purview` is a command-line interface (CLI) for security, compliance and records staff holding the Purview eDiscovery Manager or eDiscovery Administrator role, and for artificial intelligence (AI) coding agents running under a skill file. Rules that an agent skill would otherwise state in prose are enforced in code by the write commands; [SKILL.md](SKILL.md) is the guidance for an agent.
 
-Planned scope from [docs/SPEC.md](docs/SPEC.md):
+Scope from [docs/SPEC.md](docs/SPEC.md), all built except the last item:
 
 - list, inspect, create and close eDiscovery cases;
 - create searches over every mailbox in the tenant, covering email and Microsoft Teams chat and channel messages;
@@ -81,7 +81,7 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 - `purview kql` (query flags `--term`, `--participant`, `--since`, `--until`, `--kind`, `--exclude-from`, or `--kql`): check a query against the guard against generic tenant-wide searches locally, showing each term's class and the rule that decided it; exits 1 with `GenericQuery` if some branch of the query is not narrowed by a specific term or a `participants:` restriction on a full address.
 - Global option `--wrap-untrusted`: in JSON, wrap names, descriptions, queries and file names that tenant users wrote in `[UNTRUSTED:<id>]` markers.
 
-**Unreleased, on `main`:**
+**Added in `v0.5.0` (2026-11-29):**
 
 - `purview case create --topic TEXT` (`--name`, `--requester`, `--description`, `--reuse-existing`): create a case named by the `naming.case_name` template; a name that any case has, in any status, is refused with `CaseNameInUse`.
 - `purview search create <case> --name NAME [query flags]` (`--description`, `--allow-generic --reason TEXT`): create a search over every tenant mailbox in an active case, after the query guard; a name in use in the case is refused with `SearchNameInUse`.

@@ -1,13 +1,24 @@
-//! Writes the synthetic items zip that the `msg-crosscheck` CI job reads
-//! (`docs/SPEC.md` section 8.7): `msggen` items covering the body and
-//! address cases, in one zip under `$PURVIEW_CROSSCHECK_DIR`. Ignored by
-//! default; the job runs it with `--ignored`. Every value is synthetic.
+//! Writes the generated fixtures under `$PURVIEW_FIXTURES_DIR`: an export
+//! (`Items.1.001.zip`, `msggen` items covering the body and address cases
+//! of `docs/SPEC.md` section 8.7, and its report zip, one row per item) and
+//! an estimate zip. The `msg-crosscheck` CI job reads the items zip; the
+//! release smoke test runs the `parse` and `export` commands on all three.
+//! Ignored by default; both run it with `--ignored`. Every value is
+//! synthetic.
 
 mod support;
 
 use std::path::PathBuf;
 
 use support::msggen::{items_zip, recipient, Message, Value as P};
+
+/// The items part, under the name the report's `Target path` gives it.
+const PART: &str = "Items.1.001.zip";
+
+const REPORT_HEADER: &str = "Internet message ID,Immutable ID,Item class,Date,Sender,\
+                             Subject/Title,Conversation name,Conversation type,\
+                             Recipient count,Workload,Has attachment,Location ID,\
+                             Target path,Status";
 
 const HTML: u16 = 0x1013;
 const BODY: u16 = 0x1000;
@@ -143,20 +154,78 @@ fn uncompressed_rtf(rtf: &[u8]) -> Vec<u8> {
     stream
 }
 
-#[test]
-#[ignore = "writes the msg-crosscheck CI fixture; run with --ignored"]
-fn write_the_crosscheck_items_zip() {
-    let dir = PathBuf::from(
-        std::env::var_os("PURVIEW_CROSSCHECK_DIR").expect("set PURVIEW_CROSSCHECK_DIR"),
-    );
-    std::fs::create_dir_all(&dir).unwrap();
-    let built: Vec<(String, Vec<u8>)> = items()
-        .into_iter()
-        .map(|(stem, message)| (format!("Exchange/Items/{stem}.msg"), message.build()))
+/// The entry name of item `n`: 32 hexadecimal digits, as exports name
+/// items, so that `export index` lists it.
+fn entry(n: usize) -> String {
+    format!("Exchange/Items/{n:032x}.msg")
+}
+
+/// The export's report row for item `n`, `stem`, of class `class`.
+fn report_row(n: usize, stem: &str, class: &str) -> String {
+    format!(
+        "<{stem}@contoso.example>,IMM{n},{class},2026-01-05 09:00:00Z,\
+         \"Alex Example <alex@contoso.example>\",{stem},,Mail,1,Exchange,False,\
+         00000000-0000-4000-8000-{n:012},{PART}\\Exchange\\Items\\{n:032x}.msg,\
+         Successful\r\n"
+    )
+}
+
+/// An estimate zip with a succeeded and a failed location.
+fn estimate_zip() -> Vec<u8> {
+    let files = [
+        (
+            "Locations-2026-01-05_09-00-00.csv",
+            "\u{feff}DataSourceName,DataSourceType,Location,LocationId,LocationType,\
+             LocationSubType,Count,Size,Status,ErrorWarning,Query\r\n\
+             Exchange,Mailbox,alex@contoso.example,1,Mailbox,PrimaryMailBox,12,2048,\
+             Succeeded,,q\r\n\
+             Exchange,Mailbox,sam@contoso.example,2,Mailbox,ArchiveMailBox,0,0,Failed,\
+             Timed out,q\r\n",
+        ),
+        (
+            "Statistics-2026-01-05_09-00-00.csv",
+            "\u{feff}DataSourceName,DataSourceType,Location,LocationType,LocationSubType,\
+             StatType,StatName,OriginalStatName,Value\r\n",
+        ),
+        (
+            "Summary-2026-01-05_09-00-00.csv",
+            "\u{feff}LocationCount,2,x\r\n",
+        ),
+    ];
+    let entries: Vec<(&str, Vec<u8>)> = files
+        .iter()
+        .map(|(name, text)| (*name, text.as_bytes().to_vec()))
         .collect();
-    let entries: Vec<(&str, Vec<u8>)> = built
+    items_zip(&entries)
+}
+
+#[test]
+#[ignore = "writes the generated fixtures; run with --ignored"]
+fn write_the_generated_fixtures() {
+    let dir =
+        PathBuf::from(std::env::var_os("PURVIEW_FIXTURES_DIR").expect("set PURVIEW_FIXTURES_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let items = items();
+    // The msg-crosscheck job names these two by entry (`--expect-error`).
+    assert_eq!(items[10].0, "rtf-plain");
+    assert_eq!(items[11].0, "teams-system");
+    assert_eq!(items.len(), 12);
+    let mut entries = Vec::new();
+    let mut rows = format!("\u{feff}{REPORT_HEADER}\r\n");
+    for (n, (stem, message)) in items.into_iter().enumerate() {
+        let class = match stem {
+            "teams-system" => "IPM.SkypeTeams.SystemMessage",
+            _ => "IPM.Note",
+        };
+        rows.push_str(&report_row(n + 1, stem, class));
+        entries.push((entry(n + 1), message.build()));
+    }
+    let borrowed: Vec<(&str, Vec<u8>)> = entries
         .iter()
         .map(|(name, bytes)| (name.as_str(), bytes.clone()))
         .collect();
-    std::fs::write(dir.join("Items.1.001.zip"), items_zip(&entries)).unwrap();
+    std::fs::write(dir.join(PART), items_zip(&borrowed)).unwrap();
+    let report = items_zip(&[("Items_0_2026-01-05.csv", rows.into_bytes())]);
+    std::fs::write(dir.join("Reports-generated-export.zip"), report).unwrap();
+    std::fs::write(dir.join("estimate.zip"), estimate_zip()).unwrap();
 }

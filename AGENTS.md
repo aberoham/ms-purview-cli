@@ -424,9 +424,10 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   with flow 12 and the memory test (ignored by default; run it with
   `--release`);
   `tests/joins.rs` runs `export read` with `--report`, the selection,
-  the filters and the thread options; `tests/crosscheck.rs` (ignored)
-  writes the items zip that the `msg-crosscheck` CI job reads into
-  `$PURVIEW_CROSSCHECK_DIR`;
+  the filters and the thread options; `tests/generated.rs` (ignored)
+  writes into `$PURVIEW_FIXTURES_DIR` the items zip that the
+  `msg-crosscheck` CI job reads, with its report and an estimate zip for
+  the release smoke test;
   `tests/indexes.rs` runs `export index` on items zips and reports it
   writes;
   `tests/write_allow_list.rs` scans `src/` and `build.rs` for HTTP write
@@ -454,7 +455,12 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   publishes the release archives when a `v*` tag is pushed; the tag must
   equal `v` plus the `Cargo.toml` version. `.github/scripts/macos-signing.py`
   is its signing helper, and `docs/macos-signing.md` lists the GitHub
-  settings it depends on. The Homebrew formula lives in the separate
+  settings it depends on. Its `fixtures` job runs `tests/generated.rs`,
+  and `.github/scripts/smoke-fixtures.sh` runs the local commands on those
+  fixtures from each unpacked archive (and the signed Apple silicon one),
+  as CI's `test` job does on each platform's release build;
+  a change to a smoke-tested command's exit code or output needs a change
+  there. The Homebrew formula lives in the separate
   `aberoham/homebrew-tap` repository, which reads new releases by itself.
 
 `docs/SPEC.md` section 4.1 lists the modules later pull requests add. Put new
@@ -652,7 +658,7 @@ items, requires equal words, an agreement on every field and none of the
 outcomes only real exports explain, and `--expect-error ENTRY=CODE` fixes
 which items may have an error.
 CI's `msg-crosscheck` job runs it on generated items; to run that locally,
-`PURVIEW_CROSSCHECK_DIR=<dir> cargo test --test crosscheck -- --ignored`,
+`PURVIEW_FIXTURES_DIR=<dir> cargo test --test generated -- --ignored`,
 then `purview export read <dir>/Items.1.001.zip > <dir>/read.jsonl`
 (exit 4: two items have an error), then the script on both with
 the options in `.github/workflows/ci.yml`. A

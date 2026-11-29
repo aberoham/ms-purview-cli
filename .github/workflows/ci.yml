@@ -61,7 +61,7 @@ jobs:
       - name: zizmor
         run: pipx run "zizmor==${ZIZMOR_VERSION}" --offline .github/workflows
       # The release depends on these scripts, but nothing else runs them.
-      - run: shellcheck contrib/*.sh tests/scripts/*.sh tests/scripts/fake-bin/sleep
+      - run: shellcheck contrib/*.sh tests/scripts/*.sh tests/scripts/fake-bin/sleep .github/scripts/*.sh
       - run: python3 .github/scripts/test_macos_signing.py
       # The app registration script, run against a fake az.
       - run: tests/scripts/create-purview-app-test.sh
@@ -85,6 +85,21 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo test --all-targets --locked
       - run: cargo build --release --locked
+      # The release smoke test on the generated fixtures, run here on each
+      # platform so that a pull request finds what a tagged release would.
+      - name: Generate the fixtures
+        run: cargo test --locked --test generated -- --ignored
+        env:
+          PURVIEW_FIXTURES_DIR: ${{ runner.temp }}/fixtures
+      - name: Smoke-test the release build on the fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=target/release/purview
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary="${binary}.exe"
+          fi
+          .github/scripts/smoke-fixtures.sh "$binary" "${RUNNER_TEMP}/fixtures"
 
   # docs/SPEC.md section 8.7: export read and extract-msg must agree on the
   # generated items. The script prints counts only.
@@ -106,10 +121,10 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
-      - name: Generate the items zip
-        run: cargo test --locked --test crosscheck -- --ignored
+      - name: Generate the fixtures
+        run: cargo test --locked --test generated -- --ignored
         env:
-          PURVIEW_CROSSCHECK_DIR: ${{ runner.temp }}/crosscheck
+          PURVIEW_FIXTURES_DIR: ${{ runner.temp }}/fixtures
       - run: cargo build --release --locked
       # Two generated items have an error (noBody and unsupportedClass), so
       # export read must exit 4, and any other exit code fails the job.
@@ -117,7 +132,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dir="${RUNNER_TEMP}/crosscheck"
+          dir="${RUNNER_TEMP}/fixtures"
           status=0
           target/release/purview export read "${dir}/Items.1.001.zip" >"${dir}/read.jsonl" || status=$?
           if [[ "$status" -ne 4 ]]; then
@@ -125,13 +140,14 @@ jobs:
             exit 1
           fi
       # Under --strict every field must agree on some item, the bodies word
-      # for word, and only the two items named may have an error.
+      # for word, and only the two items named may have an error: items 11
+      # (rtf-plain) and 12 (teams-system) of tests/generated.rs.
       - name: Compare with extract-msg
         shell: bash
         run: |
           set -euo pipefail
-          dir="${RUNNER_TEMP}/crosscheck"
+          dir="${RUNNER_TEMP}/fixtures"
           uv run tests/scripts/msg-crosscheck.py "${dir}/Items.1.001.zip" "${dir}/read.jsonl" \
             --strict \
-            --expect-error Exchange/Items/rtf-plain.msg=noBody \
-            --expect-error Exchange/Items/teams-system.msg=unsupportedClass
+            --expect-error Exchange/Items/0000000000000000000000000000000b.msg=noBody \
+            --expect-error Exchange/Items/0000000000000000000000000000000c.msg=unsupportedClass

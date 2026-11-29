@@ -2,9 +2,7 @@
 
 This page covers installing and checking the `purview` binary, then signing
 in, reading cases and downloading files. Entries for the write commands
-(`ScopeUnverified`, `WriteOutcomeUnknown`, closing a case) arrive with them in
-v0.2; they are listed at the end so that a search for the code finds this
-page.
+(`ScopeUnverified`, `WriteOutcomeUnknown`, closing a case) are at the end.
 
 ## Which binary is running
 
@@ -14,7 +12,7 @@ purview version
 ```
 
 `purview version` prints the version, the commit and the build target, for
-example `purview 0.1.0 <commit> aarch64-apple-darwin`. A release build reports
+example `purview 0.5.0 <commit> aarch64-apple-darwin`. A release build reports
 the commit it was built from. A build from source reports `unknown`, because
 only the release workflow records the commit.
 
@@ -206,18 +204,18 @@ case, the job and the file name.
 
 An estimate or report can end with status `succeeded` and still have
 failed to search some mailboxes (Observed). The operation's status alone does
-not show this; the evidence is in the report files. In v0.1, download the
-operation's files with `purview download <case> <op>` and check, inside the
-zip:
+not show this; the evidence is in the report files. `purview operation get
+<case> <op> --check` downloads them and reports `collection`; to check by
+hand, download the files with `purview download <case> <op>` and look,
+inside the zip, at:
 
 - for an estimate: `Locations-*.csv` rows with `Status=Failed`, and
   `Statistics-*.csv` rows with `StatType=Error`;
 - for an item report: `Locations-*.csv` rows with `Status=Failed` (an item
   report has no `Statistics-*.csv`).
 
-`purview parse failures <zip>` lists both, `purview operation get <case>
-<op> --check` downloads the evidence and reports `collection`, and
-`purview estimate` takes `--strict`, which exits 4 when a run has failed
+`purview parse failures <zip>` lists both, and `estimate`, `report` and
+`export create` take `--strict`, which exits 4 when a run has failed
 locations or its evidence cannot be read.
 
 `purview operation get` exits 4 when the operation itself did not succeed
@@ -228,13 +226,13 @@ locations or its evidence cannot be read.
 `purview case list --status closing` shows cases in `closing` status. Some
 cases were seen in that status in one snapshot; how long they stayed there
 is not known (Observed). One observed close went from `active` to `closed`
-within seconds without showing `closing` (Observed). v0.1 does not close
-cases, so it only reads this status.
+within seconds without showing `closing` (Observed). `purview case close
+<case> --wait` waits until a case it closes is `closed`; for a case already in
+`closing`, check it with `purview case get <case>`.
 
-## Write commands (v0.2)
+## Write commands
 
-These errors come from the write commands, which arrive in v0.2. Their
-entries will be written with those commands:
+These errors come from the write commands:
 
 - **`ScopeUnverified`**: an action on an existing search was refused because
   the search's read did not show that it covers every tenant mailbox.

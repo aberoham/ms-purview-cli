@@ -12,7 +12,7 @@ purview version
 ```
 
 `purview version` prints the version, the commit and the build target, for
-example `purview 0.5.1 <commit> aarch64-apple-darwin`. A release build reports
+example `purview 0.5.2 <commit> aarch64-apple-darwin`. A release build reports
 the commit it was built from. A build from source reports `unknown`, because
 only the release workflow records the commit.
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.2 - 2026-11-29
 
 - `export read` says why an item has no body text: `rtfOnly` (only compressed RTF, not decoded; was `noBody`), `attachmentOnly` (the content is in its attachments), `emptyBody` (a body with no text) or `noBody` (none). Each attachment also gives `contentType` and `embedded`. The stderr summary lists the items with an error by entry, with their error, attachment count, class and date, because they were not read and may be the hits.
 - Add `purview export attachment <items.zip> --entry <entry> [--index N] --out <dir>`, which writes one attachment into an existing directory when its bytes show an image, a PDF or plain text, and refuses anything else. The file is named from the entry and index, is private to the user and never replaces a file.

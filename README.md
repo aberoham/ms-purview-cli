@@ -6,7 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/aberoham/ms-purview-cli/ci.yml?branch=main&label=CI)](https://github.com/aberoham/ms-purview-cli/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/github/license/aberoham/ms-purview-cli)](LICENSE)
 
-Status: `v0.5.1`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
+Status: `v0.5.2`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read`/`export attachment` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
 
 Sibling project of [ms-entra-cli](https://github.com/aberoham/ms-entra-cli), sharing output, configuration and credential-storage conventions.
 
@@ -90,7 +90,7 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 - `purview report <case> <search>`: run a search's item report after the same checks and a size limit against its latest estimate, then download the zip and report `collection`.
 - `purview export read <items.zip>`: read each message in an export's items zip on this computer (from and sender, recipients, subject, dates, attachment names and sizes, and the body, HTML first) as JSON Lines into a file; it refuses to write bodies to a terminal. With `--report` it joins each item to its row in the export's report; `--cut-quoted` cuts quoted reply history and `--thread-dedup` drops copies of one message. A body keeps a link's text but not where it points, and web addresses lose everything after `?`; when a link is the evidence, open the `.msg` that the record's `entry` names.
 - `purview case close <case>` (`--any-case`, `--wait`): close an active case the tool made, after checking it has no custodians, data sources or holds; at a terminal you type the case name to approve. The tool never reopens a case.
-- `purview export create <case> <search>`: run a search's export as `.msg` files after the same checks and size limit, download its report part into the data directory and its items parts only within an item limit (`--max-items`, else ten times the estimated count), and report `collection` from the report part; item content is never printed.
+- `purview export create <case> <search>`: run a search's export as `.msg` files after the same checks and size limit, download every part into the data directory, and report `collection` from the report part; item content is never printed.
 - `purview operation get --check`, and `purview parse locations`, `parse failures` and `parse summary` on a downloaded estimate or report zip, with no sign-in.
 - `purview parse items <zip>`: an item report's unique items as JSON Lines, with the copies of each and the number of mailboxes holding them, filtered by date, subject, class, sender or workload; `--all-rows` writes every row instead.
 - `purview parse profile <zip>` (`--top`, `--bucket day|week|month`, `--merge-local-part`, and the filters of `parse items`): count an item report's unique items by class, workload, sender, sender domain, Teams conversation and date, with the copies per item. Senders are normalised through `identity` in `config.json`. `purview report --profile` adds the same profile to the report's result.
@@ -101,6 +101,13 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 - The guard takes a single word that is not a common English word for a name, whatever its case; `--agreed-term TEXT` on `kql`, `search create`, `estimate`, `report` and `export create` marks a phrase the requester agrees is a name.
 - `parse items`, `parse profile`, `export index` and `export read` leave out Microsoft 365 Copilot conversations that a Teams search finds, and count them; `--include-copilot` keeps them. Plans warn when a query can match Teams messages.
 - `purview --version` and `-V`; `locationsWithHits` in the `estimate` result; a plan warning for a search with no end date.
+
+**Added in `v0.5.2` (2026-11-29):**
+
+- `export create` downloads the report part first and the items parts only within an item limit, by default 10 times the latest estimate's count (`volume.export_items_per_estimated_item`); `--max-items` sets the count limit instead, and `--max-size` also caps the items parts' combined size; past it, exit 4 with `ItemsNotDownloaded` and the `download` command that fetches them. `operation get --check` on an export prints the same counts.
+- `case close` names the case's folder in the data directory and how to remove it, when this computer holds downloads for the case.
+- `export read` says why an item has no body text (`rtfOnly`, `attachmentOnly`, `emptyBody`, `noBody`), gives each attachment's content type, and its summary lists the first 20 items it could not read and how many more there are.
+- `purview export attachment <items.zip> --entry <entry> [--index N] --out <dir>`: write one attachment when its bytes show an image, a PDF or text, with a caution to look at it raw first.
 
 **Planned roadmap (not yet built, no dates):**
 

@@ -1099,8 +1099,11 @@ Settled in PR 5.2b (the join, the selection and the thread options):
   row give, and the record keeps the `.msg`'s.
 
 Settled in PR 5.3 (the CI cross-check):
-- The items are generated when the job runs, never committed: `tests/crosscheck.rs`, an
-  ignored test, writes `Items.1.001.zip` of `msggen` items to `$PURVIEW_CROSSCHECK_DIR`.
+- The items are generated when the job runs, never committed: `tests/generated.rs`, an
+  ignored test, writes `Items.1.001.zip` of `msggen` items to `$PURVIEW_FIXTURES_DIR`,
+  with the export's report and an estimate zip for the release smoke test (section 10).
+  Entries are named with 32 hexadecimal digits, as exports name them; the job names items
+  11 (RTF) and 12 (Teams) by entry.
   The job runs it with `--ignored`, then `purview export read` on the zip, which must exit
   4 exactly (two items have an error, `noBody` and `unsupportedClass`), then the script. The items
   cover an HTML body with CC recipients, a text body, both bodies with different words, a
@@ -1225,7 +1228,7 @@ contrib/
   install.sh, resign.sh   from entra, identifier com.aberoham.purview
 tests/
   scripts/msg-crosscheck.py  development only: uv script with extract-msg pinned (phase 5)
-  crosscheck.rs  ignored: writes the generated items zip the msg-crosscheck job reads
+  generated.rs   ignored: writes the fixtures of msg-crosscheck and the release smoke test
   cli.rs         assert_cmd: offline process contracts only
   flows.rs       in-process flows through cli::execute_with against wiremock origins
   support/       origins, replay loader, zip and .msg generators, canary scanner
@@ -3013,7 +3016,7 @@ Offline contracts only, as in `entra`:
 - **CI cross-check:** `tests/scripts/msg-crosscheck.py` runs on the generated zip. Subject, sender,
   sent date and normalised body text must match the Rust reader, apart from the documented
   `unsupportedClass` cases. To and CC are compared too, as sets of local parts. The
-  generated items are those of `tests/crosscheck.rs` (section 3.5, "Settled in PR 5.3").
+  generated items are those of `tests/generated.rs` (section 3.5, "Settled in PR 5.3").
 
 ---
 
@@ -3099,7 +3102,7 @@ runs are never cancelled.
 - **`test`:** a matrix of Ubuntu, macOS and Windows, running
   `cargo test --all-targets --locked` and `cargo build --release --locked`.
 - **`msg-crosscheck`** (from PR 5.3): Ubuntu, `astral-sh/setup-uv` pinned by SHA and `uv`
-  by version; generates the items zip (`cargo test --test crosscheck -- --ignored`), runs
+  by version; generates the items zip (`cargo test --test generated -- --ignored`), runs
   `purview export read` on it, which must exit 4, and runs
   `tests/scripts/msg-crosscheck.py` on both with `--strict` and the expected errors,
   which must exit 0.
@@ -3119,7 +3122,13 @@ with no path filter, so docs-only changes are checked. It runs the public-data l
    `docs/reviews/`), and `contrib/create-purview-app.sh` (plus `contrib/resign.sh` in the
    Unix archives).
 5. Smoke-test each archive with the commands that release ships (section 11 lists them per
-   release), and run them again on the signed Apple silicon binary after notarisation.
+   release), and run them again on the signed Apple silicon binary after notarisation. A
+   `fixtures` job runs `tests/generated.rs` once and shares its zips (an estimate zip, an
+   export's items zip and its report) as an artifact; `.github/scripts/smoke-fixtures.sh`
+   runs the local commands of the v0.2.0 to v0.5.0 smoke tests on them and checks each exit
+   code: `parse summary`, `--no-write case create` (`WriteRefused`), `parse items`, `parse
+   profile`, `export index` (every entry joined) and `export read` written to a file (exit
+   4, two items with an error). The release job downloads only the `purview-*` archives.
 6. Sign the macOS builds, as `entra` does:
    - Developer ID, stable identifier `com.aberoham.purview`, hardened runtime and a secure
      timestamp;

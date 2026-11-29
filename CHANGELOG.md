@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.0 - 2026-11-29
 
 - Add `SKILL.md`, the guidance for an AI agent running `purview`: when to ask before a case, how to scope a search, the dry-run-then-approve order, and how to handle message bodies from `export read`.
 - CI now compares `export read` with `extract-msg` on generated `.msg` items (the `msg-crosscheck` job). `tests/scripts/msg-crosscheck.py` now exits 1 when `extract-msg` cannot read an item or a field, apart from an `unsupportedClass` item, or when nothing was compared.

@@ -58,6 +58,16 @@ impl GuardConfig {
         })
     }
 
+    /// The agreed terms split into those that apply and those that
+    /// `guard.generic_terms` overrides, so that a plan and a description
+    /// never claim an agreement the guard did not apply.
+    pub fn split_agreed(&self, terms: &[String]) -> (Vec<String>, Vec<String>) {
+        terms
+            .iter()
+            .cloned()
+            .partition(|term| !self.lists.is_configured_generic(term))
+    }
+
     /// The configuration with `terms` agreed as specific (`--agreed-term`),
     /// for one command. `guard.generic_terms` still wins over them.
     pub fn with_agreed(&self, terms: &[String]) -> Self {
@@ -77,8 +87,10 @@ impl Analysis {
         let mut words: Vec<String> = Vec::new();
         for leaf in self.leaves.iter().filter(|leaf| !leaf.negated) {
             for token in leaf.tokens.iter().filter(|token| token.rule == 7) {
-                if !words.contains(&token.token) {
-                    words.push(token.token.clone());
+                for word in super::classify::uncommon_parts(&token.token) {
+                    if !words.contains(&word) {
+                        words.push(word);
+                    }
                 }
             }
         }
@@ -115,6 +127,18 @@ pub fn uncommon_count_warning(count: usize) -> Option<String> {
             if count == 1 { "s" } else { "" }
         )
     })
+}
+
+/// The plan warning for agreed terms that `guard.generic_terms` overrides.
+pub fn overridden_agreed_warning(terms: &[String]) -> Option<String> {
+    if terms.is_empty() {
+        return None;
+    }
+    let listed: Vec<String> = terms.iter().map(|term| format!("{term:?}")).collect();
+    Some(format!(
+        "not applied: --agreed-term {} is in guard.generic_terms, which wins",
+        listed.join(", ")
+    ))
 }
 
 /// The plan's line for `--agreed-term`, or `None` without any.

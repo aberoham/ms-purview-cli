@@ -58,6 +58,8 @@ pub struct EstimateFlags {
 pub struct Estimate {
     flags: EstimateFlags,
     guard: Option<GuardConfig>,
+    /// `--agreed-term` values that `guard.generic_terms` overrides.
+    overridden_agreed: Vec<String>,
     limits: Option<ReportLimits>,
     volume: Option<VolumeLimits>,
     /// What the plan sends to, and when preflight ended, for
@@ -72,6 +74,7 @@ impl Estimate {
         Self {
             flags,
             guard: None,
+            overridden_agreed: Vec::new(),
             limits: None,
             volume: None,
             planned: None,
@@ -83,6 +86,9 @@ impl Estimate {
 #[async_trait]
 impl WriteCommand for Estimate {
     fn check(&mut self, settings: &WriteSettings) -> Result<()> {
+        let (applied, overridden) = settings.guard.split_agreed(&self.flags.agreed_terms);
+        self.flags.agreed_terms = applied;
+        self.overridden_agreed = overridden;
         self.guard = Some(settings.guard.with_agreed(&self.flags.agreed_terms));
         self.limits = Some(settings.report);
         self.volume = Some(settings.volume);
@@ -140,6 +146,9 @@ impl WriteCommand for Estimate {
             ));
         }
         warnings.extend(crate::kql::guard::agreed_line(&self.flags.agreed_terms));
+        warnings.extend(crate::kql::guard::overridden_agreed_warning(
+            &self.overridden_agreed,
+        ));
         warnings.extend(crate::kql::guard::uncommon_count_warning(uncommon.len()));
         warnings.extend(super::action::copilot_warning(&query));
         let blocked = (!active.is_empty() && !self.flags.allow_concurrent).then(|| {

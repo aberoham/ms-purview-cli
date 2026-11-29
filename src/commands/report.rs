@@ -114,6 +114,8 @@ pub struct Report {
     flags: ReportFlags,
     naming: Option<Naming>,
     guard: Option<GuardConfig>,
+    /// `--agreed-term` values that `guard.generic_terms` overrides.
+    overridden_agreed: Vec<String>,
     limits: Option<ReportLimits>,
     volume: Option<VolumeLimits>,
     /// `defaults.teams_context`, read before sign-in.
@@ -218,6 +220,7 @@ impl Report {
             flags,
             naming: None,
             guard: None,
+            overridden_agreed: Vec::new(),
             limits: None,
             volume: None,
             teams_context_default: true,
@@ -616,6 +619,9 @@ fn concurrent_message(case: CaseId, active: &[Active]) -> String {
 impl WriteCommand for Report {
     fn check(&mut self, settings: &WriteSettings) -> Result<()> {
         self.naming = Some(settings.naming.clone());
+        let (applied, overridden) = settings.guard.split_agreed(&self.flags.agreed_terms);
+        self.flags.agreed_terms = applied;
+        self.overridden_agreed = overridden;
         self.guard = Some(settings.guard.with_agreed(&self.flags.agreed_terms));
         self.limits = Some(settings.report);
         self.volume = Some(settings.volume);
@@ -704,6 +710,9 @@ impl WriteCommand for Report {
         }
         warnings.extend(size_warning);
         warnings.extend(crate::kql::guard::agreed_line(&self.flags.agreed_terms));
+        warnings.extend(crate::kql::guard::overridden_agreed_warning(
+            &self.overridden_agreed,
+        ));
         warnings.extend(crate::kql::guard::uncommon_count_warning(uncommon.len()));
         warnings.extend(super::action::copilot_warning(&query));
         let collect = self.flags.collect;

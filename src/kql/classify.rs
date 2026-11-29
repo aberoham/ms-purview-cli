@@ -208,6 +208,12 @@ impl TermLists {
         }
     }
 
+    /// Whether `term` is in `guard.generic_terms`, which wins over an
+    /// agreed term.
+    pub fn is_configured_generic(&self, term: &str) -> bool {
+        self.generic.contains(&fold(term))
+    }
+
     /// The lists with `terms` agreed as specific, for one command.
     pub fn with_agreed(&self, terms: &[String]) -> Self {
         Self {
@@ -257,16 +263,40 @@ fn plain(word: &str) -> String {
             'ù' | 'ú' | 'û' | 'ü' => out.push('u'),
             'ý' | 'ÿ' => out.push('y'),
             'ß' => out.push_str("ss"),
+            // Typographic ligatures, as text copied from a document has.
+            'ﬀ' => out.push_str("ff"),
+            'ﬁ' => out.push_str("fi"),
+            'ﬂ' => out.push_str("fl"),
+            'ﬃ' => out.push_str("ffi"),
+            'ﬄ' => out.push_str("ffl"),
+            'ﬅ' | 'ﬆ' => out.push_str("st"),
             other => out.push(other),
         }
     }
     out
 }
 
-fn listed(word: &str) -> bool {
+fn in_list(word: &str) -> bool {
     WORDS
         .binary_search_by(|listed| listed.as_str().cmp(word))
         .is_ok()
+}
+
+/// Whether a word is on the list, or is a plural of one that is: `-s`,
+/// `-es` and `-ies` (for `-y`) are tried, so that `headcounts` and `KPIs`
+/// count as their singular does.
+fn listed(word: &str) -> bool {
+    let short = |stem: &str| stem.chars().count() < 4;
+    in_list(word)
+        || word
+            .strip_suffix("ies")
+            .is_some_and(|stem| short(stem) || in_list(&format!("{stem}y")))
+        || word
+            .strip_suffix("es")
+            .is_some_and(|stem| short(stem) || in_list(stem))
+        || word
+            .strip_suffix('s')
+            .is_some_and(|stem| short(stem) || in_list(stem))
 }
 
 /// The endings of English contractions and possessives, after `’` has
@@ -281,6 +311,12 @@ const CONTRACTIONS: [&str; 8] = ["n't", "'s", "'re", "'ve", "'ll", "'d", "'m", "
 /// `neil`). Each word, without accents, must be on the list or be shorter
 /// than the list's four letters. A token with no letter is common.
 fn is_common(token: &str) -> bool {
+    uncommon_parts(token).is_empty()
+}
+
+/// The words of a token that are not common, as `is_common` splits it and
+/// as written, so that a plan names `Brindlewick` in `invoice–Brindlewick`.
+pub fn uncommon_parts(token: &str) -> Vec<String> {
     let token = token.replace('\u{2019}', "'");
     token
         .split(|character: char| {
@@ -295,9 +331,12 @@ fn is_common(token: &str) -> bool {
                 .unwrap_or(word);
             word.split('\'')
         })
-        .map(plain)
-        .filter(|word| !word.is_empty())
-        .all(|word| word.chars().count() < 4 || listed(&word))
+        .filter(|word| {
+            let word = plain(word);
+            !word.is_empty() && word.chars().count() >= 4 && !listed(&word)
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Whether a common word starts with `stem`, in lower case: a `*` search
@@ -526,6 +565,14 @@ mod tests {
             ("invoic/*", Rule::Plain),
             ("retention--polic*", Rule::Plain),
             ("brindlewick--polic*", Rule::Uncommon),
+            ("headcounts", Rule::Plain),
+            ("KPIs", Rule::Plain),
+            ("SLAs", Rule::Plain),
+            ("lifecycles", Rule::Plain),
+            ("policies", Rule::Plain),
+            ("ﬁnance", Rule::Plain),
+            ("oﬃce", Rule::Plain),
+            ("brindlewicks", Rule::Uncommon),
             ("o'brindlewick", Rule::Uncommon),
             ("2025-01", Rule::Plain),
             ("retenti*", Rule::Plain),

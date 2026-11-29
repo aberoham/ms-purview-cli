@@ -498,6 +498,12 @@ async fn an_uncommon_word_is_a_name_and_the_report_says_why() {
         ),
         "{stdout}"
     );
+    // Only the uncommon part of a joined token is named.
+    let (_, stdout, _, _) = run(None, &["kql", "--term", "invoice\u{2013}Brindlewick"]).await;
+    assert!(
+        stdout.contains("English words: \"Brindlewick\""),
+        "{stdout}"
+    );
     for term in ["retention", "Retention", "RETENTION", "invoices"] {
         let (code, _, _, _) = run(None, &["kql", "--term", term]).await;
         assert_eq!(code, 1, "{term}");

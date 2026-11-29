@@ -246,8 +246,10 @@ pub struct SearchCreate {
     description: Option<String>,
     /// `--reason` with `--allow-generic`.
     override_reason: Option<String>,
-    /// `--agreed-term`, checked.
+    /// `--agreed-term`, checked; after `check`, only those the guard applies.
     agreed_terms: Vec<String>,
+    /// `--agreed-term` values that `guard.generic_terms` overrides.
+    overridden_agreed: Vec<String>,
     now: DateTime<Utc>,
     naming: Option<Naming>,
     /// Whether the guard found the query narrowed; known after `check`.
@@ -289,6 +291,7 @@ impl SearchCreate {
                 .map(|reason| sent_text("--reason", &reason))
                 .transpose()?,
             agreed_terms: flags.agreed_terms,
+            overridden_agreed: Vec::new(),
             now,
             naming: None,
             narrowed: None,
@@ -383,6 +386,9 @@ impl WriteCommand for SearchCreate {
             Some(reason) => Override::AllowGeneric { reason },
             None => Override::None,
         };
+        let (applied, overridden) = settings.guard.split_agreed(&self.agreed_terms);
+        self.agreed_terms = applied;
+        self.overridden_agreed = overridden;
         let guard = settings.guard.with_agreed(&self.agreed_terms);
         let analysis = enforce(&self.kql, &guard, allow)?;
         self.narrowed = Some(analysis.narrowed);
@@ -448,6 +454,9 @@ impl WriteCommand for SearchCreate {
             );
         }
         warnings.extend(crate::kql::guard::agreed_line(&self.agreed_terms));
+        warnings.extend(crate::kql::guard::overridden_agreed_warning(
+            &self.overridden_agreed,
+        ));
         warnings.extend(crate::kql::guard::uncommon_warning(&self.uncommon));
         warnings.extend(super::action::copilot_warning(&self.kql));
         if !crate::kql::parser::parse(&self.kql)

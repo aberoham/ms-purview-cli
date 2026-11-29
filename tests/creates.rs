@@ -730,6 +730,34 @@ async fn uncommon_and_agreed_terms_are_shown_in_the_plan() {
         "{description}"
     );
 
+    // An agreed term that guard.generic_terms overrides is reported as not
+    // applied, and not recorded.
+    let harness = ready_for_search(created_search("x")).await;
+    let file = harness.config_dir().join("config.json");
+    let mut config = harness.config();
+    config["guard"] = json!({"generic_terms": ["retention"]});
+    std::fs::write(&file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let run = harness
+        .run(&args(&[
+            "--term",
+            "retention",
+            "--participant",
+            "alex@contoso.example",
+            "--agreed-term",
+            "retention",
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    let plan = &run.json()["plan"];
+    assert!(plan["warnings"]
+        .to_string()
+        .contains("not applied: --agreed-term"));
+    assert!(!plan["warnings"].to_string().contains("agreed as specific"));
+    assert!(!plan["body"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("Agreed as specific"));
+
     // Without the agreement the same phrase is refused.
     let harness = ready_for_search(created_search("x")).await;
     let run = harness.run(&args(&["--term", "Silver Lantern"])).await;

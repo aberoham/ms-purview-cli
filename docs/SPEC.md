@@ -1107,7 +1107,8 @@ Settled in PR 5.3 (the CI cross-check):
   cp1252 HTML body, a Windows-1251 HTML body with no charset declaration, VML style
   rules in a `<style>` element and a conditional comment (the VML text left in visible
   body text is covered by `tests/msgs.rs` alone, because checking it would copy the Rust
-  rule into the script), an HTML body with no text beside a text body, a message sent on
+  rule into the script), an HTML body with no text beside a text body, an HTML
+  reply of one emoji, a message sent on
   behalf of another mailbox, a message whose strings are all 8-bit, an RTF-only body
   without HTML, and a Teams system message.
 - `extract-msg` 0.55.0 read `msggen` items as it reads exported ones, with three
@@ -1126,7 +1127,7 @@ Settled in PR 5.3 (the CI cross-check):
     29 November 2026); it adds the encapsulated item to the fixture.
 - The script reads each field on its own, so a field `extract-msg` cannot read is counted
   and the other fields are still compared. The body it compares is the HTML body's text
-  when it has any words, else the text body, as `export read` chooses. A binary HTML body is
+  unless it is only white space, else the text body, as `export read` chooses. A binary HTML body is
   decoded by the script with Python's codec for `PidTagInternetCodepage` (UTF-8 when it is
   missing), because `extract-msg` 0.55.0's prepared HTML guesses the encoding: a Windows-1251
   body without a charset declaration came out as Windows-1252 (Observed, 29 November 2026).

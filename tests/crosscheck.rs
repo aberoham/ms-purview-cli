@@ -49,6 +49,8 @@ fn items() -> Vec<(&'static str, Message)> {
                 .with(HTML, P::Binary(b"<p>caf\xe9 \x805, \x9cuvre</p>".to_vec()))
                 .with(CODEPAGE, P::Long(1252)),
         ),
+        // A reply of one emoji: text, though no word.
+        ("emoji-only", html("Re: Plan", "<p>\u{1F44D}</p>")),
         (
             "html-empty",
             html("Empty shell", "<html><body><p> </p></body></html>")

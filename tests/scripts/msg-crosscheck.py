@@ -15,8 +15,8 @@
 Reads every .msg in the items zip with extract-msg, from memory, and compares
 subject, sender address, To and CC addresses (local parts, as sets), sent time
 and body text with the records `purview export read` wrote for the same zip.
-The body compared is the HTML body's text when it has any words, else the
-text body, as `export read` chooses; the HTML is decoded with its code page. Body
+The body compared is the HTML body's text unless it is only white space,
+else the text body, as `export read` chooses; the HTML is decoded with its code page. Body
 text is compared as lower-case words: equal under --strict (for generated
 items), otherwise at least 80% alike, because the two readers turn HTML into
 text differently. A field empty in both readers is counted apart, not as
@@ -111,11 +111,11 @@ def html_text(raw):
 
 
 def their_body(message):
-    """The HTML body's text when it has any words, else the text body, as
-    `export read` chooses."""
+    """The HTML body's text when it is not only white space, else the text
+    body, as `export read` chooses."""
     if message.htmlBody:
         text = html_text(html_source(message))
-        if words(text):
+        if text.strip():
             return text
     return message.body or ""
 

@@ -88,13 +88,14 @@ impl Kind {
 /// The PDF names that mark active content: script, actions run on opening
 /// or on a form, launching a program, and embedded files (Docs: ISO
 /// 32000-1, sections 12.6 and 7.11.4).
-const PDF_ACTIVE: [&str; 6] = [
+const PDF_ACTIVE: [&str; 7] = [
     "/JavaScript",
     "/JS",
     "/OpenAction",
     "/AA",
     "/Launch",
     "/EmbeddedFile",
+    "/EmbeddedFiles",
 ];
 
 /// The active-content markers found in a PDF's bytes as written. Markers
@@ -356,6 +357,10 @@ mod tests {
         assert!(pdf_markers(b"%PDF-1.7 plain text page").is_empty());
         assert_eq!(pdf_markers(b"%PDF-1.7 << /JS_config 1 >> /JS"), ["/JS"]);
         assert_eq!(pdf_markers(b"%PDF-1.7 <</Launch<<>>>>"), ["/Launch"]);
+        assert_eq!(
+            pdf_markers(b"%PDF-1.7 << /Names << /EmbeddedFiles 3 0 R >> >>"),
+            ["/EmbeddedFiles"]
+        );
         assert!(caution(Kind::Pdf, &[]).contains("which proves nothing"));
         assert!(caution(Kind::Pdf, &["/JS"]).contains("it holds /JS"));
         assert!(caution(Kind::Png, &[]).contains("look at it raw first"));

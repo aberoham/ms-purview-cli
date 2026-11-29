@@ -553,3 +553,61 @@ async fn an_unreadable_item_or_odd_entry_is_listed_without_guesses_or_names() {
     );
     assert!(!stderr.contains("Brindlewick"), "{stderr}");
 }
+
+#[tokio::test]
+async fn export_attachment_takes_a_negative_index_entry_spaces_and_an_entry_limit() {
+    let harness = Harness::new().await;
+    let (zip, out) = setup(
+        &harness,
+        with_attachments(Message::note("Image"), vec![png()]),
+    );
+    let out_text = out.to_string_lossy().into_owned();
+    let run = harness
+        .run(&[
+            "export",
+            "attachment",
+            &zip,
+            "--entry",
+            ENTRY,
+            "--index",
+            "-1",
+            "--out",
+            &out_text,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert!(
+        run.stderr()
+            .contains("--index must be a whole number from 0"),
+        "{}",
+        run.stderr()
+    );
+    let run = harness
+        .run(&[
+            "export",
+            "attachment",
+            &zip,
+            "--entry",
+            ENTRY,
+            "--max-entry-bytes",
+            "1KiB",
+            "--out",
+            &out_text,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert!(run.stderr().contains("entryTooLarge"), "{}", run.stderr());
+    let spaced = format!("  {ENTRY} ");
+    let run = harness
+        .run(&[
+            "export",
+            "attachment",
+            &zip,
+            "--entry",
+            &spaced,
+            "--out",
+            &out_text,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+}

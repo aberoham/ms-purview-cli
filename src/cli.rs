@@ -1520,10 +1520,17 @@ struct ExportAttachmentArgs {
     #[arg(
         long,
         value_name = "N",
+        allow_negative_numbers = true,
         help = "The attachment's place in the record's attachments, from 0; needed when the \
 item has more than one"
     )]
     index: Option<String>,
+    #[arg(
+        long,
+        value_name = "SIZE",
+        help = "Largest .msg to read, such as 64MiB (default), as for export read"
+    )]
+    max_entry_bytes: Option<String>,
     #[arg(
         long,
         value_name = "DIR",
@@ -2654,7 +2661,8 @@ fn parse_profile(env: &mut Env, output: &OutputOptions, args: ParseProfileArgs) 
     })
 }
 
-/// `purview export read`: local, no sign-in and no configuration read.
+/// `purview export attachment`: local, no sign-in and no configuration
+/// read.
 fn export_attachment(
     env: &mut Env,
     output: &OutputOptions,
@@ -2671,7 +2679,15 @@ fn export_attachment(
     if blank(&args.out) {
         return Err(PurviewError::message("--out was given an empty value"));
     }
-    let entry = not_blank("--entry", args.entry)?;
+    let entry = not_blank("--entry", args.entry)?.trim().to_owned();
+    let max_entry_bytes = match args.max_entry_bytes {
+        None => crate::export::read::DEFAULT_MAX_ENTRY_BYTES,
+        Some(text) => crate::download::parse_size(&not_blank("--max-entry-bytes", text)?)
+            .filter(|size| *size > 0)
+            .ok_or_else(|| {
+                PurviewError::message("--max-entry-bytes must be a size above zero, such as 64MiB")
+            })?,
+    };
     // Parsed here rather than by Clap, whose error repeats the value.
     let index = args
         .index
@@ -2687,7 +2703,7 @@ fn export_attachment(
         entry,
         index,
         out: args.out,
-        max_entry_bytes: crate::export::read::DEFAULT_MAX_ENTRY_BYTES,
+        max_entry_bytes,
     };
     let produced = crate::export::attachment::run(env, output, &request)?;
     Ok(Outcome {
@@ -2696,6 +2712,7 @@ fn export_attachment(
     })
 }
 
+/// `purview export read`: local, no sign-in and no configuration read.
 fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> Result<Outcome> {
     use crate::export::read::{
         ReadRequest, DEFAULT_JOBS, DEFAULT_MAX_BODY_CHARS, DEFAULT_MAX_ENTRY_BYTES, MAX_JOBS,

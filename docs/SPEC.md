@@ -1805,7 +1805,7 @@ An entry over the cap gets
  "sender":{"name":"Alex Example","address":"alex@contoso.example"},
  "to":[{"name":"Sam Example","address":"sam@contoso.example"}],"cc":[],
  "sent":"2025-03-02T09:13:58Z","received":"2025-03-02T09:14:00Z",
- "attachments":[{"name":"plan.xlsx","size":48211}],
+ "attachments":[{"name":"plan.xlsx","size":48211,"contentType":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","embedded":false}],
  "headers":null,"body":"…","bodySource":"html","bodyTruncated":false,"quotedCut":true,
  "error":null}
 ```
@@ -1899,7 +1899,7 @@ Writes one attachment of one `.msg` into `--out`, an existing directory that is 
 (on Windows, not a reparse point), with no sign-in. `--entry` is matched exactly against the
 zip's entry names, and `--index` is the attachment's place in the record's `attachments`,
 from 0, needed when there is more than one. The entry is read under the limits of `export
-read`. Only content recognised from its leading bytes is written: PNG, JPEG, GIF, BMP (with
+read`, `--max-entry-bytes` included. Only content recognised from its leading bytes is written: PNG, JPEG, GIF, BMP (with
 a known header size), WebP, TIFF, PDF, and UTF-8 text with no control character but tab,
 line feed, carriage return and form feed, and not starting `#!`. Anything else (programs,
 archives, office files with possible macros, scripts starting `#!`) is refused, as are an
@@ -1912,7 +1912,7 @@ on Unix, and an existing file is never replaced. The result gives `entry`, `inde
 printed. None of the kinds written is safe to open as such (an image or text can carry a
 parser exploit, a PDF script and embedded files), so `caution`, also a `warning:` line on
 stderr, says to look at the file raw first. `activeContent` lists the PDF names `/JavaScript`,
-`/JS`, `/OpenAction`, `/AA`, `/Launch` and `/EmbeddedFile` found in the uncompressed bytes;
+`/JS`, `/OpenAction`, `/AA`, `/Launch`, `/EmbeddedFile` and `/EmbeddedFiles` found in the uncompressed bytes;
 a marker inside a compressed object stream is not seen, so an empty list proves nothing.
 Abe's decision of 29 November 2026: tell the reader to be careful with every type and to
 read it raw first, rather than refuse PDF. Messages never repeat `--entry` or

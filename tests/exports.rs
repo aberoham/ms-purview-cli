@@ -1631,3 +1631,18 @@ async fn the_resume_check_gives_the_size_and_the_warning_when_the_report_cannot_
     );
     assert_eq!(setup.downloaded_keys().await, ["report"]);
 }
+
+#[tokio::test]
+async fn the_resume_check_gives_the_size_when_there_is_no_report_part() {
+    let mut setup = Setup::new().await;
+    setup.parts.remove(0);
+    setup.get(&operation_path(), setup.succeeded()).await;
+    setup.serve().await;
+    let run = setup.check().await;
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains("its report could not be counted, in 1 items part of"),
+        "{stderr}"
+    );
+    assert!(setup.downloaded_keys().await.is_empty());
+}

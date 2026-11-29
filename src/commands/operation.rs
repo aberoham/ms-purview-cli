@@ -477,17 +477,21 @@ async fn check_collection(
             sanitize(reason["message"].as_str().unwrap_or_default())
         );
     }
+    let export = record.action(Source::Single) == Action::ExportResult;
     if names.is_empty() {
         let _ = writeln!(
             session.env.stderr,
             "warning: collection unchecked: {}",
             super::action::NO_EVIDENCE_FILE
         );
+        if export {
+            let notice = super::action::export_count_notice(record, &[], check.limits, operation);
+            let _ = writeln!(session.env.stderr, "{notice}");
+        }
         return Ok(Some(Collection::Unchecked));
     }
     // Each candidate in Graph's order, fetched on its own, until one holds
     // the evidence: a later file that fails cannot hide an earlier result.
-    let export = record.action(Source::Single) == Action::ExportResult;
     let mut fetched_reports: Vec<super::download::Done> = Vec::new();
     for name in names {
         let request = super::download::Request {

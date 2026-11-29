@@ -1484,7 +1484,10 @@ async fn the_download_command_keeps_the_out_directory() {
     let out_text = out.to_string_lossy().into_owned();
     let run = setup.run(&["--json", "--yes", "--out", &out_text]).await;
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
-    let message = run.json()["outcome"]["reasons"][0]["message"].to_string();
+    let message = run.json()["outcome"]["reasons"][0]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(
         message.contains(&format!(" --out '{out_text}'")),
         "{message}"
@@ -1546,4 +1549,32 @@ async fn a_file_that_is_neither_report_nor_items_counts_towards_max_size() {
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
     assert_eq!(run.json()["results"]["result"]["items"]["itemsParts"], 2);
     assert_eq!(setup.downloaded_keys().await, ["report"]);
+}
+
+#[tokio::test]
+async fn a_report_part_with_statistics_and_items_files_stops_the_items() {
+    let mut setup = Setup::new().await;
+    setup.parts.insert(
+        1,
+        Part {
+            name: "Reports-with-statistics.zip",
+            key: "report2",
+            bytes: zip_of(&[
+                (
+                    "Statistics-2026-01-05_09-00-00.csv",
+                    b"\xef\xbb\xbfStatType\r\n",
+                ),
+                (
+                    "Items_0_2026-01-05_09-00-00.csv",
+                    b"\xef\xbb\xbfSubject\r\nx\r\n",
+                ),
+            ]),
+        },
+    );
+    setup.ready_with(2, 1, 0).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let codes = run.json()["outcome"]["reasons"].to_string();
+    assert!(codes.contains("ItemsNotDownloaded"), "{codes}");
+    assert!(!setup.downloaded_keys().await.contains(&"items1".to_owned()));
 }

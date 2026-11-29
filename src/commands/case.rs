@@ -570,8 +570,16 @@ pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
         .map(|entry| entry.path())
         .filter(|path| matches!(crate::config::check_dir_kind(path), Ok(Some(_))))
         .collect();
-    // An empty case folder holds nothing to remove.
-    if operations.is_empty() {
+    // A folder with no file in it, such as one a cancelled download
+    // left, holds nothing to remove.
+    let holds_file = |operation: &PathBuf| {
+        std::fs::read_dir(operation).is_ok_and(|files| {
+            files
+                .flatten()
+                .any(|file| file.file_type().is_ok_and(|kind| kind.is_file()))
+        })
+    };
+    if !operations.iter().any(holds_file) {
         return None;
     }
     let with_items = operations
@@ -602,7 +610,12 @@ pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
     let exact = dir.to_string_lossy();
     let shown = crate::output::sanitize(&exact);
     // A path that does not show as it is gets no command to copy.
-    let how = if shown == exact {
+    // Windows has no `trash` command: the folder goes to the Recycle Bin
+    // from File Explorer.
+    let how = if cfg!(windows) {
+        ", for example by deleting it in File Explorer, which moves it to the Recycle Bin"
+            .to_owned()
+    } else if shown == exact {
         format!(
             ", for example with: trash {}",
             super::operation::shell_word(&exact)

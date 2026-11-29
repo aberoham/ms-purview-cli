@@ -680,8 +680,12 @@ async fn a_close_names_the_local_copies_of_the_case_and_how_to_remove_them() {
         stderr.contains("holds reports downloaded for this case"),
         "{stderr}"
     );
-    let quoted = format!("trash '{}'", case_dir.to_string_lossy());
-    assert!(stderr.contains(&quoted), "{stderr}");
+    if cfg!(windows) {
+        assert!(stderr.contains("Recycle Bin"), "{stderr}");
+    } else {
+        let quoted = format!("trash '{}'", case_dir.to_string_lossy());
+        assert!(stderr.contains(&quoted), "{stderr}");
+    }
 
     let items = (
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002",
@@ -709,6 +713,7 @@ async fn a_folder_named_like_an_items_part_is_not_message_content() {
         .join(CASE)
         .join("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001");
     std::fs::create_dir_all(operation.join("Items.1.001.zip")).unwrap();
+    std::fs::write(operation.join("Reports-x.zip"), b"zip").unwrap();
     let run = harness
         .run_with(&close(&["--json", "--yes"]), |env, _| {
             env.data_dir = Some(root.clone());
@@ -726,7 +731,13 @@ async fn a_folder_named_like_an_items_part_is_not_message_content() {
 async fn an_empty_case_folder_gets_no_notice() {
     let harness = ready(&[case("closed", MARKED)]).await;
     let root = harness.root.path().join("data");
-    std::fs::create_dir_all(root.join("cases").join(CASE)).unwrap();
+    // An operation folder with no file, as a cancelled download leaves.
+    std::fs::create_dir_all(
+        root.join("cases")
+            .join(CASE)
+            .join("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001"),
+    )
+    .unwrap();
     let run = harness
         .run_with(&close(&["--json", "--yes"]), |env, _| {
             env.data_dir = Some(root.clone());

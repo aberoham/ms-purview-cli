@@ -382,7 +382,9 @@ directory, not a link, a `notice:` line on stderr names it, says whether any ope
 folder in it holds an `Items.*.zip` part (message bodies and attachments) or only reports,
 whose `Conversation name` column can hold the first words of messages (Observed), and gives
 `trash <folder>` with the absolute path quoted for a shell; a path that does not show as it
-is (a control character, say) gets no command. Only a regular file counts as an items part.
+is (a control character, say) gets no command, and on Windows, which has no `trash`, the
+notice says to delete the folder in File Explorer, which moves it to the Recycle Bin. A case
+folder with no file in any operation folder gets no notice. Only a regular file counts as an items part.
 The root is read from `defaults.data_dir` alone, so a bad download limit does not stop a
 close. The tool deletes nothing itself. `--out`
 directories are not known to it and are not named.
@@ -654,7 +656,8 @@ within a limit the plan states.
   `ItemsNotDownloaded`, whose message names the counts and `purview --account=<account>
   download <case> <op>` (with `--out` when one was given), which fetches the items after the
   requester agrees. Every report part is counted and the counts added; a part with no items
-  file adds nothing, and one not downloaded or unreadable stops the items download.
+  file adds nothing; one that holds an items file but does not read as an item report, one
+  not downloaded and one unreadable each stop the items download.
   `volume.export_items_per_estimated_item` is read only when it sets the limit, so a bad
   value does not stop `--max-items`, `--no-download` or `--no-wait`. `--max-items` and `--max-size` need the
   download, so they conflict with `--no-download` and `--no-wait`. A stopped export resumes as

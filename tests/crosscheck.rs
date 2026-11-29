@@ -46,7 +46,7 @@ fn items() -> Vec<(&'static str, Message)> {
         (
             "cp1252",
             Message::note("Café")
-                .with(HTML, P::Binary(b"<p>caf\xe9 \x805</p>".to_vec()))
+                .with(HTML, P::Binary(b"<p>caf\xe9 \x805, \x9cuvre</p>".to_vec()))
                 .with(CODEPAGE, P::Long(1252)),
         ),
         (

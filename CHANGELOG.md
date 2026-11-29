@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `SKILL.md`, the guidance for an AI agent running `purview`: when to ask before a case, how to scope a search, the dry-run-then-approve order, and how to handle message bodies from `export read`.
+- CI now compares `export read` with `extract-msg` on generated `.msg` items (the `msg-crosscheck` job). `tests/scripts/msg-crosscheck.py` now exits 1 when `extract-msg` cannot read an item or a field, apart from an `unsupportedClass` item, or when nothing was compared.
+
 - Add `purview export read --report <Reports-…zip | Items_N_*.csv>`, which joins each item to its report row as `export index` does and adds `joined` and the row's `date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` to every record (`null` without a report or a row). It exits 4 when an item read has no row, and under `--json` an exit 4 now carries `outcome` with its reasons. Parts are named from `manifest.json`, and every zip is opened and the report read before anything is written, so a zip that cannot be read now fails the run before any record.
 - Add `export read` options: the filters of `parse items` (with `--report`); `--entry` and `--immutable-id` to read only some items; `--body text|html|none`; `--headers`; `--cut-quoted`, which cuts a text body at the first quoted-reply marker and sets `quotedCut`; `--thread-dedup`, which drops an item with the same Internet message ID as an earlier one, or, for an item without one, the same conversation, date and sender; `--jsonl`; and `--force-buffer` for `--json` past 10,000 items.
 - Add `purview export read --jobs N` (1 to 16, default 4): items are parsed on that many threads, with at most twice as many read and not yet written (under `--json`, not yet added to the document, which holds up to 10,000 records), and the output is the same for every value. A panic while one item is parsed gives that item `cfbInvalid` and the run goes on.

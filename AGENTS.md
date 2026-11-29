@@ -424,7 +424,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   with flow 12 and the memory test (ignored by default; run it with
   `--release`);
   `tests/joins.rs` runs `export read` with `--report`, the selection,
-  the filters and the thread options;
+  the filters and the thread options; `tests/crosscheck.rs` (ignored)
+  writes the items zip that the `msg-crosscheck` CI job reads into
+  `$PURVIEW_CROSSCHECK_DIR`;
   `tests/indexes.rs` runs `export index` on items zips and reports it
   writes;
   `tests/write_allow_list.rs` scans `src/` and `build.rs` for HTTP write
@@ -644,7 +646,14 @@ helper, run `python3 .github/scripts/test_macos_signing.py`.
 For changes to `src/msg/` or `export read`, run the cross-check against
 `extract-msg` on an export you may read: `uv run
 tests/scripts/msg-crosscheck.py <items.zip> <export-read.jsonl>`. It
-prints counts only, never a value.
+prints counts only, never a value, and exits 1 when the readers disagree.
+CI's `msg-crosscheck` job runs it on generated items; to run that locally,
+`PURVIEW_CROSSCHECK_DIR=<dir> cargo test --test crosscheck -- --ignored`,
+then `purview export read <dir>/Items.1.001.zip > <dir>/read.jsonl`
+(exit 4: one item is `unsupportedClass`), then the script on both. A
+change to `msggen` or to what `export read` writes can need a change to
+the fixture or the script; `docs/SPEC.md` section 3.5, "Settled in PR
+5.3", lists what each covers.
 
 A passing suite does not show that the tenant behaves this way. Report live
 checks separately, and update `docs/api-notes.md` with what they observed.

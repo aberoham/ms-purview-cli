@@ -574,9 +574,11 @@ pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
     // left, holds nothing to remove.
     let holds_file = |operation: &PathBuf| {
         std::fs::read_dir(operation).is_ok_and(|files| {
-            files
-                .flatten()
-                .any(|file| file.file_type().is_ok_and(|kind| kind.is_file()))
+            // The download lock is left even when nothing was published.
+            files.flatten().any(|file| {
+                file.file_type().is_ok_and(|kind| kind.is_file())
+                    && file.file_name() != crate::download::LOCK_FILE
+            })
         })
     };
     if !operations.iter().any(holds_file) {

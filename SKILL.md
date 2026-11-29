@@ -95,7 +95,8 @@ another way. A requester who needs a hold must ask a person to place it.
   holds message content. Before you remove it, look at every item that
   `export read` could not read (see below), or tell the requester they
   were not read. Then move the folder to the Trash with the `trash`
-  command the notice gives. The notice does not know `--out` folders: for
+  command the notice gives, or on Windows delete it in File Explorer,
+  which moves it to the Recycle Bin. The notice does not know `--out` folders: for
   those, remove the files that the result's `files` lists.
 
 ## Plan, show, then approve

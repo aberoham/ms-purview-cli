@@ -731,13 +731,14 @@ async fn a_folder_named_like_an_items_part_is_not_message_content() {
 async fn an_empty_case_folder_gets_no_notice() {
     let harness = ready(&[case("closed", MARKED)]).await;
     let root = harness.root.path().join("data");
-    // An operation folder with no file, as a cancelled download leaves.
-    std::fs::create_dir_all(
-        root.join("cases")
-            .join(CASE)
-            .join("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001"),
-    )
-    .unwrap();
+    // An operation folder with only the download lock, as a cancelled
+    // download leaves.
+    let operation = root
+        .join("cases")
+        .join(CASE)
+        .join("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001");
+    std::fs::create_dir_all(&operation).unwrap();
+    std::fs::write(operation.join(".purview-download.lock"), b"").unwrap();
     let run = harness
         .run_with(&close(&["--json", "--yes"]), |env, _| {
             env.data_dir = Some(root.clone());

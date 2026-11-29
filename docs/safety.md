@@ -263,7 +263,8 @@ The command reads only the `Reports-…zip` part's Locations file for
 entry of an `Items.*.zip` part is read, and item content is never
 printed. Closing the case does not remove the files: `case close` names
 the case's folder in the data directory on stderr, says whether it holds
-an items part, and gives a `trash` command for it. Remove the folder when
+an items part, and gives a `trash` command for it (on Windows, it says
+to delete the folder in File Explorer). Remove the folder when
 the work is done.
 
 `purview operation get <case> <op> --check` runs the same collection

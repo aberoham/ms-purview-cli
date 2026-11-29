@@ -647,13 +647,14 @@ For changes to `src/msg/` or `export read`, run the cross-check against
 `extract-msg` on an export you may read: `uv run
 tests/scripts/msg-crosscheck.py <items.zip> <export-read.jsonl>`. It
 prints counts only, never a value, and exits 1 when the readers disagree.
-On an export, bodies need only be 80% alike; `--exact-body` requires equal
-words, and `--expect-error ENTRY=CODE` fixes which items may have an
-error.
+On an export, bodies need only be 80% alike; `--strict`, for generated
+items, requires equal words, an agreement on every field and none of the
+outcomes only real exports explain, and `--expect-error ENTRY=CODE` fixes
+which items may have an error.
 CI's `msg-crosscheck` job runs it on generated items; to run that locally,
 `PURVIEW_CROSSCHECK_DIR=<dir> cargo test --test crosscheck -- --ignored`,
 then `purview export read <dir>/Items.1.001.zip > <dir>/read.jsonl`
-(exit 4: one item is `unsupportedClass`), then the script on both with
+(exit 4: two items have an error), then the script on both with
 the options in `.github/workflows/ci.yml`. A
 change to `msggen` or to what `export read` writes can need a change to
 the fixture or the script; `docs/SPEC.md` section 3.5, "Settled in PR

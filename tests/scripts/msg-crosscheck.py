@@ -10,14 +10,14 @@
 """Cross-check `purview export read` against extract-msg (development only).
 
     uv run tests/scripts/msg-crosscheck.py <items.zip> <export-read.jsonl>
-        [--exact-body] [--expect-error ENTRY=CODE]...
+        [--strict] [--expect-error ENTRY=CODE]...
 
 Reads every .msg in the items zip with extract-msg, from memory, and compares
 subject, sender address, To and CC addresses (local parts, as sets), sent time
 and body text with the records `purview export read` wrote for the same zip.
 The body compared is the HTML body's text when there is one, else the text
 body, as `export read` chooses; the HTML is decoded with its code page. Body
-text is compared as lower-case words: equal under --exact-body (for generated
+text is compared as lower-case words: equal under --strict (for generated
 items), otherwise at least 80% alike, because the two readers turn HTML into
 text differently. A field empty in both readers is counted apart, not as
 agreeing. Prints counts only, never a value, so it can run on a private
@@ -29,7 +29,11 @@ record, more than one, or a record names no entry in the zip; extract-msg
 cannot read an item or a field (apart from an item `export read` gives as
 `unsupportedClass`, the one exemption in docs/SPEC.md section 8.7); no field
 was compared at all; or, when any --expect-error is given, a record's error
-is not the one expected for its entry (none for an entry not named).
+is not the one expected for its entry (none for an entry not named). Under
+--strict it also exits 1 when a field never agreed on any item, or when an
+item was counted apart for a reason seen in real exports (a sender with no
+SMTP address, a sender in another domain, recipients without addresses),
+because generated items have none.
 
 The shipped binary never needs this script or Python (AGENTS.md).
 """
@@ -186,6 +190,17 @@ def compare_recipients(record, field, their_listed, counts):
     return None
 
 
+# The fields compared, and the outcomes counted apart that only real exports
+# explain; --strict refuses them.
+FIELDS = ("subject", "sent", "from", "to", "cc", "body")
+APART = (
+    "from: no SMTP address in either",
+    "from: same local part, other domain",
+    "to: no SMTP addresses from extract-msg",
+    "cc: no SMTP addresses from extract-msg",
+)
+
+
 def compare_body(record, their_body, counts, exact):
     ours_body = (record.get("body") or "").strip()
     if their_body.strip():
@@ -234,7 +249,7 @@ def arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("zip_path", metavar="items.zip")
     parser.add_argument("jsonl_path", metavar="export-read.jsonl")
-    parser.add_argument("--exact-body", action="store_true")
+    parser.add_argument("--strict", action="store_true")
     parser.add_argument(
         "--expect-error", action="append", default=[], metavar="ENTRY=CODE"
     )
@@ -293,7 +308,7 @@ def main(argv):
                 else:
                     counts["extract-msg could not read"] += 1
                 continue
-            compare(record, their_fields(message), counts, args.exact_body)
+            compare(record, their_fields(message), counts, args.strict)
     for key in sorted(key for key in counts if counts[key]):
         print(f"{key}: {counts[key]}")
     failed = (
@@ -313,6 +328,13 @@ def main(argv):
             if not key.endswith(": unsupportedClass")
         )
         or not any(key.endswith(": agree") for key in counts)
+        or (
+            args.strict
+            and (
+                any(not counts[f"{field}: agree"] for field in FIELDS)
+                or any(counts[key] for key in APART)
+            )
+        )
     )
     return 1 if failed else 0
 

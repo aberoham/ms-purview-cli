@@ -1102,7 +1102,7 @@ Settled in PR 5.3 (the CI cross-check):
 - The items are generated when the job runs, never committed: `tests/crosscheck.rs`, an
   ignored test, writes `Items.1.001.zip` of `msggen` items to `$PURVIEW_CROSSCHECK_DIR`.
   The job runs it with `--ignored`, then `purview export read` on the zip, which must exit
-  4 exactly (the fixture holds one `unsupportedClass` item), then the script. The items
+  4 exactly (two items have an error, `noBody` and `unsupportedClass`), then the script. The items
   cover an HTML body with CC recipients, a text body, both bodies with different words, a
   cp1252 HTML body, VML
   leftovers, a message sent on behalf of another mailbox, a message whose strings are all
@@ -1132,9 +1132,12 @@ Settled in PR 5.3 (the CI cross-check):
 - Bodies are compared as lower-case words. On an export they need only be 80% alike,
   because `html2text` and the script's own tag stripping turn HTML into text differently:
   on the private export every body was alike and none equal (Observed). The job passes
-  `--exact-body`, under which the generated bodies must be equal, and `--expect-error`
-  for the two items with an error (`noBody` for the RTF item, `unsupportedClass` for the
-  Teams one), so that any other item with an error fails it.
+  `--strict`, under which the generated bodies must be equal, every field must agree on
+  at least one item, and no item may be counted apart for a reason only real exports
+  explain (a sender with no SMTP address or in another domain, recipients without
+  addresses). It also passes `--expect-error` for the two items with an error (`noBody`
+  for the RTF item, `unsupportedClass` for the Teams one), so that any other item with an
+  error fails it.
   On the maintainer's private export it gave the counts recorded for the first `.msg`
   reader PR and exited 0 (Observed).
 - `extract-msg`'s own dependencies are held by `exclude-newer` in the script's metadata,
@@ -3091,7 +3094,7 @@ runs are never cancelled.
 - **`msg-crosscheck`** (from PR 5.3): Ubuntu, `astral-sh/setup-uv` pinned by SHA and `uv`
   by version; generates the items zip (`cargo test --test crosscheck -- --ignored`), runs
   `purview export read` on it, which must exit 4, and runs
-  `tests/scripts/msg-crosscheck.py` on both with `--exact-body` and the expected errors,
+  `tests/scripts/msg-crosscheck.py` on both with `--strict` and the expected errors,
   which must exit 0.
 
 **`public-data.yml`** (from PR 0.1). It runs on every pull request and every push to `main`,

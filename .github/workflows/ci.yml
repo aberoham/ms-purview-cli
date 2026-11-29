@@ -111,8 +111,8 @@ jobs:
         env:
           PURVIEW_CROSSCHECK_DIR: ${{ runner.temp }}/crosscheck
       - run: cargo build --release --locked
-      # The fixture holds one unsupportedClass item, so export read must
-      # exit 4, and any other exit code fails the job.
+      # Two generated items have an error (noBody and unsupportedClass), so
+      # export read must exit 4, and any other exit code fails the job.
       - name: Read the items with export read
         shell: bash
         run: |
@@ -124,14 +124,14 @@ jobs:
             echo "export read exited ${status}, expected 4" >&2
             exit 1
           fi
-      # The generated bodies must agree word for word, and only the two
-      # items named may have an error.
+      # Under --strict every field must agree on some item, the bodies word
+      # for word, and only the two items named may have an error.
       - name: Compare with extract-msg
         shell: bash
         run: |
           set -euo pipefail
           dir="${RUNNER_TEMP}/crosscheck"
           uv run tests/scripts/msg-crosscheck.py "${dir}/Items.1.001.zip" "${dir}/read.jsonl" \
-            --exact-body \
+            --strict \
             --expect-error Exchange/Items/rtf-plain.msg=noBody \
             --expect-error Exchange/Items/teams-system.msg=unsupportedClass

@@ -1008,9 +1008,16 @@ async fn an_uncommon_word_in_the_query_is_named_in_the_estimate_plan() {
         "{warnings}"
     );
     assert!(!warnings.contains("Brindlewick"), "{warnings}");
-    let words = plan["preflight"].to_string();
-    assert!(words.contains("uncommonWords"), "{words}");
-    assert!(words.contains("[UNTRUSTED:"), "{words}");
+    let words = plan["preflight"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|entry| entry.get("uncommonWords"))
+        .expect("an uncommonWords entry")
+        .clone();
+    let word = words[0].as_str().unwrap();
+    assert!(word.starts_with("[UNTRUSTED:"), "{word}");
+    assert!(word.contains("Brindlewick"), "{word}");
 }
 
 /// Without a Count column the locations with hits are unknown, so

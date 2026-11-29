@@ -343,13 +343,16 @@ fn begins_a_common_word(stem: &str) -> bool {
     // KQL may read a separator as a space, so the stem is the words before
     // its last one, which must be common, and that last one, which the `*`
     // completes. A separator at the end, as in `invoic-*`, ends no word.
+    // Folded first, so that a letter whose lower case has a combining mark
+    // (`İ`) splits nothing.
+    let stem = plain(stem);
     let stem = stem.trim_end_matches(|character: char| !character.is_alphabetic());
     let Some(at) = stem.rfind(|character: char| !character.is_alphabetic()) else {
-        return begins_word(&plain(stem));
+        return begins_word(stem);
     };
     let (before, last) = stem.split_at(at);
     let last = &last[last.chars().next().map_or(0, char::len_utf8)..];
-    is_common(before) && begins_word(&plain(last))
+    is_common(before) && begins_word(last)
 }
 
 fn begins_word(start: &str) -> bool {
@@ -566,6 +569,9 @@ mod tests {
             ("headcounts", Rule::Plain),
             ("wouldn\u{2019}t\u{2019}ve", Rule::Plain),
             ("manœuvre", Rule::Plain),
+            ("İnvoic*", Rule::Plain),
+            ("signins", Rule::Plain),
+            ("ediscovery", Rule::Plain),
             ("KPIs", Rule::Plain),
             ("SLAs", Rule::Plain),
             ("lifecycles", Rule::Plain),

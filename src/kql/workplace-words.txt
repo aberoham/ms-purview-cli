@@ -1,3 +1,7 @@
+addon
+addons
+admin
+admins
 aftercare
 antivirus
 appraisals
@@ -19,12 +23,15 @@ changelog
 chatbot
 chatbots
 checkin
+checkins
 checklist
 checklists
 checkout
 cleanup
 codebase
 cofounder
+config
+configs
 coworker
 coworkers
 cybersecurity
@@ -38,6 +45,7 @@ deliverables
 devops
 dropdown
 ecommerce
+ediscovery
 email
 emailed
 emailing
@@ -50,8 +58,10 @@ feedback
 firewall
 firewalls
 followup
+followups
 frontend
 frontends
+gdpr
 geofence
 groupchat
 handoff
@@ -141,7 +151,11 @@ screenshot
 screenshots
 selfie
 shortlist
+signin
+signins
 signoff
+signon
+signout
 signup
 signups
 skillset

@@ -2313,10 +2313,13 @@ First match wins:
    specific. KQL may read such a separator as a space (Docs), so one at the edge of a word
    is not evidence of a name.
 7. A token that is not made of common English words → specific (taken for a name). It is
-   split into words at anything that is not a letter, a possessive or contraction counts by
-   the part before its apostrophe, and each word is looked up, ignoring case, in two bundled
-   lists. `src/kql/common-words.txt` is SCOWL (en-wl/wordlist, tag rel-2026.02.25) at size
-   60, American and British spellings, lower-case entries of four letters or more, made by
+   split into words at anything that is not a letter, an apostrophe or a combining mark; a
+   contraction or possessive loses its endings (`doesn't` is `does`), an apostrophe left inside
+   splits the word again (`o'brien` is `o` and `brien`), a plural in `-s` counts as its
+   singular, and accents and ligatures are folded. Each word is looked up, ignoring case, in
+   two bundled lists. `src/kql/common-words.txt` is SCOWL (en-wl/wordlist, tag rel-2026.02.25)
+   at size 60, American and British spellings, every entry of four letters or more (capitalised
+   entries and abbreviations kept, lower-cased), made by
    `tests/scripts/common-words.py`; its licence is in NOTICE. `src/kql/workplace-words.txt`,
    kept by hand, adds workplace and IT words that SCOWL writes as two words or hyphenated
    (`onboarding`, `roadmap`, `headcount`). A `*` stem (rule 5) is common

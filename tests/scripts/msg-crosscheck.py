@@ -60,6 +60,7 @@ def words(text):
 # The error codes `export read` writes; any other value is counted as
 # "other", so that a record's text never reaches the output.
 ERRORS = {
+    "bodyDecode",
     "cfbInvalid",
     "entryTooLarge",
     "entryUnreadable",
@@ -69,11 +70,39 @@ ERRORS = {
 }
 
 
+# Windows code pages whose Python codec is not `cp<number>`.
+CODECS = {
+    65001: "utf-8",
+    1200: "utf-16-le",
+    1201: "utf-16-be",
+    10000: "mac_roman",
+    10007: "mac_cyrillic",
+    20127: "ascii",
+    20866: "koi8_r",
+    21866: "koi8_u",
+    50220: "iso2022_jp",
+    50221: "iso2022_jp",
+    50222: "iso2022_jp",
+    51932: "euc_jp",
+    **{28590 + n: f"iso8859_{n}" for n in range(1, 10)},
+}
+
+
+def html_source(message):
+    """The HTML body as text: a binary PidTagHtml decoded with
+    PidTagInternetCodepage (UTF-8 when it is missing), by Python's codecs
+    rather than by guessing. An unknown code page is an error, so the body
+    counts as unread."""
+    raw = message.htmlBody
+    if not isinstance(raw, bytes):
+        return raw
+    prop = message.props.get("3FDE0003")
+    codepage = prop.value if prop is not None else 65001
+    return raw.decode(CODECS.get(codepage, f"cp{codepage}"))
+
+
 def html_text(raw):
-    """extract-msg's HTML body, decoded with its code page (extract-msg's
-    prepared body is UTF-8), as rough text for the word comparison."""
-    if isinstance(raw, bytes):
-        raw = raw.decode("utf-8", "replace")
+    """An HTML body as rough text, for the word comparison."""
     raw = re.sub(r"(?is)<(head|style|script)\b.*?</\1\s*>|<!--.*?-->", " ", raw or "")
     return html.unescape(re.sub(r"<[^>]+>", " ", raw))
 
@@ -95,9 +124,7 @@ def their_fields(message):
         ),
         # HTML first, as `export read` chooses.
         "body": lambda: (
-            html_text(message.htmlBodyPrepared)
-            if message.htmlBody
-            else message.body or ""
+            html_text(html_source(message)) if message.htmlBody else message.body or ""
         ),
     }
     fields = {}
@@ -293,6 +320,7 @@ def main(argv):
     with zipfile.ZipFile(args.zip_path) as archive:
         names = [name for name in archive.namelist() if name.lower().endswith(".msg")]
         counts["records for no entry"] += len(set(ours) - set(names))
+        counts["expected errors for no entry"] += len(set(expected) - set(names))
         for name in names:
             counts["items"] += 1
             record = ours.get(name)
@@ -319,6 +347,7 @@ def main(argv):
                 "missing from export read",
                 "records repeated",
                 "records for no entry",
+                "expected errors for no entry",
                 "export read error not as expected",
             )
         )

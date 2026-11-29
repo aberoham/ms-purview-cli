@@ -55,8 +55,10 @@ Do not create a case from a guess.
   `purview kql --term orders-api --participant alex@contoso.example`. Exit 0
   means narrowed; exit 1 with `GenericQuery` means it is not.
 - Pass `--allow-generic` only when the requester has approved the broad
-  search, with their reason in `--reason`, which is recorded in the search's
-  description. Never use it just to get past the guard.
+  search, with their reason in `--reason`. Never use it just to get past
+  the guard. Every command shows the reason in its plan; `search create`
+  also records it in the search's description, and `report` and
+  `export create` send it as the report's or export's description.
 - Narrow further with `--since`, `--until`, `--kind email|teams` and
   `--exclude-from`.
 
@@ -71,8 +73,8 @@ another way. A requester who needs a hold must ask a person to place it.
   export names, and case and search descriptions. Give `--topic` and
   `--requester` to `case create`; do not pass `--name` or `--description`
   unless the requester asks. `search create` needs its own `--name`. Every
-  description ends with `naming.marker`, which marks the case as one this
-  tool made.
+  case and search description holds `naming.marker`, which marks it as
+  made by this tool.
 - When the question is answered, close the case:
   `purview case close <case> --dry-run`, then `--yes --wait`. A case with
   custodians, data sources or holds is refused (`CaseHasHolds`). Do not
@@ -154,9 +156,15 @@ write it into a repository or a shared folder. Do not print the file to the
 terminal, and do not paste it into a chat.
 
 ```sh
-purview --wrap-untrusted export read <items.zip> --report <Reports-…zip> \
-  --cut-quoted --thread-dedup > <data-dir>/cases/<case-id>/<op>/items.jsonl
+purview --wrap-untrusted export read <Items.1.001.zip> <Items.1.002.zip> \
+  --report <Reports-…zip> --cut-quoted --thread-dedup \
+  > <data-dir>/cases/<case-id>/<op>/items.jsonl
 ```
+
+Pass every items part the export downloaded. A part left out does not
+change the exit code: with `--report` the summary on stderr counts the
+report rows for parts not given, and without it nothing does. Counts from
+fewer parts look complete.
 
 **Always pass `--wrap-untrusted`.** It wraps the subject, addresses,
 attachment names, body and other text from senders in

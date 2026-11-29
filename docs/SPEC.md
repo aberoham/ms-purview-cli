@@ -1104,7 +1104,7 @@ Settled in PR 5.3 (the CI cross-check):
   The job runs it with `--ignored`, then `purview export read` on the zip, which must exit
   4 exactly (two items have an error, `noBody` and `unsupportedClass`), then the script. The items
   cover an HTML body with CC recipients, a text body, both bodies with different words, a
-  cp1252 HTML body, VML
+  cp1252 HTML body, a Windows-1251 HTML body with no charset declaration, VML
   leftovers, a message sent on behalf of another mailbox, a message whose strings are all
   8-bit, an RTF-only body without HTML, and a Teams system message.
 - `extract-msg` 0.55.0 read `msggen` items as it reads exported ones, with three
@@ -1123,8 +1123,11 @@ Settled in PR 5.3 (the CI cross-check):
     29 November 2026); it adds the encapsulated item to the fixture.
 - The script reads each field on its own, so a field `extract-msg` cannot read is counted
   and the other fields are still compared. The body it compares is the HTML body's text
-  when there is one, else the text body, as `export read` chooses, with the HTML decoded
-  by `extract-msg` with its code page. It exits 1 when a field differs; an entry has no
+  when there is one, else the text body, as `export read` chooses. A binary HTML body is
+  decoded by the script with Python's codec for `PidTagInternetCodepage` (UTF-8 when it is
+  missing), because `extract-msg` 0.55.0's prepared HTML guesses the encoding: a Windows-1251
+  body without a charset declaration came out as Windows-1252 (Observed, 29 November 2026).
+  An unknown code page leaves the body unread, which fails the run. It exits 1 when a field differs; an entry has no
   record or more than one, or a record names no entry; `extract-msg` cannot read an item
   or a field (apart from an item `export read` gives as `unsupportedClass`, the one
   exemption of section 8.7); or no field was compared. Error codes are printed only from
@@ -1137,7 +1140,7 @@ Settled in PR 5.3 (the CI cross-check):
   explain (a sender with no SMTP address or in another domain, recipients without
   addresses). It also passes `--expect-error` for the two items with an error (`noBody`
   for the RTF item, `unsupportedClass` for the Teams one), so that any other item with an
-  error fails it.
+  error fails it, and an entry it names that is not in the zip fails it too.
   On the maintainer's private export it gave the counts recorded for the first `.msg`
   reader PR and exited 0 (Observed).
 - `extract-msg`'s own dependencies are held by `exclude-newer` in the script's metadata,

@@ -50,6 +50,13 @@ fn items() -> Vec<(&'static str, Message)> {
                 .with(CODEPAGE, P::Long(1252)),
         ),
         (
+            // No charset in the markup: only the code page says what it is.
+            "cp1251",
+            Message::note("Cyrillic")
+                .with(HTML, P::Binary(b"<p>\xcf\xf0\xe8\xe2\xe5\xf2</p>".to_vec()))
+                .with(CODEPAGE, P::Long(1251)),
+        ),
+        (
             "vml",
             html(
                 "VML",

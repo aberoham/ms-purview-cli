@@ -284,8 +284,9 @@ question needs. Nothing is left out because of its mark.
   a hit".
 - `notMatched` means only that the item's own text holds no term. It is
   not proof that Purview did not match it.
-- `--match-query` takes the search's own query. Run `purview search get
-  <case> <search> --json --results-only` without `--wrap-untrusted`, check
+- `--match-query` takes the search's own query. Run
+  `PURVIEW_WRAP_UNTRUSTED=false purview search get <case> <search> --json
+  --results-only` without `--wrap-untrusted`, check
   that it exited 0 and that `contentQuery` is a string that is not blank,
   then pass that string. If the parser refuses a query written in the
   portal, give its terms with `--match`.

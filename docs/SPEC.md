@@ -1241,8 +1241,8 @@ Settled in the hit-marking PR (backlog item 1, part B1; Abe's decisions of 29 No
   refused and `--match` takes its terms instead. It runs no guard and checks no
   narrowing. The query is not the search: copy it from `search get <case> <search> --json
   --results-only` only after that command exits 0, check that `contentQuery` is a string
-  that is not blank, and do not pass `--wrap-untrusted` to that `search get`, whose
-  markers the parser refuses.
+  that is not blank, and run that `search get` without `--wrap-untrusted` and with
+  `PURVIEW_WRAP_UNTRUSTED=false`, because the parser refuses its markers.
 - A value of `--match` is refused, by its place and never repeated, when it is blank,
   holds a control or invisible character or a web address, has a `*` other than one at
   its end after a letter or digit, or holds no letter or digit. A query is refused when
@@ -1255,7 +1255,8 @@ Settled in the hit-marking PR (backlog item 1, part B1; Abe's decisions of 29 No
 - The summary gains `marked by local match: N matched, N not matched, N unchecked (N with
   no text read, N with attachments not read, N where the query can match without a
   term)`, counting the records read after Copilot conversations are left out and before
-  `--thread-dedup` drops repeats. The exit code does not change.
+  `--thread-dedup` drops repeats, and printed on every run with a match option, with
+  zeroes when nothing was read. The exit code does not change.
 - `matchedTerms` is in `UNTRUSTED_KEYS`: a query's terms are tenant text.
 - On the maintainer's private export (31 mail items), 14 items have attachments, 11 of
   them only images (signature logos), so each of those 14 is `unchecked` unless it
@@ -1971,8 +1972,9 @@ Observed) and metadata the item does not show (Docs: partially indexed items).
   an even number of `NOT`s, in the order the query writes them; restrictions are not
   terms. Terms that fold to the same words are one, shown as first given, `--match`
   first.
-- **Words.** Text and terms are folded as the guard folds words (lower case, accents and
-  combining marks removed, ligatures split) and split at every character that is not a
+- **Words.** Text and terms are decomposed (Unicode NFD), then folded as the guard folds
+  words (lower case, accents and combining marks removed, ligatures split), so a
+  precomposed letter and the letter with its combining mark read the same, and split at every character that is not a
   letter or a digit, so `orders-api` and `brindlewick.example` are phrases of two words.
   A phrase matches the same words in a row; a word matches a whole word. Assumption:
   Purview's keyword matching is by whole words and case-insensitive (Docs), with language-
@@ -1981,7 +1983,9 @@ Observed) and metadata the item does not show (Docs: partially indexed items).
 - **Fields.** Each is matched on its own, so a phrase never runs from one into the next:
   the subject, the conversation topic, the text body before `--cut-quoted` and
   `--max-body-chars` cut it and before its URLs lose their queries, the `href` targets of
-  the HTML body (its text never shows them), each attachment's name, each sender's and
+  the HTML body outside comments, with character references and percent escapes decoded
+  (its text never shows them; an attribute value that reads `href=…` is taken too, which
+  can only add a match), each attachment's name, each sender's and
   recipient's name and address, and, with `--report`, the row's `Subject/Title`, `Sender`
   and `Conversation name`.
 - **The mark.** `localMatch` is `matched` when any term is found, with `matchedTerms` the
@@ -1992,10 +1996,15 @@ Observed) and metadata the item does not show (Docs: partially indexed items).
   Teams inline images have no extension, Observed), or when the query could match an item
   holding none of its terms (an OR branch with no term, such as `orders-api OR
   participants:…`, or a negated word on its own; NOT swaps AND and OR, as the guard's
-  `every_match` does). Only then is it `notMatched`.
+  `every_match` does). With `--report`, a row whose `Has attachment` is `True` counts as
+  an attachment, though the `.msg` holds none. Otherwise it is `notMatched`.
 - Matching runs in the parse workers, on each item alone, so the output is the same for
-  every `--jobs`. The text read for matching is dropped before the record leaves the
-  worker.
+  every `--jobs`. Each body stream is read from the container once and reused, so that
+  matching never spends the read budget of twice the item's size. Words are read one at
+  a time, keeping only as many as the longest term has, so a body costs one folded copy.
+  The text read for matching is dropped before the record leaves the worker.
+- A record replaced because it held a secret (`redactionFailed`) keeps `entry`, `part`,
+  `localMatch` and `matchedTerms`.
 
 ---
 
@@ -3407,6 +3416,7 @@ The `aberoham/homebrew-tap` formula `purview` reads releases, as it does for `en
 | `crossbeam-channel` | | 5.2 |
 | `encoding_rs` | | 5.2 |
 | `html2text` | | 5.2 |
+| `unicode-normalization` | | hit marking (`export read --match`) |
 
 Dev-dependencies: `wiremock`, `assert_cmd`, `predicates`, `tempfile`, and `libc` for the
 memory test's peak resident memory (PR 5.2a).

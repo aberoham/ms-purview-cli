@@ -8,6 +8,10 @@
 //! miss is `notMatched` only when nothing was left unread and the query
 //! could not have matched the item without a term; otherwise `unchecked`.
 
+use std::collections::VecDeque;
+
+use unicode_normalization::UnicodeNormalization;
+
 use crate::error::{PurviewError, Result};
 use crate::kql::lexer::{is_hidden, web_url_at, Restriction};
 use crate::kql::parser::{parse, Leaf, LeafKind, Node};
@@ -73,14 +77,28 @@ fn ordinal(index: usize, count: usize) -> String {
     }
 }
 
-/// The words of `text`: lower case, without accents (as the guard reads
-/// words), split at every character that is not a letter or a digit.
-pub fn words(text: &str) -> Vec<String> {
-    crate::kql::classify::plain(text)
+/// `text` decomposed (Unicode NFD), so that a precomposed letter and the
+/// same letter with a combining mark read the same, then lower case and
+/// without accents, as the guard reads words.
+fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.nfd().flat_map(char::to_lowercase) {
+        crate::kql::classify::push_plain(character, &mut out);
+    }
+    out
+}
+
+/// The words of folded text: split at every character that is not a
+/// letter or a digit.
+fn split(folded: &str) -> impl Iterator<Item = &str> {
+    folded
         .split(|character: char| !character.is_alphanumeric())
         .filter(|word| !word.is_empty())
-        .map(str::to_owned)
-        .collect()
+}
+
+/// The words of `text`, folded.
+pub fn words(text: &str) -> Vec<String> {
+    split(&fold(text)).map(str::to_owned).collect()
 }
 
 impl Term {
@@ -102,24 +120,18 @@ impl Term {
         })
     }
 
-    /// Whether the words `haystack` hold this term's words in a row.
-    fn found_in(&self, haystack: &[String]) -> bool {
+    /// Whether the last words read, `recent`, end with this term's words.
+    fn ends(&self, recent: &VecDeque<&str>) -> bool {
         let count = self.words.len();
-        if haystack.len() < count {
+        let Some(start) = recent.len().checked_sub(count) else {
             return false;
-        }
-        let (last, first) = self
-            .words
-            .split_last()
-            .expect("a term has at least one word");
-        haystack.windows(count).any(|window| {
-            window[..count - 1] == *first && {
-                let word = &window[count - 1];
-                if self.prefix {
-                    word.starts_with(last.as_str())
-                } else {
-                    word == last
-                }
+        };
+        self.words.iter().enumerate().all(|(at, word)| {
+            let have = recent[start + at];
+            if self.prefix && at == count - 1 {
+                have.starts_with(word.as_str())
+            } else {
+                have == word
             }
         })
     }
@@ -164,16 +176,28 @@ impl Matcher {
 
     /// The terms found in any of `fields`, each matched on its own so that
     /// a phrase never runs from one field into the next, as shown.
+    ///
+    /// Words are read one at a time, keeping only as many as the longest
+    /// term has, so that a long body costs one folded copy and no more.
     pub fn found<'a>(&self, fields: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         let mut found = vec![false; self.terms.len()];
+        let longest = self.terms.iter().map(|term| term.words.len()).max();
+        let longest = longest.unwrap_or(1);
         for field in fields {
             if found.iter().all(|found| *found) {
                 break;
             }
-            let haystack = words(field);
-            for (term, found) in self.terms.iter().zip(found.iter_mut()) {
-                if !*found && term.found_in(&haystack) {
-                    *found = true;
+            let folded = fold(field);
+            let mut recent = VecDeque::with_capacity(longest);
+            for word in split(&folded) {
+                if recent.len() == longest {
+                    recent.pop_front();
+                }
+                recent.push_back(word);
+                for (term, found) in self.terms.iter().zip(found.iter_mut()) {
+                    if !*found && term.ends(&recent) {
+                        *found = true;
+                    }
                 }
             }
         }
@@ -352,6 +376,11 @@ mod tests {
             ]
         );
         assert_eq!(words("--- 👍 ---"), Vec::<String>::new());
+        // A precomposed letter and its decomposed form read the same,
+        // beyond the Latin letters the guard maps by hand.
+        assert_eq!(words("čaj"), words("c\u{030C}aj"));
+        assert_eq!(words("čaj"), ["caj"]);
+        assert_eq!(words("ﬁnance Straße"), ["finance", "strasse"]);
     }
 
     #[test]

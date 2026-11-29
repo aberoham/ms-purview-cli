@@ -251,6 +251,14 @@ static WORDS: LazyLock<Vec<String>> = LazyLock::new(|| {
 pub(crate) fn plain(word: &str) -> String {
     let mut out = String::with_capacity(word.len());
     for character in word.chars().flat_map(char::to_lowercase) {
+        push_plain(character, &mut out);
+    }
+    out
+}
+
+/// One lower-case character as `plain` writes it.
+pub(crate) fn push_plain(character: char, out: &mut String) {
+    {
         match character {
             '\u{0300}'..='\u{036F}' => {}
             'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => out.push('a'),
@@ -274,7 +282,6 @@ pub(crate) fn plain(word: &str) -> String {
             other => out.push(other),
         }
     }
-    out
 }
 
 fn in_list(word: &str) -> bool {

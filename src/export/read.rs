@@ -141,6 +141,8 @@ struct Tally {
     /// The items with an error, for the summary.
     unread: UnreadList,
     walked: Walked,
+    /// Whether `--match` or `--match-query` was given.
+    marking: bool,
     /// Records marked by `--match` or `--match-query`, of those read and
     /// not left out as Copilot conversations.
     matched: usize,
@@ -339,7 +341,10 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     }
     let (job_tx, job_rx) = bounded::<Job>(window);
     let (event_tx, event_rx) = unbounded::<Event>();
-    let mut tally = Tally::default();
+    let mut tally = Tally {
+        marking: request.matcher.is_some(),
+        ..Tally::default()
+    };
     // Parts are numbered in the order the zips were given, whatever the
     // selection leaves of them.
     tally.unread.parts = inputs
@@ -1094,7 +1099,11 @@ fn mark(matcher: &Matcher, item: &MsgItem, row: Option<&ItemRow>) -> Mark {
         Mark::Matched(found)
     } else if text.is_none() {
         Mark::Unchecked(Unchecked::NoText)
-    } else if !item.attachments.is_empty() {
+    } else if !item.attachments.is_empty()
+        || row.is_some_and(|row| row.item.has_attachment == Some(true))
+    {
+        // The report's `Has attachment` counts too: an attachment it lists
+        // and the `.msg` lacks may be where the hit was.
         Mark::Unchecked(Unchecked::Attachments)
     } else if !matcher.decidable() {
         Mark::Unchecked(Unchecked::Query)
@@ -1251,12 +1260,14 @@ fn fill(
 }
 
 fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool> {
+    // A record replaced because it held a secret keeps its mark, which is
+    // one of three fixed words and the terms given.
     crate::output::write_json_line(
         &mut env.stdout,
         &env.redactor,
         marker,
         record,
-        &["entry", "part"],
+        &["entry", "part", "localMatch", "matchedTerms"],
     )
 }
 
@@ -1402,7 +1413,7 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
             walked.unselected, walked.unmatched
         );
     }
-    if !tally.unchecked.is_empty() || tally.matched + tally.not_matched > 0 {
+    if tally.marking {
         let unchecked = |why| tally.unchecked.get(&why).copied().unwrap_or(0);
         let _ = writeln!(
             log,

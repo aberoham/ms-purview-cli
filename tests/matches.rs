@@ -94,7 +94,11 @@ async fn without_a_match_option_the_fields_are_null() {
     );
     let run = harness.run(&["export", "read", &zip]).await;
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
-    assert_eq!(marks(&run), vec![(Value::Null, Value::Null); 2]);
+    // Present and null, not missing, which indexing would also read as null.
+    for record in lines(&run) {
+        assert_eq!(record.get("localMatch"), Some(&Value::Null), "{record}");
+        assert_eq!(record.get("matchedTerms"), Some(&Value::Null), "{record}");
+    }
     assert!(!run.stderr().contains("local match"), "{}", run.stderr());
 }
 
@@ -122,7 +126,7 @@ async fn items_are_marked_matched_not_matched_or_unchecked() {
     let mut addressed = note("Nine", "Nothing here");
     addressed
         .recipients
-        .push(recipient("Pat", "pat@brindlewick.example", 2));
+        .push(recipient("Pat", "brindlewick@contoso.example", 2));
     let zip = items(
         &harness,
         &[
@@ -496,5 +500,120 @@ async fn bad_terms_are_refused_before_any_zip_is_read() {
         assert!(stderr.contains(reason), "{args:?}: {stderr}");
         assert!(!stderr.contains("brindle"), "{args:?}: {stderr}");
         assert!(run.stdout().is_empty());
+    }
+}
+
+/// A matching run prints its counts even when no record is read.
+#[tokio::test]
+async fn the_counts_are_printed_when_nothing_is_read() {
+    let harness = Harness::new().await;
+    let zip = items(&harness, &[(1, note("One", "orders-api").build())]);
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--match",
+            "orders-api",
+            "--entry",
+            "Exchange/Items/absent.msg",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    assert!(
+        run.stderr()
+            .contains("marked by local match: 0 matched, 0 not matched, 0 unchecked"),
+        "{}",
+        run.stderr()
+    );
+}
+
+/// The report's `Has attachment` makes a miss `unchecked` even when the
+/// `.msg` has no attachment.
+#[tokio::test]
+async fn a_row_with_an_attachment_makes_a_miss_unchecked() {
+    let harness = Harness::new().await;
+    let zip = items(
+        &harness,
+        &[(1, note("One", "x").build()), (2, note("Two", "x").build())],
+    );
+    let report = report(
+        &harness,
+        &[
+            row(1, "IPM.Note", "").replace(",False,", ",True,"),
+            row(2, "IPM.Note", ""),
+        ],
+    );
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--report",
+            &report,
+            "--match",
+            "orders-api",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(
+        marks(&run),
+        vec![
+            (json!("unchecked"), json!([])),
+            (json!("notMatched"), json!([])),
+        ]
+    );
+}
+
+/// A record replaced because it held a secret that could not be removed
+/// keeps its mark.
+#[tokio::test]
+async fn a_record_replaced_for_a_secret_keeps_its_mark() {
+    let harness = Harness::new().await;
+    let mut message = note("One", "orders-api");
+    // The attachment's size, a number, is the secret: it cannot be redacted
+    // as a value, so the record is replaced.
+    message
+        .attachments
+        .push(attachment("a.bin", &vec![0_u8; 43_210]));
+    let zip = items(&harness, &[(1, message.build())]);
+    let run = harness
+        .run_with(
+            &["export", "read", &zip, "--match", "orders-api"],
+            |env, _| {
+                env.redactor.register("43210");
+            },
+        )
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let record = &lines(&run)[0];
+    assert_eq!(record["error"], "redactionFailed", "{record}");
+    assert_eq!(record["localMatch"], "matched", "{record}");
+    assert_eq!(record["matchedTerms"], json!(["orders-api"]), "{record}");
+    assert_eq!(record["entry"], entry(1), "{record}");
+}
+
+/// An item whose HTML body is most of its size reads under every body mode
+/// with matching: each body stream is read once, within the container's
+/// read budget of twice the item's size.
+#[tokio::test]
+async fn a_large_html_body_is_read_once() {
+    let harness = Harness::new().await;
+    let html = format!(
+        "<html><body><p>{} the invoice</p></body></html>",
+        "words ".repeat(40_000)
+    );
+    let message = Message::note("One").with(HTML, P::Binary(html.into_bytes()));
+    let zip = items(&harness, &[(1, message.build())]);
+    for body in ["text", "html", "none"] {
+        let run = harness
+            .run(&["export", "read", &zip, "--body", body, "--match", "invoice"])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{body}: {}", run.stderr());
+        assert_eq!(
+            marks(&run),
+            vec![(json!("matched"), json!(["invoice"]))],
+            "{body}"
+        );
     }
 }

@@ -200,27 +200,33 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
     )
     .or_else(|| sender.clone());
     let internet_codepage = message.long(id::INTERNET_CODEPAGE);
-    let body = choose_body(
-        &mut message,
-        options.body,
+    // Each body stream is read once, whatever is made of it: every read
+    // counts against the container's budget of twice the item's size.
+    let streams = (options.body != BodyWanted::None || options.match_text).then(|| Streams {
+        html: message.html(id::HTML),
+        text: message.string(id::BODY),
+        rtf: message.exists(id::RTF_COMPRESSED),
+        present: message.exists(id::BODY) || message.exists(id::HTML),
         internet_codepage,
-        class.as_deref(),
-    );
-    let match_body = (options.match_text && options.body != BodyWanted::Text).then(|| {
-        choose_body(
-            &mut message,
-            BodyWanted::Text,
-            internet_codepage,
-            class.as_deref(),
-        )
+        class: class.clone(),
     });
-    let link_targets = if options.match_text {
-        message.html(id::HTML).map_or_else(Vec::new, |html| {
-            body::link_targets(&body::decode_html(html, internet_codepage))
-        })
-    } else {
-        Vec::new()
+    let body = match &streams {
+        Some(streams) if options.body != BodyWanted::None => streams.body(options.body),
+        _ => Body::NotRead,
     };
+    let match_body = streams
+        .as_ref()
+        .filter(|_| options.match_text && options.body != BodyWanted::Text)
+        .map(|streams| streams.body(BodyWanted::Text));
+    let link_targets = match &streams {
+        Some(Streams {
+            html: Some(html), ..
+        }) if options.match_text => {
+            body::link_targets(&body::decode_html(html.clone(), internet_codepage))
+        }
+        _ => Vec::new(),
+    };
+    drop(streams);
     let headers = options
         .headers
         .then(|| message.string(id::TRANSPORT_MESSAGE_HEADERS))
@@ -284,32 +290,38 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
     Ok(item)
 }
 
-/// The body `wanted`, or why there is none (`docs/SPEC.md` section 4.11,
-/// "Body selection").
-fn choose_body(
-    message: &mut Props<'_, '_>,
-    wanted: BodyWanted,
+/// The body streams of a message, read once.
+struct Streams {
+    html: Option<body::Html>,
+    text: Option<String>,
+    rtf: bool,
+    present: bool,
     internet_codepage: Option<u32>,
-    class: Option<&str>,
-) -> Body {
-    if wanted == BodyWanted::None {
-        return Body::NotRead;
-    }
-    let html = message.html(id::HTML);
-    // An HTML body with no text is passed over, as `select` does.
-    let source = match (wanted, &html) {
-        (BodyWanted::Html, Some(html)) => Some(body::decode_html(html.clone(), internet_codepage))
-            .filter(|source| !source.trim().is_empty()),
-        _ => None,
-    };
-    match (source, html) {
-        (Some(source), _) => Body::HtmlSource(source),
-        (None, html) => {
-            let html = html.filter(|_| wanted != BodyWanted::Html);
-            let text = message.string(id::BODY);
-            let rtf = message.exists(id::RTF_COMPRESSED);
-            let present = message.exists(id::BODY) || message.exists(id::HTML);
-            body::select(html, text, rtf, internet_codepage, class, present)
+    class: Option<String>,
+}
+
+impl Streams {
+    /// The body `wanted` (not `BodyWanted::None`), or why there is none
+    /// (`docs/SPEC.md` section 4.11, "Body selection").
+    fn body(&self, wanted: BodyWanted) -> Body {
+        // An HTML body with no text is passed over, as `select` does.
+        let source = match (wanted, &self.html) {
+            (BodyWanted::Html, Some(html)) => {
+                Some(body::decode_html(html.clone(), self.internet_codepage))
+                    .filter(|source| !source.trim().is_empty())
+            }
+            _ => None,
+        };
+        match source {
+            Some(source) => Body::HtmlSource(source),
+            None => body::select(
+                self.html.clone().filter(|_| wanted != BodyWanted::Html),
+                self.text.clone(),
+                self.rtf,
+                self.internet_codepage,
+                self.class.as_deref(),
+                self.present,
+            ),
         }
     }
 }

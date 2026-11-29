@@ -79,6 +79,7 @@ contains "${out}/profile.json" '"classes"'
 # v0.4.0: export index joins every entry to its row.
 run 0 "${out}/index.jsonl" export index "$items" --report "$report"
 lines "${out}/index.jsonl" 12
+count "${out}/index.jsonl" '"joined":true' 12
 
 # v0.5.0: export read, written to a file. Every item joins its row, and only
 # items 11 (RTF only) and 12 (a Teams system message) have an error, so the

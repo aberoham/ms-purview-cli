@@ -227,7 +227,8 @@ locations or its evidence cannot be read.
 cases were seen in that status in one snapshot; how long they stayed there
 is not known (Observed). One observed close went from `active` to `closed`
 within seconds without showing `closing` (Observed). `purview case close
-<case> --wait` waits until the case is `closed`.
+<case> --wait` waits until a case it closes is `closed`; for a case already in
+`closing`, check it with `purview case get <case>`.
 
 ## Write commands
 

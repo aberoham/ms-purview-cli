@@ -1530,7 +1530,10 @@ async fn an_export_with_no_items_part_is_not_refused() {
     setup.serve().await;
     let run = setup.run(&["--json", "--yes"]).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
-    assert_eq!(run.json()["results"]["result"]["items"]["itemsParts"], 0);
+    let items = &run.json()["results"]["result"]["items"];
+    assert_eq!(items["itemsParts"], 0);
+    assert_eq!(items["itemsDownloaded"], false);
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
 }
 
 #[tokio::test]

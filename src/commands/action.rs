@@ -830,6 +830,8 @@ impl ActionRun {
                 let log = &mut after.session.env.stderr;
                 let _ = writeln!(log, "{}", counted.line(&operation));
                 match gate.refusal(&counted) {
+                    // Nothing past the report part: no second fetch.
+                    None if counted.parts == 0 => items = Some(counted.to_json(gate, false)),
                     None => {
                         request.keep = super::download::Keep::Every;
                         let second =

@@ -12,7 +12,7 @@
 //! Two operands with no operator between them (juxtaposition) are
 //! refused, as is nesting deeper than `MAX_DEPTH`.
 
-use super::lexer::{tokens, KqlError, Restriction, Token, TokenKind};
+use super::lexer::{tokens, Comparison, KqlError, Restriction, Token, TokenKind};
 
 /// The deepest nesting of parentheses and `NOT` the parser accepts, so that
 /// a hostile query cannot exhaust the stack.
@@ -202,9 +202,66 @@ pub fn parse(query: &str) -> Result<Node, KqlError> {
     Ok(node)
 }
 
+/// Whether every item the query matches was sent before some date: each
+/// branch of an OR needs an upper bound, and one in any part of an AND is
+/// enough. `sent<=` is an upper bound, and so is a negated `sent>=`; NOT
+/// swaps AND and OR (De Morgan). A query without one also matches items
+/// sent after the search was created.
+pub fn has_end_date(node: &Node) -> bool {
+    bounded(node, false)
+}
+
+fn bounded(node: &Node, negated: bool) -> bool {
+    match node {
+        Node::Leaf(Leaf {
+            kind: LeafKind::Restriction(Restriction::Sent { comparison, .. }),
+            ..
+        }) => match comparison {
+            Comparison::AtMost => !negated,
+            Comparison::AtLeast => negated,
+        },
+        Node::Leaf(_) => false,
+        Node::Not { inner, .. } => bounded(inner, !negated),
+        Node::Group { inner, .. } => bounded(inner, negated),
+        Node::And(children) if negated => {
+            !children.is_empty() && children.iter().all(|child| bounded(child, true))
+        }
+        Node::Or(children) if negated => children.iter().any(|child| bounded(child, true)),
+        Node::And(children) => children.iter().any(|child| bounded(child, false)),
+        Node::Or(children) => {
+            !children.is_empty() && children.iter().all(|child| bounded(child, false))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_query_ends_only_when_every_branch_has_a_sent_at_most() {
+        for (query, ends) in [
+            ("orders-api", false),
+            ("orders-api AND sent<=2026-01-31", true),
+            ("orders-api AND sent>=2026-01-01", false),
+            ("(orders-api AND sent<=2026-01-31) OR billing-api", false),
+            ("(orders-api OR billing-api) AND sent<=2026-01-31", true),
+            ("orders-api AND NOT sent<=2026-01-31", false),
+            ("orders-api AND NOT sent>=2026-01-01", true),
+            ("orders-api AND NOT NOT sent<=2026-01-31", true),
+            ("orders-api AND NOT (sent>=2026-01-01 OR kind:email)", true),
+            (
+                "orders-api AND NOT (sent>=2026-01-01 AND kind:email)",
+                false,
+            ),
+            (
+                "(orders-api AND sent<=2026-01-31) OR (billing-api AND sent<=2026-02-28)",
+                true,
+            ),
+        ] {
+            assert_eq!(has_end_date(&parse(query).unwrap()), ends, "{query}");
+        }
+    }
 
     fn word(column: usize, text: &str) -> Node {
         Node::Leaf(Leaf {

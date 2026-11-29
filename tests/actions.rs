@@ -464,6 +464,7 @@ async fn an_estimate_posts_once_polls_downloads_and_checks_the_collection() {
     assert_eq!(result["collection"], "complete");
     assert_eq!(result["indexedItemCount"], 15);
     assert_eq!(result["mailboxCount"], 2);
+    assert_eq!(result["locationsWithHits"], 2);
     assert_eq!(result["locationsSearched"], 3);
     assert_eq!(result["topLocations"].as_array().unwrap().len(), 2);
     assert_eq!(
@@ -980,6 +981,31 @@ async fn a_count_graph_gives_as_another_type_is_unchecked_and_named() {
         "{}",
         run.stderr()
     );
+}
+
+/// Without a Count column the locations with hits are unknown, so
+/// `locationsWithHits` is null rather than zero.
+#[tokio::test]
+async fn locations_with_hits_is_null_without_a_count_column() {
+    let no_count = "\u{feff}DataSourceName,DataSourceType,Location,LocationId,LocationType,\
+                    LocationSubType,Size,Status,ErrorWarning,Query\r\n\
+                    Exchange,Mailbox,alex@contoso.example,1,Mailbox,PrimaryMailBox,10,Succeeded,,q\r\n";
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            fixture_value(&setup.harness, "search-get-mailboxes.json"),
+            json!({"value": []}),
+        )
+        .await;
+    setup.accept(&setup.key_form_location()).await;
+    setup.operation(0, setup.succeeded()).await;
+    setup
+        .serve(estimate_zip_replacing("Locations-", no_count))
+        .await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    let result = &run.json()["results"]["result"];
+    assert_eq!(result["locationsWithHits"], Value::Null, "{}", run.stdout());
+    assert_eq!(result["mailboxCount"], 2, "{}", run.stdout());
 }
 
 /// The estimate zip with the file whose name starts with `prefix`

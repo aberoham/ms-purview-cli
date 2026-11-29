@@ -414,8 +414,11 @@ Settled in PR 2.2:
   an answer whose id is not the case read, and refuses a case that is not `active` with
   `CaseNotActive`, then lists its searches. `SearchNameInUse` lists ids and creation dates,
   never the name; an entry whose name cannot be read refuses as for `case create`.
-- `{query_summary}` turns a line break or tab between the query's tokens into a space; the
-  query sent is the one the guard checked, unchanged.
+- `{query_summary}` turns a line break or tab between the query's tokens into a space and
+  drops white space at either end; the query sent is the one the guard checked, unchanged.
+- The plan warns when the query has no end date (`kql::parser::has_end_date`: every branch
+  of an OR needs a `sent<=`, or a negated `sent>=`), because a later estimate, report or
+  export also finds items sent after today.
 - The description is `--description`, or `naming.search_description`; with
   `--allow-generic`, `Guard overridden with --allow-generic: <reason>` follows it; then
   `naming.marker` is added when it is not there already. The plan carries a warning for an
@@ -469,7 +472,11 @@ Output:
 - `collection: complete | incomplete | unchecked`. `incomplete` means at least one location
   failed. `unchecked` means the zip was not read (`--no-download`);
 - `indexedItemCount`, `indexedItemsSize`, `unindexedItemCount`;
-- `mailboxCount`, labelled "locations with hits" (Observed meaning);
+- `mailboxCount`, Graph's own count, and `locationsWithHits`, the rows of `Locations-*.csv`
+  with a count above zero (`null` when the zip was not read or the file has no `Count`
+  column). They differ: one estimate's `mailboxCount` was about three
+  quarters of its locations with hits (Observed, 29 November 2026), so `mailboxCount` is not
+  the number of locations with hits;
 - `locationsSearched`, from `LocationCount` in `Summary-*.csv`;
 - the 10 locations with most hits, and `failedLocations`;
 - the path of every file written.
@@ -486,7 +493,8 @@ Settled in PR 2.3:
   `blocked`: a dry run prints it with a warning per operation, and any other run fails with
   `ConcurrentOperation` before anyone is asked, unless `--allow-concurrent` is given.
 - `result` is `{"operationId", "operationStatus", "collection", "indexedItemCount",
-  "indexedItemsSize", "unindexedItemCount", "mailboxCount", "locationsSearched",
+  "indexedItemsSize", "unindexedItemCount", "mailboxCount", "locationsWithHits",
+  "locationsSearched",
   "topLocations", "failedLocations", "files"}`: the 10 locations with most hits (at least
   one), each failed location with `sources` (`locations`, `statistics` or both), and each
   file with its path, size, SHA-256 and download status. `--no-wait` gives `operationId`,
@@ -2072,7 +2080,7 @@ Template variables:
 | `{topic}` | `--topic` |
 | `{requester}` | `--requester`, or `{user}` when absent |
 | `{user}` | the signed-in account |
-| `{query_summary}` | the first 200 characters of the KQL, cut on a character boundary |
+| `{query_summary}` | the KQL on one line, whole up to 200 characters; a longer query is cut at the last space that leaves room for ` …`, which marks the cut (on a character boundary when there is no space) |
 | `{yyyy_mm}` | e.g. `2026-11` |
 | `{utc_date}`, `{utc_hhmm}` | e.g. `2026-03-14`, `0930` |
 | `{action}` | `estimate`, `report` or `export` |
@@ -2363,9 +2371,15 @@ it.
 observed for `report` (PR 2.5) and stays experimental for `export create` until observed
 (section 3.5). The plan always shows the setting.
 
-The `report` plan warns that rows can far exceed the estimate. In one observed tenant:
+With Teams context on, the `report` plan warns that rows can far exceed the estimate. In
+one observed tenant, with Teams context on:
 - a small report held about 10 rows per estimated item;
 - a large one about 37, or about 3 unique items per estimated item.
+
+With Teams context off (`--no-teams-context` or `defaults.teams_context: false`), the plan
+says instead that the one report observed without it held one row per estimated item
+(PR 2.5, Observed), and, when the latest estimate includes an item count, gives that many
+rows.
 
 The estimate seems to count a Teams conversation once, while the report lists each message
 and each mailbox copy (Derived).
@@ -2643,7 +2657,7 @@ pub struct EstimateDetail {               // "#microsoft.graph.security.ediscove
     #[serde(default, deserialize_with = "count_or_zero")] pub indexed_items_size: Option<u64>,
     #[serde(default, deserialize_with = "count_or_zero")] pub unindexed_item_count: Option<u64>,
     #[serde(default, deserialize_with = "count_or_zero")] pub unindexed_items_size: Option<u64>,
-    #[serde(default, deserialize_with = "count_or_zero")] pub mailbox_count: Option<u64>, // locations with hits
+    #[serde(default, deserialize_with = "count_or_zero")] pub mailbox_count: Option<u64>, // Graph's count; not the locations with hits
     #[serde(default, deserialize_with = "count_or_zero")] pub site_count: Option<u64>,
     #[serde(default)] pub report_file_metadata: Vec<FileRecord>,
 }

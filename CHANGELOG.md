@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `purview --version` and `-V`, after any command too, print what `purview version` prints, as plain text, like `--help`; `purview --json version` gives JSON.
+- The `estimate` result adds `locationsWithHits`, the locations in its Locations file with a hit. `mailboxCount` is Graph's own count, which was smaller in one observed estimate; `operation get` now labels it "Mailbox count" instead of "Locations with hits".
+- The `search create` plan warns when the query has no end date, so that a later estimate, report or export also finds items sent after today.
+- The `report` plan without Teams context no longer quotes the rows per item observed with it on; it says the one report observed without it held one row per estimated item.
+- `{query_summary}` in a search description is cut at a space and ends with ` …` when the query is longer than 200 characters, instead of cutting a word in two.
+
 ## v0.5.0 - 2026-11-29
 
 - Upgrading from v0.1.0: `auth login` records in the stored credential whether it was a read-only sign-in. Writes go by that record, because a `--read-only` token still carries `eDiscovery.ReadWrite.All`; a credential stored by v0.1 reads as before, but must sign in again before it can write.

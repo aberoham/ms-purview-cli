@@ -90,6 +90,12 @@ another way. A requester who needs a hold must ask a person to place it.
   `purview case close <case> --dry-run`, then `--yes --wait`. A case with
   custodians, data sources or holds is refused (`CaseHasHolds`). Do not
   pass `--any-case` without the requester's approval.
+- Closing a case leaves its downloads on this computer. `case close` names
+  the case's folder in the data directory on stderr and says whether it
+  holds message content. Before you remove it, look at every item that
+  `export read` could not read (see below), or tell the requester they
+  were not read. Then move the folder to the Trash with the `trash`
+  command the notice gives. Remove any `--out` folder the same way.
 
 ## Plan, show, then approve
 
@@ -106,14 +112,42 @@ Never add `--yes` to a command whose plan the requester has not seen. A
 write is sent once and never retried. If it fails with
 `WriteOutcomeUnknown`, read what the error lists before you run it again.
 
-## Keep Teams context on
+## Teams context: off to count, on to read
 
-`report` and `export create` include the messages around each Teams hit.
-Leave it on: a Teams hit alone often lacks the conversation around it.
-Do not pass `--no-teams-context`. `defaults.teams_context: false` in
-`config.json` also turns it off, so check the dry-run plan: its body's
-`additionalOptions` holds `teamsAndYammerConversations` when it is on. To
-get less, narrow the search with terms, participants and dates.
+`report` and `export create` include the messages around each Teams hit
+unless `--no-teams-context` is given. The context is whole days of each
+conversation with a hit, not a few messages around it.
+
+- **Counting and profiling** (`report`): when the latest estimate is above
+  `volume.warn_hits` (5,000 by default), pass `--no-teams-context`, and
+  tell the requester why. One report observed without context held one row
+  per estimated item. With context, reports held 10 to 37 rows per
+  estimated item.
+- **Reading** (`export create`): keep context on. In one field test, four
+  facts the findings needed were in messages next to a hit that held no
+  search term. Narrow the search first, with terms, participants and
+  dates.
+
+`defaults.teams_context: false` in `config.json` also turns it off, so
+check the dry-run plan: its body's `additionalOptions` holds
+`teamsAndYammerConversations` when it is on.
+
+## An export can be many times its estimate
+
+With Teams context on, two exports held about 4 and 52 times the
+estimated count. An approval given on the estimate does not cover that.
+`export create` therefore downloads the report part first, counts its
+items and the items parts' size, and prints both on stderr. It downloads
+the items parts only when the report lists at most 10 times the estimated
+count (`volume.export_items_per_estimated_item`), or at most `--max-items
+N` when given. `--max-size SIZE` also limits their total size. The plan's
+preflight shows the limit.
+
+Past the limit the command exits 4 with `ItemsNotDownloaded`. Its result's
+`items` gives the counts. Show them to the requester. Run the
+`purview download <case> <op>` that the message names only when the
+requester agrees to the real size. Otherwise narrow the search and export
+again.
 
 ## Check `collection` before you trust a count
 
@@ -137,9 +171,11 @@ For an export, that fetches only the report part; then run
 
 ## Deduplicate before you count
 
-An estimate can undercount: with Teams context on, one observed export held
-about four times the estimated count. An item report has one row per copy of an item
-in each mailbox, so raw rows overcount. Count unique items:
+An estimate counts each copy of an item in each mailbox. For a Teams search
+that overcounts unique items: in one field test, the estimate counted about
+four copies for each unique item. An export with Teams context on can still hold far
+more than the estimate (see above). An item report has one row per copy of
+an item in each mailbox, so raw rows overcount. Count unique items:
 
 - `purview parse profile <zip>` counts unique items by class, sender,
   domain, Teams conversation and date.

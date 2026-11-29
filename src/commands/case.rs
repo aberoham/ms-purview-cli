@@ -23,6 +23,7 @@ use crate::safety::{
     WriteSettings,
 };
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::json;
@@ -523,6 +524,9 @@ pub struct CaseClose {
     any_case: bool,
     wait: Option<Timing>,
     marker: Option<String>,
+    /// `defaults.data_dir`, else the platform's data directory when
+    /// `None`, for the notice of local copies.
+    data_root: Option<PathBuf>,
     /// The case planned, for the recheck, the result and reconciliation.
     planned: Option<CaseId>,
 }
@@ -536,9 +540,53 @@ impl CaseClose {
             any_case,
             wait,
             marker: None,
+            data_root: None,
             planned: None,
         }
     }
+}
+
+/// The notice after a close when this computer holds files downloaded for
+/// `case` below `root` (`docs/SPEC.md` section 3.5): their directory,
+/// whether an items part (message bodies and attachments) is among them,
+/// and the command that moves them to the Trash. `None` when there is no
+/// such directory.
+pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
+    let dir = root.join("cases").join(case.to_string());
+    // A link is not followed: only a directory the tool made is named.
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    let operations = std::fs::read_dir(&dir).ok()?.flatten();
+    let with_items = operations
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| {
+            std::fs::read_dir(entry.path()).is_ok_and(|files| {
+                files.flatten().any(|file| {
+                    file.file_name()
+                        .to_str()
+                        .is_some_and(super::action::is_items_part)
+                })
+            })
+        })
+        .count();
+    let what = match with_items {
+        0 => "reports downloaded for this case, which can hold the first words of messages"
+            .to_owned(),
+        1 => "message bodies and attachments of this case (an export's items, in 1 operation \
+              folder)"
+            .to_owned(),
+        count => format!(
+            "message bodies and attachments of this case (exports' items, in {count} operation \
+             folders)"
+        ),
+    };
+    let shown = dir.to_string_lossy();
+    Some(format!(
+        "notice: this computer holds {what} in {shown}; when the work is done, remove the folder, \
+         for example with: trash {}",
+        super::operation::shell_word(&shown)
+    ))
 }
 
 /// The three reads that show a case holds nothing, by the names Graph
@@ -687,7 +735,12 @@ async fn active_case(
 impl WriteCommand for CaseClose {
     fn check(&mut self, settings: &WriteSettings) -> Result<()> {
         self.marker = Some(settings.naming.marker.clone());
+        self.data_root = settings.data_root.clone();
         Ok(())
+    }
+
+    fn reads_data_root(&self) -> bool {
+        true
     }
 
     async fn plan(&mut self, preflight: &mut Preflight<'_>) -> Result<Planned> {
@@ -768,6 +821,14 @@ impl WriteCommand for CaseClose {
                 "warning: Graph answered HTTP {}, where 204 was observed",
                 response.status
             );
+        }
+        // Closing the case does not touch what this computer downloaded.
+        let root = self
+            .data_root
+            .clone()
+            .or_else(|| crate::config::data_dir().ok());
+        if let Some(notice) = root.and_then(|root| local_copies_notice(&root, case)) {
+            let _ = writeln!(session.env.stderr, "{notice}");
         }
         let route = ReadRoute::Case(case);
         let Some(timing) = self.wait else {

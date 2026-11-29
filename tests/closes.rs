@@ -643,3 +643,82 @@ async fn without_wait_a_case_read_with_no_status_is_still_the_result() {
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert_eq!(run.json()["results"]["result"]["id"], CASE);
 }
+
+/// `case close --json --yes` on a fresh harness whose data root, with a
+/// space in its name as the macOS data directory has, holds `folders`:
+/// operation folders under the case's, each with the files named. Gives
+/// stderr and the case folder.
+async fn close_with_local(folders: &[(&str, &[&str])]) -> (String, std::path::PathBuf) {
+    let harness = ready(&[case("closed", MARKED)]).await;
+    let root = harness.root.path().join("data dir");
+    let case_dir = root.join("cases").join(CASE);
+    for (folder, files) in folders {
+        std::fs::create_dir_all(case_dir.join(folder)).unwrap();
+        for file in *files {
+            std::fs::write(case_dir.join(folder).join(file), b"zip").unwrap();
+        }
+    }
+    let run = harness
+        .run_with(&close(&["--json", "--yes"]), |env, _| {
+            env.data_dir = Some(root.clone());
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    // stdout is still the one document.
+    assert_eq!(run.json()["results"]["result"]["status"], "closed");
+    (run.stderr(), case_dir)
+}
+
+#[tokio::test]
+async fn a_close_names_the_local_copies_of_the_case_and_how_to_remove_them() {
+    let (stderr, _) = close_with_local(&[]).await;
+    assert!(!stderr.contains("this computer holds"), "{stderr}");
+
+    let report = ("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001", &["Reports-x.zip"][..]);
+    let (stderr, case_dir) = close_with_local(&[report]).await;
+    assert!(
+        stderr.contains("holds reports downloaded for this case"),
+        "{stderr}"
+    );
+    let quoted = format!("trash '{}'", case_dir.to_string_lossy());
+    assert!(stderr.contains(&quoted), "{stderr}");
+
+    let items = (
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002",
+        &["Items.1.001.export 2026.zip"][..],
+    );
+    let (stderr, _) = close_with_local(&[report, items]).await;
+    assert!(
+        stderr.contains(
+            "message bodies and attachments of this case (an export's items, in 1 operation \
+             folder)"
+        ),
+        "{stderr}"
+    );
+    let more = ("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003", &["items.2.001.zip"][..]);
+    let (stderr, _) = close_with_local(&[items, more]).await;
+    assert!(stderr.contains("in 2 operation folders"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_case_folder_is_not_named() {
+    let harness = ready(&[case("closed", MARKED)]).await;
+    let root = harness.root.path().join("data");
+    let elsewhere = harness.root.path().join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("op")).unwrap();
+    std::fs::write(elsewhere.join("op").join("Items.1.001.zip"), b"zip").unwrap();
+    std::fs::create_dir_all(root.join("cases")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("cases").join(CASE)).unwrap();
+    let run = harness
+        .run_with(&close(&["--json", "--yes"]), |env, _| {
+            env.data_dir = Some(root.clone());
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(
+        !run.stderr().contains("this computer holds"),
+        "{}",
+        run.stderr()
+    );
+}

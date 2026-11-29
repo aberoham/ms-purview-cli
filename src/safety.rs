@@ -11,6 +11,7 @@
 //! send a plan that was approved, exactly as it was shown.
 
 use std::io::Write;
+use std::path::PathBuf;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -428,6 +429,9 @@ pub struct WriteSettings {
     pub teams_context: bool,
     /// What a profile needs, for a command whose `profiles()` is true.
     pub profile: Option<ProfileSettings>,
+    /// `defaults.data_dir`, or the test root, for a command whose
+    /// `reads_data_root()` is true; `None` there means the platform's own.
+    pub data_root: Option<PathBuf>,
 }
 
 /// The settings of a profile (`docs/SPEC.md` section 4.8): `identity` and
@@ -543,6 +547,12 @@ pub trait WriteCommand: Send {
     /// Whether the command reads `defaults.teams_context`, so that a bad
     /// setting there stops only the commands that use it.
     fn reads_teams_context(&self) -> bool {
+        false
+    }
+
+    /// Whether the command looks at what was downloaded for a case, so
+    /// that it reads `defaults.data_dir`.
+    fn reads_data_root(&self) -> bool {
         false
     }
 

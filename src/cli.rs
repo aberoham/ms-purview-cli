@@ -954,6 +954,22 @@ struct CaseList {
     mine: bool,
 }
 
+/// A whole number above zero, for `--max-items`.
+fn positive_count(text: &str) -> std::result::Result<u64, String> {
+    text.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|count| *count > 0)
+        .ok_or_else(|| "expected a whole number above zero".to_owned())
+}
+
+/// A size such as `500MiB` or `2GiB`, for `--max-size`.
+fn size_value(text: &str) -> std::result::Result<u64, String> {
+    crate::download::parse_size(text)
+        .filter(|size| *size > 0)
+        .ok_or_else(|| "expected a size such as 500MiB or 2GiB".to_owned())
+}
+
 fn parse_date(text: &str) -> std::result::Result<chrono::NaiveDate, String> {
     chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d")
         // The value is not repeated, as in every argument error.
@@ -1370,12 +1386,17 @@ defaults.teams_context false, turns it off, and is experimental. An item \
 report or export of the case not yet finished may be a duplicate, and \
 needs --allow-concurrent.
 
-After approval, the export is polled to its end, then every part is \
-downloaded into the data directory (or --out) and the report part's \
-Locations file read: collection is complete when every location was \
-searched, incomplete when one failed, and unchecked when the report was \
-not read. Item content is never printed. --strict makes incomplete or \
-unchecked exit 4. A stopped export resumes with 'operation get --wait \
+After approval, the export is polled to its end, then its report part is \
+downloaded into the data directory (or --out). Its items are counted, and \
+the items parts are downloaded only if the report lists at most --max-items \
+items, else volume.export_items_per_estimated_item (10) times the latest \
+estimate's count, and they total at most --max-size when given; otherwise \
+the command exits 4 with ItemsNotDownloaded and names the 'download' \
+command that fetches them. With Teams context on, exports held about 4 and \
+52 times the estimated count. The report part's Locations file gives \
+collection: complete when every location was searched, incomplete when one \
+failed, and unchecked when the report was not read. Item content is never \
+printed. --strict makes incomplete or unchecked exit 4. A stopped export resumes with 'operation get --wait \
 --check', which fetches only the report part; 'download' then fetches the \
 items. This command changes Purview: it shows a plan and sends it only \
 when approved, by --yes or by answering y at a terminal.",
@@ -1657,6 +1678,23 @@ minutes, then 60s after 10)"
         help = "Write the export's files here instead of the data directory"
     )]
     out: Option<String>,
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = positive_count,
+        conflicts_with_all = ["no_download", "no_wait"],
+        help = "Download the items parts only if the export's report lists at most N items \
+(default: volume.export_items_per_estimated_item, 10, times the latest estimate's count)"
+    )]
+    max_items: Option<u64>,
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = size_value,
+        conflicts_with_all = ["no_download", "no_wait"],
+        help = "Download the items parts only if together they are at most SIZE, such as 2GiB"
+    )]
+    max_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -2284,6 +2322,8 @@ async fn run(
                 no_download: args.no_download,
                 strict: args.strict,
                 profile: args.profile,
+                max_items: None,
+                max_size: None,
                 timing: poll::timing(
                     args.wait_timeout.as_deref(),
                     args.poll_interval.as_deref(),
@@ -2323,6 +2363,8 @@ async fn run(
                 no_download: args.no_download,
                 strict: args.strict,
                 profile: false,
+                max_items: args.max_items,
+                max_size: args.max_size,
                 timing: poll::timing(
                     args.wait_timeout.as_deref(),
                     args.poll_interval.as_deref(),
@@ -2996,6 +3038,11 @@ async fn write_command(
                 identity: crate::report::profile::Identity::from_config(&stored.extra)?,
                 top: crate::report::profile::top_setting(&stored.extra)?,
             })
+        } else {
+            None
+        },
+        data_root: if command.reads_data_root() {
+            download_setup(env)?.1
         } else {
             None
         },

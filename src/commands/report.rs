@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 use super::action::{
     active_operations, check_search, resume_check, started_since, ActionRun, Active, Checked,
-    Finished, Sent, EXPORT_ACTIONS,
+    Finished, ItemsGate, Sent, EXPORT_ACTIONS,
 };
 use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, WriteResponse};
@@ -106,6 +106,9 @@ pub struct ReportFlags {
     pub strict: bool,
     /// `--profile`, which `report` alone has.
     pub profile: bool,
+    /// `--max-items` and `--max-size`, which `export create` alone has.
+    pub max_items: Option<u64>,
+    pub max_size: Option<u64>,
     pub timing: Timing,
     pub out: Option<PathBuf>,
 }
@@ -127,6 +130,8 @@ pub struct Report {
     planned: Option<(CaseId, SearchId, DateTime<Utc>)>,
     /// The query, the verdict and the estimate the plan showed.
     shown: Option<Shown>,
+    /// The items gate the plan showed, for an export that downloads.
+    gate: Option<ItemsGate>,
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +232,7 @@ impl Report {
             profile_settings: None,
             planned: None,
             shown: None,
+            gate: None,
         }
     }
 
@@ -570,9 +576,45 @@ fn row_warning(basis: &Basis, teams_context: bool) -> String {
     )
 }
 
+/// The items gate of an export that downloads: `--max-items`, else
+/// `ratio` times the latest estimate's count, else none, so that only the
+/// report part is downloaded.
+fn items_gate(
+    basis: &Basis,
+    max_items: Option<u64>,
+    max_size: Option<u64>,
+    ratio: u64,
+) -> ItemsGate {
+    let (max_items, source) = match (max_items, basis) {
+        (Some(items), _) => (Some(items), "--max-items".to_owned()),
+        (
+            None,
+            Basis::Sized {
+                items: Some(items), ..
+            },
+        ) => (
+            Some(items.saturating_mul(ratio)),
+            format!(
+                "{ratio} times the {} items the latest estimate counted, \
+                 volume.export_items_per_estimated_item",
+                grouped(*items)
+            ),
+        ),
+        (None, _) => (
+            None,
+            "the latest estimate gives no item count to set a limit from".to_owned(),
+        ),
+    };
+    ItemsGate {
+        max_items,
+        source,
+        max_size,
+    }
+}
+
 /// The warnings of an export's plan (`docs/SPEC.md` section 3.5): the
 /// estimate undercounts, and the download is large and holds content.
-fn export_warnings(basis: &Basis) -> Vec<String> {
+fn export_warnings(basis: &Basis, teams_context: bool) -> Vec<String> {
     let counted = match basis {
         Basis::Sized {
             items: Some(items),
@@ -586,11 +628,14 @@ fn export_warnings(basis: &Basis) -> Vec<String> {
         Basis::Sized { size, .. } => format!("; the latest estimate found {}", size_text(*size)),
         Basis::Unknown { .. } => String::new(),
     };
+    let ratio = if teams_context {
+        "two exports with Teams context on held about 4 and 52 times the estimated count, \
+         because the context is whole days of each conversation with a hit"
+    } else {
+        "an export without Teams context has not been observed"
+    };
     vec![
-        format!(
-            "an export can hold several times the items the estimate counts: one export with \
-             Teams context on held about four times the estimated count{counted}"
-        ),
+        format!("an export can hold many times the items the estimate counts: {ratio}{counted}"),
         "the download is large, on the order of a few hundred kilobytes per item in one run, \
          and holds message bodies and attachments: keep it in the data directory and remove it \
          when the work is done"
@@ -635,7 +680,10 @@ impl WriteCommand for Report {
     }
 
     fn volume_use(&self) -> VolumeUse {
-        VolumeUse::ExportSize
+        match self.flags.collect {
+            Collect::Report => VolumeUse::ExportSize,
+            Collect::Export => VolumeUse::Export,
+        }
     }
 
     fn reads_teams_context(&self) -> bool {
@@ -718,8 +766,18 @@ impl WriteCommand for Report {
         let collect = self.flags.collect;
         match collect {
             Collect::Report => warnings.push(row_warning(&basis, teams_context)),
-            Collect::Export => warnings.extend(export_warnings(&basis)),
+            Collect::Export => warnings.extend(export_warnings(&basis, teams_context)),
         }
+        self.gate = (collect == Collect::Export && self.downloads()).then(|| {
+            items_gate(
+                &basis,
+                self.flags.max_items,
+                self.flags.max_size,
+                self.volume
+                    .unwrap_or_default()
+                    .export_items_per_estimated_item,
+            )
+        });
         if !teams_context && collect == Collect::Export {
             warnings.push(
                 "Teams context is off: an export with additionalOptions includeReport alone has \
@@ -787,9 +845,10 @@ impl WriteCommand for Report {
                 )];
                 if self.downloads() {
                     effects.push(
-                        "Downloads every part of the export into the directory the result \
-                         names: item content of colleagues and outside senders, kept on disk \
-                         until it is removed."
+                        "Downloads the export's report part, then its items parts if the \
+                         item limit in preflight allows, into the directory the result names: \
+                         item content of colleagues and outside senders, kept on disk until it \
+                         is removed."
                             .into(),
                     );
                 }
@@ -844,6 +903,14 @@ impl WriteCommand for Report {
                     "guard: the query is not narrowed; overridden with --allow-generic".into()
                 }),
                 Value::String(size_line),
+            ]
+            .into_iter()
+            .chain(
+                self.gate
+                    .as_ref()
+                    .map(|gate| Value::String(gate.plan_line())),
+            )
+            .chain([
                 Value::String(teams_line.into()),
                 Value::String(if active.is_empty() {
                     "item reports or exports not yet finished in the case: none".into()
@@ -853,7 +920,8 @@ impl WriteCommand for Report {
                         active.len()
                     )
                 }),
-            ],
+            ])
+            .collect(),
             // The size comes first: --allow-concurrent does not cover it.
             blocked: size_block.or(concurrent),
         })?))
@@ -975,6 +1043,7 @@ impl WriteCommand for Report {
             timing: self.flags.timing,
             out: self.flags.out.clone(),
             limits: self.limits,
+            gate: self.gate.clone(),
         };
         let mut finished = match run.after_send(after, response, case).await? {
             Sent::Produced(produced) => return Ok(Applied::Produced(produced)),
@@ -1022,6 +1091,9 @@ impl WriteCommand for Report {
                     .map(|files| files.failed_locations_of(EvidenceOf::Report)),
                 "files": finished.files,
         });
+        if let Some(items) = finished.items.take() {
+            result["items"] = items;
+        }
         let mut reasons = std::mem::take(&mut finished.reasons);
         if self.flags.profile {
             let (profile, reason) = self.profile_of(&finished, &mut after.session.env.stderr);

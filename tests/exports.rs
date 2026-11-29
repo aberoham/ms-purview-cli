@@ -331,7 +331,7 @@ async fn an_export_posts_the_observed_body_downloads_every_part_and_checks_the_r
     let plan = &run.json()["results"]["plan"];
     assert_eq!(plan["command"], "export create");
     let warnings = plan["warnings"].to_string();
-    assert!(warnings.contains("about four times"), "{warnings}");
+    assert!(warnings.contains("about 4 and 52 times"), "{warnings}");
     assert!(warnings.contains("counted 120 items"), "{warnings}");
     assert!(warnings.contains("the download is large"), "{warnings}");
     assert!(!warnings.contains("rows per estimated item"), "{warnings}");
@@ -402,11 +402,13 @@ async fn a_failed_location_in_the_report_part_is_incomplete_and_strict_exits_4()
 
 #[tokio::test]
 async fn an_export_without_a_report_part_is_unchecked_and_its_items_are_not_read() {
+    // With no report part the items cannot be counted, so the items
+    // part is not downloaded either.
     let mut setup = Setup::new().await;
     setup.parts.remove(0);
     setup.ready().await;
     let run = setup.run(&["--json", "--yes"]).await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
     assert_eq!(run.json()["results"]["result"]["collection"], "unchecked");
     assert!(
         run.stderr()
@@ -414,12 +416,16 @@ async fn an_export_without_a_report_part_is_unchecked_and_its_items_are_not_read
         "{}",
         run.stderr()
     );
-    let run = setup.run(&["--json", "--yes", "--strict"]).await;
-    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
     assert_eq!(
         run.json()["outcome"]["reasons"][0]["code"],
-        "EvidenceMissing"
+        "ItemsNotDownloaded"
     );
+    assert!(setup.downloads().await.is_empty());
+    let run = setup.run(&["--json", "--yes", "--strict"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let codes = run.json()["outcome"]["reasons"].to_string();
+    assert!(codes.contains("ItemsNotDownloaded"), "{codes}");
+    assert!(codes.contains("EvidenceMissing"), "{codes}");
 }
 
 #[tokio::test]
@@ -807,7 +813,10 @@ async fn allow_concurrent_sends_the_export_despite_a_possible_duplicate() {
     assert!(warnings.contains("may be a duplicate"), "{warnings}");
     // Without a download, the plan does not promise one.
     let effects = run.json()["results"]["plan"]["effects"].to_string();
-    assert!(!effects.contains("Downloads every part"), "{effects}");
+    assert!(
+        !effects.contains("Downloads the export's report part"),
+        "{effects}"
+    );
 }
 
 #[tokio::test]
@@ -902,10 +911,16 @@ async fn no_download_leaves_the_download_out_of_the_plan() {
     setup.ready().await;
     let run = setup.run(&["--json", "--dry-run", "--no-download"]).await;
     let effects = run.json()["results"]["plan"]["effects"].to_string();
-    assert!(!effects.contains("Downloads every part"), "{effects}");
+    assert!(
+        !effects.contains("Downloads the export's report part"),
+        "{effects}"
+    );
     let run = setup.run(&["--json", "--dry-run"]).await;
     let effects = run.json()["results"]["plan"]["effects"].to_string();
-    assert!(effects.contains("Downloads every part"), "{effects}");
+    assert!(
+        effects.contains("Downloads the export's report part"),
+        "{effects}"
+    );
 }
 
 #[tokio::test]
@@ -1079,4 +1094,274 @@ async fn the_check_reports_a_later_file_it_could_not_download_after_an_early_res
         "{}",
         run.stderr()
     );
+}
+
+/// A report part whose items file lists `rows` items, the first `copilot`
+/// of them Copilot conversations.
+fn report_with_rows(rows: usize, copilot: usize) -> Vec<u8> {
+    let mut locations = String::from(LOCATIONS_HEADER);
+    locations.push_str("Exchange,Mailbox,alex@contoso.example,id-1,Mailbox,PrimaryMailBox,12,2048,Succeeded,,q\r\n");
+    let mut items = String::from("\u{feff}Subject,Sender,Location,Item class\r\n");
+    for row in 0..rows {
+        let class = if row < copilot {
+            "IPM.SkypeTeams.Message.Copilot.BizChat"
+        } else {
+            "IPM.Note"
+        };
+        items.push_str(&format!(
+            "item {row},alex@contoso.example,alex@contoso.example,{class}\r\n"
+        ));
+    }
+    zip_of(&[
+        ("Items_0_2026-01-05_09-00-00.csv", items.as_bytes()),
+        ("Locations-2026-01-05_09-00-00.csv", locations.as_bytes()),
+    ])
+}
+
+/// The latest estimate, counting `items`.
+fn estimate_of(items: u64) -> Value {
+    let mut latest = estimate(json!(GIB));
+    latest["indexedItemCount"] = json!(items);
+    latest
+}
+
+impl Setup {
+    /// `ready` with an estimate of `items` and a report part of `rows`.
+    async fn ready_with(&mut self, items: u64, rows: usize, copilot: usize) {
+        self.parts[0].bytes = report_with_rows(rows, copilot);
+        self.preflight(json!({"value": []}), estimate_of(items))
+            .await;
+        self.accept().await;
+        self.get(&operation_path(), self.succeeded()).await;
+        self.serve().await;
+    }
+
+    async fn downloaded_keys(&self) -> Vec<String> {
+        self.downloads()
+            .await
+            .iter()
+            .map(|request| {
+                request
+                    .url
+                    .query_pairs()
+                    .find(|(key, _)| key == "part")
+                    .map(|(_, value)| value.into_owned())
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn the_items_are_downloaded_at_ten_times_the_estimate_and_not_above() {
+    let mut setup = Setup::new().await;
+    setup.ready_with(2, 20, 0).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(
+        run.outcome.exit_code,
+        0,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    let preflight = run.json()["results"]["plan"]["preflight"].to_string();
+    assert!(
+        preflight.contains("lists at most 20 items (10 times the 2 items the latest estimate"),
+        "{preflight}"
+    );
+    let items = &run.json()["results"]["result"]["items"];
+    assert_eq!(items["reportItems"], 20);
+    assert_eq!(items["maxItems"], 20);
+    assert_eq!(items["itemsDownloaded"], true);
+    assert_eq!(setup.downloaded_keys().await, ["report", "items1"]);
+    assert!(
+        run.stderr()
+            .contains("its report lists 20 items, in 1 items part of"),
+        "{}",
+        run.stderr()
+    );
+
+    let mut setup = Setup::new().await;
+    setup.ready_with(2, 21, 0).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let reason = &run.json()["outcome"]["reasons"][0];
+    assert_eq!(reason["code"], "ItemsNotDownloaded");
+    let message = reason["message"].as_str().unwrap();
+    assert!(
+        message.contains("its report lists 21 items, more than the 20 allowed"),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("'purview download {CASE} {OP}'")),
+        "{message}"
+    );
+    let result = &run.json()["results"]["result"];
+    assert_eq!(result["items"]["itemsDownloaded"], false);
+    // The report part was still read for the collection.
+    assert_eq!(result["collection"], "complete");
+    assert_eq!(result["files"].as_array().unwrap().len(), 1);
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+    assert!(!run.stdout().contains(CANARY) && !run.stderr().contains(CANARY));
+
+    // The command the message names fetches the items.
+    let download = setup
+        .harness
+        .run_with(&["--json", "download", CASE, OP], |env, _| {
+            setup.configure(env)
+        })
+        .await;
+    assert_eq!(download.outcome.exit_code, 0, "{}", download.stdout());
+    assert_eq!(setup.downloaded_keys().await, ["report", "items1"]);
+}
+
+#[tokio::test]
+async fn the_ratio_comes_from_config_and_max_items_replaces_it() {
+    let mut setup = Setup::new().await;
+    set_config(
+        &setup.harness,
+        "volume",
+        json!({"export_items_per_estimated_item": 2}),
+    );
+    setup.ready_with(2, 5, 0).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    assert_eq!(run.json()["results"]["result"]["items"]["maxItems"], 4);
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+
+    let run = setup.run(&["--json", "--yes", "--max-items", "5"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let preflight = run.json()["results"]["plan"]["preflight"].to_string();
+    assert!(
+        preflight.contains("lists at most 5 items (--max-items)"),
+        "{preflight}"
+    );
+    assert_eq!(
+        run.json()["results"]["result"]["items"]["itemsDownloaded"],
+        true
+    );
+}
+
+#[tokio::test]
+async fn a_bad_ratio_in_config_stops_export_create_before_sign_in() {
+    let setup = Setup::new().await;
+    set_config(
+        &setup.harness,
+        "volume",
+        json!({"export_items_per_estimated_item": 0}),
+    );
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let message = run.json()["error"]["message"].to_string();
+    assert!(
+        message.contains("volume.export_items_per_estimated_item"),
+        "{message}"
+    );
+    assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn max_size_is_checked_against_the_items_parts_total() {
+    let mut setup = Setup::new().await;
+    setup.ready_with(2, 1, 0).await;
+    let size = setup.parts[1].bytes.len();
+    let below = (size - 1).to_string();
+    let run = setup.run(&["--json", "--yes", "--max-size", &below]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let message = run.json()["outcome"]["reasons"][0]["message"].to_string();
+    assert!(message.contains("more than --max-size"), "{message}");
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+
+    let exact = size.to_string();
+    let run = setup.run(&["--json", "--yes", "--max-size", &exact]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(
+        run.json()["results"]["result"]["items"]["itemsPartsSize"],
+        size
+    );
+}
+
+#[tokio::test]
+async fn max_size_refuses_an_items_part_of_unknown_size() {
+    let mut setup = Setup::new().await;
+    setup.parts[0].bytes = report_with_rows(1, 0);
+    setup.preflight(json!({"value": []}), estimate_of(2)).await;
+    setup.accept().await;
+    let mut record = setup.succeeded();
+    record["exportFileMetadata"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("size");
+    setup.get(&operation_path(), record).await;
+    setup.serve().await;
+    let run = setup.run(&["--json", "--yes", "--max-size", "1GiB"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let message = run.json()["outcome"]["reasons"][0]["message"].to_string();
+    assert!(
+        message.contains("--max-size cannot be checked"),
+        "{message}"
+    );
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+    // Without --max-size the unknown size does not matter.
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+}
+
+#[tokio::test]
+async fn copilot_conversations_in_the_report_are_counted_apart() {
+    let mut setup = Setup::new().await;
+    setup.ready_with(2, 3, 2).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let items = &run.json()["results"]["result"]["items"];
+    assert_eq!(items["reportItems"], 3);
+    assert_eq!(items["copilotItems"], 2);
+    assert!(
+        run.stderr()
+            .contains("its report lists 3 items (2 of them Copilot conversations)"),
+        "{}",
+        run.stderr()
+    );
+}
+
+#[tokio::test]
+async fn with_no_estimated_count_only_the_report_part_is_downloaded() {
+    let mut setup = Setup::new().await;
+    setup.parts[0].bytes = report_with_rows(1, 0);
+    let mut latest = estimate(json!(GIB));
+    latest.as_object_mut().unwrap().remove("indexedItemCount");
+    setup.preflight(json!({"value": []}), latest).await;
+    setup.accept().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    setup.serve().await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let preflight = run.json()["results"]["plan"]["preflight"].to_string();
+    assert!(preflight.contains("items download: none"), "{preflight}");
+    let message = run.json()["outcome"]["reasons"][0]["message"].to_string();
+    assert!(message.contains("no item limit is set"), "{message}");
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+    let run = setup.run(&["--json", "--yes", "--max-items", "1"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+}
+
+#[tokio::test]
+async fn the_limits_need_the_download() {
+    let setup = Setup::new().await;
+    setup.ready().await;
+    for (flag, value) in [("--max-items", "5"), ("--max-size", "1GiB")] {
+        for other in ["--no-download", "--no-wait"] {
+            let run = setup
+                .run(&["--json", "--dry-run", flag, value, other])
+                .await;
+            assert_eq!(run.outcome.exit_code, 1, "{flag} {other}");
+        }
+    }
+    for (flag, value) in [("--max-items", "0"), ("--max-size", "lots")] {
+        let run = setup.run(&["--json", "--dry-run", flag, value]).await;
+        assert_eq!(run.outcome.exit_code, 1, "{flag}");
+    }
+    let run = setup.run(&["--json", "--dry-run", "--no-download"]).await;
+    let preflight = run.json()["results"]["plan"]["preflight"].to_string();
+    assert!(!preflight.contains("items download"), "{preflight}");
 }

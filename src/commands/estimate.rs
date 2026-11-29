@@ -304,6 +304,7 @@ impl WriteCommand for Estimate {
             timing: self.flags.timing,
             out: self.flags.out.clone(),
             limits: self.limits,
+            gate: None,
         };
         let mut finished = match run.after_send(after, response, case).await? {
             Sent::Produced(produced) => return Ok(Applied::Produced(produced)),

@@ -214,9 +214,8 @@ inside the zip, at:
 - for an item report: `Locations-*.csv` rows with `Status=Failed` (an item
   report has no `Statistics-*.csv`).
 
-`purview parse failures <zip>` lists both, `purview operation get <case>
-<op> --check` downloads the evidence and reports `collection`, and
-`purview estimate` takes `--strict`, which exits 4 when a run has failed
+`purview parse failures <zip>` lists both, and `estimate`, `report` and
+`export create` take `--strict`, which exits 4 when a run has failed
 locations or its evidence cannot be read.
 
 `purview operation get` exits 4 when the operation itself did not succeed

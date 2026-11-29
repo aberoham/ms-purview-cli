@@ -87,6 +87,8 @@ run 4 "${out}/read.jsonl" export read "$items" --report "$report"
 lines "${out}/read.jsonl" 12
 count "${out}/read.jsonl" '"joined":true' 12
 count "${out}/read.jsonl" '"error":null' 10
+record "${out}/read.jsonl" Exchange/Items/00000000000000000000000000000001.msg \
+  '"body":"Moving orders-api on Monday."'
 record "${out}/read.jsonl" Exchange/Items/0000000000000000000000000000000b.msg '"error":"noBody"'
 record "${out}/read.jsonl" Exchange/Items/0000000000000000000000000000000c.msg \
   '"error":"unsupportedClass"'

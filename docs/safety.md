@@ -2,9 +2,7 @@
 
 This page describes how `purview` plans and approves a write, what each
 write command changes and checks, and how it keeps a tenant-wide search
-narrow. The rest of the safety design (the action preflight, holds and
-concurrent operations) is added here with the commands that need it. Until
-then, `docs/SPEC.md` section 6 is the design.
+narrow. `docs/SPEC.md` section 6 is the full design.
 
 ## Plan, approve, send
 
@@ -306,8 +304,10 @@ that is not narrowed prints one document holding both
 `purview kql` takes no override: it reports what the guard would decide.
 `purview search create` accepts `--allow-generic` with a `--reason` that
 is not blank, and records the reason in the search description. The
-override never accepts a query outside the grammar. The actions on a
-search, from a later release, will take the same override.
+override never accepts a query outside the grammar. `estimate`, `report`
+and `export create` take the same override for the search's current query;
+`estimate` shows the reason in its plan, and `report` and `export create`
+also send it as the report's or export's description.
 
 ### Building a query from flags
 

@@ -10,7 +10,7 @@ Status: `v0.5.0`. The binary implements authentication, the read commands for ca
 
 Sibling project of [ms-entra-cli](https://github.com/aberoham/ms-entra-cli), sharing output, configuration and credential-storage conventions.
 
-## What it will do
+## What it does
 
 `purview` is a command-line interface (CLI) for security, compliance and records staff holding the Purview eDiscovery Manager or eDiscovery Administrator role, and for artificial intelligence (AI) coding agents running under a skill file. Rules that an agent skill would otherwise state in prose are enforced in code by the write commands; [SKILL.md](SKILL.md) is the guidance for an agent.
 

@@ -72,7 +72,8 @@ ERRORS = {
 
 # Windows code pages whose Python codec is not `cp<number>`.
 CODECS = {
-    65001: "utf-8",
+    # utf-8-sig drops a byte-order mark, as encoding_rs does.
+    65001: "utf-8-sig",
     1200: "utf-16-le",
     1201: "utf-16-be",
     10000: "mac_roman",
@@ -242,7 +243,7 @@ def compare_body(record, their_body, counts, exact):
     ours_body = (record.get("body") or "").strip()
     if their_body.strip():
         if exact:
-            return words(ours_body) == words(their_body)
+            return bool(ours_body) and words(ours_body) == words(their_body)
         ratio = difflib.SequenceMatcher(
             None, words(ours_body), words(their_body), autojunk=False
         ).ratio()

@@ -293,7 +293,7 @@ purview export attachment <Items.1.001.zip> --entry <entry> \
 ```
 
 Create the `attachments` folder first. The command writes only images,
-PDFs and plain text; anything else is refused, so tell the requester which
+PDFs and text (script source too, as `.txt`); anything else is refused, so tell the requester which
 items you could not look at. An `rtfOnly` item's text is not decoded yet.
 
 **Be careful with every file it writes.** Each came from a colleague or an

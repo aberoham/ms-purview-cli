@@ -209,7 +209,15 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
                     let html = html.filter(|_| wanted != BodyWanted::Html);
                     let text = message.string(id::BODY);
                     let rtf = message.exists(id::RTF_COMPRESSED);
-                    body::select(html, text, rtf, internet_codepage, class.as_deref())
+                    let present = message.exists(id::BODY) || message.exists(id::HTML);
+                    body::select(
+                        html,
+                        text,
+                        rtf,
+                        internet_codepage,
+                        class.as_deref(),
+                        present,
+                    )
                 }
             }
         }

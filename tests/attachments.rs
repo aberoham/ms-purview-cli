@@ -115,12 +115,14 @@ async fn records_give_each_attachment_s_type_and_the_summary_lists_unread_items(
     );
     assert!(
         stderr.contains(
-            "Exchange/Items/0000000000000000000000000000000a.msg in Items.1.001.export.zip: \
+            "item 1 (Exchange/Items/0000000000000000000000000000000a.msg) in part 1: \
              attachmentOnly, 2 attachments, IPM.Note, 2026-01-05T09:00:00Z"
         ),
         "{stderr}"
     );
-    assert!(stderr.contains("noBody, no attachment"), "{stderr}");
+    assert!(stderr.contains("item 2 (Exchange/Items/0000000000000000000000000000000b.msg) in part 1: noBody, no attachment"), "{stderr}");
+    // The part's name embeds the export's name: it is not repeated.
+    assert!(!stderr.contains("Items.1.001.export.zip:"), "{stderr}");
     assert!(stderr.contains("'purview export attachment"), "{stderr}");
     // The attachment's name is the sender's text: it is not in the summary.
     assert!(!stderr.contains("0-weu-d10"), "{stderr}");
@@ -236,14 +238,12 @@ async fn export_attachment_writes_an_image_named_from_the_entry() {
     // A second run never replaces the file.
     let run = harness.run(&args).await;
     assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
     assert!(
-        run.json()["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("exists already and is not replaced"),
-        "{}",
-        run.stdout()
+        message.contains("exists already in --out and is not replaced"),
+        "{message}"
     );
+    assert!(!message.contains("look here"), "{message}");
     assert_eq!(std::fs::read(&written).unwrap(), PNG);
 }
 
@@ -485,6 +485,11 @@ async fn every_file_written_carries_a_caution_and_a_pdf_names_its_scripts() {
         results["activeContent"],
         serde_json::json!(["/JavaScript", "/JS", "/OpenAction"])
     );
+    assert!(
+        run.stderr().contains("warning: this file comes from"),
+        "{}",
+        run.stderr()
+    );
     let caution = results["caution"].as_str().unwrap();
     assert!(caution.contains("look at it raw first"), "{caution}");
     assert!(
@@ -512,4 +517,39 @@ async fn every_file_written_carries_a_caution_and_a_pdf_names_its_scripts() {
         run.stderr()
     );
     assert!(!run.stderr().contains("JavaScript"), "{}", run.stderr());
+}
+
+#[test]
+fn an_empty_string_body_is_an_empty_body() {
+    let empty_text = Message::note("Blank").with(0x1000, P::Unicode(String::new()));
+    assert_eq!(parse_msg(&empty_text.build()).unwrap().body, Body::Empty);
+    let empty_html = Message::note("Blank").with(HTML, P::Unicode(String::new()));
+    assert_eq!(parse_msg(&empty_html.build()).unwrap().body, Body::Empty);
+}
+
+#[tokio::test]
+async fn an_unreadable_item_or_odd_entry_is_listed_without_guesses_or_names() {
+    let harness = Harness::new().await;
+    let zip = items_zip(&[
+        (
+            "Exchange/Items/0000000000000000000000000000000a.msg",
+            b"not a container".to_vec(),
+        ),
+        (
+            "Exchange/Items/Brindlewick plan.msg",
+            Message::note("Nothing").build(),
+        ),
+    ]);
+    let path = write_zip(&harness, "Items.1.001.export.zip", zip);
+    let run = harness.run(&["export", "read", &path]).await;
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains("item 1 (Exchange/Items/0000000000000000000000000000000a.msg) in part 1: cfbInvalid, attachment count unknown"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("item 2 in part 1: noBody, no attachment"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Brindlewick"), "{stderr}");
 }

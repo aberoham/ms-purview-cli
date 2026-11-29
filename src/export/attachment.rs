@@ -106,10 +106,14 @@ fn pdf_markers(data: &[u8]) -> Vec<&'static str> {
         .copied()
         .filter(|marker| {
             let marker = marker.as_bytes();
-            data.windows(marker.len() + 1).any(|window| {
-                // A name ends at a delimiter or white space, so `/JS` is not
-                // found inside `/JSON`.
-                window.starts_with(marker) && !window[marker.len()].is_ascii_alphanumeric()
+            data.windows(marker.len()).enumerate().any(|(at, window)| {
+                // A name ends at white space, a delimiter or the end of the
+                // data (ISO 32000-1, section 7.3.5), so `/JS` is not found
+                // inside `/JSON` or `/JS_config`.
+                window == marker
+                    && data.get(at + marker.len()).is_none_or(|next| {
+                        next.is_ascii_whitespace() || b"()<>[]{}/%\0".contains(next)
+                    })
             })
         })
         .collect()
@@ -262,6 +266,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &AttachmentRequest) -
         "activeContent": (kind == Kind::Pdf).then_some(&markers),
         "caution": caution,
     });
+    let _ = writeln!(env.stderr, "warning: {caution}");
     if output.format == OutputFormat::Json {
         return Ok(Produced::success(Some(output.untrusted_json_value(
             result,
@@ -276,7 +281,6 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &AttachmentRequest) -
         kind.label(),
         attachment.data.len()
     )?;
-    let _ = writeln!(env.stderr, "warning: {caution}");
     Ok(Produced::success(None))
 }
 
@@ -314,10 +318,11 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
     }
     let mut file = options.open(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
-            PurviewError::message(format!(
-                "{} exists already and is not replaced; move it away first",
-                sanitize(&path.to_string_lossy())
-            ))
+            // The path is not repeated: it holds --out.
+            PurviewError::message(
+                "the file for this attachment exists already in --out and is not replaced; \
+                 move it away first",
+            )
         } else {
             error.into()
         }
@@ -349,6 +354,8 @@ mod tests {
             ["/JavaScript", "/JS", "/OpenAction", "/AA"]
         );
         assert!(pdf_markers(b"%PDF-1.7 plain text page").is_empty());
+        assert_eq!(pdf_markers(b"%PDF-1.7 << /JS_config 1 >> /JS"), ["/JS"]);
+        assert_eq!(pdf_markers(b"%PDF-1.7 <</Launch<<>>>>"), ["/Launch"]);
         assert!(caution(Kind::Pdf, &[]).contains("which proves nothing"));
         assert!(caution(Kind::Pdf, &["/JS"]).contains("it holds /JS"));
         assert!(caution(Kind::Png, &[]).contains("look at it raw first"));

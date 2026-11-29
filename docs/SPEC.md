@@ -1902,8 +1902,9 @@ from 0, needed when there is more than one. The entry is read under the limits o
 read`. Only content recognised from its leading bytes is written: PNG, JPEG, GIF, BMP (with
 a known header size), WebP, TIFF, PDF, and UTF-8 text with no control character but tab,
 line feed, carriage return and form feed, and not starting `#!`. Anything else (programs,
-scripts, archives, office files with possible macros) is refused, as are an embedded
-message and an attachment with no data. The attachment's name decides nothing: the file is
+archives, office files with possible macros, scripts starting `#!`) is refused, as are an
+embedded message and an attachment with no data. Other text, script source among it, is
+written as `.txt`. The attachment's name decides nothing: the file is
 `<entry stem>-attachment-<index>.<extension of the kind found>`, created new with mode 0600
 on Unix, and an existing file is never replaced. The result gives `entry`, `index`,
 `attachmentName` and `declaredType` (both wrapped by `--wrap-untrusted`), `type`, `size`,

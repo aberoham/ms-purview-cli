@@ -1491,7 +1491,8 @@ its attachments list (needed when there is more than one).
 
 Only an image (PNG, JPEG, GIF, BMP, WebP, TIFF), a PDF or UTF-8 text is \
 written, judged from its bytes, never its name; anything else, such as a \
-program, a script, an archive or an office file, is refused. The file is \
+program, an archive, an office file or a script starting #!, is refused. \
+Other text, script source among it, is written as .txt. The file is \
 named from the entry and the index, with the extension of what was found, \
 is private to you, and never replaces an existing file. Nothing of the \
 attachment is printed. None of these kinds is safe to open as such: look \

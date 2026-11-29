@@ -36,7 +36,7 @@ use crate::export::index::{read_report, refuse_report_files, unreadable_zip, Par
 use crate::export::join::{Join, Left};
 use crate::msg::body::Body;
 use crate::msg::{parse_msg_with, Mailbox, MsgItem, ParseOptions};
-use crate::output::{sanitize, OutputOptions};
+use crate::output::OutputOptions;
 use crate::redact::Redactor;
 use crate::report::items::{is_copilot_class, Filters, ItemRow};
 use crate::report::ReportLimits;
@@ -135,36 +135,83 @@ struct Tally {
     repeats: usize,
     /// Copilot conversations known only from the `.msg`, dropped unwritten.
     copilot: usize,
-    /// The items with an error, in zip order, for the summary.
-    unread: Vec<Unread>,
+    /// The items with an error, for the summary.
+    unread: UnreadList,
     walked: Walked,
 }
 
-/// The summary lists at most this many items with an error by name.
+/// The summary lists at most this many items with an error.
 const UNREAD_SHOWN: usize = 20;
 
-/// An item with an error, as the summary names it.
+/// The items with an error: the first `UNREAD_SHOWN` of them, in zip
+/// order, and counts, so that memory stays bounded whatever the export.
+#[derive(Debug, Default)]
+struct UnreadList {
+    shown: Vec<Unread>,
+    total: usize,
+    /// Whether any of them has an attachment.
+    attachments: bool,
+    /// The part names seen, in zip order, so that a part is shown by its
+    /// number: its name embeds the export's name.
+    parts: Vec<String>,
+}
+
+impl UnreadList {
+    /// The number of `record`'s part, from 1, noting it when new.
+    fn part(&mut self, record: &Value) -> usize {
+        let part = record["part"].as_str().unwrap_or_default();
+        match self.parts.iter().position(|seen| seen == part) {
+            Some(at) => at + 1,
+            None => {
+                self.parts.push(part.to_owned());
+                self.parts.len()
+            }
+        }
+    }
+
+    fn note(&mut self, item: Unread) {
+        self.total += 1;
+        self.attachments |= item.attachments.is_some_and(|count| count > 0);
+        if self.shown.len() < UNREAD_SHOWN {
+            self.shown.push(item);
+        }
+    }
+}
+
+/// An item with an error, as the summary shows it.
 #[derive(Debug)]
 struct Unread {
-    entry: String,
-    part: String,
+    /// Its place among the items read, from 1.
+    item: usize,
+    /// The entry, only when it has the form exports give (`Exchange/Items/`
+    /// and 32 hexadecimal digits, Observed), which holds no tenant text.
+    entry: Option<String>,
+    part: usize,
     error: String,
-    attachments: usize,
+    /// `None` when the item was not read far enough to list them.
+    attachments: Option<usize>,
     class: &'static str,
     date: Option<String>,
 }
 
 impl Unread {
-    fn of(record: &Value) -> Self {
-        let field = |key: &str| record[key].as_str().unwrap_or_default().to_owned();
+    fn of(record: &Value, item: usize, part: usize) -> Self {
+        static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^Exchange/Items/[0-9A-Fa-f]{32}\.msg$").expect("a valid pattern")
+        });
         Self {
-            entry: field("entry"),
-            part: field("part"),
-            error: field("error"),
-            attachments: record["attachments"].as_array().map_or(0, Vec::len),
+            item,
+            entry: record["entry"]
+                .as_str()
+                .filter(|entry| ENTRY.is_match(entry))
+                .map(str::to_owned),
+            part,
+            error: record["error"].as_str().unwrap_or_default().to_owned(),
+            attachments: record["attachments"].as_array().map(Vec::len),
             class: class_label(record["class"].as_str()),
             date: text(&record["date"])
                 .or_else(|| text(&record["sent"]))
+                .filter(|date| chrono::DateTime::parse_from_rfc3339(date).is_ok())
                 .map(str::to_owned),
         }
     }
@@ -625,10 +672,11 @@ fn write_in_order(
                     .entry(class_label(record["class"].as_str()))
                     .or_default();
                 counts.0 += 1;
+                let part = tally.unread.part(&record);
                 if !record["error"].is_null() {
                     counts.1 += 1;
                     tally.failed += 1;
-                    tally.unread.push(Unread::of(&record));
+                    tally.unread.note(Unread::of(&record, next + 1, part));
                 }
                 if let Some(hook) = &probe.written {
                     hook(next);
@@ -639,9 +687,10 @@ fn write_in_order(
             }
             let class = class_label(record["class"].as_str());
             let mut failed = !record["error"].is_null();
-            if failed {
-                tally.unread.push(Unread::of(&record));
-            }
+            let part = tally.unread.part(&record);
+            // Taken before the record is written, which moves it; a record
+            // the writer refuses is shown with that error.
+            let mut unread = Unread::of(&record, next + 1, part);
             let counts = tally.by_class.entry(class).or_default();
             counts.0 += 1;
             tally.read += 1;
@@ -655,11 +704,13 @@ fn write_in_order(
                 buffered.push(record);
             } else if !write_line(env, marker, record)? {
                 failed = true;
+                unread.error = "redactionFailed".into();
             }
             if failed {
                 let counts = tally.by_class.entry(class).or_default();
                 counts.1 += 1;
                 tally.failed += 1;
+                tally.unread.note(unread);
             }
             if let Some(hook) = &probe.written {
                 hook(next);
@@ -1125,38 +1176,45 @@ fn reasons(tally: &Tally) -> Vec<Value> {
     reasons
 }
 
-/// The items with an error, by entry: each was not read, and may be what
-/// the search matched, since Purview's index reads text in images and
-/// attached files (docs/api-notes.md; Derived).
-fn unread_lines(log: &mut dyn Write, unread: &[Unread]) {
-    if unread.is_empty() {
+/// The items with an error: each was not read, and may be what the
+/// search matched, since Purview's index reads text in images and attached
+/// files (docs/api-notes.md; Derived). Each is shown by its place, its
+/// part's number and, in the form exports give, its entry; no name from
+/// the export or the message.
+fn unread_lines(log: &mut dyn Write, unread: &UnreadList) {
+    if unread.total == 0 {
         return;
     }
     let _ = writeln!(
         log,
         "  not read, so look at each or report it as unread before the export is removed: {}",
-        unread.len()
+        unread.total
     );
-    for item in unread.iter().take(UNREAD_SHOWN) {
+    for item in &unread.shown {
         let attachments = match item.attachments {
-            0 => "no attachment".to_owned(),
-            1 => "1 attachment".to_owned(),
-            count => format!("{count} attachments"),
+            None => "attachment count unknown".to_owned(),
+            Some(0) => "no attachment".to_owned(),
+            Some(1) => "1 attachment".to_owned(),
+            Some(count) => format!("{count} attachments"),
         };
+        let entry = item
+            .entry
+            .as_deref()
+            .map_or(String::new(), |entry| format!(" ({entry})"));
         let _ = writeln!(
             log,
-            "    {} in {}: {}, {attachments}, {}, {}",
-            sanitize(&item.entry),
-            sanitize(&item.part),
+            "    item {}{entry} in part {}: {}, {attachments}, {}, {}",
+            item.item,
+            item.part,
             item.error,
             item.class,
-            item.date.as_deref().map_or("no date".into(), sanitize)
+            item.date.as_deref().unwrap_or("no date")
         );
     }
-    if unread.len() > UNREAD_SHOWN {
-        let _ = writeln!(log, "    and {} more", unread.len() - UNREAD_SHOWN);
+    if unread.total > unread.shown.len() {
+        let _ = writeln!(log, "    and {} more", unread.total - unread.shown.len());
     }
-    if unread.iter().any(|item| item.attachments > 0) {
+    if unread.attachments {
         let _ = writeln!(
             log,
             "  'purview export attachment <items.zip> --entry <entry> --out <dir>' writes an \

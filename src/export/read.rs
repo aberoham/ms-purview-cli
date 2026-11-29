@@ -580,14 +580,21 @@ fn write_in_order(
         while let Some(record) = waiting.remove(&next) {
             let record = record?;
             // An item with no row is known to be a Copilot conversation only
-            // once read; its record is dropped here, never written. An error
-            // it had still counts, so that the run's exit code does not hide
-            // it.
+            // once read; its record is dropped here, never written. It was
+            // read, so it counts as read, and an error it had still counts,
+            // so that the run's exit code does not hide it.
             if !request.filters.include_copilot
                 && record["class"].as_str().is_some_and(is_copilot_class)
             {
                 tally.copilot += 1;
+                tally.read += 1;
+                let counts = tally
+                    .by_class
+                    .entry(class_label(record["class"].as_str()))
+                    .or_default();
+                counts.0 += 1;
                 if !record["error"].is_null() {
+                    counts.1 += 1;
                     tally.failed += 1;
                 }
                 if let Some(hook) = &probe.written {

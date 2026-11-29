@@ -1091,6 +1091,12 @@ async fn copilot_conversations_are_left_out_unless_asked_for() {
     assert_eq!(lines(&run).len(), 1, "{}", run.stdout());
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
     assert!(run.stderr().contains("Copilot conversations left out: 1"));
+    assert!(
+        run.stderr()
+            .contains("export read: 2 items read, 1 with an error"),
+        "{}",
+        run.stderr()
+    );
 }
 
 /// `export index` does not list an entry whose row is a Copilot

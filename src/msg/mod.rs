@@ -241,6 +241,9 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
         (BodyWanted::None, _) => (Body::NotRead, text_body()),
         (BodyWanted::Text, _) => (select(html.as_ref()), None),
         (BodyWanted::Html, Some(source)) => (Body::HtmlSource(source), text_body()),
+        // With no HTML at all, the fallback is the text body itself, which
+        // matching reads from `body`.
+        (BodyWanted::Html, None) if html.is_none() => (select(None), None),
         (BodyWanted::Html, None) => (select(None), text_body()),
     };
     drop(html);

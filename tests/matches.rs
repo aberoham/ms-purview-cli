@@ -747,3 +747,40 @@ async fn an_unreadable_text_body_is_not_read_when_the_html_serves() {
         assert_eq!(run.outcome.exit_code, 0, "{args:?}: {}", run.stdout());
     }
 }
+
+/// Under `--body html`, an item with only a text body gets that body once:
+/// matching reads it from `body`, with no second copy, and still finds a
+/// term past the output's cut.
+#[tokio::test]
+async fn a_text_only_item_under_body_html_is_read_once() {
+    use ms_purview_cli::msg::{parse_msg_with, BodyWanted, ParseOptions};
+    let body = format!("{} the invoice", "words ".repeat(100));
+    let bytes = note("One", &body).build();
+    let options = ParseOptions {
+        body: BodyWanted::Html,
+        headers: false,
+        match_text: true,
+    };
+    let item = parse_msg_with(&bytes, options).unwrap();
+    assert!(item.match_body.is_none());
+    assert!(item
+        .body
+        .text()
+        .is_some_and(|text| text.ends_with("invoice")));
+    let harness = Harness::new().await;
+    let zip = items(&harness, &[(1, bytes)]);
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--body",
+            "html",
+            "--max-body-chars",
+            "10",
+            "--match",
+            "invoice",
+        ])
+        .await;
+    assert_eq!(marks(&run), vec![(json!("matched"), json!(["invoice"]))]);
+}

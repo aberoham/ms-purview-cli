@@ -611,3 +611,66 @@ async fn export_attachment_takes_a_negative_index_entry_spaces_and_an_entry_limi
         .await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
 }
+
+#[tokio::test]
+async fn parts_are_numbered_in_the_order_given_whatever_is_selected() {
+    let harness = Harness::new().await;
+    let first = write_zip(
+        &harness,
+        "Items.1.001.export.zip",
+        items_zip(&[(
+            "Exchange/Items/00000000000000000000000000000001.msg",
+            Message::note("Nothing").build(),
+        )]),
+    );
+    let second = write_zip(
+        &harness,
+        "Items.1.002.export.zip",
+        items_zip(&[(
+            "Exchange/Items/00000000000000000000000000000002.msg",
+            Message::note("Nothing").build(),
+        )]),
+    );
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &first,
+            &second,
+            "--entry",
+            "Exchange/Items/00000000000000000000000000000002.msg",
+        ])
+        .await;
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains("(Exchange/Items/00000000000000000000000000000002.msg) in part 2:"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+async fn a_copilot_conversation_left_out_is_counted_but_not_listed() {
+    let harness = Harness::new().await;
+    let copilot = with_attachments(
+        Message::note("Copilot").with(
+            0x001A,
+            P::Unicode("IPM.SkypeTeams.Message.Copilot.BizChat".into()),
+        ),
+        vec![png()],
+    );
+    let path = write_zip(
+        &harness,
+        "Items.1.001.export.zip",
+        items_zip(&[(
+            "Exchange/Items/0000000000000000000000000000000a.msg",
+            copilot.build(),
+        )]),
+    );
+    let run = harness.run(&["export", "read", &path]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    assert!(lines(&run).is_empty());
+    let stderr = run.stderr();
+    assert!(stderr.contains("1 with an error"), "{stderr}");
+    assert!(!stderr.contains("not read, so look at each"), "{stderr}");
+    assert!(!stderr.contains("'purview export attachment"), "{stderr}");
+}

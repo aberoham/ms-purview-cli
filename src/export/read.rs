@@ -151,8 +151,8 @@ struct UnreadList {
     total: usize,
     /// Whether any of them has an attachment.
     attachments: bool,
-    /// The part names seen, in zip order, so that a part is shown by its
-    /// number: its name embeds the export's name.
+    /// The part names in the order the zips were given, so that a part is
+    /// shown by its number: its name embeds the export's name.
     parts: Vec<String>,
 }
 
@@ -331,6 +331,13 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     let (job_tx, job_rx) = bounded::<Job>(window);
     let (event_tx, event_rx) = unbounded::<Event>();
     let mut tally = Tally::default();
+    // Parts are numbered in the order the zips were given, whatever the
+    // selection leaves of them.
+    tally.unread.parts = inputs
+        .parts
+        .iter()
+        .map(|(_, name)| name.to_string())
+        .collect();
     let mut buffered: Vec<Value> = Vec::new();
     // Set once the output has stopped, so that the reader opens no more
     // zips and walks no more entries for nothing.
@@ -672,11 +679,11 @@ fn write_in_order(
                     .entry(class_label(record["class"].as_str()))
                     .or_default();
                 counts.0 += 1;
-                let part = tally.unread.part(&record);
+                // Counted, but not listed: the command leaves the item out,
+                // so it offers nothing to look at.
                 if !record["error"].is_null() {
                     counts.1 += 1;
                     tally.failed += 1;
-                    tally.unread.note(Unread::of(&record, next + 1, part));
                 }
                 if let Some(hook) = &probe.written {
                     hook(next);

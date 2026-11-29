@@ -418,6 +418,12 @@ mod tests {
     fn a_decomposed_prefix_term_is_taken() {
         let m = matcher(&["cafe\u{0301}*"], None);
         assert_eq!(m.found(["Cafés nearby"]), ["cafe\u{0301}*"]);
+        // A mark outside the Latin range (the kana voicing mark) neither
+        // ends a word nor stands for the character a * follows.
+        let m = matcher(&["ブログ*"], None);
+        assert_eq!(m.found(["新しいブログ記事"]), Vec::<String>::new());
+        assert_eq!(m.found(["ブログ 記事"]), ["ブログ*"]);
+        assert_eq!(words("データ"), ["テータ"]);
     }
 
     #[test]

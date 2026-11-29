@@ -261,7 +261,9 @@ pub fn link_targets(html: &str) -> Vec<String> {
 
 /// `text` with its character references decoded as HTML decodes them in
 /// an attribute: numeric ones, and every named one in HTML's table, with or
-/// without its `;` where HTML allows that. Anything else is kept.
+/// without its `;` where HTML allows that. In an attribute, a reference
+/// without its `;` that `=` or a letter or digit follows is left as it is,
+/// so `?a=1&amp=2` and `&quota=5` keep their names. Anything else is kept.
 fn references_decoded(text: &str) -> String {
     use markup5ever::data::NAMED_ENTITIES;
     static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
@@ -278,6 +280,14 @@ fn references_decoded(text: &str) -> String {
                 return char::from_u32(code).unwrap_or(' ').to_string();
             }
             let name = captures.get(3).map_or("", |name| name.as_str());
+            let end = captures.get(0).map_or(0, |whole| whole.end());
+            let followed = text[end..]
+                .chars()
+                .next()
+                .is_some_and(|next| next == '=' || next.is_ascii_alphanumeric());
+            if !name.ends_with(';') && followed {
+                return captures[0].to_owned();
+            }
             match NAMED_ENTITIES.get(name) {
                 Some(&(first, second)) if first != 0 => [first, second]
                     .into_iter()
@@ -363,6 +373,11 @@ mod tests {
         assert_eq!(
             link_targets(r#"<a href="/caf&eacute;-&Eacute;t&eacute&#233">"#),
             ["/café-Étéé"]
+        );
+        // Query names that begin like a reference keep their names.
+        assert_eq!(
+            link_targets(r#"<a href="/r?id=1&quota=5&amp=1&gtm=2&amplitude=3&amp;x=4">"#),
+            ["/r?id=1&quota=5&amp=1&gtm=2&amplitude=3&x=4"]
         );
     }
 

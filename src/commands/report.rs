@@ -704,7 +704,7 @@ impl WriteCommand for Report {
         }
         warnings.extend(size_warning);
         warnings.extend(crate::kql::guard::agreed_line(&self.flags.agreed_terms));
-        warnings.extend(crate::kql::guard::uncommon_warning(&uncommon));
+        warnings.extend(crate::kql::guard::uncommon_count_warning(uncommon.len()));
         warnings.extend(super::action::copilot_warning(&query));
         let collect = self.flags.collect;
         match collect {
@@ -826,8 +826,9 @@ impl WriteCommand for Report {
                     "sources: the custodian, non-custodial and additional source lists are empty"
                         .into(),
                 ),
-                // An object, so that --wrap-untrusted marks the query.
-                json!({ "contentQuery": query }),
+                // An object, so that --wrap-untrusted marks the query and
+                // the words of it the plan warns about.
+                json!({ "contentQuery": query, "uncommonWords": uncommon }),
                 Value::String(if narrowed {
                     "guard: the query is narrowed".into()
                 } else {

@@ -523,8 +523,8 @@ classifier gets wrong:
 ```json
 {
   "guard": {
-    "specific_terms": ["Okta", "Jamf"],
-    "generic_terms": ["orders"]
+    "specific_terms": ["Slack", "Apple"],
+    "generic_terms": ["pre-approval"]
   }
 }
 ```
@@ -542,9 +542,12 @@ strings is an error.
   `guard.specific_terms`, or search with `--participant`.
 - A word that is not on the English list is taken for a name, so an
   ordinary word in another language, such as a French word for invoice,
-  passes as specific and is searched for in every mailbox. Every plan, and
-  `purview kql`, names each word that passed only this way ("taken as names
-  because they are not common English words"); check each before
+  passes as specific and is searched for in every mailbox. `purview kql`
+  and the `search create` plan name each word that passed only this way
+  ("taken as names because they are not common English words"); the plans
+  of `estimate`, `report` and `export create`, whose query is the saved
+  search's, give their number and list them as `uncommonWords` in the
+  preflight, which `--wrap-untrusted` wraps. Check each before
   approving, and add words your organisation uses often to
   `guard.generic_terms`. A word of fewer than four characters, in any
   script, is generic by rule 3.

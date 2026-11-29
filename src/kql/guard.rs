@@ -101,6 +101,22 @@ pub fn uncommon_warning(words: &[String]) -> Option<String> {
     ))
 }
 
+/// The plan warning for a saved search's query, whose words are tenant
+/// text: it gives their number only, and the plan carries the words under
+/// `uncommonWords`, which `--wrap-untrusted` wraps.
+pub fn uncommon_count_warning(count: usize) -> Option<String> {
+    (count > 0).then(|| {
+        format!(
+            "{count} word{} of the search's query narrow{} it only by not being common English \
+             words (listed as uncommonWords in the preflight). Check that each is a name, not an \
+             ordinary word in another language: an ordinary word would be searched for in every \
+             mailbox",
+            if count == 1 { "" } else { "s" },
+            if count == 1 { "s" } else { "" }
+        )
+    })
+}
+
 /// The plan's line for `--agreed-term`, or `None` without any.
 pub fn agreed_line(terms: &[String]) -> Option<String> {
     if terms.is_empty() {

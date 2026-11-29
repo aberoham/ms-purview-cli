@@ -995,10 +995,22 @@ async fn an_uncommon_word_in_the_query_is_named_in_the_estimate_plan() {
     let mut search = fixture_value(&setup.harness, "search-get-mailboxes.json");
     search["contentQuery"] = json!("\"Brindlewick\"");
     setup.preflight(search, json!({"value": []})).await;
-    let run = setup.run(&["--json", "--dry-run"]).await;
+    let run = setup
+        .run(&["--json", "--wrap-untrusted", "--dry-run"])
+        .await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
-    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
-    assert!(warnings.contains("not common English words"), "{warnings}");
+    let plan = &run.json()["results"]["plan"];
+    let warnings = plan["warnings"].to_string();
+    // The warning counts the words; they are tenant text, so only the
+    // wrapped preflight entry holds them.
+    assert!(
+        warnings.contains("1 word of the search's query narrows it only by not being common"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("Brindlewick"), "{warnings}");
+    let words = plan["preflight"].to_string();
+    assert!(words.contains("uncommonWords"), "{words}");
+    assert!(words.contains("[UNTRUSTED:"), "{words}");
 }
 
 /// Without a Count column the locations with hits are unknown, so

@@ -303,14 +303,24 @@ fn is_common(token: &str) -> bool {
 /// Whether a common word starts with `stem`, in lower case: a `*` search
 /// on that stem can match common words.
 fn begins_a_common_word(stem: &str) -> bool {
-    // A separator at the end of the stem, as in `invoic-*`, is not part of
-    // the word it begins.
-    let stem = plain(stem.trim_end_matches(|character: char| !character.is_alphabetic()));
-    if stem.is_empty() {
+    // KQL may read a separator as a space, so the stem is the words before
+    // its last one, which must be common, and that last one, which the `*`
+    // completes. A separator at the end, as in `invoic-*`, ends no word.
+    let stem = stem.trim_end_matches(|character: char| !character.is_alphabetic());
+    let Some(at) = stem.rfind(|character: char| !character.is_alphabetic()) else {
+        return begins_word(&plain(stem));
+    };
+    let (before, last) = stem.split_at(at);
+    let last = &last[last.chars().next().map_or(0, char::len_utf8)..];
+    is_common(before) && begins_word(&plain(last))
+}
+
+fn begins_word(start: &str) -> bool {
+    if start.is_empty() {
         return true;
     }
-    let at = WORDS.partition_point(|word| word.as_str() < stem.as_str());
-    WORDS.get(at).is_some_and(|word| word.starts_with(&stem))
+    let at = WORDS.partition_point(|word| word.as_str() < start);
+    WORDS.get(at).is_some_and(|word| word.starts_with(start))
 }
 
 /// The form rule 1 compares: trimmed, lower case.
@@ -514,6 +524,8 @@ mod tests {
             ("re\u{301}sume\u{301}", Rule::Plain),
             ("invoic-*", Rule::Plain),
             ("invoic/*", Rule::Plain),
+            ("retention--polic*", Rule::Plain),
+            ("brindlewick--polic*", Rule::Uncommon),
             ("o'brindlewick", Rule::Uncommon),
             ("2025-01", Rule::Plain),
             ("retenti*", Rule::Plain),

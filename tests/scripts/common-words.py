@@ -44,14 +44,17 @@ def main(argv):
         cwd=argv[0],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     ).stdout
     words = {
         word
         for word in (line.strip().lower() for line in listed.splitlines())
-        if re.fullmatch(r"[a-zß-ÿ]{4,}", word)
+        if re.fullmatch(r"[a-zß-öø-ÿ]{4,}", word)
     }
-    sys.stdout.write("".join(f"{word}\n" for word in sorted(words)))
+    sys.stdout.buffer.write(
+        "".join(f"{word}\n" for word in sorted(words)).encode("utf-8")
+    )
     return 0
 
 

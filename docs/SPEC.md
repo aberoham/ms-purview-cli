@@ -2376,7 +2376,9 @@ Known errors:
 - a name that is a common word (`Slack`) or several (`"Silver Lantern"`) is refused without
   `--agreed-term` or `guard.specific_terms`;
 - an ordinary word in another language is not on the English list and passes as a name;
-  every plan names each word that passed only by rule 7, so the approver can check it;
+  `kql` and the `search create` plan name each word that passed only by rule 7, and the
+  action plans count them and list them as `uncommonWords` (an untrusted key, because the
+  saved query is tenant text), so the approver can check each;
 - some broad hyphenated words not on the list are accepted.
 
 The remedies are the config lists and the reasoned override. `purview kql` shows each leaf's

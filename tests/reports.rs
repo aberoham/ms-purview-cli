@@ -535,8 +535,16 @@ async fn an_uncommon_word_in_the_query_is_named_in_the_plan() {
         .await;
     let run = setup.run(&["--json", "--dry-run"]).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
-    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
-    assert!(warnings.contains("not common English words"), "{warnings}");
+    let plan = &run.json()["results"]["plan"];
+    let warnings = plan["warnings"].to_string();
+    assert!(
+        warnings.contains("not being common English words"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("Brindlewick"), "{warnings}");
+    assert!(plan["preflight"]
+        .to_string()
+        .contains("\"uncommonWords\":[\"Brindlewick\"]"));
 }
 
 /// An agreed term is shown in the plan and sent in the report's

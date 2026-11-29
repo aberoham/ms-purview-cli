@@ -46,6 +46,24 @@ contains() {
   fi
 }
 
+# count <file> <text> <lines>: how many lines hold the text.
+count() {
+  local counted
+  counted="$(grep -cF -- "$2" "$1" || true)"
+  if [[ "$counted" -ne "$3" ]]; then
+    echo "$(basename "$1") has ${counted} lines with $2, expected $3" >&2
+    exit 1
+  fi
+}
+
+# record <file> <entry> <text>: the record of the entry holds the text.
+record() {
+  if ! grep -F -- "\"entry\":\"$2\"" "$1" | grep -qF -- "$3"; then
+    echo "$(basename "$1"): the record of $2 lacks $3" >&2
+    exit 1
+  fi
+}
+
 # v0.2.0: parse summary, and --no-write refusing a write before sign-in.
 run 0 "${out}/summary.json" --json parse summary "${fixtures}/estimate.zip"
 contains "${out}/summary.json" '"kind": "estimate"'
@@ -62,10 +80,16 @@ contains "${out}/profile.json" '"classes"'
 run 0 "${out}/index.jsonl" export index "$items" --report "$report"
 lines "${out}/index.jsonl" 12
 
-# v0.5.0: export read, written to a file; two items have an error (exit 4).
+# v0.5.0: export read, written to a file. Every item joins its row, and only
+# items 11 (RTF only) and 12 (a Teams system message) have an error, so the
+# run exits 4.
 run 4 "${out}/read.jsonl" export read "$items" --report "$report"
 lines "${out}/read.jsonl" 12
-contains "${out}/read.jsonl" '"joined":true'
+count "${out}/read.jsonl" '"joined":true' 12
+count "${out}/read.jsonl" '"error":null' 10
+record "${out}/read.jsonl" Exchange/Items/0000000000000000000000000000000b.msg '"error":"noBody"'
+record "${out}/read.jsonl" Exchange/Items/0000000000000000000000000000000c.msg \
+  '"error":"unsupportedClass"'
 
 if [[ -e "$PURVIEW_CONFIG_DIR" ]]; then
   echo "a local command created the configuration directory" >&2

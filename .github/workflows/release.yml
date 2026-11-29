@@ -156,7 +156,7 @@ jobs:
           package="purview-${RELEASE_TAG}-${TARGET}"
           mkdir -p "dist/${package}/bin" "dist/${package}/share/doc/purview/contrib"
           cp "target/${TARGET}/release/purview" "dist/${package}/bin/purview"
-          cp README.md LICENSE NOTICE CHANGELOG.md "dist/${package}/share/doc/purview/"
+          cp README.md SKILL.md LICENSE NOTICE CHANGELOG.md "dist/${package}/share/doc/purview/"
           cp -R docs "dist/${package}/share/doc/purview/docs"
           # The app registration script (docs/auth.md), and resign.sh for
           # source builds. Signed releases must not be re-signed; see
@@ -172,7 +172,7 @@ jobs:
           $package = "purview-$env:RELEASE_TAG-$env:TARGET"
           New-Item -ItemType Directory -Force -Path "dist/$package/bin", "dist/$package/share/doc/purview/contrib" | Out-Null
           Copy-Item "target/$env:TARGET/release/purview.exe" "dist/$package/bin/purview.exe"
-          Copy-Item -Path @("README.md", "LICENSE", "NOTICE", "CHANGELOG.md") -Destination "dist/$package/share/doc/purview/"
+          Copy-Item -Path @("README.md", "SKILL.md", "LICENSE", "NOTICE", "CHANGELOG.md") -Destination "dist/$package/share/doc/purview/"
           Copy-Item "contrib/create-purview-app.sh" "dist/$package/share/doc/purview/contrib/"
           Copy-Item -Recurse "docs" "dist/$package/share/doc/purview/docs"
           Compress-Archive -Path "dist/$package" -DestinationPath "$package.zip"
@@ -198,7 +198,7 @@ jobs:
           # Local: no sign-in, no network, and no configuration directory.
           PURVIEW_CONFIG_DIR="$RUNNER_TEMP/no-config" "smoke/${package}/bin/purview" \
             kql --term orders-api --participant alex@contoso.example
-          for file in LICENSE NOTICE README.md CHANGELOG.md docs/macos-signing.md docs/safety.md; do
+          for file in LICENSE NOTICE README.md SKILL.md CHANGELOG.md docs/macos-signing.md docs/safety.md; do
             test -f "smoke/${package}/share/doc/purview/${file}"
           done
           test -x "smoke/${package}/share/doc/purview/contrib/resign.sh"
@@ -242,7 +242,7 @@ jobs:
           $env:PURVIEW_CONFIG_DIR = Join-Path $env:RUNNER_TEMP "no-config"
           & "smoke/$package/bin/purview.exe" kql --term orders-api --participant alex@contoso.example
           Remove-Item Env:PURVIEW_CONFIG_DIR
-          foreach ($file in @("LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "docs/macos-signing.md", "docs/safety.md", "contrib/create-purview-app.sh")) {
+          foreach ($file in @("LICENSE", "NOTICE", "README.md", "SKILL.md", "CHANGELOG.md", "docs/macos-signing.md", "docs/safety.md", "contrib/create-purview-app.sh")) {
             if (-not (Test-Path "smoke/$package/share/doc/purview/$file")) { throw "$file missing from $package.zip" }
           }
 

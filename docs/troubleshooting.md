@@ -2,9 +2,7 @@
 
 This page covers installing and checking the `purview` binary, then signing
 in, reading cases and downloading files. Entries for the write commands
-(`ScopeUnverified`, `WriteOutcomeUnknown`, closing a case) arrive with them in
-v0.2; they are listed at the end so that a search for the code finds this
-page.
+(`ScopeUnverified`, `WriteOutcomeUnknown`, closing a case) are at the end.
 
 ## Which binary is running
 
@@ -230,7 +228,7 @@ locations or its evidence cannot be read.
 cases were seen in that status in one snapshot; how long they stayed there
 is not known (Observed). One observed close went from `active` to `closed`
 within seconds without showing `closing` (Observed). `purview case close
---wait` waits until the case is `closed`.
+<case> --wait` waits until the case is `closed`.
 
 ## Write commands
 

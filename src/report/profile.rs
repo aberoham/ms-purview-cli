@@ -318,6 +318,9 @@ pub struct Profile {
     unnamed_conversations: u64,
     buckets: BTreeMap<NaiveDate, u64>,
     undated: u64,
+    /// Copilot conversation rows the pass left out (`is_copilot_class`),
+    /// set by `read`.
+    copilot_rows: u64,
 }
 
 /// `(name, count)` pairs, most first, then by name; the first `top` when
@@ -351,6 +354,7 @@ impl Profile {
             unnamed_conversations: 0,
             buckets: BTreeMap::new(),
             undated: 0,
+            copilot_rows: 0,
         }
     }
 
@@ -439,6 +443,7 @@ impl Profile {
         json!({
             "items": self.items,
             "hashKeyed": self.hash_keyed,
+            "copilotRowsLeftOut": self.copilot_rows,
             "copies": {
                 "rows": self.copies,
                 "mean": self.mean_copies(),
@@ -592,6 +597,7 @@ pub fn read(
     for (_, agg) in dedup.finish() {
         profile.add(&agg, identity);
     }
+    profile.copilot_rows = tally.copilot;
     Ok(Read {
         profile,
         tally,

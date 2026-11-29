@@ -38,7 +38,7 @@ use crate::msg::body::Body;
 use crate::msg::{parse_msg_with, Mailbox, MsgItem, ParseOptions};
 use crate::output::OutputOptions;
 use crate::redact::Redactor;
-use crate::report::items::{Filters, ItemRow};
+use crate::report::items::{is_copilot_class, Filters, ItemRow};
 use crate::report::ReportLimits;
 use crate::zipread::{read_error, ZipLimits, ZipReader, EXPORT_ZIP_ENTRIES, MAX_RATIO};
 
@@ -133,6 +133,8 @@ struct Tally {
     by_class: BTreeMap<&'static str, (usize, usize)>,
     /// Records dropped by `--thread-dedup`.
     repeats: usize,
+    /// Copilot conversations known only from the `.msg`, dropped unwritten.
+    copilot: usize,
     walked: Walked,
 }
 
@@ -146,6 +148,8 @@ struct Walked {
     unjoined: usize,
     /// Items left out by the filters.
     filtered: usize,
+    /// Copilot conversations left out by their row's class, unread.
+    copilot: usize,
     /// Items not named by `--entry` or `--immutable-id`.
     unselected: usize,
     /// `--entry` and `--immutable-id` values that matched no item.
@@ -456,6 +460,12 @@ fn read_zips(
             // An item with no row is read, so that it is reported as
             // unjoined rather than left out unseen.
             if let Some(Some(row)) = &row {
+                if !request.filters.include_copilot
+                    && row.item.class.as_deref().is_some_and(is_copilot_class)
+                {
+                    walked.copilot += 1;
+                    continue;
+                }
                 if !request.filters.is_empty() && !request.filters.matches(row) {
                     walked.filtered += 1;
                     continue;
@@ -569,6 +579,31 @@ fn write_in_order(
         }
         while let Some(record) = waiting.remove(&next) {
             let record = record?;
+            // An item with no row is known to be a Copilot conversation only
+            // once read; its record is dropped here, never written. It was
+            // read, so it counts as read, and an error it had still counts,
+            // so that the run's exit code does not hide it.
+            if !request.filters.include_copilot
+                && record["class"].as_str().is_some_and(is_copilot_class)
+            {
+                tally.copilot += 1;
+                tally.read += 1;
+                let counts = tally
+                    .by_class
+                    .entry(class_label(record["class"].as_str()))
+                    .or_default();
+                counts.0 += 1;
+                if !record["error"].is_null() {
+                    counts.1 += 1;
+                    tally.failed += 1;
+                }
+                if let Some(hook) = &probe.written {
+                    hook(next);
+                }
+                let _ = permits.send(());
+                next += 1;
+                continue;
+            }
             let class = class_label(record["class"].as_str());
             let mut failed = !record["error"].is_null();
             let counts = tally.by_class.entry(class).or_default();
@@ -1096,6 +1131,13 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
     }
     if walked.filtered > 0 {
         let _ = writeln!(log, "  left out by the filters: {}", walked.filtered);
+    }
+    let copilot = walked.copilot + tally.copilot;
+    if copilot > 0 {
+        let _ = writeln!(
+            log,
+            "  Copilot conversations left out: {copilot} (--include-copilot writes them)"
+        );
     }
     if walked.unselected > 0 || walked.unmatched > 0 {
         let _ = writeln!(

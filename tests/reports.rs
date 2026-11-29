@@ -304,6 +304,10 @@ async fn a_report_posts_the_observed_body_waits_downloads_and_checks_locations()
     let warnings = plan["warnings"].to_string();
     assert!(warnings.contains("counted 120 items"), "{warnings}");
     assert!(warnings.contains("1,200 to 4,440 rows"), "{warnings}");
+    assert!(
+        warnings.contains("Microsoft 365 Copilot conversations"),
+        "{warnings}"
+    );
     let preflight = plan["preflight"].to_string();
     assert!(
         preflight.contains("within volume.max_export_size"),

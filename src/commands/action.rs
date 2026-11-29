@@ -43,6 +43,22 @@ const SOURCES: [(SearchSources, &str); 3] = [
     (SearchSources::Additional, "additional"),
 ];
 
+/// The plan warning for a query that can match Teams messages: Microsoft
+/// 365 Copilot conversations are stored with them, and a Teams search finds
+/// them (Observed, 29 November 2026). `None` for a query that excludes
+/// Teams, or one that cannot be parsed (the guard refuses those).
+pub fn copilot_warning(query: &str) -> Option<String> {
+    let node = crate::kql::parser::parse(query).ok()?;
+    (!crate::kql::parser::excludes_teams(&node)).then(|| {
+        "a search that can match Teams messages also finds Microsoft 365 Copilot \
+         conversations (a person's prompts and Copilot's answers, Item class \
+         IPM.SkypeTeams.Message.Copilot.*); parse items, parse profile, export index and \
+         export read leave them out unless --include-copilot is given, but an export \
+         downloads them"
+            .to_owned()
+    })
+}
+
 /// A search that passed the action preflight.
 #[derive(Debug, Clone)]
 pub struct Checked {

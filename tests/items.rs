@@ -764,3 +764,74 @@ async fn two_hundred_thousand_rows_in_under_ten_seconds() {
     assert_eq!(run.stdout.lines().count(), 200_000_usize.div_ceil(12));
     assert!(elapsed.as_secs_f64() < 10.0, "{elapsed:?}");
 }
+
+/// Copilot conversations (`IPM.SkypeTeams.Message.Copilot.*`) are left out
+/// of `parse items` and `parse profile` and counted on stderr, and the
+/// profile gives the count; `--include-copilot` keeps them.
+#[tokio::test]
+async fn copilot_rows_are_left_out_and_counted_unless_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = format!(
+        "\u{feff}{HEADER}\n{}{}{}",
+        row(
+            "<m1@contoso.example>",
+            "",
+            "IPM.Note",
+            "2026-07-02 08:00:00Z",
+            "alex@contoso.example",
+            "Orders",
+            "",
+            1
+        ),
+        row(
+            "",
+            "IMM2",
+            "IPM.SkypeTeams.Message.Copilot.BizChat",
+            "2026-07-03 12:00:00Z",
+            "alex@contoso.example",
+            "",
+            "Copilot prompt words",
+            1
+        ),
+        row(
+            "",
+            "IMM3",
+            "ipm.skypeteams.message.copilot.excel",
+            "2026-07-03 12:00:00Z",
+            "alex@contoso.example",
+            "",
+            "More prompt words",
+            2
+        ),
+    );
+    let zip = zip_of(dir.path(), &[("Items_1_2026-07-04.csv", csv)]);
+    let zip = zip.to_str().unwrap();
+    let items = run(dir.path(), &["parse", "items", zip]).await;
+    assert_eq!(items.code, 0, "{}", items.stderr);
+    assert_eq!(items.lines().len(), 1);
+    assert!(!items.stdout.contains("prompt words"));
+    assert!(
+        items
+            .stderr
+            .contains("Copilot conversations left out: 2 rows (parse items or parse profile"),
+        "{}",
+        items.stderr
+    );
+    let profile = run(dir.path(), &["--json", "parse", "profile", zip]).await;
+    let results = &profile.document.as_ref().unwrap()["results"];
+    assert_eq!(results["items"], 1);
+    assert_eq!(results["copilotRowsLeftOut"], 2);
+    assert!(!results["classes"].to_string().contains("Copilot"));
+
+    let items = run(dir.path(), &["parse", "items", zip, "--include-copilot"]).await;
+    assert_eq!(items.lines().len(), 3);
+    assert!(!items.stderr.contains("Copilot"), "{}", items.stderr);
+    let profile = run(
+        dir.path(),
+        &["--json", "parse", "profile", zip, "--include-copilot"],
+    )
+    .await;
+    let results = &profile.document.as_ref().unwrap()["results"];
+    assert_eq!(results["items"], 3);
+    assert_eq!(results["copilotRowsLeftOut"], 0);
+}

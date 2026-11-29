@@ -249,6 +249,23 @@ pub fn sender_address(sender: &str) -> String {
     inner.trim().to_lowercase()
 }
 
+/// Whether an item class is a Microsoft 365 Copilot conversation, such as
+/// `IPM.SkypeTeams.Message.Copilot.BizChat`: a person's prompt and Copilot's
+/// answer, stored with their Teams messages and found by a Teams search
+/// (Observed, 29 November 2026). Compared ignoring case.
+pub fn is_copilot_class(class: &str) -> bool {
+    const PREFIX: &str = "ipm.skypeteams.message.copilot";
+    // A report cell is trimmed when read; a `.msg` property is not.
+    let class = class.trim();
+    class.len() >= PREFIX.len()
+        && class.is_char_boundary(PREFIX.len())
+        && class[..PREFIX.len()].eq_ignore_ascii_case(PREFIX)
+        && class[PREFIX.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| next == '.')
+}
+
 /// Whether a sender's address, as `sender_address` gives it, is a Teams
 /// thread id (`19:…@thread.v2`), which names a chat, not a person
 /// (Observed).
@@ -316,6 +333,10 @@ pub struct Filters {
     pub exclude_senders: Vec<String>,
     /// `Workload`, lowercased; compared ignoring case.
     pub workload: Option<String>,
+    /// Whether Copilot conversations (`is_copilot_class`) are kept. They
+    /// are left out by default, and counted apart, whatever the filters
+    /// say; `is_empty` does not look at this.
+    pub include_copilot: bool,
 }
 
 impl Filters {
@@ -394,6 +415,8 @@ pub struct Tally {
     pub rows: u64,
     /// Rows that passed the filters.
     pub matched: u64,
+    /// Copilot rows left out, without `include_copilot`.
+    pub copilot: u64,
     /// Matched rows keyed by hash.
     pub hash_rows: u64,
     /// Rows whose `Date` could not be read.
@@ -470,6 +493,10 @@ fn read_file(
         let row = ItemRow::read(&record, &columns);
         if row.date_unreadable {
             tally.unreadable_dates += 1;
+        }
+        if !filters.include_copilot && row.item.class.as_deref().is_some_and(is_copilot_class) {
+            tally.copilot += 1;
+            continue;
         }
         if !filters.matches(&row) {
             continue;
@@ -805,6 +832,25 @@ mod tests {
             ..Filters::default()
         };
         assert!(filters.matches(&row));
+    }
+
+    #[test]
+    fn copilot_classes_are_told_by_their_prefix_ignoring_case() {
+        for (class, copilot) in [
+            ("IPM.SkypeTeams.Message.Copilot.BizChat", true),
+            ("ipm.skypeteams.message.copilot.excel", true),
+            ("IPM.SkypeTeams.Message.Copilot", true),
+            ("IPM.SkypeTeams.Message", false),
+            ("IPM.SkypeTeams.Message.CopilotX", false),
+            // As long as the prefix, or longer with a dot where it ends.
+            ("IPM.SkypeTeams.Message.Xxxxxxx", false),
+            ("IPM.SkypeTeams.Message.Xxxxxxx.BizChat", false),
+            ("IPM.Note", false),
+            ("", false),
+            (" IPM.SkypeTeams.Message.Copilot.BizChat ", true),
+        ] {
+            assert_eq!(is_copilot_class(class), copilot, "{class}");
+        }
     }
 
     #[test]

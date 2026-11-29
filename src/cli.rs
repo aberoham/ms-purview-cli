@@ -481,6 +481,13 @@ struct ItemFilterArgs {
         help = "Keep rows whose Workload is W, ignoring case, such as Exchange"
     )]
     workload: Option<String>,
+    #[arg(
+        long,
+        help = "Also keep Microsoft 365 Copilot conversations (Item class \
+                IPM.SkypeTeams.Message.Copilot.*), which a Teams search finds and which are \
+                left out and counted by default"
+    )]
+    include_copilot: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1435,6 +1442,13 @@ struct ExportIndexArgs {
         help = "With --json, write a document of more than 10000 records, all held in memory"
     )]
     force_buffer: bool,
+    #[arg(
+        long,
+        help = "Also list Microsoft 365 Copilot conversations (Item class \
+                IPM.SkypeTeams.Message.Copilot.*, known from --report), which are counted and \
+                not listed by default"
+    )]
+    include_copilot: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -2394,6 +2408,7 @@ impl ItemFilterArgs {
             exclude_senders: addresses("--exclude-sender", self.exclude_sender)?,
             workload: optional("--workload", self.workload)?
                 .map(|workload| workload.to_lowercase()),
+            include_copilot: self.include_copilot,
         })
     }
 }
@@ -2628,6 +2643,7 @@ fn export_index(env: &mut Env, output: &OutputOptions, args: ExportIndexArgs) ->
         report: args.report,
         json,
         force_buffer: args.force_buffer,
+        include_copilot: args.include_copilot,
     };
     let produced = crate::export::index::run(env, output, &request, report_limits, items_limits)?;
     Ok(Outcome {

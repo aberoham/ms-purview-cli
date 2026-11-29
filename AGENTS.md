@@ -214,7 +214,9 @@ run with `python3`.
   record at a time; the key by Internet message ID, Immutable ID or a
   SHA-256 of five fields; `Filters`; `Dedup`, with copies, interned
   distinct `Location ID`s and `TooManyUnique`; `is_thread_id` and
-  `is_address_list`, the senders that name no person), `profile.rs` (the
+  `is_address_list`, the senders that name no person; `is_copilot_class`,
+  the Copilot conversations every local reader leaves out unless
+  `--include-copilot`), `profile.rs` (the
   profile of section 4.8 over `Dedup`'s unique items: `Identity`, the
   `identity` section of `config.json` with one-step domain aliases,
   `top_setting` for `defaults.top`, sender normalisation, Teams items by
@@ -650,7 +652,8 @@ against a copy of the script, which is how to check that a test fails when
 the behaviour it covers is removed without editing the tracked file. For changes to the signing
 helper, run `python3 .github/scripts/test_macos_signing.py`.
 For changes to `src/msg/` or `export read`, run the cross-check against
-`extract-msg` on an export you may read: `uv run
+`extract-msg` on an export you may read, with `export read
+--include-copilot`, because the script expects a record for every `.msg`: `uv run
 tests/scripts/msg-crosscheck.py <items.zip> <export-read.jsonl>`. It
 prints counts only, never a value, and exits 1 when the readers disagree.
 On an export, bodies need only be 80% alike; `--strict`, for generated

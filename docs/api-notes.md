@@ -145,8 +145,8 @@ From the queries sampled in one tenant (Observed):
 - The `Sender` of an `IPM.File.TeamsConversation` row can be a list of addresses separated
   by `; `, cut at 255 characters; each of the three reports had at least one. A few `Sender`
   values are a display name with no address. (Observed, PR 3.2)
-- With Teams context on, an export held roughly four times the estimated count. (Observed,
-  one run)
+- With Teams context on, an export held roughly four times the estimated count in one run,
+  and about fifty times in another (the field test below). (Observed, two runs)
 - An export's report CSV has one row per exported file, and every row had
   `Status: Successful`. `Target path` has the form
   `Items.1.001.<export name>.zip\Exchange\Items\<id>.msg`. Items zips hold one flat folder,
@@ -501,3 +501,39 @@ repository.
   `application`. (Observed)
 - **Whole run:** about a minute, most of it the case and hold reads made twice: in
   preflight and again after approval. (Observed)
+
+### Field test of v0.5.0 on a supplier case
+
+Status: **run on 29 November 2026** by an agent session with the Homebrew v0.5.0 build, on
+a real supplier question: tenant-wide Teams-only searches (`kind:microsoftteams`), three
+estimates, one item report without Teams context, one export with it, and the case closed.
+Outputs stayed outside the repository and were removed afterwards; only ratios and shapes
+are recorded here.
+
+- **Copilot conversations:** the item report of a Teams-only search held, besides
+  `IPM.SkypeTeams.Message` rows, rows of the classes
+  `IPM.SkypeTeams.Message.Copilot.BizChat`, `.Copilot.WebChat`, `.Copilot.Outlook` and
+  `.Copilot.Excel`: a person's prompts to Microsoft 365 Copilot and its answers. They were
+  under one in a hundred of the unique items, their `Message kind` column was empty, and
+  their `Workload` was `Exchange`. (Observed) Whether a query can leave them out is not
+  known: the guard's grammar has no item-class restriction.
+- **Report without Teams context:** one row per estimated item again, as in PR 2.5.
+  (Observed)
+- **Export with Teams context:** about fifty times the estimated count and about sixty times
+  its size. One chat gave well over a thousand entries for a single day, so the context
+  appears to be whole days of each conversation, not a window around each hit. (Observed:
+  counts; Derived: the whole days)
+- **Hits in images and files:** items `export read` gave as `noBody` held a screenshot, an
+  attached text file or an empty post. The screenshot and the text file held the search
+  terms, so the index matches text inside images and attached files. (Observed: contents;
+  Derived: the matching)
+- **Statistics:** an estimate's Statistics file held only `StatType: Error` rows, with no
+  per-term counts, as in PR 2.3. (Observed)
+- **Tokens:** a download token that `auth status` showed as expired for about twenty hours
+  refreshed with no prompt on first use, and several downloads followed. (Observed) A Graph
+  token refreshing during a write was not observed.
+- **Download after close:** `download` of the export's parts worked after `case close`, in
+  about a minute for half a gigabyte, with no prompt. (Observed)
+- **Close of a case holding an export:** `case close --wait` finished in about a minute,
+  preflight reads included, and `case get` straight afterwards showed `closed`; whether
+  `closing` showed in between was not seen. (Observed)

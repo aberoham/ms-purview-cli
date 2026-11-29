@@ -681,6 +681,7 @@ impl WriteCommand for Report {
             ));
         }
         warnings.extend(size_warning);
+        warnings.extend(super::action::copilot_warning(&query));
         let collect = self.flags.collect;
         match collect {
             Collect::Report => warnings.push(row_warning(&basis, teams_context)),

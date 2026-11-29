@@ -148,7 +148,10 @@ A search that can match Teams messages also finds colleagues' Microsoft
 `Item class` `IPM.SkypeTeams.Message.Copilot.*`. The plan of every action
 says so when it applies. `parse items`, `parse profile`, `export index` and
 `export read` leave them out and count them on stderr; do not pass
-`--include-copilot` unless the requester has approved reading them. A
+`--include-copilot` unless the requester has approved reading them. Give
+`export read` the export's `--report`: an item is then left out by its
+report row's class before it is read. Without a row, only the `.msg`'s own
+class decides, and whether that always matches the report's is not known. A
 query cannot leave them out yet, so an export still downloads them: treat
 every Teams export as holding Copilot conversations, and remove the export
 folder once it has been read. `--class IPM.SkypeTeams.Message` matches them

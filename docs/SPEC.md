@@ -869,7 +869,10 @@ stderr (`parse profile` also as `copilotRowsLeftOut`); `--include-copilot` keeps
 exit code is unchanged. `--class` matches by prefix, so `--class IPM.SkypeTeams.Message`
 alone would match them. `export index` does not list an entry whose row is one, because
 its title can hold the prompt, but the entry still joins. `export read` skips one known by
-its row before reading it, and drops one known only from the `.msg` before writing. The
+its row before reading it, and drops one known only from the `.msg` before writing; an
+error on a dropped item still counts towards exit 4. Whether a `.msg`'s own class always
+matches its report row's is not known (only report classes were observed), so the report
+row is the reliable test. The
 report read for a join keeps every row. Every action plan (`search create`, `estimate`,
 `report`, `export create`) whose query can match Teams messages (`kql::parser::
 excludes_teams` is false) warns that the search finds them and that an export downloads

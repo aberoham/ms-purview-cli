@@ -652,7 +652,8 @@ against a copy of the script, which is how to check that a test fails when
 the behaviour it covers is removed without editing the tracked file. For changes to the signing
 helper, run `python3 .github/scripts/test_macos_signing.py`.
 For changes to `src/msg/` or `export read`, run the cross-check against
-`extract-msg` on an export you may read: `uv run
+`extract-msg` on an export you may read, with `export read
+--include-copilot`, because the script expects a record for every `.msg`: `uv run
 tests/scripts/msg-crosscheck.py <items.zip> <export-read.jsonl>`. It
 prints counts only, never a value, and exits 1 when the readers disagree.
 On an export, bodies need only be 80% alike; `--strict`, for generated

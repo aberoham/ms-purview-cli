@@ -813,7 +813,7 @@ async fn copilot_rows_are_left_out_and_counted_unless_asked_for() {
     assert!(
         items
             .stderr
-            .contains("Copilot conversations left out: 2 rows (--include-copilot keeps them)"),
+            .contains("Copilot conversations left out: 2 rows (parse items or parse profile"),
         "{}",
         items.stderr
     );

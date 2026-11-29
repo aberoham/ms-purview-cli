@@ -1057,7 +1057,7 @@ async fn copilot_conversations_are_left_out_unless_asked_for() {
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
     assert!(
         run.stderr()
-            .contains("Copilot conversations not read: 2 (--include-copilot reads them)"),
+            .contains("Copilot conversations left out: 2 (--include-copilot writes them)"),
         "{}",
         run.stderr()
     );
@@ -1079,7 +1079,18 @@ async fn copilot_conversations_are_left_out_unless_asked_for() {
     let run = harness.run(&["export", "read", &zip]).await;
     assert_eq!(lines(&run).len(), 2, "{}", run.stdout());
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
-    assert!(run.stderr().contains("Copilot conversations not read: 1"));
+    assert!(run.stderr().contains("Copilot conversations left out: 1"));
+
+    // A Copilot item with an error is left out, and the error still makes
+    // the run incomplete.
+    let empty = Message::note("Empty")
+        .with(0x001A, P::Unicode(COPILOT.into()))
+        .build();
+    let zip = items(&harness, &[(1, note("One", "Text").build()), (2, empty)]);
+    let run = harness.run(&["export", "read", &zip]).await;
+    assert_eq!(lines(&run).len(), 1, "{}", run.stdout());
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    assert!(run.stderr().contains("Copilot conversations left out: 1"));
 }
 
 /// `export index` does not list an entry whose row is a Copilot

@@ -255,6 +255,8 @@ pub fn sender_address(sender: &str) -> String {
 /// (Observed, 29 November 2026). Compared ignoring case.
 pub fn is_copilot_class(class: &str) -> bool {
     const PREFIX: &str = "ipm.skypeteams.message.copilot";
+    // A report cell is trimmed when read; a `.msg` property is not.
+    let class = class.trim();
     class.len() >= PREFIX.len()
         && class.is_char_boundary(PREFIX.len())
         && class[..PREFIX.len()].eq_ignore_ascii_case(PREFIX)
@@ -845,6 +847,7 @@ mod tests {
             ("IPM.SkypeTeams.Message.Xxxxxxx.BizChat", false),
             ("IPM.Note", false),
             ("", false),
+            (" IPM.SkypeTeams.Message.Copilot.BizChat ", true),
         ] {
             assert_eq!(is_copilot_class(class), copilot, "{class}");
         }

@@ -508,7 +508,8 @@ pub fn items_summary(
     if tally.copilot > 0 {
         let _ = writeln!(
             log,
-            "  Copilot conversations left out: {} (--include-copilot keeps them)",
+            "  Copilot conversations left out: {} (parse items or parse profile with \
+             --include-copilot keeps them)",
             plural(tally.copilot, "row")
         );
     }

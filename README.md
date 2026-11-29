@@ -104,9 +104,9 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 
 **Added in `v0.5.2` (2026-11-29):**
 
-- `export create` downloads the report part first and the items parts only within an item limit, by default 10 times the latest estimate's count (`volume.export_items_per_estimated_item`), or `--max-items`, and `--max-size`; past it, exit 4 with `ItemsNotDownloaded` and the `download` command that fetches them. `operation get --check` on an export prints the same counts.
-- `case close` names the case's folder in the data directory and how to remove it.
-- `export read` says why an item has no body text (`rtfOnly`, `attachmentOnly`, `emptyBody`, `noBody`), gives each attachment's content type, and lists the items it could not read.
+- `export create` downloads the report part first and the items parts only within an item limit, by default 10 times the latest estimate's count (`volume.export_items_per_estimated_item`); `--max-items` sets the count limit instead, and `--max-size` also caps the items parts' combined size; past it, exit 4 with `ItemsNotDownloaded` and the `download` command that fetches them. `operation get --check` on an export prints the same counts.
+- `case close` names the case's folder in the data directory and how to remove it, when this computer holds downloads for the case.
+- `export read` says why an item has no body text (`rtfOnly`, `attachmentOnly`, `emptyBody`, `noBody`), gives each attachment's content type, and its summary lists the first 20 items it could not read and how many more there are.
 - `purview export attachment <items.zip> --entry <entry> [--index N] --out <dir>`: write one attachment when its bytes show an image, a PDF or text, with a caution to look at it raw first.
 
 **Planned roadmap (not yet built, no dates):**

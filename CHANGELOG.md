@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `export read --match TERM` (repeatable) and `--match-query KQL` mark each record's `localMatch`: `matched`, with the terms found in `matchedTerms`; `notMatched`; or `unchecked` when no text was read, the item has attachments, which are not read, or the query could match an item holding none of its terms. Terms are whole words, phrases or `word*` prefixes, matched without case or accents in the subject, the whole body, link targets, attachment names, addresses and, with `--report`, the row's title, sender and conversation name. Records without either option have both fields `null`. The summary counts the marks. No record is left out because of its mark.
+
 ## v0.5.2 - 2026-11-29
 
 - `export read` says why an item has no body text: `rtfOnly` (only compressed RTF, not decoded; was `noBody`), `attachmentOnly` (the content is in its attachments), `emptyBody` (a body with no text) or `noBody` (none). Each attachment also gives `contentType` and `embedded`. The stderr summary lists the items with an error by entry, with their error, attachment count, class and date, because they were not read and may be the hits.

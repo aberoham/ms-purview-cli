@@ -255,6 +255,7 @@ fn plain(word: &str) -> String {
             '\u{0300}'..='\u{036F}' => {}
             'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => out.push('a'),
             'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
             'ç' => out.push('c'),
             'è' | 'é' | 'ê' | 'ë' => out.push('e'),
             'ì' | 'í' | 'î' | 'ï' => out.push('i'),
@@ -318,10 +319,14 @@ pub fn uncommon_parts(token: &str) -> Vec<String> {
                 && !('\u{0300}'..='\u{036F}').contains(&character)
         })
         .flat_map(|word| {
-            let word = CONTRACTIONS
+            // Endings in turn, as in `wouldn't've`.
+            let mut word = word;
+            while let Some(shorter) = CONTRACTIONS
                 .iter()
                 .find_map(|ending| word.strip_suffix(ending))
-                .unwrap_or(word);
+            {
+                word = shorter;
+            }
             word.split('\'')
         })
         .filter(|word| {
@@ -559,6 +564,8 @@ mod tests {
             ("retention--polic*", Rule::Plain),
             ("brindlewick--polic*", Rule::Uncommon),
             ("headcounts", Rule::Plain),
+            ("wouldn\u{2019}t\u{2019}ve", Rule::Plain),
+            ("manœuvre", Rule::Plain),
             ("KPIs", Rule::Plain),
             ("SLAs", Rule::Plain),
             ("lifecycles", Rule::Plain),

@@ -100,7 +100,7 @@ The tool never places a hold.
 
 | Flag | Env | Meaning |
 |---|---|---|
-| `--json` | `PURVIEW_JSON` | JSON output; shapes per exit code in section 3.3 |
+| `--json` | `PURVIEW_JSON` | JSON output; shapes per exit code in section 3.3. A format flag on the command line wins over the other format's variable (`--plain` over `PURVIEW_JSON=true`, `--json` over `PURVIEW_PLAIN=true`); with both flags, or both variables and no flag, JSON wins |
 | `--results-only` | `PURVIEW_RESULTS_ONLY` | With `--json` and exit 0, print `results` without the envelope |
 | `--plain` | `PURVIEW_PLAIN` | Tab-separated values (TSV), no header. Refused by the commands that write JSON Lines (`parse items`, `export index`, `export read`) |
 | `--select COLS` | `PURVIEW_SELECT` | Table or `--plain` columns by header name. An unknown name is an error, raised before sign-in in every output format; the error does not repeat the name. Each table's columns are listed under its command in `docs/purview.1` |

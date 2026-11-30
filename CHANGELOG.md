@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `--plain` given on the command line overrides `PURVIEW_JSON=true`, and `--json` overrides `PURVIEW_PLAIN=true`, for output and for error messages alike; before, JSON won whenever either `--json` or `PURVIEW_JSON=true` was set. With both flags, or both variables and no flag, JSON still wins.
 - `export read --match TERM` (repeatable) and `--match-query KQL` mark each record's `localMatch`: `matched`, with the terms found in `matchedTerms`; `notMatched`; or `unchecked` when no text was read, the item has attachments, which are not read, or the query could match an item holding none of its terms. Terms are whole words, phrases or `word*` prefixes, matched without case or accents in the subject, the whole body, link targets, attachment names, addresses and, with `--report`, the row's title, sender and conversation name. Records without either option have both fields `null`. The summary counts the marks. No record is left out because of its mark.
 - The guard's refusal names `--agreed-term` among the ways to narrow a query.
 - In the guard's report, an excluded address (`--exclude-from`, `NOT from:`) is reported as an exclusion, no longer with the hint to write `participants:x AND from:x`; two NOTs cancel for this. A `participants:` under a NOT is reported as not narrowing, as the verdict already treated it, and the hint for `to:`, `cc:` and `bcc:` names that property.

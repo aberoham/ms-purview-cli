@@ -8,6 +8,8 @@
 - When an AND branch narrows nothing, the refusal's column points at its first term, subject or group instead of at a date or the start of the AND.
 - `--term` and `--participant` help says that each group is ANDed with the other flags.
 - `parse items`, `export index` and `export read` refuse `--plain` (or `PURVIEW_PLAIN=true`) with an argument error instead of ignoring it and printing JSON Lines; they have no rows to print as tab-separated values.
+- Add `--sender-domain DOMAIN` (repeatable) to the filters of `parse items`, `parse profile` and `export read --report`: it keeps rows whose sender's address is at one of the domains, ignoring case. A Teams thread or a list of addresses never matches, and a value that is not a domain, such as an address, is refused before any file is read.
+- The `--subject-regex` help says that a Teams message's `Subject/Title` holds the start of its text, which the filter matches.
 - Add a manual page, `purview(1)` (`docs/purview.1`, in mdoc). The Unix release archives install it as `share/man/man1/purview.1`, and a test fails when the page and the command's flags disagree.
 
 ## v0.5.2 - 2026-11-29

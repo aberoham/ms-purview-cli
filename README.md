@@ -214,6 +214,7 @@ On macOS, `cargo build` produces an ad-hoc-signed binary, whose identity changes
 
 ## Documentation
 
+- [docs/purview.1](docs/purview.1): the manual page, every command and flag; `man ./docs/purview.1` in a checkout; the Unix release archives carry it as `share/man/man1/purview.1`
 - [docs/auth.md](docs/auth.md): permissions, the app registration (setup script and manual steps), consent choices and sign-in
 - [docs/safety.md](docs/safety.md): the guard against generic tenant-wide searches: the supported query grammar, the term classifier and its settings
 - [docs/troubleshooting.md](docs/troubleshooting.md): installing, verifying checksums and checking binary signatures; keychain prompts, sign-in, role and download errors

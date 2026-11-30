@@ -2373,9 +2373,9 @@ purview search create 00000000-0000-4000-8000-000000000001 \e
 Run an estimate and verify that every location was searched:
 .Bd -literal -offset indent
 purview estimate 00000000-0000-4000-8000-000000000001 \e
-  orders-api-mail --no-teams-context --dry-run
+  orders-api-mail --dry-run
 purview estimate 00000000-0000-4000-8000-000000000001 \e
-  orders-api-mail --teams-context --yes --strict
+  orders-api-mail --yes --strict
 .Ed
 .Pp
 Collect a metadata-only item report with a profile:

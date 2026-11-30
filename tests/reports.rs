@@ -607,11 +607,17 @@ async fn teams_context_is_left_out_by_the_flag_and_the_setting_no_longer_decides
     // decides against it.
     for (setting, flag, sent) in [
         (
-            false,
+            json!(false),
             "--teams-context",
             Some("teamsAndYammerConversations"),
         ),
-        (true, "--no-teams-context", None),
+        (json!(true), "--no-teams-context", None),
+        // A value that was never valid no longer stops a run either.
+        (
+            json!("off"),
+            "--teams-context",
+            Some("teamsAndYammerConversations"),
+        ),
     ] {
         let mut setup = Setup::new().await;
         setup.ready(false).await;

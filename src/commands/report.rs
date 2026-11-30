@@ -590,8 +590,8 @@ fn items_gate(
 
 /// The warnings of an export's plan (`docs/SPEC.md` section 3.5): the
 /// estimate undercounts, and the download is large and holds content.
-/// `growth` is as for `row_warning`.
-fn export_warnings(basis: &Basis, growth: bool) -> Vec<String> {
+/// `teams_context` is the choice; `growth` is as for `row_warning`.
+fn export_warnings(basis: &Basis, teams_context: bool, growth: bool) -> Vec<String> {
     let counted = match basis {
         Basis::Sized {
             items: Some(items),
@@ -608,6 +608,8 @@ fn export_warnings(basis: &Basis, growth: bool) -> Vec<String> {
     let ratio = if growth {
         "two exports with Teams context on held about 4 and 52 times the estimated count, \
          because the context is whole days of each conversation with a hit"
+    } else if teams_context {
+        "the search excludes Teams messages, so Teams context is expected to add none"
     } else {
         "an export without Teams context has not been observed"
     };
@@ -750,7 +752,7 @@ impl WriteCommand for Report {
         }
         match collect {
             Collect::Report => warnings.push(row_warning(&basis, growth)),
-            Collect::Export => warnings.extend(export_warnings(&basis, growth)),
+            Collect::Export => warnings.extend(export_warnings(&basis, teams_context, growth)),
         }
         self.gate = (collect == Collect::Export && self.downloads()).then(|| {
             items_gate(

@@ -2634,7 +2634,7 @@ Leaving context out was observed for `report` (PR 2.5) and stays experimental fo
 `export create` until observed (section 3.5). The plan always shows the choice.
 
 When the search's query cannot match Teams items (`kql::parser::excludes_teams`: every OR
-branch restricted to email), the plan says "The search excludes Teams messages, so this
+branch restricted by `kind:email` or `NOT kind:microsoftteams`), the plan says "The search excludes Teams messages, so this
 choice is expected to add no Teams context." and leaves out the growth estimates below.
 
 With Teams context on, the `report` plan warns that rows can far exceed the estimate. In
@@ -2983,7 +2983,7 @@ pub struct ExportReportRequest<'a> {
     pub export_criteria: &'static str,  // "searchHits"
     pub export_location: &'static str,  // "responsiveLocations"
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub additional_options: Option<&'static str>, // Some("teamsAndYammerConversations") by default
+    pub additional_options: Option<&'static str>, // Some("teamsAndYammerConversations") under --teams-context
 }
 
 #[derive(Serialize)] #[serde(rename_all = "camelCase")]

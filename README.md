@@ -6,7 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/aberoham/ms-purview-cli/ci.yml?branch=main&label=CI)](https://github.com/aberoham/ms-purview-cli/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/github/license/aberoham/ms-purview-cli)](LICENSE)
 
-Status: `v0.5.2`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read`/`export attachment` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
+Status: `v0.5.3`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read`/`export attachment` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
 
 Sibling project of [ms-entra-cli](https://github.com/aberoham/ms-entra-cli), sharing output, configuration and credential-storage conventions.
 
@@ -108,6 +108,14 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 - `case close` names the case's folder in the data directory and how to remove it, when this computer holds downloads for the case.
 - `export read` says why an item has no body text (`rtfOnly`, `attachmentOnly`, `emptyBody`, `noBody`), gives each attachment's content type, and its summary lists the first 20 items it could not read and how many more there are.
 - `purview export attachment <items.zip> --entry <entry> [--index N] --out <dir>`: write one attachment when its bytes show an image, a PDF or text, with a caution to look at it raw first.
+
+**Added in `v0.5.3` (2026-11-30):**
+
+- A manual page, `purview(1)`, in the Unix release archives as `share/man/man1/purview.1`.
+- `export read --match TERM` and `--match-query KQL` mark whether each record's own text holds the search's terms (`localMatch`).
+- `--sender-domain DOMAIN` filters `parse items`, `parse profile` and `export read --report` by the sender's domain.
+- Guard refusals name `--agreed-term` and point at the term to change; an excluded sender is no longer told to become a participant.
+- `--plain` on the command line overrides `PURVIEW_JSON=true` (and `--json` overrides `PURVIEW_PLAIN=true`); the commands that write JSON Lines refuse `--plain` instead of ignoring it.
 
 **Planned roadmap (not yet built, no dates):**
 

@@ -70,9 +70,11 @@ fn the_man_page_names_exactly_the_flags_the_binary_accepts() {
     );
 }
 
+/// The page with LF line endings: a Windows checkout may have CRLF.
 fn page() -> String {
     std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/purview.1"))
         .expect("docs/purview.1 is readable")
+        .replace("\r\n", "\n")
 }
 
 /// Each leaf command's path, such as `case close`, with the flags it takes

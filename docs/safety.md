@@ -345,7 +345,7 @@ also send it as the report's or export's description.
 | `--kind email\|teams` | `kind:email` or `kind:microsoftteams` |
 | `--exclude-from ADDR` (repeatable) | `NOT from:ADDR`, each ANDed |
 | `--kql KQL` | raw query; cannot be combined with the six flags above |
-| `--agreed-term TEXT` (repeatable) | no change to the KQL: a phrase the requester agrees is a name counts as specific for this command, and may be given with `--kql`. `kql` shows the resulting classification in its analysis. A write command lists it in its plan, and `search create`, `report` and `export create` also record it in the description they send. A term in `guard.generic_terms` still wins: `kql` shows it as `ConfiguredGeneric`, and a write plan says the agreement was overridden |
+| `--agreed-term TEXT` (repeatable) | no change to the KQL: a phrase the requester agrees is a name counts as specific for this command, and may be given with `--kql`. `kql` shows the resulting classification in its analysis. A write command lists it in its plan, and `search create`, `report` and `export create` also record it in the description they send. A term in `guard.generic_terms` still wins: `kql` classifies it as `generic` under rule 1 (`in guard.generic_terms`), and a write plan says the agreement was overridden |
 
 A group of more than one value is put in parentheses:
 

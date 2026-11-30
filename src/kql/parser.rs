@@ -228,6 +228,20 @@ pub fn excludes_teams(node: &Node) -> bool {
     })
 }
 
+/// Whether any `participants:`, `from:`, `to:`, `cc:` or `bcc:`
+/// restriction appears in `node`, negated or not.
+pub fn has_address_restriction(node: &Node) -> bool {
+    match node {
+        Node::Leaf(Leaf {
+            kind: LeafKind::Restriction(Restriction::Address { .. }),
+            ..
+        }) => true,
+        Node::Leaf(_) => false,
+        Node::Not { inner, .. } | Node::Group { inner, .. } => has_address_restriction(inner),
+        Node::And(children) | Node::Or(children) => children.iter().any(has_address_restriction),
+    }
+}
+
 /// Whether every item `node` matches is held to a condition that `holds`
 /// decides for one restriction, given whether it is negated. A NOT flips
 /// the polarity and swaps AND and OR (De Morgan); words and phrases never

@@ -55,9 +55,8 @@ The tool never places a hold.
 - **Reopening cases.** `reopen` exists in the Graph documentation (Docs). The tool does not
   call it; reopening is a manual change made in the portal.
 - **Review sets, tags, analytics, and SharePoint or OneDrive scopes** (`allTenantSites`).
-  Planned in phase 7: a search may name people (their mailboxes and OneDrives) and
-  SharePoint sites as additional sources (section 11, phase 7). `allTenantSites`
-  stays out.
+  Since phase 7 a search may name people (their mailboxes and OneDrives) and
+  SharePoint sites as additional sources (section 3.5). `allTenantSites` stays out.
 - **National clouds** (US Government Community Cloud High, Department of Defense, China).
 - **Rendering attachments, or extracting them in bulk.** `export read` reports each
   attachment's name, size, `contentType` and whether it is embedded, not its content.
@@ -452,47 +451,67 @@ Settled in PR 2.2:
   or a missing search id is a warning on stderr; it never repeats the query.
   `result` is Graph's record as it came.
 
-Planned in phase 7 (section 11): searches over named people and sites.
+Searches over named people and sites (phase 7, PR 7.1).
 
 - **Flags.** `--person ADDRESS` (repeatable) adds that person's mailbox as a
-  `userSource` with `includedSources: "mailbox"`. `--with-onedrive` adds each person's
-  OneDrive as a `siteSource`. `--site URL` (repeatable) adds one SharePoint site: an
-  `https` URL with no user information, query or fragment, compared with a trailing slash
-  removed. A search with any source must have at least one `--person`, because a site
+  `userSource` with `includedSources: "mailbox"`, sent by the user's `mail`. `--with-onedrive`
+  adds each person's OneDrive as a `siteSource`. `--site URL` (repeatable) adds one
+  SharePoint site: an `https` URL with no user information, port, query or fragment, and no
+  white space, `;`, `[` or `]`, compared in one form (`sources::SiteUrl`: lower-case host,
+  the path as `url` encodes it, a trailing slash removed, compared without regard to case,
+  Assumption). A search with any source must have at least one `--person`, because a site
   source adds to the tenant-wide mailbox scope and only a mailbox source replaces it
-  (`docs/api-notes.md`, PR 7.0).
-- **Directory lookup, in preflight.** Each `--person` is resolved to one user: `GET
-  /users?$filter=mail eq '<address>'`, then by `userPrincipalName`, then by
-  `proxyAddresses/any(…)`, with a single quote in the address doubled as OData requires.
-  The user's object id is its identity; the address sent as `email` is the user's
-  `mail`, which a read-back is compared with. Only with `--with-onedrive` (or `search source add --onedrive`) is `GET
+  (`docs/api-notes.md`, PR 7.0). Each address must be a full address and none may repeat
+  another, ignoring case; each URL must be of the allowed form and none may repeat another.
+  These checks, and `--site` or `--with-onedrive` without `--person`, run before sign-in.
+- **Directory lookup, in preflight** (`commands/directory.rs`). Each `--person` is resolved
+  to one user: `GET /users?$filter=mail eq '<address>'&$select=id,userPrincipalName,mail`,
+  with a single quote in the address doubled as OData requires; on no match, `GET
+  /users/{address}?$select=…`, which reads a sign-in name (Observed, 1 December 2026: a
+  primary address that is not the sign-in name answers 404 there, and the `mail` filter
+  finds it). Neither needs `ConsistencyLevel` (Observed). An alias (`proxyAddresses`) is not
+  looked up: such a person is reported as not found. The user's object id is its identity;
+  the address sent as `email` is the user's `mail`, which a read-back is compared with. Only
+  with `--with-onedrive` (or `search source add --onedrive`) is `GET
   /users/{id}?$select=id,mySite` read; the OneDrive URL is always looked up, never typed.
-  These reads go below `/v1.0/users`, outside the case routes, and may need a
-  `ConsistencyLevel: eventual` header and a kept `$count` option for the alias form
-  (section 4.3, `redact::url`); PR 7.1 settles which.
-- **Refusals before anything is sent.** A person not found, matching more than one user,
-  or (with `--with-onedrive`) without a `mySite`; two `--person` values that resolve to
-  one user; a `--site` that repeats another or equals a looked-up OneDrive; a site URL
-  that is not of the allowed form. Each refusal names the flag and its position on the
-  command line (`--person #3`, `--site #2`), never the value, in text and JSON alike. Graph's error text from a source POST or a
-  directory read is not repeated either, since it can hold the address: an outcome shows the
-  flag position, the HTTP status and Graph's error code. The `$filter` value of a directory
-  read is redacted in `--verbose` lines and traces.
+  These reads need `User.Read.All` (Docs; Observed with the tool's own token). A read the
+  directory denies (403) refuses with a message naming that permission.
+- **Refusals before anything is sent** (`SourceRefused`). A person not found, matching more
+  than one user, without a `mail`, or (with `--with-onedrive`) without a `mySite` or with
+  one not of the allowed form; two `--person` values that resolve to one user; a `--site`
+  that repeats another or equals a looked-up OneDrive. Each refusal names the flag and its
+  position on the command line (`--person #3`, `--site #2`), never the value, in text and
+  JSON alike. Graph's error text from a source POST or a directory read is not repeated
+  either, since it can hold the address: an outcome shows the source's kind and position,
+  the HTTP status and Graph's error code. On a directory read, `redact::url` withholds the
+  `$filter` value and every path segment after `users` that is not an object id, in
+  `--verbose` lines and traces.
 - **The writes.** The search is created as today, with `allTenantMailboxes`, then each
   source is added with one `POST …/searches/{search}/additionalSources`, mailbox sources
-  first, under one approval (section 6.2). The intended list (each source's kind and its
-  canonical address or URL, and for a person the object id) is written into the search's
-  description between markers. The rendered description, whatever its template,
-  `{query_summary}`, `naming.marker` or flags put in it, is refused before anything is sent
-  if it holds the markers anywhere but in the one list the tool writes.
-- **The plan** names every source and says "Places no hold"; it no longer says "every
-  mailbox in the tenant" for a search with sources.
+  first, then OneDrives, then sites, under one approval (section 6.2). The intended list is
+  written into the search's description between `[[purview-sources v1:` and `]]`: each
+  entry `mailbox <object id> <mail>`, `onedrive <object id> <url>` or `site <url>`,
+  separated by `; `, in send order (`sources::IntendedList::render`). A description, from
+  `--description`, `naming.search_description` or `naming.marker`, that holds
+  `[[purview-sources` anywhere else is refused before anything is sent. How long a
+  description Graph accepts is not documented (Docs) and not yet observed with a dozen
+  sources.
+- **The plan** names every source, with its kind and position, and says that until the
+  first mailbox source is added the search covers every mailbox. It warns that a source
+  cannot be removed. "Places no hold" stays.
 - **The guard** on `search create --person` follows section 6.3's named rule.
+- **The result** is Graph's search record with `sourceOutcomes`: one entry per intended
+  source, `{"source": "mailbox #1", "sent", "status"?, "code"?, "readBack"}`. Exit 4 when any
+  source is not present, with an `outcome` reason for each.
 - **`search source add <case> <search> (--person ADDRESS [--onedrive] | --site URL)`**
   adds one missing source to a search whose description holds an intended list that
   contains it, under its own approval: the mailbox, or with `--onedrive` that person's
-  OneDrive looked up in the directory, or a site. It refuses a source not in the list and
-  one a complete read shows already present.
+  OneDrive looked up in the directory, or a site. The body is the list's own entry. It
+  refuses a source not in the list and one a complete read shows already present
+  (`SourceRefused`), and a search with no list or a malformed one (`SourcesUnverified`).
+  Its result is Graph's answer with `readBack`; exit 4 when the read does not show the
+  source. After an unclear outcome it reads the sources and says whether the source is
+  present.
 
 #### Actions on a search
 
@@ -1367,7 +1386,10 @@ src/
   routes.rs      ReadRoute and WriteRoute enums: every method and path the tool may use
   poll.rs        operation polling state machine with a deadline
   commands/      bodies of the read commands (case.rs, search.rs, operation.rs) and key
-                 resolution (mod.rs); cli.rs checks arguments, signs in and dispatches
+                 resolution (mod.rs); cli.rs checks arguments, signs in and dispatches;
+                 directory.rs is the directory lookup behind --person (phase 7)
+  sources.rs     a search's named sources: SiteUrl, the intended list in a description,
+                 and its comparison with additionalSources (phase 7)
   download.rs    DownloadClient: origin binding, streaming, temporary files, publishing, manifest
   trace.rs       TraceSink: redacted JSON exchange recording
   redact.rs      Redactor applied to every output sink
@@ -1415,7 +1437,7 @@ tests/
 
 | Area | `entra` | `purview` |
 |---|---|---|
-| Write path | none; `--no-write` is nominal | six Purview writes, each through a plan and approval checked at the transport (section 6.2) |
+| Write path | none; `--no-write` is nominal | seven Purview writes, each through a plan and approval checked at the transport (section 6.2) |
 | Resources | Graph | Graph plus the Purview eDiscovery app, from one refresh token |
 | Token use | the client holds an access token string | `TokenProvider`, refreshed lazily during long waits (section 4.5) |
 | Account identity | `/me` (`User.Read`) | id-token claims; no `User.Read` grant, which the observed consent did not include |
@@ -1447,13 +1469,14 @@ one at a time through `url::Url`.
 | `EstimateStatistics(case, search)` | `POST …/{case}/searches/{search}/estimateStatistics` |
 | `ExportReport(case, search)` | `POST …/{case}/searches/{search}/exportReport` |
 | `ExportResult(case, search)` | `POST …/{case}/searches/{search}/exportResult` |
+| `AddSource(case, search)` | `POST …/{case}/searches/{search}/additionalSources` |
 
-Planned in phase 7: a seventh variant, `AddSource(case, search)`, `POST
-…/{case}/searches/{search}/additionalSources`, which answers with the created object and
-whose observed status is 200 (Docs: 201); and directory reads below `/v1.0/users`: users
-by `mail`, `userPrincipalName` or `proxyAddresses`, and one user's `id` and `mySite`.
-These need the delegated permission `User.Read.All` (Docs). No custodian, non-custodial
-or hold route is added, and no `PATCH`, `PUT` or `DELETE`.
+`AddSource` answers with the created object; its observed status is 200 (Docs: 201). The
+directory reads lie below `/v1.0/users`, outside the case routes: `ReadRoute::Users`
+(filtered by `mail`) and `ReadRoute::User(DirectoryKey)` (one user by sign-in name or
+object id; `DirectoryKey` is a full address or a GUID, one path segment). They need the
+delegated permission `User.Read.All` (Docs; Observed). No custodian, non-custodial or hold
+route exists, and no `PATCH`, `PUT` or `DELETE`.
 
 `ReadRoute`: list and get cases, searches and operations; the search's `custodianSources`,
 `noncustodialSources` and `additionalSources` (Docs, section 6.4); the search's
@@ -2475,32 +2498,37 @@ JSON for a write follows section 3.3. `plan` is `{"command", "account", "tenant"
 `{"applied", "plan", "result"}` in the `results` envelope; exit 3 uses the unwrapped error
 shape.
 
-Planned in phase 7: one approval for an ordered series. That one plan covers the create
-and every source request was decided with the design on 30 November 2026; the details
-below are a proposal for review in PR 7.1.
+**One approval for an ordered series** (phase 7, PR 7.1). A search with sources is the
+one plan that holds several requests, decided with the design on 30 November 2026.
 
-- **Plan.** A search with sources is one `WritePlan` holding an ordered list of requests:
-  the create POST, then one POST per source. JSON `plan` gains `requests`, a list of
+- **Plan.** `WritePlan::with_sources` turns a search create into an ordered list: the
+  create POST, then one `AddSource` POST per source. JSON `plan` gains `requests`, a list of
   `{"method", "path", "body"}` in send order, where a source request's `path` holds the
-  literal placeholder `{search}` in the search-id segment; `method`, `path` and `body`
-  keep describing the first request. The human plan lists every request.
+  literal placeholder `{search}` in the search-id segment; `method`, `path` and `body` keep
+  describing the first request. The human plan lists every request after the first's body.
 - **Digest.** SHA-256 over every request in order, each as its method, path template and
-  body bytes, each field prefixed by its length, so no two series share an encoding.
-- **Binding.** After the create answers, the runner binds `{search}` to the id in Graph's
-  answer, which must parse as a `SearchId`; only that typed path segment can be bound.
-  A create that answers without a usable id stops the series before any source request,
-  exits 4, and never binds a search found by name.
-- **Sending.** `ApprovedWrite` holds the whole series and yields one-shot request tokens
-  that `send_write` consumes by value, in one loop in the write runner, so
-  `tests/write_allow_list.rs` keeps its rule of a single `send_write` call site and the
-  runner keeps the plan for the result. Each request is sent once and never again, each
-  with a token valid for at least five minutes when it is sent.
-- **Stopping part way.** When a source request fails, has an unclear outcome, or cannot
-  get a token, nothing more is sent. The command reads the search's sources back and
-  exits 4 with one entry per intended source: whether this run sent it (`sent`, `not
-  sent`, `unclear`), and what a complete read showed (`present`, `absent`, `unread` when
-  the read failed or did not reach its last page). A source refused as a duplicate is
-  `present` when the read shows it.
+  body bytes, each field preceded by its length as eight bytes, big-endian, so no two series
+  share an encoding (`safety::series_digest`). A single request keeps the digest of
+  section 6.2 above.
+- **Binding.** `ApprovedWrite::split_series` yields the create, which carries the whole
+  plan, and a `PendingSources` that is not `Clone`. After the create answers, the runner
+  binds `{search}` to the `id` in Graph's answer, which must parse as a `SearchId`
+  (`PendingSources::bind`); only that typed path segment can be bound. A create that answers
+  without a usable id stops the series before any source request, exits 4, and never binds
+  a search found by name.
+- **Sending.** The runner sends the create and then each bound source request from its one
+  `send_write` call site, in one loop, so `tests/write_allow_list.rs` keeps its rule of a
+  single call site and the runner keeps the plan for the result. Each request is sent once
+  and never again, each with a token valid for at least five minutes when it is sent. An
+  unclear create is reconciled as any `search create` is.
+- **Stopping part way.** When a source request is refused (a 4xx), has an unclear outcome,
+  or cannot get a token or a connection, nothing more is sent. The command reads the
+  search's sources back and exits 4 with one entry per intended source: what this run did
+  with it (`sent`, `refused` with Graph's code and status, `unclear`, `not sent`), and what a
+  complete read showed (`present`, `absent`, or `unread` when the read failed, did not reach
+  its last page, or no search id was known). A source refused as a duplicate is `present`
+  when the read shows it. Sources the read shows that the list does not hold, or that are on
+  hold, are reasons too.
 - **Finishing.** `search source add` (section 3.5) sends a source again only when a
   complete read shows it absent. Graph refused a duplicate `userSource` per source type
   (`docs/api-notes.md`, PR 7.0); a duplicate `siteSource` is not yet observed.
@@ -2689,8 +2717,9 @@ Known errors:
 The remedies are the config lists and the reasoned override. `purview kql` shows each leaf's
 class and the rule that decided it.
 
-Planned in phase 7: a term that is generic across the tenant can be specific to named
-people (a surname alone), so the generic-term rule depends on where the query runs.
+Since phase 7 (PR 7.1), a term that is generic across the tenant can be specific to named
+people (a surname alone), so the generic-term rule depends on where the query runs
+(`kql::Override::Named`).
 
 - **A tenant-wide search** (no sources): unchanged.
 - **`search create` with at least one `--person`:** the generic-term rule is not applied;
@@ -2704,7 +2733,8 @@ people (a surname alone), so the generic-term rule depends on where the query ru
 
 A `participants:` restriction may leave out documents, which have authors, not
 participants (Assumption). Until that is observed, the plan warns when a search with
-OneDrive or site sources uses one, on `search create` and on actions alike.
+OneDrive or site sources uses an address restriction (`participants:`, `from:`, `to:`,
+`cc:` or `bcc:`), on `search create` and on actions alike.
 
 ### 6.4 Action preflight on an existing search
 
@@ -2733,35 +2763,43 @@ work on v1.0, is observed in PR 1.4 before any action ships. If one of them is n
 available, the actions stay refused, with that check named, until a reviewed design replaces
 it.
 
-Planned in phase 7: `dataSourceScopes` must still equal `allTenantMailboxes` exactly
+Since phase 7 (PR 7.1), `dataSourceScopes` must still equal `allTenantMailboxes` exactly
 (step 2, with `ScopeUnverified` and `ScopeNotAllowed`), but it no longer tells the two
 accepted shapes apart, because a search with a mailbox source reads
 `allTenantMailboxes` and searches only its sources (`docs/api-notes.md`, PR 7.0).
 Anything other than these two shapes is refused:
 
-- **Tenant-wide:** the three source lists empty, as today, and no intended-list markers
+- **Tenant-wide:** the three source lists empty, as before, and no intended-list markers
   in the description. Markers with empty lists mean a named search whose sources never
-  landed, and refuse with `SourcesUnverified`.
+  landed, and refuse with `SourcesUnverified`. Additional sources with no list refuse with
+  `SearchHasSources`, as before.
 - **Named:** `custodianSources` and `noncustodialSources` empty; exactly one well-formed
   intended list in the description; `additionalSources`, read to its last page, equal to
   it: each `userSource` with the listed object id and `mail` and `includedSources`
-  exactly `mailbox`, each `siteSource` with the listed URL, none missing, none extra, and
-  at least one mailbox. A list that cannot be read, duplicate or malformed markers, a
-  difference or a site-only list refuses with `SourcesUnverified`.
+  exactly `mailbox` (and, when the read-back carries `email`, that address), each
+  `siteSource` with the listed URL, none missing, none extra, none with a `holdStatus` other
+  than `0` or `notApplied` (section 6.5), and at least one mailbox. Duplicate or malformed
+  markers, a difference or a site-only list refuses with `SourcesUnverified`; a list that
+  cannot be read refuses with `ScopeUnverified`, as before. The message names sources by
+  kind and position, never by address.
 
 The plan pins the search id, its scope, its query and the canonical source list it
-verified. After approval, just before the action is sent, `recheck` reads the search and
-all three lists again. A scope that is no longer `allTenantMailboxes` refuses as today
-(`ScopeUnverified` or `ScopeNotAllowed`); any other difference from what the plan showed,
-not only from the description, refuses with `SearchChanged`.
+verified, and its effects say the action runs over "only the named sources of its intended
+list" instead of every mailbox. After approval, just before the action is sent, `recheck`
+reads the search and all three lists again with the same checks: a scope that is no longer
+`allTenantMailboxes` refuses as before (`ScopeUnverified` or `ScopeNotAllowed`), sources
+that no longer equal the description refuse with `SourcesUnverified`, and a verified list
+that differs from the one the plan showed, not only from the description, refuses with
+`SearchChanged`.
 
 After an estimate on a named search, the command compares the Locations file with the
-intended sources and warns about a location that was not intended or an intended source
-with no location, because Graph once refused a source as present that its list did not
-show (`docs/api-notes.md`, PR 7.0). Which Locations column identifies a mailbox and a
-site, how a person's primary, archive and system mailbox rows map to one source, and
-whether a mailbox with no hits appears at all are to be observed first (section 11,
-PR 7.0); until then a missing mailbox row is reported, not treated as a failure.
+intended sources (`action::location_warnings`), because Graph once refused a source as
+present that its list did not show (`docs/api-notes.md`, PR 7.0). Which Locations column
+identifies a mailbox and a site, how a person's primary, archive and system mailbox rows
+map to one source, and whether a mailbox with no hits appears at all are not yet observed,
+so the comparison is by subtype, as warnings only: the number of distinct `Site` and
+`OneDriveSite` locations against the sites and OneDrives listed, and no mailbox location at
+all when the list has a mailbox.
 
 ### 6.5 No holds
 
@@ -2773,14 +2811,17 @@ PR 7.0); until then a missing mailbox row is reported, not treated as a failure.
 - The Graph documentation's sample custodian response shows `holdStatus: applied` (Docs).
   That is why custodians stay out of every phase.
 
-Planned in phase 7: one write route adds search sources (`AddSource`), so the second
-bullet becomes "No write route touches custodians, non-custodial sources or holds". Every
-source read back so far carried `holdStatus: "0"`, and the case's custodians,
-non-custodial data sources and legal holds stayed empty after each add (Observed,
-PR 7.0). What `holdStatus: "0"` means is not documented where it was looked for, and the
-portal's Hold policies tab is to be checked before PR 7.1 merges. No operation to remove
-an additional source was found in the Graph v1.0 documentation, and the tool sends no
-`DELETE`, so its recovery from a wrong source is a new search.
+Since phase 7, one write route adds search sources (`AddSource`), so the second bullet
+reads "No write route touches custodians, non-custodial sources or holds". Every source
+read back so far carried `holdStatus: "0"`, and the case's custodians, non-custodial data
+sources and legal holds stayed empty after each add (Observed, PR 7.0). `holdStatus` is
+documented as `notApplied`, `applied`, `applying`, `removing` or `partial`, with no numeric
+values; `"0"` appears only in the documentation's example answers (Docs), so reading it as
+not on hold is Derived. The action preflight refuses a source whose `holdStatus` is anything
+else (section 6.4). The portal's Hold policies tab is still to be checked live. The Graph
+v1.0 documentation lists and adds additional sources but removes only custodian and
+non-custodial ones (Docs), and the tool sends no `DELETE`, so its recovery from a wrong
+source is a new search.
 
 ### 6.6 Teams context and the row-count warning
 
@@ -3160,9 +3201,9 @@ pub struct ExportResultRequest<'a> {
 }
 ```
 
-Planned in phase 7: `CreateSearch` keeps `AllTenantMailboxes`, since a search with
-sources is created tenant-wide and narrowed by its sources. A new body type,
-`AdditionalSource`, serialises as exactly one of
+Since phase 7, `CreateSearch` keeps `AllTenantMailboxes`, since a search with sources is
+created tenant-wide and narrowed by its sources. The body type `AdditionalSource`
+serialises as exactly one of
 `{"@odata.type": "microsoft.graph.security.userSource", "email": …, "includedSources":
 "mailbox"}` or `{"@odata.type": "microsoft.graph.security.siteSource", "site": {"webUrl":
 …}}`; no other source type exists in the crate.
@@ -3335,7 +3376,7 @@ tests/fixtures/exchanges/          estimate-flow, report-flow, export-flow, toke
   - the Redactor replaces live secrets and JSON Web Tokens.
 - **`Location`:** key form and path form, mixed case, a wrong case id, a foreign host and a
   malformed operation id each give the expected result or error.
-- **Routes:** `WriteRoute::ALL` equals the six pairs; the source scan finds no
+- **Routes:** `WriteRoute::ALL` equals the seven pairs; the source scan finds no
   `PATCH`/`PUT`/`DELETE`.
 - **Model:**
   - placeholder date and seven-digit fractions;
@@ -3889,9 +3930,8 @@ Any later hold-release command needs its own design and review. It is not in thi
 Most searches for data subject access requests name the people and places to search
 (issues #15 and #59). The design (searches over named mailboxes, OneDrives looked up in
 the directory, and sites, with one plan covering the create and every source request) was
-approved on 30 November 2026 after the live check of PR 7.0. Its parts are marked
-"Planned in phase 7" in sections 1, 3.5, 4.3, 6.2, 6.3, 6.4, 6.5 and 7.5; the details
-marked there as a proposal are settled in review of PR 7.1.
+approved on 30 November 2026 after the live check of PR 7.0. PR 7.1 built it; sections 1,
+3.5, 4.3, 6.2, 6.3, 6.4, 6.5 and 7.5 describe it as built.
 
 **PR 7.0: Observation: named sources.**
 - Done on 30 November 2026 (`docs/api-notes.md`, PR 7.0): a search cannot be created
@@ -3899,10 +3939,12 @@ marked there as a proposal are settled in review of PR 7.1.
   tenant-wide mailbox scope and a site source adds to it; a OneDrive is added reliably as a
   site by its URL; a duplicate user source is refused per source type; no hold appeared;
   documents come in item reports and exports in their own layout.
-- Still to read live before PR 7.1 merges:
-  - the user lookup by `mail`, `userPrincipalName` and an alias, and `mySite`, with the
-    tool's own token under `User.Read.All`; which address a `userSource` reads back when
-    it was added by an alias;
+- Done on 1 December 2026 (`docs/api-notes.md`): the user lookup by `mail` and by sign-in
+  name, and `mySite`, with the tool's own token under `User.Read.All`; the token carries
+  every consented scope whatever the sign-in asked for. From the documentation:
+  `holdStatus` values, and no remove method for additional sources.
+- Still to read live, in PR 7.1's acceptance run:
+  - an alias lookup, which the tool does not make;
   - what a stored credential's refresh does once its grant gains `User.Read.All`. The
     provider refuses a refresh whose permission set changes (section 4.5), so each
     assigned user is expected to sign in once after the grant changes;
@@ -3910,9 +3952,7 @@ marked there as a proposal are settled in review of PR 7.1.
   - which Locations columns identify a named mailbox, a OneDrive and a site, and whether a
     named mailbox with no hits appears;
   - how long a search description may be, with a dozen or more sources in its list;
-  - the portal's Hold policies tab on a case with sources;
-  - what `holdStatus` means, and whether Graph documents removing an additional source,
-    from the `ediscoverySearch` and `dataSource` resource pages.
+  - the portal's Hold policies tab on a case with sources.
 
 **PR 7.1: Sources, preflight and guard.**
 - Scope: `WriteRoute::AddSource` and the `AdditionalSource` body; the directory reads and

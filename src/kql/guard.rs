@@ -101,6 +101,12 @@ impl Analysis {
 /// The plan warning for `Analysis::uncommon_words`, or `None` when there are
 /// none.
 pub fn uncommon_warning(words: &[String]) -> Option<String> {
+    uncommon_warning_in(words, "every mailbox")
+}
+
+/// `uncommon_warning`, saying where the words would be searched for:
+/// "every mailbox", or "the named sources" for a search over named people.
+pub fn uncommon_warning_in(words: &[String], place: &str) -> Option<String> {
     if words.is_empty() {
         return None;
     }
@@ -108,7 +114,7 @@ pub fn uncommon_warning(words: &[String]) -> Option<String> {
     Some(format!(
         "taken as names because they are not common English words: {}. Check that each is \
          a name, not an ordinary word in another language: an ordinary word would be searched \
-         for in every mailbox",
+         for in {place}",
         listed.join(", ")
     ))
 }
@@ -450,7 +456,14 @@ pub fn generic_query(analysis: &Analysis) -> PurviewError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Override<'a> {
     None,
-    AllowGeneric { reason: &'a str },
+    AllowGeneric {
+        reason: &'a str,
+    },
+    /// A search over named people (`docs/SPEC.md` section 6.3): a term
+    /// that is generic across the tenant can be specific to them, so the
+    /// generic-term rule does not apply. Parse errors and web addresses
+    /// are still refused.
+    Named,
 }
 
 /// The guard as a write command runs it: the analysis when the query is
@@ -466,7 +479,7 @@ pub fn enforce(kql: &str, config: &GuardConfig, allow: Override<'_>) -> Result<A
     }
     let analysis = analyse(kql, config)?;
     match (analysis.narrowed, allow) {
-        (true, _) | (false, Override::AllowGeneric { .. }) => Ok(analysis),
+        (true, _) | (false, Override::AllowGeneric { .. } | Override::Named) => Ok(analysis),
         (false, Override::None) => Err(generic_query(&analysis)),
     }
 }

@@ -1,5 +1,5 @@
 //! The write allow list (`AGENTS.md`, `docs/SPEC.md` section 4.3): the
-//! only Graph writes are the six POSTs in `routes::WriteRoute::ALL`, and no
+//! only Graph writes are the seven POSTs in `routes::WriteRoute::ALL`, and no
 //! other HTTP write method exists anywhere in the crate. This test scans
 //! `src/` and `build.rs` for them. Adding a write needs a reviewed design,
 //! a change to this test and an update to `docs/safety.md`.

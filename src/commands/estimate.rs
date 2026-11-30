@@ -31,6 +31,7 @@ use crate::safety::{
     After, Applied, Blocked, PlanInput, Planned, Preflight, Reconciled, WriteCommand, WritePlan,
     WriteSettings,
 };
+use crate::sources::IntendedList;
 
 /// The locations with most hits that the result shows.
 pub const TOP_LOCATIONS: usize = 10;
@@ -65,8 +66,8 @@ pub struct Estimate {
     /// What the plan sends to, and when preflight ended, for
     /// reconciliation.
     planned: Option<(CaseId, SearchId, DateTime<Utc>)>,
-    /// The query and verdict the plan showed.
-    shown: Option<(String, bool)>,
+    /// The query, verdict and named sources the plan showed.
+    shown: Option<(String, bool, Option<IntendedList>)>,
 }
 
 impl Estimate {
@@ -108,13 +109,7 @@ impl WriteCommand for Estimate {
             .guard
             .clone()
             .ok_or_else(|| PurviewError::message("estimate ran without its settings"))?;
-        let Checked {
-            case,
-            search,
-            query,
-            narrowed,
-            uncommon,
-        } = check_search(
+        let checked = check_search(
             preflight.graph,
             &self.flags.case,
             &self.flags.search,
@@ -123,6 +118,14 @@ impl WriteCommand for Estimate {
             preflight.log,
         )
         .await?;
+        let Checked {
+            case,
+            search,
+            query,
+            narrowed,
+            uncommon,
+            sources,
+        } = checked.clone();
         let active = active_operations(
             preflight.graph,
             case,
@@ -131,7 +134,7 @@ impl WriteCommand for Estimate {
         )
         .await?;
         let mut warnings = Vec::new();
-        if !narrowed {
+        if checked.overridden() {
             warnings.push(format!(
                 "the guard found the search's query not narrowed; --allow-generic overrides it, \
                  for this reason: {}",
@@ -151,6 +154,7 @@ impl WriteCommand for Estimate {
         ));
         warnings.extend(crate::kql::guard::uncommon_count_warning(uncommon.len()));
         warnings.extend(super::action::copilot_warning(&query));
+        warnings.extend(checked.sources_warnings());
         let blocked = (!active.is_empty() && !self.flags.allow_concurrent).then(|| {
             Blocked::Concurrent(format!(
                 "case {case} has {} estimate{} not yet finished that may be a duplicate ({}); \
@@ -170,7 +174,7 @@ impl WriteCommand for Estimate {
             statistics_options: IncludeQueryStats,
         })?;
         self.planned = Some((case, search.id, preflight.clock.now() - CLOCK_SKEW));
-        self.shown = Some((query.clone(), narrowed));
+        self.shown = Some((query.clone(), narrowed, sources));
         Ok(Planned::Write(WritePlan::new(PlanInput {
             command: "estimate",
             account: preflight.account.email.clone(),
@@ -179,37 +183,29 @@ impl WriteCommand for Estimate {
             body,
             effects: vec![
                 format!(
-                    "Runs search {} over every mailbox in the tenant, and adds an estimate \
-                     operation and its report file to case {case}.",
-                    search.id
+                    "Runs search {} over {}, and adds an estimate operation and its report file \
+                     to case {case}.",
+                    search.id,
+                    checked.scope_text()
                 ),
                 "Reads no item content, changes no mailbox and places no hold.".into(),
             ],
             warnings,
-            preflight: vec![
-                Value::String(format!(
-                    "search {}: dataSourceScopes {}",
-                    search.id,
-                    super::action::ALL_TENANT_MAILBOXES
-                )),
-                Value::String(
-                    "sources: the custodian, non-custodial and additional source lists are empty"
-                        .into(),
-                ),
-                // An object, so that --wrap-untrusted marks the query and
-                // the words of it the plan warns about.
-                json!({ "contentQuery": query, "uncommonWords": uncommon }),
-                Value::String(if narrowed {
-                    "guard: the query is narrowed".into()
-                } else {
-                    "guard: the query is not narrowed; overridden with --allow-generic".into()
-                }),
-                Value::String(if active.is_empty() {
+            preflight: checked
+                .scope_lines()
+                .into_iter()
+                .chain([
+                    // An object, so that --wrap-untrusted marks the query
+                    // and the words of it the plan warns about.
+                    json!({ "contentQuery": query, "uncommonWords": uncommon }),
+                    Value::String(checked.guard_line()),
+                ])
+                .chain([Value::String(if active.is_empty() {
                     "estimates not yet finished in the case: none".into()
                 } else {
                     format!("estimates not yet finished in the case: {}", active.len())
-                }),
-            ],
+                })])
+                .collect(),
             blocked,
         })?))
     }
@@ -218,7 +214,7 @@ impl WriteCommand for Estimate {
     /// in preflight, and its query and the guard's verdict must be the
     /// ones the plan showed.
     async fn recheck(&mut self, preflight: &mut Preflight<'_>) -> Result<()> {
-        let (Some((case, search, _)), Some((query, narrowed)), Some(guard)) =
+        let (Some((case, search, _)), Some((query, narrowed, sources)), Some(guard)) =
             (self.planned, self.shown.clone(), self.guard.clone())
         else {
             return Err(PurviewError::message(
@@ -252,6 +248,9 @@ impl WriteCommand for Estimate {
         }
         if again.narrowed != narrowed {
             return Err(changed("the guard's verdict is not the one shown"));
+        }
+        if again.sources != sources {
+            return Err(changed("its sources are not the ones shown"));
         }
         // An estimate that another person started while the prompt was
         // open may be a duplicate too.
@@ -327,6 +326,17 @@ impl WriteCommand for Estimate {
         );
         for line in volume.warnings() {
             let _ = writeln!(log, "{line}");
+        }
+        if let (Some((_, _, Some(list))), Some(locations)) = (
+            &self.shown,
+            finished
+                .evidence
+                .as_ref()
+                .and_then(|evidence| evidence.locations.as_ref()),
+        ) {
+            for line in super::action::location_warnings(list, &locations.rows) {
+                let _ = writeln!(log, "warning: {line}");
+            }
         }
         finished.finish(log, self.flags.no_download, self.flags.strict);
         Ok(Applied::Result {

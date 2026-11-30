@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `search create --person ADDRESS` (repeatable), `--with-onedrive` and `--site URL` (repeatable): a search over named people's mailboxes, their OneDrives and SharePoint sites instead of every mailbox. Each person is looked up in the directory (by `mail`, then as a sign-in name), and each OneDrive URL is read from the directory, never typed. The search is created, then each source is added with one request, under one approval whose plan lists every request; the intended list is written into the search's description. A source that fails stops the rest, and the command exits 4 with `sourceOutcomes`. On such a search the guard's generic-term rule does not apply. A source cannot be removed from a search.
+- Add `search source add <case> <search> (--person ADDRESS [--onedrive] | --site URL)`, which adds one missing source of a search's intended list.
+- `estimate`, `report` and `export create` run on a search over named sources when its additional sources equal its intended list, and refuse any other search with sources (`SourcesUnverified`); the plan names every source. After an estimate of such a search, a difference between its Locations and the intended list is a warning.
+- New error codes `SourceRefused` and `SourcesUnverified`.
+- The directory reads need the delegated permission `User.Read.All`. `contrib/create-purview-app.sh` now requests it and adds it, with `eDiscovery.Read.All`, to each Graph grant (not with `READ_ONLY=1`); each user signs in once more afterwards. The refresh error that asks for that names `purview auth login --read-only` for a read-only session.
 - Breaking: `report` and `export create` require exactly one of `--teams-context` (new) and `--no-teams-context` on every run, dry runs included, checked before sign-in; no flag, or both, is an argument error. `defaults.teams_context` in `config.json` no longer decides and is ignored. To migrate, pass `--teams-context` where the old default applied and `--no-teams-context` where `defaults.teams_context: false` did. When the search cannot match Teams items, the plan says the choice is expected to add no Teams context and leaves out the growth estimate.
 
 ## v0.5.3 - 2026-11-30

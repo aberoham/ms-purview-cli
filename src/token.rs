@@ -748,11 +748,18 @@ impl StoredTokenProvider {
         if auth::graph_permissions(&credential.graph.scope)
             != auth::graph_permissions(&refreshed.graph.scope)
         {
-            return Err(PurviewError::message(
+            // The command to run again keeps the stored session's access,
+            // so a read-only session is not turned into one that writes.
+            let login = match credential.access {
+                Some(Access::ReadOnly) => "purview auth login --read-only",
+                _ => "purview auth login",
+            };
+            return Err(PurviewError::message(format!(
                 "the Graph refresh returned a different set of permissions from the one stored \
                  for this account, so nothing was stored. The app's permissions or consent \
-                 changed; run 'purview auth login' to sign in with the permissions it has now",
-            ));
+                 changed (a permission granted or withdrawn); run \
+                 '{login}' to sign in with the permissions it has now"
+            )));
         }
         refreshed.rotate(&response);
         Ok(refreshed)
@@ -1488,9 +1495,36 @@ mod tests {
             !message.to_ascii_lowercase().contains("read.all"),
             "{message}"
         );
-        assert!(message.contains("purview auth login"), "{message}");
+        assert!(message.contains("purview auth login'"), "{message}");
+        assert!(!message.contains("--read-only"), "{message}");
         assert_eq!(stored(&setup)["refresh_token"], "canary-refresh-0001");
         assert_eq!(stored(&setup)["graph"]["access_token"], "canary-graph-0001");
+    }
+
+    #[tokio::test]
+    async fn a_read_only_session_is_told_to_sign_in_read_only_again() {
+        let mut read_only = credential(0, None);
+        read_only.access = Some(Access::ReadOnly);
+        let setup = setup(read_only).await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "canary-graph-0002",
+                "refresh_token": "canary-refresh-0002",
+                "expires_in": 3600,
+                "scope": "eDiscovery.ReadWrite.All User.Read.All openid",
+            })))
+            .mount(&setup.server)
+            .await;
+        let error = setup
+            .provider
+            .graph(Duration::from_secs(60))
+            .await
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("'purview auth login --read-only'"),
+            "{message}"
+        );
     }
 
     #[tokio::test]

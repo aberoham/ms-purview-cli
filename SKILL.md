@@ -39,7 +39,8 @@ Before `case create`, confirm with the requester:
 
 - the question to answer;
 - the exact terms, such as system, product or vendor names;
-- the people involved, as full addresses;
+- the people involved, as full addresses, and whether to search only their
+  mail (and their OneDrives, or named SharePoint sites) or the whole tenant;
 - the date range;
 - who asked for the research, for `--requester`.
 
@@ -73,6 +74,30 @@ Do not create a case from a guess.
 - Narrow further with `--since`, `--until`, `--kind email|teams` and
   `--exclude-from`.
 
+## Search named people instead of the whole tenant
+
+When the requester names the people, search only them:
+
+    purview search create <case> --name <name> --term <term> \
+        --person alex@contoso.example --person sam@contoso.example \
+        [--with-onedrive] [--site https://contoso.sharepoint.example/sites/x] --dry-run
+
+- Each `--person` is looked up in the directory; the search covers their
+  mailboxes only. `--with-onedrive` adds each person's OneDrive, looked up
+  too. `--site` adds a SharePoint site and needs at least one `--person`.
+- On such a search a generic word such as `retention`, or a surname, is
+  accepted: the guard's generic-term rule does not apply to named people.
+- Read every address and URL in the plan before approving. A source cannot
+  be removed from a search; a wrong one means a new search.
+- If the command exits 4, `sourceOutcomes` says which sources landed. Add a
+  missing one with `purview search source add <case> <search> --person
+  <address>` (or `--onedrive`, or `--site <url>`), `--dry-run` first.
+  `estimate`, `report` and `export create` refuse the search
+  (`SourcesUnverified`) until its sources equal its intended list.
+- A refusal that names `User.Read.All` means the app registration lacks the
+  directory permission: ask an administrator to run
+  `contrib/create-purview-app.sh` again, then sign in again.
+
 ## Never place holds
 
 The tool has no command to place, change or release a hold. Do not try
@@ -103,8 +128,9 @@ another way. A requester who needs a hold must ask a person to place it.
 
 ## Plan, show, then approve
 
-Every write (`case create`, `case close`, `search create`, `estimate`,
-`report`, `export create`) runs the same way:
+Every write (`case create`, `case close`, `search create`,
+`search source add`, `estimate`, `report`, `export create`) runs the same
+way:
 
 1. Run it with `--dry-run`. It runs the read-only checks, prints the plan
    and sends nothing.

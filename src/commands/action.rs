@@ -24,6 +24,7 @@ use crate::report::volume::{grouped, size_text, size_texts};
 use crate::report::{EvidenceOf, ReportFiles, ReportLimits};
 use crate::routes::{CaseId, OperationId, Query, ReadRoute, SearchSources};
 use crate::safety::After;
+use crate::sources::{Intended, IntendedList};
 
 /// The one scope an action may run on.
 pub const ALL_TENANT_MAILBOXES: &str = "allTenantMailboxes";
@@ -67,6 +68,73 @@ pub fn copilot_warning(query: &str) -> Option<String> {
     })
 }
 
+/// The plan warning for a search with OneDrive or site sources whose query
+/// restricts by an address property: documents have authors, not
+/// participants, so such a restriction may leave them out (Assumption).
+pub fn documents_warning(list: &IntendedList, query: &str) -> Option<String> {
+    let documents = list
+        .sources()
+        .iter()
+        .any(|source| !matches!(source, Intended::Mailbox { .. }));
+    let restricted = crate::kql::parser::parse(query)
+        .is_ok_and(|node| crate::kql::parser::has_address_restriction(&node));
+    (documents && restricted).then(|| {
+        "the query restricts by participants:, from:, to:, cc: or bcc:, which may leave out the \
+         documents of the OneDrives and sites: documents have authors, not participants (not yet \
+         observed)"
+            .to_owned()
+    })
+}
+
+/// After an estimate of a named search, the warnings from comparing its
+/// Locations rows with the intended list (`docs/SPEC.md` section 6.4):
+/// the distinct `Site` and `OneDriveSite` locations against the sites and
+/// OneDrives listed, and whether any mailbox location appears. Subtypes are
+/// Observed (PR 7.0); which column identifies each source, and whether a
+/// mailbox with no hits is listed, are not, so a difference is reported,
+/// never treated as a failure.
+pub fn location_warnings(
+    list: &IntendedList,
+    rows: &[crate::report::estimate::LocationRow],
+) -> Vec<String> {
+    let distinct = |wanted: &dyn Fn(&str) -> bool| {
+        let mut seen: Vec<&str> = rows
+            .iter()
+            .filter(|row| row.sub_type.as_deref().is_some_and(wanted))
+            .map(|row| row.location.as_str())
+            .collect();
+        seen.sort_unstable();
+        seen.dedup();
+        seen.len()
+    };
+    let intended = |kind: &str| list.sources().iter().filter(|s| s.kind() == kind).count();
+    let mut warnings = Vec::new();
+    for (subtype, kind, noun) in [
+        ("Site", "site", "sites"),
+        ("OneDriveSite", "onedrive", "OneDrives"),
+    ] {
+        let found = distinct(&|sub: &str| sub.eq_ignore_ascii_case(subtype));
+        let wanted = intended(kind);
+        if found != wanted {
+            warnings.push(format!(
+                "the estimate's Locations list {found} location{} of subtype {subtype}, where \
+                 the intended list has {wanted} {noun}; check the search with 'purview search \
+                 get'",
+                if found == 1 { "" } else { "s" }
+            ));
+        }
+    }
+    let mailboxes = distinct(&|sub: &str| sub.to_ascii_lowercase().contains("mailbox"));
+    if mailboxes == 0 && intended("mailbox") > 0 {
+        warnings.push(
+            "the estimate's Locations list no mailbox location, where the intended list has a \
+             mailbox (whether a mailbox with no hits is listed is not yet observed)"
+                .to_owned(),
+        );
+    }
+    warnings
+}
+
 /// A search that passed the action preflight.
 #[derive(Debug, Clone)]
 pub struct Checked {
@@ -79,6 +147,120 @@ pub struct Checked {
     pub narrowed: bool,
     /// The words that narrowed it only by not being common English words.
     pub uncommon: Vec<String>,
+    /// For a search over named sources, the intended list its additional
+    /// sources were shown to equal; `None` for a tenant-wide search.
+    pub sources: Option<IntendedList>,
+}
+
+impl Checked {
+    /// Whether the guard's generic-term rule let the query through only
+    /// because `--allow-generic` overrode it: never on a named search.
+    pub fn overridden(&self) -> bool {
+        !self.narrowed && self.sources.is_none()
+    }
+
+    /// What an action runs the search over, for its effects.
+    pub fn scope_text(&self) -> String {
+        match &self.sources {
+            None => "every mailbox in the tenant".to_owned(),
+            Some(list) => format!(
+                "only the named sources of its intended list ({})",
+                list.summary()
+            ),
+        }
+    }
+
+    /// The plan's preflight lines for the scope and the sources.
+    pub fn scope_lines(&self) -> Vec<Value> {
+        let mut lines = vec![Value::String(format!(
+            "search {}: dataSourceScopes {ALL_TENANT_MAILBOXES}",
+            self.search.id
+        ))];
+        match &self.sources {
+            None => lines.push(Value::String(
+                "sources: the custodian, non-custodial and additional source lists are empty"
+                    .into(),
+            )),
+            Some(list) => {
+                lines.push(Value::String(format!(
+                    "sources: the custodian and non-custodial lists are empty, and the additional \
+                     sources, read to the end, equal the intended list in the description: {}",
+                    list.summary()
+                )));
+                lines.extend(list.sources().iter().enumerate().map(|(index, source)| {
+                    Value::String(format!("{}: {}", list.label(index), source.describe()))
+                }));
+            }
+        }
+        lines
+    }
+
+    /// The plan's guard line.
+    pub fn guard_line(&self) -> String {
+        match (self.narrowed, self.sources.is_some()) {
+            (true, _) => "guard: the query is narrowed".into(),
+            (false, true) => "guard: a search over named sources, so the generic-term rule does \
+                              not apply; parse errors and web addresses are still refused"
+                .into(),
+            (false, false) => {
+                "guard: the query is not narrowed; overridden with --allow-generic".into()
+            }
+        }
+    }
+
+    /// The warnings a named search adds to an action's plan.
+    pub fn sources_warnings(&self) -> Vec<String> {
+        self.sources
+            .as_ref()
+            .and_then(|list| documents_warning(list, &self.query))
+            .into_iter()
+            .collect()
+    }
+}
+
+/// The source lists of a search with sources, checked against the
+/// intended list in its description (`docs/SPEC.md` section 6.4): `None`
+/// for a tenant-wide search, the list for a named one whose additional
+/// sources equal it, and `SourcesUnverified` for anything else.
+fn named_sources(search: &SearchRef, additional: &[Value]) -> Result<Option<IntendedList>> {
+    let unverified = |what: String| {
+        PurviewError::SourcesUnverified(format!("search {} {what}; nothing was sent", search.id))
+    };
+    match crate::sources::find(search.record.description.as_deref()) {
+        crate::sources::Found::None if additional.is_empty() => Ok(None),
+        crate::sources::Found::None => Err(PurviewError::SearchHasSources(format!(
+            "search {} has {} additional source{} and no intended list of sources in its \
+             description, so what it covers cannot be checked; an action runs only on a search \
+             over every tenant mailbox with no sources, or on one whose sources equal the list \
+             'search create --person' wrote; nothing was sent",
+            search.id,
+            additional.len(),
+            if additional.len() == 1 { "" } else { "s" }
+        ))),
+        crate::sources::Found::Malformed => Err(unverified(
+            "has an intended list of sources in its description that is not of the tool's form \
+             (or names no mailbox)"
+                .into(),
+        )),
+        crate::sources::Found::One(_) if additional.is_empty() => Err(unverified(
+            "has an intended list of sources in its description but no sources, so they never \
+             landed and the search covers every mailbox"
+                .into(),
+        )),
+        crate::sources::Found::One(list) => {
+            let problems = crate::sources::differences(&list, additional);
+            if problems.is_empty() {
+                Ok(Some(list))
+            } else {
+                Err(unverified(format!(
+                    "has sources that differ from the intended list in its description: {}. \
+                     'purview search get' shows them; 'purview search source add' adds a missing \
+                     one",
+                    problems.join("; ")
+                )))
+            }
+        }
+    }
 }
 
 /// Steps 1 to 4 of section 6.4: the search by id or unique name, read by
@@ -114,6 +296,7 @@ pub async fn check_search(
             )))
         }
     }
+    let mut additional = Vec::new();
     for (sources, name) in SOURCES {
         let items = graph
             .list_bound(
@@ -136,6 +319,11 @@ pub async fn check_search(
                     }
                 ))
             })?;
+        // Additional sources are checked against the intended list below.
+        if sources == SearchSources::Additional {
+            additional = items;
+            continue;
+        }
         if !items.is_empty() {
             return Err(PurviewError::SearchHasSources(format!(
                 "search {} has {} {name} source{}, which an action would also collect from; an \
@@ -158,9 +346,13 @@ pub async fn check_search(
             search.id
         )));
     };
-    let allow = match override_reason {
-        Some(reason) => Override::AllowGeneric { reason },
-        None => Override::None,
+    // A search with sources that fails the check is refused before the
+    // guard runs (`docs/SPEC.md` section 6.3).
+    let sources = named_sources(&search, &additional)?;
+    let allow = match (override_reason, &sources) {
+        (_, Some(_)) => Override::Named,
+        (Some(reason), None) => Override::AllowGeneric { reason },
+        (None, None) => Override::None,
     };
     let analysis = enforce(&query, guard, allow)
         .map_err(|error| error.context(format!("the query of search {}", search.id)))?;
@@ -170,6 +362,7 @@ pub async fn check_search(
         query,
         narrowed: analysis.narrowed,
         uncommon: analysis.uncommon_words(),
+        sources,
     })
 }
 

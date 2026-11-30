@@ -252,6 +252,21 @@ pub enum PurviewError {
     #[error("{0}")]
     SearchHasSources(String),
 
+    /// A search with sources whose sources could not be shown to equal the
+    /// intended list in its description (`docs/SPEC.md` section 6.4): no
+    /// list, a malformed one, a difference, a site-only list, a source on
+    /// hold or a list that could not be read. The message names sources by
+    /// kind and position, never by address.
+    #[error("{0}")]
+    SourcesUnverified(String),
+
+    /// A `--person` or `--site` refused before anything was sent: not
+    /// found, ambiguous, without a OneDrive, repeated, or not of the
+    /// allowed form. The message names the flag and its position, never
+    /// the value.
+    #[error("{0}")]
+    SourceRefused(String),
+
     /// An action's search whose query, or the guard's verdict on it,
     /// changed between the plan and the send, while still passing the
     /// checks; a search that no longer passes gets that check's error.
@@ -453,6 +468,8 @@ impl PurviewError {
             Self::ScopeUnverified(_) => ("ScopeUnverified", 0),
             Self::ScopeNotAllowed(_) => ("ScopeNotAllowed", 0),
             Self::SearchHasSources(_) => ("SearchHasSources", 0),
+            Self::SourcesUnverified(_) => ("SourcesUnverified", 0),
+            Self::SourceRefused(_) => ("SourceRefused", 0),
             Self::UnexpectedLocation(_) => ("UnexpectedLocation", 0),
             Self::SearchChanged(_) => ("SearchChanged", 0),
             Self::HostileZip(_) => ("HostileZip", 0),

@@ -1,11 +1,15 @@
-//! `search list`, `search get` and `search create` (`docs/SPEC.md`
-//! section 3.5).
+//! `search list`, `search get`, `search create` and `search source add`
+//! (`docs/SPEC.md` section 3.5).
 
 use std::io::Write;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{json, Value};
+
+use super::directory::find_person;
+use crate::safety::{SeriesOutcome, SourceSend};
+use crate::sources::{Intended, IntendedList, SiteUrl};
 
 use super::{
     candidates, case_id, case_status, check_sent_text, cut, date_text, reconcile_notes,
@@ -258,6 +262,14 @@ pub struct SearchCreate {
     uncommon: Vec<String>,
     /// The case the plan writes to, for reconciliation.
     planned_case: Option<CaseId>,
+    /// `--person`, each a full address, none repeated.
+    persons: Vec<String>,
+    /// `--with-onedrive`.
+    with_onedrive: bool,
+    /// `--site`, each in the one form compared, none repeated.
+    sites: Vec<SiteUrl>,
+    /// The sources the plan adds, once the directory lookup has run.
+    list: Option<IntendedList>,
 }
 
 /// The flags of `search create`, with the query already built.
@@ -271,6 +283,61 @@ pub struct SearchCreateFlags {
     pub override_reason: Option<String>,
     /// `--agreed-term`, checked.
     pub agreed_terms: Vec<String>,
+    /// `--person ADDRESS`, as given.
+    pub persons: Vec<String>,
+    /// `--with-onedrive`.
+    pub with_onedrive: bool,
+    /// `--site URL`, as given.
+    pub sites: Vec<String>,
+}
+
+/// The `--person` values checked before sign-in: each a full address
+/// (`--person #N`), none repeating another, ignoring case.
+pub fn checked_persons(persons: &[String]) -> Result<Vec<String>> {
+    let mut checked: Vec<String> = Vec::new();
+    for (index, person) in persons.iter().enumerate() {
+        let flag = format!("--person #{}", index + 1);
+        let address = crate::sources::mail_address(person).ok_or_else(|| {
+            PurviewError::SourceRefused(format!(
+                "{flag} is not a full address (name@domain); nothing was sent"
+            ))
+        })?;
+        if let Some(first) = checked
+            .iter()
+            .position(|seen| seen.eq_ignore_ascii_case(&address))
+        {
+            return Err(PurviewError::SourceRefused(format!(
+                "{flag} repeats --person #{}; nothing was sent",
+                first + 1
+            )));
+        }
+        checked.push(address);
+    }
+    Ok(checked)
+}
+
+/// The `--site` values checked before sign-in: each an `https` URL with
+/// no user information, port, query or fragment (`--site #N`), none
+/// repeating another.
+pub fn checked_sites(sites: &[String]) -> Result<Vec<SiteUrl>> {
+    let mut checked: Vec<SiteUrl> = Vec::new();
+    for (index, site) in sites.iter().enumerate() {
+        let flag = format!("--site #{}", index + 1);
+        let url = SiteUrl::parse(site.trim()).ok_or_else(|| {
+            PurviewError::SourceRefused(format!(
+                "{flag} is not a site URL of the allowed form (https, no user information, port, \
+                 query, fragment, white space, ';', '[' or ']'); nothing was sent"
+            ))
+        })?;
+        if let Some(first) = checked.iter().position(|seen| seen.same(&url)) {
+            return Err(PurviewError::SourceRefused(format!(
+                "{flag} repeats --site #{}; nothing was sent",
+                first + 1
+            )));
+        }
+        checked.push(url);
+    }
+    Ok(checked)
 }
 
 impl SearchCreate {
@@ -278,7 +345,20 @@ impl SearchCreate {
     /// and blank text or text with a control or invisible character is
     /// refused. `now` gives the date variables of the naming templates.
     pub fn new(flags: SearchCreateFlags, now: DateTime<Utc>) -> Result<Self> {
+        let persons = checked_persons(&flags.persons)?;
+        let sites = checked_sites(&flags.sites)?;
+        if persons.is_empty() && (flags.with_onedrive || !sites.is_empty()) {
+            return Err(PurviewError::SourceRefused(
+                "--with-onedrive and --site need at least one --person: a site source adds to the \
+                 search of every mailbox, and only a mailbox source narrows it; nothing was sent"
+                    .to_owned(),
+            ));
+        }
         Ok(Self {
+            persons,
+            with_onedrive: flags.with_onedrive,
+            sites,
+            list: None,
             case: flags.case,
             name: sent_text("--name", &flags.name)?,
             kql: flags.kql,
@@ -302,8 +382,16 @@ impl SearchCreate {
 
     /// The description the search would get: `--description`, or
     /// `naming.search_description`; then the override's reason, when the
-    /// guard was overridden, and the marker.
-    fn description(&self, naming: &Naming, user: &str, overridden: bool) -> Result<String> {
+    /// guard was overridden, the intended list of a search with sources,
+    /// and the marker. Text that holds a list marker anywhere but in the
+    /// one list the tool writes is refused.
+    fn description(
+        &self,
+        naming: &Naming,
+        user: &str,
+        overridden: bool,
+        list: Option<&IntendedList>,
+    ) -> Result<String> {
         let mut description = match &self.description {
             Some(description) => description.clone(),
             None => naming.render(
@@ -339,6 +427,22 @@ impl SearchCreate {
             description.push_str("Agreed as specific with --agreed-term: ");
             description.push_str(&listed.join(", "));
         }
+        if crate::sources::holds_marker(&description)
+            || crate::sources::holds_marker(&naming.marker)
+        {
+            return Err(PurviewError::SourceRefused(format!(
+                "the search description holds '{}', which only the tool's own list of a \
+                 search's sources may hold; change --description, naming.search_description or \
+                 naming.marker; nothing was sent",
+                "[[purview-sources"
+            )));
+        }
+        if let Some(list) = list {
+            if !description.is_empty() {
+                description.push(' ');
+            }
+            description.push_str(&list.render());
+        }
         let description = with_marker(description, &naming.marker);
         check_sent_text(
             "the search description from naming.search_description",
@@ -346,6 +450,141 @@ impl SearchCreate {
         )?;
         Ok(description)
     }
+}
+
+impl SearchCreate {
+    /// The sources to add, from the directory: each `--person`'s mailbox,
+    /// with `--with-onedrive` their OneDrive, then each `--site`. Two
+    /// people who are one user, and a site that is a looked-up OneDrive,
+    /// are refused by position.
+    async fn intended(&self, preflight: &mut Preflight<'_>) -> Result<IntendedList> {
+        let mut sources = Vec::new();
+        let mut people: Vec<String> = Vec::new();
+        for (index, address) in self.persons.iter().enumerate() {
+            let flag = format!("--person #{}", index + 1);
+            let person = find_person(
+                preflight.graph,
+                address,
+                &flag,
+                self.with_onedrive,
+                preflight.log,
+            )
+            .await?;
+            if let Some(first) = people.iter().position(|id| *id == person.id) {
+                return Err(PurviewError::SourceRefused(format!(
+                    "{flag} and --person #{} name the same user; nothing was sent",
+                    first + 1
+                )));
+            }
+            people.push(person.id.clone());
+            sources.push(Intended::Mailbox {
+                id: person.id.clone(),
+                mail: person.mail,
+            });
+            if let Some(url) = person.onedrive {
+                sources.push(Intended::OneDrive { id: person.id, url });
+            }
+        }
+        for (index, url) in self.sites.iter().enumerate() {
+            let onedrive = sources.iter().any(
+                |source| matches!(source, Intended::OneDrive { url: found, .. } if found.same(url)),
+            );
+            if onedrive {
+                return Err(PurviewError::SourceRefused(format!(
+                    "--site #{} is the OneDrive of a --person, which --with-onedrive adds; \
+                     nothing was sent",
+                    index + 1
+                )));
+            }
+            sources.push(Intended::Site { url: url.clone() });
+        }
+        IntendedList::new(sources).ok_or_else(|| {
+            PurviewError::SourceRefused(
+                "two of the sources are one site (two people share a OneDrive URL); nothing was \
+                 sent"
+                    .to_owned(),
+            )
+        })
+    }
+}
+
+/// The result of a series: Graph's search record with `sourceOutcomes`,
+/// one entry per intended source (what this run did with it and what a
+/// complete read showed), and exit-4 reasons for every source that is not
+/// present (`docs/SPEC.md` section 6.2). `read` is the search's
+/// `additionalSources` read to the end, or `None` when it was not read.
+fn sources_outcome(
+    body: Value,
+    list: &IntendedList,
+    series: &SeriesOutcome,
+    read: Option<Vec<Value>>,
+) -> Applied {
+    let mut entries = Vec::new();
+    let mut reasons = Vec::new();
+    if series.search.is_none() {
+        reasons.push(json!({
+            "code": "SourcesIncomplete",
+            "message": "Graph's answer to the create named no valid search id, so no source was \
+                        sent; a search it made covers every mailbox. Do not run an action on it: \
+                        create a new search",
+        }));
+    }
+    for (index, (intended, send)) in list.sources().iter().zip(&series.sends).enumerate() {
+        let read_back = match &read {
+            Some(items) if crate::sources::is_present(intended, items) => "present",
+            Some(_) => "absent",
+            None => "unread",
+        };
+        let label = list.label(index);
+        let mut entry = json!({
+            "source": label,
+            "sent": send.label(),
+            "readBack": read_back,
+        });
+        let detail = match send {
+            SourceSend::Sent { status } => {
+                entry["status"] = json!(status);
+                format!(" (HTTP {status})")
+            }
+            SourceSend::Refused { code, status } => {
+                entry["status"] = json!(status);
+                entry["code"] = json!(code);
+                format!(" ({code}, HTTP {status})")
+            }
+            SourceSend::Unclear | SourceSend::NotSent => String::new(),
+        };
+        if series.search.is_some() && read_back != "present" {
+            reasons.push(json!({
+                "code": "SourcesIncomplete",
+                "message": format!("{label}: {}{detail}; read back: {read_back}", send.label()),
+            }));
+        }
+        entries.push(entry);
+    }
+    if let Some(items) = &read {
+        // Sources the list does not hold, or on hold.
+        for problem in crate::sources::differences(list, items) {
+            if problem.starts_with("source #") {
+                reasons.push(json!({"code": "SourcesIncomplete", "message": problem}));
+            }
+        }
+    }
+    if !reasons.is_empty() && series.search.is_some() {
+        reasons.push(json!({
+            "code": "SourcesIncomplete",
+            "message": "until the search's sources equal its intended list, estimate, report and \
+                        export refuse it (SourcesUnverified); add a missing source with 'purview \
+                        search source add', or create a new search",
+        }));
+    }
+    let result = match body {
+        Value::Object(mut object) => {
+            object.insert("sourceOutcomes".into(), Value::Array(entries));
+            Value::Object(object)
+        }
+        _ => json!({ "sourceOutcomes": entries }),
+    };
+    Applied::Result { result, reasons }
 }
 
 /// The searches whose display name is exactly `name`, and how many
@@ -382,9 +621,12 @@ impl WriteCommand for SearchCreate {
     /// narrowed is refused unless `--allow-generic` gives a reason; a
     /// query outside the grammar is always refused.
     fn check(&mut self, settings: &WriteSettings) -> Result<()> {
-        let allow = match &self.override_reason {
-            Some(reason) => Override::AllowGeneric { reason },
-            None => Override::None,
+        // A search over named people skips the generic-term rule
+        // (`docs/SPEC.md` section 6.3); --allow-generic is then not needed.
+        let allow = match (&self.override_reason, self.persons.is_empty()) {
+            (_, false) => Override::Named,
+            (Some(reason), true) => Override::AllowGeneric { reason },
+            (None, true) => Override::None,
         };
         let (applied, overridden) = settings.guard.split_agreed(&self.agreed_terms);
         self.agreed_terms = applied;
@@ -403,7 +645,11 @@ impl WriteCommand for SearchCreate {
                 "search create ran without its checks",
             ));
         };
-        let description = self.description(&naming, &preflight.account.email, !narrowed)?;
+        let named = !self.persons.is_empty();
+        let overridden = !narrowed && !named;
+        // The description is checked before any read, so that a marker in
+        // it is refused before the directory is asked.
+        self.description(&naming, &preflight.account.email, overridden, None)?;
         let case = resolve_case(preflight.graph, &self.case, preflight.log).await?;
         if case.record.status != CaseStatus::Active {
             return Err(PurviewError::CaseNotActive(format!(
@@ -438,6 +684,13 @@ impl WriteCommand for SearchCreate {
                 search_candidates(&matches),
             )));
         }
+        let list = if named {
+            Some(self.intended(preflight).await?)
+        } else {
+            None
+        };
+        let description =
+            self.description(&naming, &preflight.account.email, overridden, list.as_ref())?;
         let body = serde_json::to_value(CreateSearch {
             display_name: &self.name,
             description: &description,
@@ -446,7 +699,7 @@ impl WriteCommand for SearchCreate {
         })?;
         self.planned_case = Some(case.id);
         let mut warnings = Vec::new();
-        if !narrowed {
+        if overridden {
             warnings.push(
                 "the guard found the query not narrowed; --allow-generic overrides it, and the \
                  reason is recorded in the search's description"
@@ -457,7 +710,14 @@ impl WriteCommand for SearchCreate {
         warnings.extend(crate::kql::guard::overridden_agreed_warning(
             &self.overridden_agreed,
         ));
-        warnings.extend(crate::kql::guard::uncommon_warning(&self.uncommon));
+        warnings.extend(crate::kql::guard::uncommon_warning_in(
+            &self.uncommon,
+            if named {
+                "the named sources"
+            } else {
+                "every mailbox"
+            },
+        ));
         warnings.extend(super::action::copilot_warning(&self.kql));
         if !crate::kql::parser::parse(&self.kql)
             .is_ok_and(|node| crate::kql::parser::has_end_date(&node))
@@ -468,34 +728,88 @@ impl WriteCommand for SearchCreate {
                     .to_owned(),
             );
         }
-        Ok(Planned::Write(WritePlan::new(PlanInput {
+        if let Some(list) = &list {
+            warnings.extend(super::action::documents_warning(list, &self.kql));
+            warnings.push(
+                "Graph v1.0 documents no way to remove a source from a search (Docs), so a wrong \
+                 source means a new search: check every address and URL below before approving"
+                    .to_owned(),
+            );
+        }
+        let mut effects = match &list {
+            None => vec![format!(
+                "Creates a search over all tenant mailboxes in case {}.",
+                case.id
+            )],
+            Some(list) => {
+                let mut effects = vec![format!(
+                    "Creates a search in case {}, then adds {} to it, one request each, under \
+                     this one approval. Until its first mailbox source is added the search \
+                     covers every mailbox; once all are added it covers only them:",
+                    case.id,
+                    list.summary()
+                )];
+                effects.extend(list.sources().iter().enumerate().map(|(index, source)| {
+                    format!("{}: {}", list.label(index), source.describe())
+                }));
+                effects
+            }
+        };
+        effects.push("Runs nothing: an estimate, report or export runs the search.".into());
+        effects.push(if named {
+            "Adds no custodians or non-custodial data sources, and places no hold.".into()
+        } else {
+            "Adds no custodians, data sources or holds.".into()
+        });
+        let guard_line = match (narrowed, named) {
+            (true, _) => "guard: the query is narrowed".to_owned(),
+            (false, true) => "guard: a search over named people, so the generic-term rule does \
+                              not apply; parse errors and web addresses are still refused"
+                .to_owned(),
+            (false, false) => {
+                "guard: the query is not narrowed; overridden with --allow-generic".to_owned()
+            }
+        };
+        let mut preflight_lines = vec![
+            Value::String(format!("case {}: active", case.id)),
+            Value::String(format!(
+                "searches listed in the case: {listed}; none has this name"
+            )),
+            Value::String(guard_line),
+        ];
+        if let Some(list) = &list {
+            preflight_lines.push(Value::String(format!(
+                "directory: each --person found as one user{}",
+                if self.with_onedrive {
+                    ", each with a OneDrive"
+                } else {
+                    ""
+                }
+            )));
+            preflight_lines.push(Value::String(format!("sources: {}", list.summary())));
+        }
+        let plan = WritePlan::new(PlanInput {
             command: "search create",
             account: preflight.account.email.clone(),
             tenant: preflight.account.tenant_id.clone(),
             route: WriteRoute::CreateSearch(case.id),
             body,
-            effects: vec![
-                format!(
-                    "Creates a search over all tenant mailboxes in case {}.",
-                    case.id
-                ),
-                "Runs nothing: an estimate, report or export runs the search.".into(),
-                "Adds no custodians, data sources or holds.".into(),
-            ],
+            effects,
             warnings,
-            preflight: vec![
-                Value::String(format!("case {}: active", case.id)),
-                Value::String(format!(
-                    "searches listed in the case: {listed}; none has this name"
-                )),
-                Value::String(if narrowed {
-                    "guard: the query is narrowed".to_owned()
-                } else {
-                    "guard: the query is not narrowed; overridden with --allow-generic".to_owned()
-                }),
-            ],
+            preflight: preflight_lines,
             blocked: None,
-        })?))
+        })?;
+        let plan = match &list {
+            None => plan,
+            Some(list) => plan.with_sources(
+                list.sources()
+                    .iter()
+                    .map(|source| serde_json::to_value(source.body()))
+                    .collect::<std::result::Result<_, _>>()?,
+            )?,
+        };
+        self.list = list;
+        Ok(Planned::Write(plan))
     }
 
     async fn applied(&mut self, after: &mut After<'_>, response: WriteResponse) -> Result<Applied> {
@@ -507,13 +821,17 @@ impl WriteCommand for SearchCreate {
                 response.status
             );
         }
+        let series = after.series.take();
         let Some(body) = response.body else {
             let _ = writeln!(
                 log,
                 "warning: Graph's answer has no search record; 'purview search list <case>' \
                  finds the new search"
             );
-            return Ok(Applied::result(Value::Null));
+            return Ok(match (series, &self.list) {
+                (Some(series), Some(list)) => sources_outcome(Value::Null, list, &series, None),
+                _ => Applied::result(Value::Null),
+            });
         };
         let record = SearchRecord::from_value(body.clone());
         let check = |what: &str, echoed: Option<&str>, sent: &str, log: &mut dyn Write| {
@@ -554,7 +872,28 @@ impl WriteCommand for SearchCreate {
                  <case>' finds the new search"
             );
         }
-        Ok(Applied::result(body))
+        let (Some(series), Some(list), Some(case)) = (series, self.list.clone(), self.planned_case)
+        else {
+            return Ok(Applied::result(body));
+        };
+        // The sources as a complete read shows them, for each intended one.
+        let read = match series.search {
+            Some(search) => Some(
+                after
+                    .session
+                    .graph
+                    .list_bound(
+                        &ReadRoute::SearchSources(case, search, SearchSources::Additional),
+                        &Query::new(),
+                        &mut after.session.env.stderr,
+                    )
+                    .await
+                    .and_then(|listing| listing.complete())
+                    .ok(),
+            ),
+            None => None,
+        };
+        Ok(sources_outcome(body, &list, &series, read.flatten()))
     }
 
     async fn reconcile(&mut self, preflight: &mut Preflight<'_>) -> Result<Reconciled> {
@@ -586,6 +925,285 @@ impl WriteCommand for SearchCreate {
                 format!("purview search list {case}"),
             ),
             candidates,
+        })
+    }
+}
+
+/// `search source add <case> <search>` (`docs/SPEC.md` section 3.5): one
+/// source of a search's intended list that a complete read shows missing,
+/// under its own approval. The source is sent as the list holds it.
+pub struct SourceAdd {
+    case: CaseKey,
+    search: SearchKey,
+    person: Option<String>,
+    onedrive: bool,
+    site: Option<SiteUrl>,
+    /// The case, search, list and the listed source the plan adds.
+    planned: Option<(CaseId, SearchId, IntendedList, usize)>,
+}
+
+impl SourceAdd {
+    /// Checks the flags before sign-in: exactly one of `--person` and
+    /// `--site`, a full address or a site URL of the allowed form.
+    pub fn new(
+        case: CaseKey,
+        search: SearchKey,
+        person: Option<&str>,
+        onedrive: bool,
+        site: Option<&str>,
+    ) -> Result<Self> {
+        let refused = |what: &str| PurviewError::SourceRefused(format!("{what}; nothing was sent"));
+        let person = person
+            .map(|person| {
+                crate::sources::mail_address(person)
+                    .ok_or_else(|| refused("--person is not a full address (name@domain)"))
+            })
+            .transpose()?;
+        let site = site
+            .map(|site| {
+                SiteUrl::parse(site.trim()).ok_or_else(|| {
+                    refused(
+                        "--site is not a site URL of the allowed form (https, no user \
+                         information, port, query, fragment, white space, ';', '[' or ']')",
+                    )
+                })
+            })
+            .transpose()?;
+        if person.is_some() == site.is_some() || (onedrive && person.is_none()) {
+            return Err(refused(
+                "give exactly one of --person (with --onedrive for their OneDrive) and --site",
+            ));
+        }
+        Ok(Self {
+            case,
+            search,
+            person,
+            onedrive,
+            site,
+            planned: None,
+        })
+    }
+
+    /// The flag the source came from, for messages.
+    fn flag(&self) -> &'static str {
+        match (&self.person, self.onedrive) {
+            (Some(_), true) => "--person with --onedrive",
+            (Some(_), false) => "--person",
+            (None, _) => "--site",
+        }
+    }
+}
+
+/// The additional sources of a search, read to the end.
+async fn additional_sources(
+    graph: &crate::graph::GraphClient,
+    case: CaseId,
+    search: SearchId,
+    log: &mut (dyn Write + Send),
+) -> Result<Vec<Value>> {
+    graph
+        .list_bound(
+            &ReadRoute::SearchSources(case, search, SearchSources::Additional),
+            &Query::new(),
+            log,
+        )
+        .await
+        .and_then(|listing| listing.complete())
+}
+
+#[async_trait]
+impl WriteCommand for SourceAdd {
+    async fn plan(&mut self, preflight: &mut Preflight<'_>) -> Result<Planned> {
+        let case = resolve_case(preflight.graph, &self.case, preflight.log).await?;
+        if case.record.status != CaseStatus::Active {
+            return Err(PurviewError::CaseNotActive(format!(
+                "case {} is {}, not active, so no source can be added to its searches; nothing \
+                 was sent",
+                case.id,
+                case_status(&case.record.status)
+            )));
+        }
+        let search = resolve_search(preflight.graph, case.id, &self.search, preflight.log).await?;
+        let list = match crate::sources::find(search.record.description.as_deref()) {
+            crate::sources::Found::One(list) => list,
+            crate::sources::Found::None => {
+                return Err(PurviewError::SourcesUnverified(format!(
+                    "search {} has no intended list of sources in its description, so this \
+                     command cannot tell which sources it should have; nothing was sent. Create \
+                     a search with --person instead",
+                    search.id
+                )))
+            }
+            crate::sources::Found::Malformed => {
+                return Err(PurviewError::SourcesUnverified(format!(
+                    "the intended list of sources in the description of search {} is not of the \
+                     tool's form; nothing was sent",
+                    search.id
+                )))
+            }
+        };
+        let wanted = match (&self.person, &self.site) {
+            (Some(address), _) => {
+                let person = find_person(
+                    preflight.graph,
+                    address,
+                    "--person",
+                    self.onedrive,
+                    preflight.log,
+                )
+                .await?;
+                match person.onedrive {
+                    Some(url) => Intended::OneDrive { id: person.id, url },
+                    None => Intended::Mailbox {
+                        id: person.id,
+                        mail: person.mail,
+                    },
+                }
+            }
+            (None, Some(url)) => Intended::Site { url: url.clone() },
+            (None, None) => return Err(PurviewError::message("source add ran without a source")),
+        };
+        let listed = list.sources().iter().position(|source| {
+            source.kind() == wanted.kind()
+                && source.same(&wanted)
+                && match (source, &wanted) {
+                    (Intended::OneDrive { id: a, .. }, Intended::OneDrive { id: b, .. }) => a == b,
+                    _ => true,
+                }
+        });
+        let Some(index) = listed else {
+            return Err(PurviewError::SourceRefused(format!(
+                "{} names a source that is not in the intended list of search {}; only a source \
+                 the list holds can be added; nothing was sent",
+                self.flag(),
+                search.id
+            )));
+        };
+        let items = additional_sources(preflight.graph, case.id, search.id, preflight.log)
+            .await
+            .map_err(|error| {
+                if error.is_token_unavailable() {
+                    return error;
+                }
+                let (code, status) = error.metadata();
+                PurviewError::SourcesUnverified(format!(
+                    "the additional sources of search {} could not be read to their end ({code}, \
+                     HTTP {status}), so the source cannot be shown to be missing; nothing was sent",
+                    search.id
+                ))
+            })?;
+        let source = &list.sources()[index];
+        if crate::sources::is_present(source, &items) {
+            return Err(PurviewError::SourceRefused(format!(
+                "{} of search {} is present already; nothing was sent",
+                list.label(index),
+                search.id
+            )));
+        }
+        let body = serde_json::to_value(source.body())?;
+        let effects = vec![
+            format!(
+                "Adds {} of the intended list, {}, to search {} in case {}.",
+                list.label(index),
+                source.describe(),
+                search.id,
+                case.id
+            ),
+            "Runs nothing, and places no hold. Graph v1.0 documents no way to remove a source \
+             from a search."
+                .to_owned(),
+        ];
+        let preflight_lines = vec![
+            Value::String(format!("case {}: active", case.id)),
+            Value::String(format!(
+                "search {}: intended list of {}",
+                search.id,
+                list.summary()
+            )),
+            Value::String(format!(
+                "additional sources read to the end: {}; {} is not among them",
+                items.len(),
+                list.label(index)
+            )),
+        ];
+        self.planned = Some((case.id, search.id, list, index));
+        Ok(Planned::Write(WritePlan::new(PlanInput {
+            command: "search source add",
+            account: preflight.account.email.clone(),
+            tenant: preflight.account.tenant_id.clone(),
+            route: WriteRoute::AddSource(case.id, search.id),
+            body,
+            effects,
+            warnings: Vec::new(),
+            preflight: preflight_lines,
+            blocked: None,
+        })?))
+    }
+
+    async fn applied(&mut self, after: &mut After<'_>, response: WriteResponse) -> Result<Applied> {
+        let Some((case, search, list, index)) = self.planned.clone() else {
+            return Err(PurviewError::message(
+                "source add was applied without a plan",
+            ));
+        };
+        let read = additional_sources(
+            &after.session.graph,
+            case,
+            search,
+            &mut after.session.env.stderr,
+        )
+        .await
+        .ok();
+        let source = &list.sources()[index];
+        let read_back = match &read {
+            Some(items) if crate::sources::is_present(source, items) => "present",
+            Some(_) => "absent",
+            None => "unread",
+        };
+        let mut reasons = Vec::new();
+        if read_back != "present" {
+            reasons.push(json!({
+                "code": "SourcesIncomplete",
+                "message": format!(
+                    "Graph accepted {} (HTTP {}), but a complete read of the search's sources \
+                     shows it {read_back}",
+                    list.label(index),
+                    response.status
+                ),
+            }));
+        }
+        let mut result = response.body.unwrap_or_else(|| json!({}));
+        if let Value::Object(object) = &mut result {
+            object.insert("readBack".into(), json!(read_back));
+        }
+        Ok(Applied::Result { result, reasons })
+    }
+
+    async fn reconcile(&mut self, preflight: &mut Preflight<'_>) -> Result<Reconciled> {
+        let Some((case, search, list, index)) = self.planned.clone() else {
+            return Ok(Reconciled::default());
+        };
+        let note = match additional_sources(preflight.graph, case, search, preflight.log).await {
+            Ok(items) if crate::sources::is_present(&list.sources()[index], &items) => format!(
+                "A complete read shows {} present on search {search}.",
+                list.label(index)
+            ),
+            Ok(_) => format!(
+                "A complete read shows {} absent from search {search}; 'purview search source \
+                 add' may send it again, since Graph refused a duplicate user source (Observed).",
+                list.label(index)
+            ),
+            Err(error) => {
+                let (code, status) = error.metadata();
+                format!(
+                    "The search's sources could not be read ({code}, HTTP {status}); check with \
+                     'purview search get {case} {search}'."
+                )
+            }
+        };
+        Ok(Reconciled {
+            candidates: Vec::new(),
+            notes: vec![note],
         })
     }
 }

@@ -41,6 +41,7 @@ use crate::safety::{
     After, Applied, Blocked, PlanInput, Planned, Preflight, ProfileSettings, Reconciled,
     WriteCommand, WritePlan, WriteSettings,
 };
+use crate::sources::IntendedList;
 
 /// How far before the POST reconciliation looks for new operations, for
 /// clock differences.
@@ -136,6 +137,8 @@ pub struct Report {
 struct Shown {
     query: String,
     narrowed: bool,
+    /// The named sources the plan showed, `None` for a tenant-wide search.
+    sources: Option<IntendedList>,
     /// The latest estimate as the plan read it.
     basis: Basis,
     display_name: String,
@@ -683,13 +686,7 @@ impl WriteCommand for Report {
             .allow_generic
             .then_some(self.flags.reason.as_deref())
             .flatten();
-        let Checked {
-            case,
-            search,
-            query,
-            narrowed,
-            uncommon,
-        } = check_search(
+        let checked = check_search(
             preflight.graph,
             &self.flags.case,
             &self.flags.search,
@@ -698,6 +695,14 @@ impl WriteCommand for Report {
             preflight.log,
         )
         .await?;
+        let Checked {
+            case,
+            search,
+            query,
+            narrowed,
+            uncommon,
+            ..
+        } = checked.clone();
         let active =
             active_operations(preflight.graph, case, &EXPORT_ACTIONS, preflight.log).await?;
         let basis = latest_estimate(preflight.graph, case, &search, preflight.log).await?;
@@ -728,13 +733,14 @@ impl WriteCommand for Report {
             ));
         }
         let mut warnings = Vec::new();
-        if !narrowed {
+        if checked.overridden() {
             warnings.push(format!(
                 "the guard found the search's query not narrowed; --allow-generic overrides it, \
                  for this reason: {}",
                 self.flags.reason.as_deref().unwrap_or_default()
             ));
         }
+        warnings.extend(checked.sources_warnings());
         warnings.extend(size_warning);
         warnings.extend(crate::kql::guard::agreed_line(&self.flags.agreed_terms));
         warnings.extend(crate::kql::guard::overridden_agreed_warning(
@@ -812,10 +818,11 @@ impl WriteCommand for Report {
         let effects = match collect {
             Collect::Report => vec![
                 format!(
-                    "Runs search {} over every mailbox in the tenant, and adds an item report \
-                     operation and its report zip to case {case}: one row of metadata (sender, \
-                     recipients, subject, dates, location) per item copy found.",
-                    search.id
+                    "Runs search {} over {}, and adds an item report operation and its report \
+                     zip to case {case}: one row of metadata (sender, recipients, subject, \
+                     dates, location) per item copy found.",
+                    search.id,
+                    checked.scope_text()
                 ),
                 "Collects no message bodies or attachments, changes no mailbox and places no \
                  hold."
@@ -823,11 +830,12 @@ impl WriteCommand for Report {
             ],
             Collect::Export => {
                 let mut effects = vec![format!(
-                    "Runs search {} over every mailbox in the tenant, and adds an export \
-                     operation to case {case} that collects a copy of every item found, with \
-                     its message body and attachments, as .msg files, and the item report \
-                     beside them.",
-                    search.id
+                    "Runs search {} over {}, and adds an export operation to case {case} that \
+                     collects a copy of every item found, with its message body and \
+                     attachments, as .msg files (documents in their own format), and the item \
+                     report beside them.",
+                    search.id,
+                    checked.scope_text()
                 )];
                 if self.downloads() {
                     effects.push(
@@ -858,6 +866,7 @@ impl WriteCommand for Report {
         self.shown = Some(Shown {
             query: query.clone(),
             narrowed,
+            sources: checked.sources.clone(),
             basis: basis.clone(),
             display_name: display_name.clone(),
             teams_context,
@@ -870,44 +879,33 @@ impl WriteCommand for Report {
             body,
             effects,
             warnings,
-            preflight: vec![
-                Value::String(format!(
-                    "search {}: dataSourceScopes {}",
-                    search.id,
-                    super::action::ALL_TENANT_MAILBOXES
-                )),
-                Value::String(
-                    "sources: the custodian, non-custodial and additional source lists are empty"
-                        .into(),
-                ),
-                // An object, so that --wrap-untrusted marks the query and
-                // the words of it the plan warns about.
-                json!({ "contentQuery": query, "uncommonWords": uncommon }),
-                Value::String(if narrowed {
-                    "guard: the query is narrowed".into()
-                } else {
-                    "guard: the query is not narrowed; overridden with --allow-generic".into()
-                }),
-                Value::String(size_line),
-            ]
-            .into_iter()
-            .chain(
-                self.gate
-                    .as_ref()
-                    .map(|gate| Value::String(gate.plan_line())),
-            )
-            .chain([
-                Value::String(teams_line.into()),
-                Value::String(if active.is_empty() {
-                    "item reports or exports not yet finished in the case: none".into()
-                } else {
-                    format!(
-                        "item reports or exports not yet finished in the case: {}",
-                        active.len()
-                    )
-                }),
-            ])
-            .collect(),
+            preflight: checked
+                .scope_lines()
+                .into_iter()
+                .chain([
+                    // An object, so that --wrap-untrusted marks the query
+                    // and the words of it the plan warns about.
+                    json!({ "contentQuery": query, "uncommonWords": uncommon }),
+                    Value::String(checked.guard_line()),
+                    Value::String(size_line),
+                ])
+                .chain(
+                    self.gate
+                        .as_ref()
+                        .map(|gate| Value::String(gate.plan_line())),
+                )
+                .chain([
+                    Value::String(teams_line.into()),
+                    Value::String(if active.is_empty() {
+                        "item reports or exports not yet finished in the case: none".into()
+                    } else {
+                        format!(
+                            "item reports or exports not yet finished in the case: {}",
+                            active.len()
+                        )
+                    }),
+                ])
+                .collect(),
             // The size comes first: --allow-concurrent does not cover it.
             blocked: size_block.or(concurrent),
         })?))
@@ -954,6 +952,9 @@ impl WriteCommand for Report {
         }
         if again.narrowed != shown.narrowed {
             return Err(changed("the guard's verdict is not the one shown"));
+        }
+        if again.sources != shown.sources {
+            return Err(changed("its sources are not the ones shown"));
         }
         let basis = latest_estimate(preflight.graph, case, &again.search, preflight.log)
             .await

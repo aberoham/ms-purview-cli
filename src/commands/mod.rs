@@ -4,6 +4,7 @@
 
 pub mod action;
 pub mod case;
+pub mod directory;
 pub mod download;
 pub mod estimate;
 pub mod kql;

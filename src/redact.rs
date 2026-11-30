@@ -403,8 +403,10 @@ pub const REDACTED_QUERY_VALUE: &str = "REDACTED";
 /// The parts that are kept are checked against `redactor` decoded, before
 /// they are encoded again: a registered secret holding `+` or `/` would
 /// otherwise pass as `%2B` or `%2F`. A path segment, kept query value or
-/// fragment that holds a secret becomes `REDACTED`. The result still goes
-/// through the Redactor at its sink.
+/// fragment that holds a secret becomes `REDACTED`. On a directory read
+/// (`/v1.0/users…`) every path segment after `users` that is not an object
+/// id, and the `$filter` value, become `REDACTED` too, because they name a
+/// person. The result still goes through the Redactor at its sink.
 pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
     let mut clean = value.clone();
     // Both fail only for URLs that cannot hold credentials, which then
@@ -419,11 +421,18 @@ pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
     if !keep_fragment {
         clean.set_fragment(None);
     }
+    // A directory read (`/v1.0/users…`) names a person by address in its
+    // path or its `$filter`: both are withheld, apart from object ids.
+    let directory = value
+        .path_segments()
+        .is_some_and(|mut segments| segments.nth(1) == Some("users"));
     if let Some(segments) = value.path_segments() {
         let segments: Vec<String> = segments
-            .map(|segment| {
+            .enumerate()
+            .map(|(index, segment)| {
                 let decoded = percent_decode(segment);
-                if redactor.recognises(&decoded) || redactor.recognises(segment) {
+                let person = directory && index >= 2 && uuid::Uuid::parse_str(&decoded).is_err();
+                if person || redactor.recognises(&decoded) || redactor.recognises(segment) {
                     REDACTED_QUERY_VALUE.to_owned()
                 } else {
                     decoded
@@ -460,6 +469,7 @@ pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
                 // A kept value that holds another URL is not an OData
                 // option but text run together with one.
                 if KEPT_QUERY_KEYS.contains(&key.as_str())
+                    && !(directory && key == "$filter")
                     && !secret_key
                     && !holds_secret(raw_item, &item)
                     && !item.contains("://")
@@ -890,6 +900,39 @@ mod tests {
         redactor.register("canary-access-0002");
         writeln!(writer, "canary-access-0002").unwrap();
         assert_eq!(sink.text(), "[redacted]\n");
+    }
+
+    #[test]
+    fn a_directory_read_withholds_the_person() {
+        let redactor = Redactor::new();
+        let by_address = ::url::Url::parse(
+            "https://graph.microsoft.com/v1.0/users/alex@contoso.example?$select=id,mySite",
+        )
+        .unwrap();
+        let shown = super::url(&by_address, &redactor);
+        assert!(!shown.contains("alex"), "{shown}");
+        assert!(shown.contains("/v1.0/users/REDACTED"), "{shown}");
+        assert!(shown.contains("select=id%2CmySite"), "{shown}");
+        let by_mail = ::url::Url::parse(
+            "https://graph.microsoft.com/v1.0/users?$filter=mail+eq+%27alex%40contoso.example%27",
+        )
+        .unwrap();
+        let shown = super::url(&by_mail, &redactor);
+        assert!(!shown.contains("alex"), "{shown}");
+        assert!(shown.contains("filter=REDACTED"), "{shown}");
+        let by_id = ::url::Url::parse(
+            "https://graph.microsoft.com/v1.0/users/00000000-0000-4000-8000-000000000001",
+        )
+        .unwrap();
+        assert!(
+            super::url(&by_id, &redactor).ends_with("/users/00000000-0000-4000-8000-000000000001")
+        );
+        // A case read keeps its filter.
+        let case = ::url::Url::parse(
+            "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases?$filter=x",
+        )
+        .unwrap();
+        assert!(super::url(&case, &redactor).contains("filter=x"));
     }
 
     #[test]

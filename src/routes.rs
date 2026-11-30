@@ -2,11 +2,12 @@
 //! (`docs/SPEC.md` section 4.3). Requests are built only from `ReadRoute`
 //! and `WriteRoute`; no other code names a Graph path.
 //!
-//! Every read route is a `GET`. `WriteRoute` lists the six `POST`s the tool
+//! Every read route is a `GET`. `WriteRoute` lists the seven `POST`s the tool
 //! can send, in `WriteRoute::ALL`. No other method exists in the crate, and
 //! `tests/write_allow_list.rs` scans the source tree to keep it so. Adding a
 //! write needs a reviewed design, a change to that test and an update to
-//! `docs/safety.md`. No route adds custodians, data sources or holds.
+//! `docs/safety.md`. No route adds custodians, non-custodial data sources or
+//! holds; `AddSource` adds a search's additional sources only.
 
 use std::fmt;
 
@@ -91,6 +92,30 @@ impl fmt::Display for HoldId {
     }
 }
 
+/// A user in the directory as a read names it: a full address (a sign-in
+/// name), or an object id. It is one path segment below `/users`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DirectoryKey(String);
+
+impl DirectoryKey {
+    /// A full address, as `kql::classify::is_full_address` accepts one, or
+    /// a GUID. Anything else is refused, so the key never navigates.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if let Ok(id) = Uuid::parse_str(text) {
+            return Some(Self(id.hyphenated().to_string()));
+        }
+        (crate::kql::classify::is_full_address(text) && !text.contains('/'))
+            .then(|| Self(text.to_owned()))
+    }
+}
+
+impl fmt::Display for DirectoryKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
 const CASES: [&str; 3] = ["security", "cases", "ediscoveryCases"];
 
 /// The sources of a search that an action would also collect from
@@ -157,12 +182,23 @@ pub enum ReadRoute {
     LegalHolds(CaseId),
     /// `…/{case}/legalHolds/{hold}/userSources` or `siteSources`
     LegalHoldSources(CaseId, HoldId, HoldSources),
+    /// `/users`, filtered by `mail` (Observed, PR 7.0); needs
+    /// `User.Read.All`.
+    Users,
+    /// `/users/{key}`: one user by sign-in name or object id (Observed,
+    /// PR 7.0); needs `User.Read.All`.
+    User(DirectoryKey),
 }
 
 impl ReadRoute {
     /// The path segments below the Graph base, each encoded on its own when
     /// the URL is built.
     pub fn segments(&self) -> Vec<String> {
+        match self {
+            Self::Users => return vec!["users".to_owned()],
+            Self::User(key) => return vec!["users".to_owned(), key.to_string()],
+            _ => {}
+        }
         let mut segments: Vec<String> = CASES.iter().map(|part| (*part).to_owned()).collect();
         let mut push =
             |parts: &[&str]| segments.extend(parts.iter().map(|part| (*part).to_owned()));
@@ -200,6 +236,7 @@ impl ReadRoute {
                 &hold.to_string(),
                 sources.segment(),
             ]),
+            Self::Users | Self::User(_) => {}
         }
         segments
     }
@@ -222,23 +259,31 @@ pub enum WriteRoute {
     ExportReport(CaseId, SearchId),
     /// `POST …/{case}/searches/{search}/exportResult`
     ExportResult(CaseId, SearchId),
+    /// `POST …/{case}/searches/{search}/additionalSources`: one mailbox or
+    /// site added to a search (Observed, PR 7.0: HTTP 200, the created
+    /// source in the answer). It places no hold.
+    AddSource(CaseId, SearchId),
 }
 
 impl WriteRoute {
     /// One of each variant, in the order of `docs/SPEC.md` section 4.3.
-    pub const ALL: [WriteRoute; 6] = [
+    pub const ALL: [WriteRoute; 7] = [
         Self::CreateCase,
         Self::CloseCase(CaseId::NIL),
         Self::CreateSearch(CaseId::NIL),
         Self::EstimateStatistics(CaseId::NIL, SearchId::NIL),
         Self::ExportReport(CaseId::NIL, SearchId::NIL),
         Self::ExportResult(CaseId::NIL, SearchId::NIL),
+        Self::AddSource(CaseId::NIL, SearchId::NIL),
     ];
 
     /// Whether Graph answers with the created object (Docs): a create
-    /// does, an action or a close does not.
+    /// or an added source does, an action or a close does not.
     pub fn answers_with_object(&self) -> bool {
-        matches!(self, Self::CreateCase | Self::CreateSearch(_))
+        matches!(
+            self,
+            Self::CreateCase | Self::CreateSearch(_) | Self::AddSource(..)
+        )
     }
 
     /// Whether the request carries a body. Closing a case takes none
@@ -268,6 +313,9 @@ impl WriteRoute {
             Self::ExportResult(..) => {
                 "/security/cases/ediscoveryCases/{case}/searches/{search}/exportResult"
             }
+            Self::AddSource(..) => {
+                "/security/cases/ediscoveryCases/{case}/searches/{search}/additionalSources"
+            }
         }
     }
 
@@ -278,7 +326,8 @@ impl WriteRoute {
             Self::CloseCase(case) | Self::CreateSearch(case) => (Some(case), None),
             Self::EstimateStatistics(case, search)
             | Self::ExportReport(case, search)
-            | Self::ExportResult(case, search) => (Some(case), Some(search)),
+            | Self::ExportResult(case, search)
+            | Self::AddSource(case, search) => (Some(case), Some(search)),
         };
         self.template()
             .trim_start_matches('/')
@@ -411,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn the_write_routes_are_exactly_the_six_posts() {
+    fn the_write_routes_are_exactly_the_seven_posts() {
         let table: Vec<(&str, &str)> = WriteRoute::ALL
             .iter()
             .map(|route| (route.method(), route.template()))
@@ -434,6 +483,10 @@ mod tests {
                     "POST",
                     "/security/cases/ediscoveryCases/{case}/searches/{search}/exportResult"
                 ),
+                (
+                    "POST",
+                    "/security/cases/ediscoveryCases/{case}/searches/{search}/additionalSources"
+                ),
             ]
         );
     }
@@ -451,6 +504,7 @@ mod tests {
                 WriteRoute::EstimateStatistics(..) => 3,
                 WriteRoute::ExportReport(..) => 4,
                 WriteRoute::ExportResult(..) => 5,
+                WriteRoute::AddSource(..) => 6,
             }
         }
         let indices: Vec<usize> = WriteRoute::ALL.iter().map(index).collect();
@@ -548,6 +602,30 @@ mod tests {
         );
         for bad in ["", ".", ".."] {
             assert!(build_url(&base(), &[bad.to_owned()], &Query::new()).is_err());
+        }
+    }
+
+    #[test]
+    fn directory_routes_lie_below_users() {
+        let key = DirectoryKey::parse("alex@contoso.example").unwrap();
+        let url = build_url(&base(), &ReadRoute::User(key).segments(), &Query::new()).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://graph.microsoft.com/v1.0/users/alex@contoso.example"
+        );
+        let url = build_url(&base(), &ReadRoute::Users.segments(), &Query::new()).unwrap();
+        assert_eq!(url.as_str(), "https://graph.microsoft.com/v1.0/users");
+        let id = DirectoryKey::parse("00000000-0000-4000-8000-0000000000AA").unwrap();
+        assert_eq!(id.to_string(), "00000000-0000-4000-8000-0000000000aa");
+        for bad in [
+            "",
+            "..",
+            "alex",
+            "a/b@contoso.example",
+            "x@y",
+            "a@b.example/c",
+        ] {
+            assert!(DirectoryKey::parse(bad).is_none(), "{bad}");
         }
     }
 

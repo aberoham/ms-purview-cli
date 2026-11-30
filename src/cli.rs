@@ -3600,15 +3600,16 @@ async fn run_write(
                         status: response.status,
                     },
                     Err(PurviewError::WriteOutcomeUnknown { .. }) => safety::SourceSend::Unclear,
-                    Err(error) if error.is_token_unavailable() => safety::SourceSend::NotSent,
-                    Err(PurviewError::GraphUnreachable { .. }) => safety::SourceSend::NotSent,
-                    Err(error) => {
+                    // Only Graph's own 4xx is a refusal; anything else
+                    // failed before the request reached Graph.
+                    Err(error @ PurviewError::Graph(_)) => {
                         let (code, status) = error.metadata();
                         safety::SourceSend::Refused {
                             code: code.to_owned(),
                             status,
                         }
                     }
+                    Err(_) => safety::SourceSend::NotSent,
                 };
                 if !matches!(series.sends[next_source], safety::SourceSend::Sent { .. }) {
                     queue.clear();

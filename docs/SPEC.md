@@ -849,6 +849,13 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
     `--class` and `--workload`, ignore case. A sender flag is read as a row's sender is, so
     `Name <addr>` as the output shows it matches `addr`. A date filter leaves out rows with no readable
     `Date`.
+  - `--sender-domain` (added after v0.5.2) may be repeated (a row must match one) and keeps
+    rows whose `senderDomain` is one of the domains, ignoring case; a row with no
+    `senderDomain` (a Teams thread id or a list of addresses) never matches. A value that
+    is not a domain of two or more labels, such as an address, is refused before the zip is
+    read, without repeating it. `identity.domain_aliases` is not applied: `parse items`
+    and `export read` do not read `config.json`'s `identity`, and `parse profile` applies it
+    only to its counts, so one filter means the same in all three. Give each domain.
   - `--jsonl` names the default; with `--json` or `PURVIEW_JSON` it is refused, so that a
     failure is printed in the shape the output mode gives it. `--plain` (or `PURVIEW_PLAIN`)
     is refused, because there are no rows to print as tab-separated values; the same holds
@@ -904,8 +911,9 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
     `class`.
 
 Filters: `--since`, `--until` (on `Date`, both inclusive, UTC), `--subject-regex RE` (on
-`Subject/Title` or `Conversation name`), `--class PREFIX`, `--sender ADDR`,
-`--exclude-sender ADDR`, `--workload W`.
+`Subject/Title` or `Conversation name`; a Teams message's `Subject/Title` holds the start of
+its text), `--class PREFIX`, `--sender ADDR`, `--exclude-sender ADDR`,
+`--sender-domain DOMAIN`, `--workload W`.
 
 Copilot conversations (an `Item class` that is `IPM.SkypeTeams.Message.Copilot` or starts
 `IPM.SkypeTeams.Message.Copilot.`, ignoring case; `report::items::is_copilot_class`) are a

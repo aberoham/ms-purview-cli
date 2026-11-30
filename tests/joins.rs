@@ -325,6 +325,34 @@ async fn filters_read_the_rows_and_an_unjoined_item_is_still_read() {
         .map(|record| record["entry"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(entries, [entry(2), entry(3)]);
+
+    // --sender-domain keeps the rows from that domain, and the unjoined item.
+    let domains = self::report(
+        &harness,
+        &[
+            row(1, PART, "IPM.Note"),
+            row(2, PART, "IPM.Note").replace("alex@contoso.example", "sam@fabrikam.example"),
+        ],
+    );
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--report",
+            &domains,
+            "--sender-domain",
+            "FABRIKAM.example",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let records = lines(&run);
+    let entries: Vec<&str> = records
+        .iter()
+        .map(|record| record["entry"].as_str().unwrap())
+        .collect();
+    assert_eq!(entries, [entry(2), entry(3)]);
+    assert_eq!(records[1]["joined"], false);
 }
 
 #[tokio::test]
@@ -401,6 +429,10 @@ async fn bad_flag_values_are_refused_before_any_input_is_read() {
         (vec!["--immutable-id", ""], "--immutable-id"),
         (vec!["--class", " "], "--class"),
         (vec!["--class", "IPM.Note"], "give the report with --report"),
+        (
+            vec!["--sender-domain", "contoso.example"],
+            "give the report with --report",
+        ),
         (
             vec!["--immutable-id", "IMM1"],
             "give the report with --report",

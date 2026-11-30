@@ -456,7 +456,8 @@ struct ItemFilterArgs {
     #[arg(
         long,
         value_name = "RE",
-        help = "Keep rows whose Subject/Title or Conversation name matches the regular expression RE"
+        help = "Keep rows whose Subject/Title or Conversation name matches the regular expression \
+                RE; a Teams message's Subject/Title holds the start of its text"
     )]
     subject_regex: Option<String>,
     #[arg(
@@ -477,6 +478,15 @@ struct ItemFilterArgs {
         help = "Leave out rows sent by ADDR, ignoring case; may be repeated"
     )]
     exclude_sender: Vec<String>,
+    #[arg(
+        long,
+        value_name = "DOMAIN",
+        help = "Keep rows whose sender's address is at DOMAIN, ignoring case, such as \
+                contoso.example, in ASCII; repeat for any of several. The domain is matched \
+                as the report gives it, before identity.domain_aliases. A Teams thread or a \
+                list of addresses never matches"
+    )]
+    sender_domain: Vec<String>,
     #[arg(
         long,
         value_name = "W",
@@ -2574,11 +2584,41 @@ impl ItemFilterArgs {
             class_prefix: optional("--class", self.class)?.map(|class| class.to_lowercase()),
             senders: addresses("--sender", self.sender)?,
             exclude_senders: addresses("--exclude-sender", self.exclude_sender)?,
+            sender_domains: self
+                .sender_domain
+                .into_iter()
+                .map(|domain| sender_domain_arg(&domain))
+                .collect::<Result<_>>()?,
             workload: optional("--workload", self.workload)?
                 .map(|workload| workload.to_lowercase()),
             include_copilot: self.include_copilot,
         })
     }
+}
+
+/// A `--sender-domain` value, trimmed and lowercased: at least two
+/// dot-separated labels of ASCII letters, digits and hyphens, none empty or
+/// starting or ending with a hyphen. Anything else, an address included, is
+/// refused without repeating the value. Other scripts are refused because
+/// Unicode letters include invisible fillers (U+3164), which would make a
+/// domain silently match nothing.
+fn sender_domain_arg(value: &str) -> Result<String> {
+    explicit("--sender-domain", value)?;
+    let domain = value.trim().to_ascii_lowercase();
+    let label = |label: &str| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let labels: Vec<&str> = domain.split('.').collect();
+    if domain.len() > 253 || labels.len() < 2 || !labels.iter().all(|part| label(part)) {
+        return Err(PurviewError::message(
+            "--sender-domain must be a domain such as contoso.example, not an address",
+        ));
+    }
+    Ok(domain)
 }
 
 /// `--max-unique`, or its default; zero is refused.
@@ -4532,6 +4572,26 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    #[test]
+    fn a_sender_domain_is_ascii_labels_only() {
+        assert_eq!(
+            sender_domain_arg(" Mail.Contoso.Example ").unwrap(),
+            "mail.contoso.example"
+        );
+        for value in [
+            "con\u{3164}toso.example",
+            "\u{212a}.example",
+            "a\u{200b}b.example",
+            "a\u{2488}example",
+            "bücher.example",
+            "-a.example",
+            "a..example",
+            "example",
+        ] {
+            assert!(sender_domain_arg(value).is_err(), "{value:?}");
+        }
+    }
 
     fn with_vars(env: &mut Env, vars: &[(&str, &str)]) {
         for (name, value) in vars {

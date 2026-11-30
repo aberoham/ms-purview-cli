@@ -38,6 +38,22 @@ also gets a random id that its refreshes keep: if you sign in again while
 another `purview` command runs, that command stops at its next refresh rather
 than write its older credential over the new one.
 
+Planned for phase 7 (`docs/SPEC.md` section 11): searches over named people
+resolve each person in the directory, and look up their OneDrive when asked,
+which needs the delegated permission `User.Read.All` as well (Docs; to be checked
+with the tool's own token). `contrib/create-purview-app.sh` will request it, and
+grant it per user (or once under `CONSENT=tenant`); it will also add
+`eDiscovery.Read.All` to each Graph grant, so that a `--read-only` sign-in needs
+no admin consent. Whether `auth login` asks for `User.Read.All` itself or relies
+on the consented grant, and what `READ_ONLY=1` does with it, are settled in
+PR 7.1. Because the identity platform grants every consented permission at
+refresh, and the tool refuses a refresh whose permission set changed, each
+assigned user is expected to sign in once after an administrator changes the
+grant (Derived; to be observed). Sign in again the way you signed in before:
+`purview auth login --read-only` for a read-only session, since `purview auth
+login` alone records a read-write one. The refresh error today names plain
+`purview auth login`; PR 7.1 makes it keep the session kind.
+
 Permissions are not enough on their own. The person signing in also needs a
 Purview role: membership of the eDiscovery Manager or eDiscovery Administrator
 subgroup of the eDiscovery Manager role group, assigned in the Microsoft Purview

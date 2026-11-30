@@ -177,9 +177,10 @@ From the queries sampled in one tenant (Observed):
 ## Not yet observed
 
 1. Whether a missing eDiscovery role gives 403 (not checked in PR 1.4; Assumption).
-2. Non-empty custodian, non-custodial and additional source lists.
-5. Exports without Teams context (PR 4.1). An item report without it was observed in
-   PR 2.5.
+2. Non-empty custodian and non-custodial source lists. Additional sources were observed
+   in PR 7.0.
+5. Exports of mail without Teams context (PR 4.1). An item report without it was
+   observed in PR 2.5, and an export of documents without it in PR 7.0.
 6. Case close and hold reads on a case with holds; PR 2.6 checked a case with none.
 7. Throttling.
 8. The shapes of `failed`, `partiallySucceeded`, `submissionFailed` and `resultInfo`.
@@ -537,3 +538,106 @@ are recorded here.
 - **Close of a case holding an export:** `case close --wait` finished in about a minute,
   preflight reads included, and `case get` straight afterwards showed `closed`; whether
   `closing` showed in between was not seen. (Observed)
+
+### PR 7.0: named sources on a search (30 November 2026)
+
+Status: **run on 30 November 2026** from an unpublished local build of `main` (never
+pushed) that added a `search add-source` command, sending one approved
+`POST …/searches/{search}/additionalSources`, and accepted searches with sources in the
+action preflight. It ran against the same tenant and registration as earlier checks, on a
+test case the tool created and then closed. The sources were the maintainer's own mailbox
+and OneDrive, a mailbox with no hits, and one SharePoint site. Outputs, downloads and
+traces stayed outside the repository and were removed afterwards; only shapes, status
+codes and ratios are recorded here.
+
+- **A search cannot be created without a source.** `POST …/searches` with
+  `dataSourceScopes: "none"` answered **400** `BadRequest: At least one data source is
+  required.` The same body with an `additionalSources` array inline gave the same 400, so
+  the array is ignored on create. (Observed)
+- **Adding a source.** On a search created with `allTenantMailboxes`, one
+  `POST …/searches/{search}/additionalSources` per source answered **200**, where the
+  documentation says 201. (Observed)
+  - A typed `siteSource` with `site: {"webUrl": "<site-url>"}` was accepted. The answer held
+    `@odata.type`, `@odata.id` (a `/v1.0/sites/{id}` URL), `id`, `displayName` (the site's
+    title), `holdStatus: "0"` and a `createdBy` whose user and application were null; it
+    held no `site` object. The search's read-back adds `site` with `webUrl`, `id`,
+    `displayName` and `createdDateTime`. (Observed)
+  - A typed `userSource` with `email` alone was accepted and read back as
+    `includedSources: "mailbox"` and `siteWebUrl: null`, with `id` equal to the user's
+    directory object id and `displayName` the person's name. The documentation's example
+    shows `mailbox,site` and a OneDrive URL for the same request; this tenant did not do
+    that. (Observed)
+  - Each add set the search's `lastModifiedBy` to the signed-in user, with the tool's
+    registration as its application, and moved `lastModifiedDateTime` to the time of the
+    add. (Observed)
+- **A person's OneDrive.**
+  - `userSource` by primary address with `includedSources: "site"`: **400** `Unable to find
+    site for user. Try again with includedSources set to 'mailbox' or with another user.`
+  - The same by sign-in name (a different domain from the primary address): **400** `User
+    source <address> with source type(s) $Site is already included.`, although the search's
+    source list, read straight afterwards and again minutes later, showed no site source for
+    that user, and the search's last-modified time had not changed.
+  - A `siteSource` with the OneDrive URL (`https://<tenant>-my.sharepoint.com/personal/<name>`)
+    was accepted, with the person's name as `displayName`, and estimates reported it as a
+    location of subtype `OneDriveSite`.
+
+  (Observed) So a OneDrive is added reliably as a site by its URL. Why Graph counted a
+  `$Site` source that its list did not show is not known.
+- **Duplicates.** Adding a user already present with `includedSources: "mailbox,site"`
+  answered **400** `User source <address> with source type(s) $Mailbox is already
+  included.`, and the list was unchanged. (Observed) A duplicate is refused per source type.
+- **Sources change what is searched, and `dataSourceScopes` does not show it.** The same
+  query was estimated on four searches, each created with `allTenantMailboxes`. (Observed)
+
+  | Sources added | Locations searched |
+  |---|---|
+  | none | the whole tenant's |
+  | one mailbox and two sites | about a thousandth as many, all of them the named sources |
+  | one site | the whole tenant's, plus the site |
+  | one mailbox with no hits and one OneDrive | a handful, with hits only in the OneDrive |
+
+  A mailbox source replaces the tenant-wide mailbox scope, even when that mailbox has no
+  hits; a site source adds to it. `dataSourceScopes` read `allTenantMailboxes` throughout.
+  (Observed: counts; Derived: the rule)
+- **Holds.** Every source read back `holdStatus: "0"`, whose meaning the documentation
+  does not give. After every add, and before the close, the case's `custodians`,
+  `noncustodialDataSources` and `legalHolds` each read empty to the last page, and the case
+  closed normally with `case close`. (Observed) The portal's Hold policies tab was not
+  checked.
+- **Estimates over sites.** Sites appear in the Locations file with subtype `Site`, a
+  OneDrive with `OneDriveSite`, and the search's mailbox locations with `PrimaryMailBox`,
+  `ArchiveMailBox` or `SystemMailbox` as before. (Observed) A tenant-wide estimate in the
+  same session had a failed mailbox location (`GatewayTimeout`, "could be transient"), as
+  in #63. (Observed)
+- **Item report of documents** (a search holding a mailbox source with no hits and one
+  OneDrive site source, so every hit came from the OneDrive; no Teams context): the
+  zip held the same Items, Locations, Settings and Summary files, with the same columns as a
+  mail report; every row had `Workload` `SharePoint` and `Item class` `IPM.File`, with the
+  file name, extension, original path, document link, document authors, created and modified
+  times and `Native SHA 256` filled. `parse items` read it unchanged, and keyed every row by
+  the `Internet message ID` column, which documents fill; what that value is for a file is
+  not known. (Observed)
+- **Export of documents** (same search, `exportFormat: msg`, no Teams context): a report
+  part and an items part. Documents were at `SharePoint/Items/<32 hex>.<original
+  extension>`, in their native format (PDF and Word most, then Excel, OneNote, PowerPoint,
+  zip and a few others), beside the `Exchange/Items/<32 hex>.msg` layout of mail; `msg`
+  applies to mail only. The report listed slightly fewer items than the estimate, and the
+  part held slightly fewer files than the report. (Observed) `export index` refused the
+  part with "holds report files or other zips". (Observed) The part held users' own `.zip`
+  documents, which the check takes for a nested report package; a document's `.csv` name
+  cannot match the report names it looks for. (Derived, from the code)
+- **Directory lookup for a OneDrive URL**, read with another client's token (the Azure
+  command-line interface's), not yet with the tool's registration:
+  - `GET /users/{address}` answered **404** for a primary address that is not the user's
+    sign-in name.
+  - `GET /users?$filter=mail eq '<address>'&$select=id,userPrincipalName` found the user.
+  - Selecting `mySite` in that list query answered **400**: it can be read only on a single
+    user.
+  - `GET /users/{id}?$select=id,mySite` returned the OneDrive URL with a trailing slash,
+    where the site source read back its `webUrl` without one.
+  - An alias was found with `proxyAddresses/any(…)`, sent with `ConsistencyLevel: eventual`
+    and `$count=true`. Whether the default query mode also serves it, as the documentation
+    says for equality filters, was not tried.
+
+  (Observed) Which permission the tool needs for these reads, expected to be
+  `User.Read.All` (Docs), is still to be checked with its own token.

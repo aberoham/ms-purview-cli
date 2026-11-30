@@ -467,14 +467,31 @@ async fn filters_apply_to_rows_before_they_are_counted() {
     )
     .await;
     assert_eq!(domain.code, 0, "{}", domain.stderr);
-    let domains = &domain.profile()["senderDomains"]["top"];
-    assert!(
-        domains
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|entry| entry.to_string().contains("contoso.example")),
-        "{domains}"
+    assert_eq!(domain.profile()["items"], 3);
+    assert_eq!(
+        domain.profile()["senderDomains"]["top"],
+        json!([{"senderDomain": "contoso.example", "items": 3}])
+    );
+    // The filter takes the domain as reported; the aliases apply only to
+    // the counts afterwards.
+    with_config(dir.path(), IDENTITY);
+    let old = run(
+        dir.path(),
+        &[
+            "--json",
+            "parse",
+            "profile",
+            zip,
+            "--sender-domain",
+            "old.contoso.example",
+        ],
+    )
+    .await;
+    assert_eq!(old.code, 0, "{}", old.stderr);
+    assert_eq!(old.profile()["items"], 1);
+    assert_eq!(
+        old.profile()["senderDomains"]["top"],
+        json!([{"senderDomain": "contoso.example", "items": 1}])
     );
 }
 

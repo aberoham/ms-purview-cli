@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The guard's refusal names `--agreed-term` among the ways to narrow a query.
+- In the guard's report, an excluded address (`--exclude-from`, `NOT from:`) is reported as an exclusion, no longer with the hint to write `participants:x AND from:x`; two NOTs cancel for this. A `participants:` under a NOT is reported as not narrowing, as the verdict already treated it, and the hint for `to:`, `cc:` and `bcc:` names that property.
+- When an AND branch narrows nothing, the refusal's column points at its first term, subject or group instead of at a date or the start of the AND.
+- `--term` and `--participant` help says that each group is ANDed with the other flags.
+
 ## v0.5.2 - 2026-11-29
 
 - `export read` says why an item has no body text: `rtfOnly` (only compressed RTF, not decoded; was `noBody`), `attachmentOnly` (the content is in its attachments), `emptyBody` (a body with no text) or `noBody` (none). Each attachment also gives `contentType` and `embedded`. The stderr summary lists the items with an error by entry, with their error, attachment count, class and date, because they were not read and may be the hits.

@@ -331,6 +331,74 @@ mod tests {
         assert_eq!(at("orders-api OR retention"), Some(15));
         assert_eq!(at("orders-api OR (retention AND kind:email)"), Some(16));
         assert_eq!(at("orders-api OR NOT svc2"), Some(15));
+        // An AND with nothing narrowing points at the term, not at the
+        // date that comes first or at the AND itself.
+        assert_eq!(at("sent>=2025-01-01 AND retention"), Some(22));
+        assert_eq!(at("retention AND sent>=2025-01-01"), Some(1));
+        assert_eq!(
+            at("sent>=2025-01-01 AND (retention OR orders-api)"),
+            Some(23)
+        );
+        assert_eq!(at("kind:email AND sent>=2025-01-01"), Some(1));
+    }
+
+    #[test]
+    fn an_excluded_sender_is_not_told_to_become_a_participant() {
+        let leaves = analyse(
+            "orders-api AND NOT from:bot@contoso.example AND from:sam@contoso.example",
+            &GuardConfig::default(),
+        )
+        .unwrap()
+        .leaves;
+        assert!(leaves[1].negated);
+        assert!(
+            leaves[1].reason.starts_with("an exclusion"),
+            "{}",
+            leaves[1].reason
+        );
+        assert!(!leaves[2].negated);
+        assert!(leaves[2].reason.contains("participants:x AND from:x"));
+    }
+
+    #[test]
+    fn two_nots_cancel_in_the_reason_but_not_in_the_verdict() {
+        let reason = |kql: &str, index: usize| {
+            let leaves = analyse(kql, &GuardConfig::default()).unwrap().leaves;
+            (leaves[index].negated, leaves[index].reason.clone())
+        };
+        let (negated, text) = reason("orders-api AND NOT NOT from:sam@contoso.example", 1);
+        assert!(negated);
+        assert!(text.contains("participants:x AND from:x"), "{text}");
+        let kql = "orders-api AND NOT (from:a@contoso.example OR NOT from:b@contoso.example)";
+        assert!(reason(kql, 1).1.starts_with("an exclusion"));
+        assert!(reason(kql, 2).0);
+        assert!(reason(kql, 2).1.contains("participants:x AND from:x"));
+    }
+
+    #[test]
+    fn address_reasons_follow_the_property_and_the_not() {
+        let leaf = |kql: &str| {
+            let leaves = analyse(kql, &GuardConfig::default()).unwrap().leaves;
+            (leaves[1].class, leaves[1].reason.clone())
+        };
+        let (class, reason) = leaf("retention AND NOT participants:sam@contoso.example");
+        assert_eq!(class, "not narrowing");
+        assert!(reason.contains("under a NOT"), "{reason}");
+        let (_, reason) = leaf("retention AND cc:sam@contoso.example");
+        assert!(reason.ends_with("participants:x AND cc:x"), "{reason}");
+    }
+
+    #[test]
+    fn a_group_of_filters_is_not_where_the_refusal_points() {
+        let at = |kql: &str| analyse(kql, &GuardConfig::default()).unwrap().unnarrowed_at;
+        assert_eq!(at("kind:email AND (kind:email) AND retention"), Some(33));
+    }
+
+    #[test]
+    fn the_refusal_offers_agreed_term() {
+        let analysis = analyse("retention", &GuardConfig::default()).unwrap();
+        let message = guard::generic_query(&analysis).to_string();
+        assert!(message.contains("--agreed-term"), "{message}");
     }
 
     #[test]

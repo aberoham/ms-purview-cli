@@ -58,8 +58,9 @@ The tool never places a hold.
 - **National clouds** (US Government Community Cloud High, Department of Defense, China).
 - **Rendering attachments, or extracting them in bulk.** `export read` reports each
   attachment's name, size, `contentType` and whether it is embedded, not its content.
-  `export attachment` writes one attachment of one item to disk, only when its bytes
-  show an image, a PDF or plain text, and only when asked for by entry and index.
+  `export attachment` writes one attachment of one item to disk, named by `--entry` (and
+  `--index` when the item has more than one), only when its bytes show an image, a PDF
+  or plain text.
 - **Anything specific to one organisation.** No tenant id, client id, organisation name,
   domain, naming policy or policy text appears in code, docs, tests or fixtures. All of these
   come from config or flags.
@@ -116,7 +117,7 @@ The tool never places a hold.
 | `--trace DIR` | `PURVIEW_TRACE_DIR` | Record Graph and download exchanges as JSON (section 4.9) |
 | `-V, --version` | none | Print what `purview version` prints, as plain text, after any command too; `purview --json version` gives JSON |
 | `-h, --help` | none | Help for the command, on stdout, exit 0 |
-| `--wrap-untrusted` | `PURVIEW_WRAP_UNTRUSTED` | In JSON, wrap free text that tenant users or outside senders control as `[UNTRUSTED:<id>]…[/UNTRUSTED:<id>]`, with one random id per document and an `untrustedNotice` in the envelope. It covers every string under a key in `output::UNTRUSTED_KEYS`, at any depth: names, descriptions, queries and file names, the location and message fields of report files, and the subject, address, body, header, entry and match fields of `export read`, `parse items` and `parse profile` |
+| `--wrap-untrusted` | `PURVIEW_WRAP_UNTRUSTED` | In JSON, wrap free text that tenant users or outside senders control as `[UNTRUSTED:<id>]…[/UNTRUSTED:<id>]`, with one random id per document and an `untrustedNotice` in the envelope. It covers every non-empty string under a key in `output::UNTRUSTED_KEYS`, at any depth, in arrays and nested objects too: names, descriptions, queries and file names, the guard's uncommon words, the location and message fields of report files, and the subject, address, body, header, entry, status and match fields of `export read`, `export index`, `export attachment`, `parse items` and `parse profile`. A JSON Lines run uses one id for the run and prints the notice on stderr; `--results-only` prints the wrapped results without the notice |
 
 `PURVIEW_CONFIG_DIR` is an environment variable only; there is no flag. `--color` is not
 offered: `entra` keeps it only for compatibility, and `purview` has none to keep.
@@ -150,7 +151,7 @@ nothing else on stdout, whatever the exit code; their summary and any reasons go
 | 3 | Write not applied: no `--yes` in a non-interactive run, or the user declined | `{"plan": {…}, "applied": false, "error": {"code": "ConfirmationRequired" or "Declined", "status": 0, "message"}}` |
 | 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, or items that failed to parse or join | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, with `resultInfo` in the message. The envelope is printed whole even under `--results-only` |
 | 5 | Wait deadline reached | Operation waits: `{"caseId", "operationId", "status", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`. Case-close waits: `{"caseId", "caseStatus", "elapsedSeconds", "resume": ["purview case get <case>"], "error": {"code": "WaitTimeout", …}}` |
-| 130 | Interrupted (Ctrl-C) while waiting or downloading (`download`, `operation get --check`, and the download of `estimate`, `report` and `export create`) | As exit 5, with code `Interrupted` |
+| 130 | Interrupted (Ctrl-C) while waiting or downloading (`download`, `operation get --check`, and the download of `estimate`, `report` and `export create`) | As exit 5, with code `Interrupted`. `download` alone prints `results` and `count` for the files already published, with `error` beside them, whole even under `--results-only` (section 3.5) |
 
 `resume` names the account the command ran as (`purview --account=<email> …`, attached so that a name beginning with `-` stays a value), so that it
 resumes as the same identity whatever the default is then. It lists only commands that exist
@@ -254,8 +255,8 @@ Query flags (shared with `search create`):
 | `--until YYYY-MM-DD` | `sent<=YYYY-MM-DD` |
 | `--kind email\|teams` | `kind:email` or `kind:microsoftteams` |
 | `--exclude-from ADDR` (repeatable) | `NOT from:ADDR`, each ANDed |
-| `--kql KQL` | raw query; conflicts with every flag above except `--agreed-term` |
-| `--agreed-term TEXT` (repeatable) | no change to the KQL: a phrase the requester agrees is a name counts as specific for this command, is listed in the plan and recorded in the description; `guard.generic_terms` still wins over it |
+| `--kql KQL` | raw query; conflicts with the six flags above |
+| `--agreed-term TEXT` (repeatable) | no change to the KQL: a phrase the requester agrees is a name counts as specific for this command, and may be given with `--kql`. `kql` shows it in its analysis; a write command lists it in the plan and records it in the description. A term in `guard.generic_terms` still wins and is reported as overridden |
 
 The builder's local verdict runs before sign-in. A query that arrives from the service (an
 existing search) can only be checked after it is fetched (section 6.4).
@@ -1004,7 +1005,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--body text\|html\|none` | default `text` |
 | `--max-body-chars N` | default 200,000; longer bodies are cut and `bodyTruncated` set |
 | `--cut-quoted` | cut at the first quoted-reply marker |
-| `--thread-dedup` | drop an item with the same Internet message ID as an earlier kept item, or, for an item without one, the same conversation, date and sender; applied after reordering |
+| `--thread-dedup` | drop an item with the same Internet message ID as an earlier kept item, or, for an item without one, the same conversation (the report's, else the normalised subject), date (the report's, else the sent time) and sender; an item missing any of the three is kept. An item with an error, or one that did not join a row of `--report`, is always kept; applied after reordering |
 | `--headers` | include transport headers when present |
 | `--max-entry-bytes SIZE` | default 64 MiB per `.msg` |
 | `--jobs N` | parse threads, 1 to 16, default 4 |
@@ -1016,9 +1017,10 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--match TERM` (repeatable) | mark each record's `localMatch`: whether the item's own text holds this word, phrase or prefix (`word*`) |
 | `--match-query KQL` | mark it by the words and phrases of this query outside `NOT`, such as the search's `contentQuery` |
 
-At the end it writes a summary to stderr: items read, joined, unjoined and failed, each
-broken down by item class. Exit 4 if any item failed to parse or join; those items still get
-a record with `error` set.
+At the end it writes a summary to stderr: items read and failed, each broken down by item
+class, and, with `--report`, the items joined and unjoined. Exit 4 if any item failed to
+parse (its record has `error` set), an item read has no report row (its record has
+`joined: false`), or an `--entry` or `--immutable-id` matched nothing.
 The command refuses to run when stdout is a terminal, always: bodies are colleagues'
 and outsiders' mail. Section 9 explains where the output should go.
 
@@ -1622,8 +1624,10 @@ the bytes the service sent.
    - size and SHA-256;
    - `downloadedAt`.
 
-   The guard verdict and any `--allow-generic` reason of an estimate are in its plan
-   only; the manifest does not record them.
+   An entry recorded for a file that was already present and verified also has
+   `recovered: true`, and its `downloadedAt` is when it was recorded. The guard verdict
+   of an estimate, and its `--allow-generic` reason when the query needed the override,
+   are in its plan only; the manifest does not record them.
 
 **Failures.**
 - Before publication, the temporary file is removed and the final name is left untouched.
@@ -1661,8 +1665,11 @@ that name.
 
 ### 4.8 Zip and comma-separated values (CSV) parsing (`zipread.rs`, `report/`, `export/join.rs`)
 
-**Zip limits.** These are enforced on bytes actually read, through counting `Read` adapters,
-not on header fields:
+**Zip limits.** The byte limits are counted on bytes actually read, through counting `Read`
+adapters; the entry count is checked against the zip's declared count first, and a `.msg`
+whose declared size is over its limit is refused before it is read. The ratio uses the
+declared compressed size, capped at the file's length, and is checked only past 1 MiB of
+output:
 
 | Limit | Report and estimate zips | Export items zips |
 |---|---|---|
@@ -1671,10 +1678,11 @@ not on header fields:
 | Decompressed bytes, total | 64 GiB | unbounded; each entry is read and dropped |
 | Compression ratio per entry, checked during reading | 1,000 | 1,000 |
 
-The entry limits can be changed in config (`limits.report_zip_entries`,
-`limits.export_zip_entries`), as can the CSV record budget
-(`limits.csv_max_record_bytes`); the byte and ratio limits are fixed in the code. In the
-observed tenant, a large item report was tens
+`export index` reads the entry limits from config (`limits.report_zip_entries`,
+`limits.export_zip_entries`), and the report readers read the CSV record budget
+(`limits.csv_max_record_bytes`); `export read` and `export attachment` use the built-in
+entry counts. `--max-entry-bytes` sets the per-entry limit of an items zip; the other
+byte limits and the ratio are fixed in the code. In the observed tenant, a large item report was tens
 of megabytes compressed and about eleven times larger uncompressed (Observed). An item
 export with several thousand items stayed far below the export entry limit (Observed).
 
@@ -2445,9 +2453,9 @@ date       = YYYY-MM-DD
 ```
 
 - `AND`, `OR` and `NOT` must be upper case.
-- The unquoted words `and`, `or`, `not`, `near` and `onear`, in any case, are refused,
-  because KQL
-  might read them as operators.
+- `NEAR` and `ONEAR` are refused in any case, and `and`, `or` and `not` in any case but
+  upper, when unquoted, because KQL might read them as operators. As an unquoted
+  `subject:` value, all five are refused.
 - Juxtaposition (two operands with no operator between them) is refused, because KQL's
   implicit operator is easy to misread.
 - Refused outright: prefix `+` or `-`, `NEAR`, `ONEAR`, `property:(…)`, ranges `..`,

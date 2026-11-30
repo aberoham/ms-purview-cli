@@ -344,8 +344,8 @@ also send it as the report's or export's description.
 | `--until YYYY-MM-DD` | `sent<=YYYY-MM-DD` |
 | `--kind email\|teams` | `kind:email` or `kind:microsoftteams` |
 | `--exclude-from ADDR` (repeatable) | `NOT from:ADDR`, each ANDed |
-| `--kql KQL` | raw query; cannot be combined with any flag above except `--agreed-term` |
-| `--agreed-term TEXT` (repeatable) | no change to the KQL: a phrase the requester agrees is a name counts as specific for this command, is listed in the plan and recorded in the description; `guard.generic_terms` still wins over it |
+| `--kql KQL` | raw query; cannot be combined with the six flags above |
+| `--agreed-term TEXT` (repeatable) | no change to the KQL: a phrase the requester agrees is a name counts as specific for this command, and may be given with `--kql`. `kql` shows it in its analysis; a write command lists it in the plan and records it in the description. A term in `guard.generic_terms` still wins and is reported as overridden |
 
 A group of more than one value is put in parentheses:
 

@@ -482,9 +482,9 @@ struct ItemFilterArgs {
         long,
         value_name = "DOMAIN",
         help = "Keep rows whose sender's address is at DOMAIN, ignoring case, such as \
-                contoso.example; repeat for any of several. The domain is matched as the \
-                report gives it, before identity.domain_aliases. A Teams thread or a list \
-                of addresses never matches"
+                contoso.example, in ASCII; repeat for any of several. The domain is matched \
+                as the report gives it, before identity.domain_aliases. A Teams thread or a \
+                list of addresses never matches"
     )]
     sender_domain: Vec<String>,
     #[arg(
@@ -2583,10 +2583,11 @@ impl ItemFilterArgs {
 }
 
 /// A `--sender-domain` value, trimmed and lowercased: at least two
-/// dot-separated labels of letters (in any script, as a report can give
-/// them), digits and hyphens, none empty or starting or ending with a
-/// hyphen. Anything else, an address included, is refused without
-/// repeating the value.
+/// dot-separated labels of ASCII letters, digits and hyphens, none empty or
+/// starting or ending with a hyphen. Anything else, an address included, is
+/// refused without repeating the value. Other scripts are refused because
+/// Unicode letters include invisible fillers (U+3164), which would make a
+/// domain silently match nothing.
 fn sender_domain_arg(value: &str) -> Result<String> {
     explicit("--sender-domain", value)?;
     let domain = value.trim().to_lowercase();
@@ -2595,7 +2596,7 @@ fn sender_domain_arg(value: &str) -> Result<String> {
             && label.len() <= 63
             && !label.starts_with('-')
             && !label.ends_with('-')
-            && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     };
     let labels: Vec<&str> = domain.split('.').collect();
     if domain.len() > 253 || labels.len() < 2 || !labels.iter().all(|part| label(part)) {
@@ -4554,12 +4555,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_sender_domain_may_use_any_script_but_not_invisible_characters() {
+    fn a_sender_domain_is_ascii_labels_only() {
         assert_eq!(
-            sender_domain_arg(" Bücher.Contoso.Example ").unwrap(),
-            "bücher.contoso.example"
+            sender_domain_arg(" Mail.Contoso.Example ").unwrap(),
+            "mail.contoso.example"
         );
-        for value in ["a\u{200b}b.example", "-a.example", "a..example", "example"] {
+        for value in [
+            "con\u{3164}toso.example",
+            "a\u{200b}b.example",
+            "a\u{2488}example",
+            "bücher.example",
+            "-a.example",
+            "a..example",
+            "example",
+        ] {
             assert!(sender_domain_arg(value).is_err(), "{value:?}");
         }
     }

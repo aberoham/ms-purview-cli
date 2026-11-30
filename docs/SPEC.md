@@ -554,12 +554,13 @@ Settled in PR 2.3:
 
 #### `purview report <case> <search>` (write: action)
 
-Further flags: `--name NAME`, `--no-teams-context`, `--no-download`, `--strict`, `--profile`.
+Required: exactly one of `--teams-context` and `--no-teams-context` (section 6.6).
+Further flags: `--name NAME`, `--no-download`, `--strict`, `--profile`.
 
 Posts `exportReport` with `exportCriteria: searchHits`, `exportLocation: responsiveLocations`,
 `additionalOptions: teamsAndYammerConversations` and `displayName` from `naming.export_name`
-(the body used in the observed runs; Observed). With `--no-teams-context`, or
-`defaults.teams_context: false`, `additionalOptions` is left out. Graph accepted that body,
+(the body used in the observed runs; Observed) under `--teams-context`. With
+`--no-teams-context`, `additionalOptions` is left out. Graph accepted that body,
 the operation read back `additionalOptions: none`, and the report held one row per
 estimated item: as many mail rows as with Teams context on, about a fifth of the Teams
 rows, and a Settings file showing contextual conversations off (Observed, PR 2.5).
@@ -577,8 +578,9 @@ Settled in PR 2.4:
   and the time preflight ends. `description` is sent only with an override, as
   `--allow-generic: <reason>`, `--allow-large: <reason>` or `--allow-generic and
   --allow-large: <reason>`.
-- `defaults.teams_context` is read before sign-in, only by `report` and `export create`: `null` or missing is
-  `true`; a value that is not a boolean is an error naming the key.
+- Changed in #45: `defaults.teams_context` no longer decides. `report` and `export create`
+  require exactly one of `--teams-context` and `--no-teams-context`, checked before sign-in;
+  the key is accepted in `config.json` and ignored.
 - The size limit of section 6.9, against the search's latest estimate. A plan it blocks is
   shown by a dry run and refused otherwise with `TooLarge` or `VolumeUnchecked`, ahead of
   `ConcurrentOperation`.
@@ -620,13 +622,13 @@ Settled in PR 3.2:
 
 #### `purview export create <case> <search>` (write: action; phase 4)
 
-Further flags: `--name`, `--no-teams-context`, `--no-download`, `--strict`, `--max-items N`,
-`--max-size SIZE`.
+Required: exactly one of `--teams-context` and `--no-teams-context` (section 6.6).
+Further flags: `--name`, `--no-download`, `--strict`, `--max-items N`, `--max-size SIZE`.
 
 Body: `exportCriteria: searchHits`, `exportLocation: responsiveLocations`,
 `exportFormat: msg`, `additionalOptions: teamsAndYammerConversations,includeReport`
-(Observed). `--no-teams-context` sends `additionalOptions: includeReport`, which has not been
-observed; PR 4.1 observes it before the flag leaves experimental status. Only `msg` is
+(Observed) under `--teams-context`. `--no-teams-context` sends `additionalOptions:
+includeReport`, which has not been observed; PR 4.1 observes it before the flag leaves experimental status. Only `msg` is
 offered. There is no `--no-report`: the report part of the package carries the metadata that
 `export index` and `export read` join on.
 
@@ -675,10 +677,10 @@ within a limit the plan states.
 
 Settled in PR 4.1:
 - `export create` runs the preflight, the size limit, the recheck and the reconciliation of
-  `report`, with the same flags (`--name`, `--no-teams-context`, `--allow-generic`,
+  `report`, with the same flags (`--name`, the Teams context choice, `--allow-generic`,
   `--allow-large`, `--reason`, `--allow-concurrent`, `--no-wait`, `--no-download`,
   `--strict`, the timing flags and `--out`). `naming.export_name` is rendered with
-  `{action}` `export`. `defaults.teams_context` applies as for `report`.
+  `{action}` `export`.
 - The answer must be 202, and the operation the `Location` header names must be an
   `exportResult` operation with export detail before any file is fetched; anything else is
   `UnexpectedLocation`.
@@ -2281,7 +2283,7 @@ repository on purpose. Every command that writes a file prints its full path.
 {
   "default_account": "alex@contoso.example",
   "clients": { "alex@contoso.example": { "client_id": "<application-client-id>", "tenant_id": "<tenant-id>" } },
-  "defaults": { "teams_context": true, "data_dir": null, "top": 20 },
+  "defaults": { "data_dir": null, "top": 20 },
   "naming": {
     "case_name": "Records research - {topic} {yyyy_mm}",
     "case_description": "Requested by {requester}. Tenant-wide mailbox search with no custodians or holds. {marker}",
@@ -2641,17 +2643,28 @@ it.
 
 ### 6.6 Teams context and the row-count warning
 
-`additionalOptions: teamsAndYammerConversations` is on by default for `report` and
-`export create`. It collects the conversation around each Teams hit. Turning it off was
-observed for `report` (PR 2.5) and stays experimental for `export create` until observed
-(section 3.5). The plan always shows the setting.
+`additionalOptions: teamsAndYammerConversations` collects the conversation around each Teams
+hit. `report` and `export create` require exactly one of `--teams-context` and
+`--no-teams-context` on every run, dry runs included, checked before sign-in; no flag or both
+is an argument error (exit 1, `CommandFailed`): "Choose exactly one of --teams-context to
+include messages surrounding Teams hits or --no-teams-context to collect hits without those
+surrounding messages." A standing setting cannot say whether a collection is for counting
+hits or for reading around them, so `defaults.teams_context` no longer decides; it is
+accepted in `config.json` and ignored (changed in #45). There is no exemption for a search
+that cannot match Teams items: the commands see the search's query only after sign-in.
+Leaving context out was observed for `report` (PR 2.5) and stays experimental for
+`export create` until observed (section 3.5). The plan always shows the choice.
+
+When the search's query cannot match Teams items (`kql::parser::excludes_teams`: every OR
+branch restricted by `kind:email` or `NOT kind:microsoftteams`), the plan says "The search excludes Teams messages, so this
+choice is expected to add no Teams context." and leaves out the growth estimates below.
 
 With Teams context on, the `report` plan warns that rows can far exceed the estimate. In
 one observed tenant, with Teams context on:
 - a small report held about 10 rows per estimated item;
 - a large one about 37, or about 3 unique items per estimated item.
 
-With Teams context off (`--no-teams-context` or `defaults.teams_context: false`), the plan
+With Teams context off (`--no-teams-context`), or a search that excludes Teams, the plan
 says instead that the one report observed without it held one row per estimated item
 (PR 2.5, Observed), and, when the latest estimate includes an item count, gives that many
 rows.
@@ -2992,7 +3005,7 @@ pub struct ExportReportRequest<'a> {
     pub export_criteria: &'static str,  // "searchHits"
     pub export_location: &'static str,  // "responsiveLocations"
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub additional_options: Option<&'static str>, // Some("teamsAndYammerConversations") by default
+    pub additional_options: Option<&'static str>, // Some("teamsAndYammerConversations") under --teams-context
 }
 
 #[derive(Serialize)] #[serde(rename_all = "camelCase")]

@@ -173,6 +173,11 @@ impl Setup {
     async fn run(&self, args: &[&str]) -> Run {
         let mut argv = vec!["export", "create", CASE, SEARCH];
         argv.extend_from_slice(args);
+        // Teams context is a required choice (#45); a test that does not
+        // make it gets --teams-context, the old default.
+        if !args.iter().any(|arg| arg.ends_with("teams-context")) {
+            argv.push("--teams-context");
+        }
         self.harness
             .run_with(&argv, |env, _| self.configure(env))
             .await
@@ -450,6 +455,54 @@ async fn every_items_part_is_downloaded() {
     assert_eq!(setup.downloads().await.len(), 3);
 }
 
+/// As for report: no Teams context flag, or both, is refused before any
+/// request (#45).
+#[tokio::test]
+async fn export_create_requires_the_teams_context_choice() {
+    for extra in [&[][..], &["--teams-context", "--no-teams-context"][..]] {
+        let setup = Setup::new().await;
+        let mut argv = vec!["--json", "export", "create", CASE, SEARCH, "--yes"];
+        argv.extend_from_slice(extra);
+        let run = setup
+            .harness
+            .run_with(&argv, |env, _| setup.configure(env))
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{extra:?}");
+        assert!(run.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Choose exactly one of --teams-context"));
+        let graph = setup.harness.graph.received_requests().await.unwrap();
+        assert!(graph.is_empty(), "{extra:?}");
+        let identity = setup.harness.identity.received_requests().await.unwrap();
+        assert!(identity.is_empty(), "{extra:?}");
+    }
+}
+
+/// An email-only search with context on: the plan says the choice adds no
+/// Teams context, and neither quotes the growth nor calls it an export
+/// without context.
+#[tokio::test]
+async fn an_email_only_export_plan_expects_no_teams_context() {
+    let setup = Setup::new().await;
+    // Mounted first, so this search answers before the fixture's.
+    let mut search = graph_fixture("search-get-mailboxes.json", &setup.harness.graph.uri());
+    search["contentQuery"] = json!("\"orders-api\" AND kind:email");
+    setup.get(&search_path(""), search).await;
+    setup
+        .preflight(json!({"value": []}), estimate(json!(GIB)))
+        .await;
+    let run = setup.run(&["--json", "--dry-run", "--teams-context"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(
+        warnings.contains("so this choice is expected to add no Teams context"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("4 and 52"), "{warnings}");
+    assert!(!warnings.contains("without Teams context"), "{warnings}");
+}
+
 #[tokio::test]
 async fn teams_context_off_sends_include_report_alone() {
     let setup = Setup::new().await;
@@ -469,14 +522,17 @@ async fn teams_context_off_sends_include_report_alone() {
     assert_eq!(run.json()["results"]["result"]["teamsContext"], false);
     assert!(setup.downloads().await.is_empty());
 
+    // defaults.teams_context no longer decides: the flag given does.
     let setup = Setup::new().await;
     setup.ready().await;
     set_config(&setup.harness, "defaults", json!({"teams_context": false}));
-    let run = setup.run(&["--json", "--yes", "--no-download"]).await;
+    let run = setup
+        .run(&["--json", "--yes", "--no-download", "--teams-context"])
+        .await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert_eq!(
         setup.post_body().await["additionalOptions"],
-        "includeReport"
+        "teamsAndYammerConversations,includeReport"
     );
 }
 
@@ -881,9 +937,10 @@ async fn a_direct_item_report_never_downloads_an_items_part() {
     setup.serve().await;
     let run = setup
         .harness
-        .run_with(&["report", CASE, SEARCH, "--json", "--yes"], |env, _| {
-            setup.configure(env)
-        })
+        .run_with(
+            &["report", CASE, SEARCH, "--json", "--yes", "--teams-context"],
+            |env, _| setup.configure(env),
+        )
         .await;
     assert_eq!(
         run.outcome.exit_code,

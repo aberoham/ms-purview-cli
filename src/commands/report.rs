@@ -11,7 +11,6 @@
 //! content, downloaded and never read here. `report --profile` then reads
 //! the report's items for `report::profile`.
 
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -89,8 +88,9 @@ pub struct ReportFlags {
     pub search: SearchKey,
     /// `--name`, else `naming.export_name`.
     pub name: Option<String>,
-    /// `--no-teams-context`.
-    pub no_teams_context: bool,
+    /// `--teams-context` (true) or `--no-teams-context` (false): exactly
+    /// one is required, so this is the operator's choice for this run.
+    pub teams_context: bool,
     /// `--allow-generic` with `--reason`.
     pub allow_generic: bool,
     /// `--allow-large` with `--reason`.
@@ -121,8 +121,6 @@ pub struct Report {
     overridden_agreed: Vec<String>,
     limits: Option<ReportLimits>,
     volume: Option<VolumeLimits>,
-    /// `defaults.teams_context`, read before sign-in.
-    teams_context_default: bool,
     /// `identity` and `defaults.top`, read before sign-in under `--profile`.
     profile_settings: Option<ProfileSettings>,
     /// What the plan sends to, and when preflight ended, for
@@ -142,28 +140,6 @@ struct Shown {
     basis: Basis,
     display_name: String,
     teams_context: bool,
-}
-
-/// `defaults.teams_context` in `config.json`: `true` when missing or
-/// `null`; any other value that is not a boolean is an error naming the
-/// key.
-pub fn teams_context_setting(extra: &BTreeMap<String, Value>) -> Result<bool> {
-    let defaults = match extra.get("defaults") {
-        None | Some(Value::Null) => return Ok(true),
-        Some(Value::Object(defaults)) => defaults,
-        Some(_) => {
-            return Err(PurviewError::message(
-                "config.json: defaults must be an object",
-            ))
-        }
-    };
-    match defaults.get("teams_context") {
-        None | Some(Value::Null) => Ok(true),
-        Some(Value::Bool(on)) => Ok(*on),
-        Some(_) => Err(PurviewError::message(
-            "config.json: defaults.teams_context must be true or false",
-        )),
-    }
 }
 
 impl Report {
@@ -228,7 +204,6 @@ impl Report {
             overridden_agreed: Vec::new(),
             limits: None,
             volume: None,
-            teams_context_default: true,
             profile_settings: None,
             planned: None,
             shown: None,
@@ -237,7 +212,7 @@ impl Report {
     }
 
     fn teams_context(&self) -> bool {
-        !self.flags.no_teams_context && self.teams_context_default
+        self.flags.teams_context
     }
 
     /// The reason the overrides given carry, for the plan and the
@@ -535,8 +510,9 @@ fn unknown_verdict(
 }
 
 /// The row-count warning of section 6.6, with the estimate's count when
-/// there is one.
-fn row_warning(basis: &Basis, teams_context: bool) -> String {
+/// there is one. `growth` is whether Teams context can add rows: it is on
+/// and the search can match Teams items.
+fn row_warning(basis: &Basis, growth: bool) -> String {
     let (low, high) = ROWS_PER_ITEM;
     let items = match basis {
         Basis::Sized {
@@ -544,7 +520,7 @@ fn row_warning(basis: &Basis, teams_context: bool) -> String {
         } => Some(*items),
         _ => None,
     };
-    if !teams_context {
+    if !growth {
         // Without Teams context, the one report observed held one row per
         // estimated item (docs/api-notes.md, PR 2.5; Observed).
         let counted = match items {
@@ -556,8 +532,8 @@ fn row_warning(basis: &Basis, teams_context: bool) -> String {
             None => String::new(),
         };
         return format!(
-            "an item report has one row per copy of an item: without Teams context, the one \
-             report observed held one row per estimated item{counted}"
+            "an item report has one row per copy of an item: the one report observed without \
+             Teams context held one row per estimated item{counted}"
         );
     }
     let counted = match items {
@@ -614,7 +590,8 @@ fn items_gate(
 
 /// The warnings of an export's plan (`docs/SPEC.md` section 3.5): the
 /// estimate undercounts, and the download is large and holds content.
-fn export_warnings(basis: &Basis, teams_context: bool) -> Vec<String> {
+/// `teams_context` is the choice; `growth` is as for `row_warning`.
+fn export_warnings(basis: &Basis, teams_context: bool, growth: bool) -> Vec<String> {
     let counted = match basis {
         Basis::Sized {
             items: Some(items),
@@ -628,9 +605,11 @@ fn export_warnings(basis: &Basis, teams_context: bool) -> Vec<String> {
         Basis::Sized { size, .. } => format!("; the latest estimate found {}", size_text(*size)),
         Basis::Unknown { .. } => String::new(),
     };
-    let ratio = if teams_context {
+    let ratio = if growth {
         "two exports with Teams context on held about 4 and 52 times the estimated count, \
          because the context is whole days of each conversation with a hit"
+    } else if teams_context {
+        "the search excludes Teams messages, so Teams context is expected to add none"
     } else {
         "an export without Teams context has not been observed"
     };
@@ -670,7 +649,6 @@ impl WriteCommand for Report {
         self.guard = Some(settings.guard.with_agreed(&self.flags.agreed_terms));
         self.limits = Some(settings.report);
         self.volume = Some(settings.volume);
-        self.teams_context_default = settings.teams_context;
         self.profile_settings = settings.profile.clone();
         Ok(())
     }
@@ -687,10 +665,6 @@ impl WriteCommand for Report {
             }
             _ => VolumeUse::ExportSize,
         }
-    }
-
-    fn reads_teams_context(&self) -> bool {
-        true
     }
 
     fn profiles(&self) -> bool {
@@ -731,6 +705,8 @@ impl WriteCommand for Report {
         let (size_block, size_warning, size_line) =
             size_check(&basis, limit, self.flags.allow_large, search.id);
         let teams_context = self.teams_context();
+        let excludes_teams = super::action::excludes_teams(&query);
+        let growth = teams_context && !excludes_teams;
         let display_name = match &self.flags.name {
             Some(name) => name.clone(),
             None => naming.render(
@@ -767,9 +743,16 @@ impl WriteCommand for Report {
         warnings.extend(crate::kql::guard::uncommon_count_warning(uncommon.len()));
         warnings.extend(super::action::copilot_warning(&query));
         let collect = self.flags.collect;
+        if excludes_teams {
+            warnings.push(
+                "The search excludes Teams messages, so this choice is expected to add no Teams \
+                 context."
+                    .into(),
+            );
+        }
         match collect {
-            Collect::Report => warnings.push(row_warning(&basis, teams_context)),
-            Collect::Export => warnings.extend(export_warnings(&basis, teams_context)),
+            Collect::Report => warnings.push(row_warning(&basis, growth)),
+            Collect::Export => warnings.extend(export_warnings(&basis, teams_context, growth)),
         }
         self.gate = (collect == Collect::Export && self.downloads()).then(|| {
             items_gate(
@@ -1265,25 +1248,5 @@ mod tests {
             true,
         );
         assert!(!text.contains("counted"), "{text}");
-    }
-
-    #[test]
-    fn teams_context_reads_a_boolean_and_refuses_anything_else() {
-        let config =
-            |value: Value| -> BTreeMap<String, Value> { serde_json::from_value(value).unwrap() };
-        assert!(teams_context_setting(&config(json!({}))).unwrap());
-        assert!(teams_context_setting(&config(json!({"defaults": null}))).unwrap());
-        assert!(
-            teams_context_setting(&config(json!({"defaults": {"teams_context": null}}))).unwrap()
-        );
-        assert!(
-            !teams_context_setting(&config(json!({"defaults": {"teams_context": false}}))).unwrap()
-        );
-        let error = teams_context_setting(&config(json!({"defaults": {"teams_context": "no"}})))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("defaults.teams_context"), "{error}");
-        assert!(!error.contains("\"no\""), "{error}");
-        assert!(teams_context_setting(&config(json!({"defaults": 3}))).is_err());
     }
 }

@@ -149,6 +149,11 @@ impl Setup {
     async fn run(&self, args: &[&str]) -> Run {
         let mut argv = vec!["report", CASE, SEARCH];
         argv.extend_from_slice(args);
+        // Teams context is a required choice (#45); a test that does not
+        // make it gets --teams-context, the old default.
+        if !args.iter().any(|arg| arg.ends_with("teams-context")) {
+            argv.push("--teams-context");
+        }
         self.harness
             .run_with(&argv, |env, _| self.configure(env))
             .await
@@ -573,7 +578,7 @@ async fn an_agreed_term_is_shown_and_recorded() {
 }
 
 #[tokio::test]
-async fn teams_context_is_left_out_by_the_flag_or_the_setting() {
+async fn teams_context_is_left_out_by_the_flag_and_the_setting_no_longer_decides() {
     let mut setup = Setup::new().await;
     setup.ready(false).await;
     let run = setup
@@ -587,7 +592,7 @@ async fn teams_context_is_left_out_by_the_flag_or_the_setting() {
     assert!(!warnings.contains("experimental"), "{warnings}");
     assert!(
         warnings.contains(
-            "without Teams context, the one report observed held one row per estimated item"
+            "the one report observed without Teams context held one row per estimated item"
         ),
         "{warnings}"
     );
@@ -598,25 +603,118 @@ async fn teams_context_is_left_out_by_the_flag_or_the_setting() {
         .contains("Teams context: off (no additionalOptions)"));
     assert_eq!(run.json()["results"]["result"]["teamsContext"], false);
 
-    let mut setup = Setup::new().await;
-    setup.ready(false).await;
-    set_config(&setup.harness, "defaults", json!({"teams_context": false}));
-    let run = setup.run(&["--json", "--yes", "--no-download"]).await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
-    assert!(setup.post_body().await.get("additionalOptions").is_none());
+    // A legacy defaults.teams_context is accepted and ignored: each flag
+    // decides against it.
+    for (setting, flag, sent) in [
+        (
+            json!(false),
+            "--teams-context",
+            Some("teamsAndYammerConversations"),
+        ),
+        (json!(true), "--no-teams-context", None),
+        // A value that was never valid no longer stops a run either.
+        (
+            json!("off"),
+            "--teams-context",
+            Some("teamsAndYammerConversations"),
+        ),
+    ] {
+        let mut setup = Setup::new().await;
+        setup.ready(false).await;
+        set_config(
+            &setup.harness,
+            "defaults",
+            json!({"teams_context": setting}),
+        );
+        let run = setup.run(&["--json", "--yes", "--no-download", flag]).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+        assert_eq!(
+            setup.post_body().await["additionalOptions"].as_str(),
+            sent,
+            "{flag}"
+        );
+    }
 }
 
+/// Teams context is chosen on every run: no flag, or both, is refused
+/// before any request, whatever config.json says, dry runs included (#45).
 #[tokio::test]
-async fn a_bad_teams_context_setting_stops_the_report_before_any_request() {
-    let mut setup = Setup::new().await;
-    setup.ready(false).await;
-    set_config(&setup.harness, "defaults", json!({"teams_context": "off"}));
-    let run = setup.run(&["--json", "--yes"]).await;
-    assert_eq!(run.outcome.exit_code, 1);
-    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
-    assert!(message.contains("defaults.teams_context"), "{message}");
-    assert!(!message.contains("\"off\""), "{message}");
-    assert!(setup.graph_requests().await.is_empty());
+async fn the_teams_context_choice_is_required_before_any_request() {
+    for (args, setting) in [
+        (&["--json", "--yes"][..], None),
+        (&["--json", "--dry-run"][..], None),
+        (&["--json", "--yes"][..], Some(json!(false))),
+        (&["--json", "--yes"][..], Some(json!("off"))),
+        (
+            &["--json", "--yes", "--teams-context", "--no-teams-context"][..],
+            None,
+        ),
+    ] {
+        let setup = Setup::new().await;
+        if let Some(setting) = &setting {
+            set_config(
+                &setup.harness,
+                "defaults",
+                json!({"teams_context": setting}),
+            );
+        }
+        let mut argv = vec!["report", CASE, SEARCH];
+        argv.extend_from_slice(args);
+        let run = setup
+            .harness
+            .run_with(&argv, |env, _| setup.configure(env))
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{args:?}");
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "CommandFailed", "{args:?}");
+        assert_eq!(
+            error["message"],
+            "Choose exactly one of --teams-context to include messages surrounding Teams hits \
+             or --no-teams-context to collect hits without those surrounding messages.",
+            "{args:?}"
+        );
+        assert!(setup.graph_requests().await.is_empty(), "{args:?}");
+        let identity = setup.harness.identity.received_requests().await.unwrap();
+        assert!(identity.is_empty(), "{args:?}");
+    }
+}
+
+/// A search that cannot match Teams items gets a plan line saying the
+/// choice adds no context, and no growth estimate; a query with one OR
+/// branch that can match Teams keeps the estimate.
+#[tokio::test]
+async fn the_plan_says_when_the_search_excludes_teams() {
+    for (query, excludes) in [
+        ("\"orders-api\" AND kind:email", true),
+        ("(\"orders-api\" AND kind:email) OR \"svc-orders\"", false),
+    ] {
+        let setup = Setup::new().await;
+        let mut search = setup.search();
+        search["contentQuery"] = json!(query);
+        setup
+            .preflight(
+                search,
+                json!({"value": []}),
+                estimate("succeeded", json!(GIB)),
+            )
+            .await;
+        let run = setup.run(&["--json", "--dry-run", "--teams-context"]).await;
+        assert_eq!(run.outcome.exit_code, 0, "{query}: {}", run.stdout());
+        let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+        assert_eq!(
+            warnings.contains(
+                "The search excludes Teams messages, so this choice is expected to add no Teams \
+                 context."
+            ),
+            excludes,
+            "{query}: {warnings}"
+        );
+        assert_eq!(
+            warnings.contains("10 to 37"),
+            !excludes,
+            "{query}: {warnings}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1436,10 +1534,13 @@ async fn ctrl_c_resumes_a_report_with_the_check_never_download() {
     interrupt.fire();
     let run = setup
         .harness
-        .run_with(&["report", CASE, SEARCH, "--json", "--yes"], |env, _| {
-            setup.configure(env);
-            env.interrupt = interrupt.clone();
-        })
+        .run_with(
+            &["report", CASE, SEARCH, "--json", "--yes", "--teams-context"],
+            |env, _| {
+                setup.configure(env);
+                env.interrupt = interrupt.clone();
+            },
+        )
         .await;
     assert_eq!(run.outcome.exit_code, 130, "{}", run.stdout());
     let resume = run.json()["resume"].clone();
@@ -1480,10 +1581,13 @@ async fn ctrl_c_resumes_a_report_with_the_check_never_download() {
         .await;
     let run = setup
         .harness
-        .run_with(&["report", CASE, SEARCH, "--json", "--yes"], |env, _| {
-            setup.configure(env);
-            env.interrupt = interrupt.clone();
-        })
+        .run_with(
+            &["report", CASE, SEARCH, "--json", "--yes", "--teams-context"],
+            |env, _| {
+                setup.configure(env);
+                env.interrupt = interrupt.clone();
+            },
+        )
         .await;
     assert_eq!(run.outcome.exit_code, 130, "{}", run.stdout());
     let resume = run.json()["resume"].clone();
@@ -1884,7 +1988,15 @@ async fn profile_needs_the_download_and_good_settings_before_any_request() {
     )
     .unwrap();
     let run = harness
-        .run(&["--json", "report", CASE, SEARCH, "--yes", "--profile"])
+        .run(&[
+            "--json",
+            "report",
+            CASE,
+            SEARCH,
+            "--yes",
+            "--profile",
+            "--teams-context",
+        ])
         .await;
     assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
     let message = run.json()["error"]["message"].as_str().unwrap().to_owned();

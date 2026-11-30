@@ -153,8 +153,10 @@ run with `python3`.
   over item reports and exports, then the size limit against the search's
   latest estimate (`ReadRoute::LastEstimate`, `latest_estimate`,
   `size_check`), which blocks the plan with `TooLarge` or
-  `VolumeUnchecked` unless `--allow-large`; `defaults.teams_context`, read
-  only by a command whose `reads_teams_context()` is true; the
+  `VolumeUnchecked` unless `--allow-large`; the Teams context choice,
+  exactly one of `--teams-context` and `--no-teams-context`, checked in
+  `cli` before sign-in (`defaults.teams_context` is ignored), and the
+  plan line when `action::excludes_teams` holds; the
   `ExportReportRequest` body; `after_send` with `EvidenceOf::Report`; and
   reconciliation that reads each candidate for its true action; and
   `--profile`, which reads `identity` and `defaults.top` before sign-in

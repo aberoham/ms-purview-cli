@@ -348,7 +348,8 @@ part way, and `auth refresh` asks you to sign in again rather than guess.
 | `PURVIEW_NO_INPUT` | Default for `--no-input` |
 | `PURVIEW_CONFIG_DIR` | Configuration directory, instead of the platform default |
 
-An empty variable counts as unset.
+An empty variable counts as unset. A variable that stands for a switch, such as
+`PURVIEW_NO_INPUT`, takes only `true` or `false`; any other value is an argument error.
 
 ## Microsoft references
 

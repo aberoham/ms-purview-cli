@@ -215,7 +215,15 @@ run with `python3`.
   order, drops `--thread-dedup` repeats (`thread_key`), writes them and
   returns each permit after its item is written. The output must stay
   byte for byte the same for every `--jobs`. `msg::parse_msg_with` takes
-  `ParseOptions`: the body wanted (`--body`) and the transport headers.
+  `ParseOptions`: the body wanted (`--body`), the transport headers, and
+  `match_text`, which also reads the text body (`MsgItem::match_body`)
+  and the HTML's link targets for matching.
+  `src/export/hits.rs` is the `Matcher` of `--match` and `--match-query`
+  (the query's words and phrases outside `NOT`, through `kql::parser`,
+  and whether a miss is decidable): `read.rs`'s `mark` runs it in the
+  worker and sets `localMatch` and `matchedTerms`, and the writer marks a
+  record that could not be read `unchecked` and counts the marks after
+  the Copilot exclusion and before `--thread-dedup`.
 - `src/zipread.rs` opens report zips under `ZipLimits` (entries, bytes per
   entry and in total, and a 1,000:1 ratio checked past 1 MiB, all counted
   on bytes read), refusing a name that fails `enclosed_name()` as
@@ -442,7 +450,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   with flow 12 and the memory test (ignored by default; run it with
   `--release`);
   `tests/joins.rs` runs `export read` with `--report`, the selection,
-  the filters and the thread options; `tests/generated.rs` (ignored)
+  the filters and the thread options; `tests/matches.rs` runs `export
+  read --match` and `--match-query`; `tests/generated.rs` (ignored)
   writes into `$PURVIEW_FIXTURES_DIR` the items zip that the
   `msg-crosscheck` CI job reads, with its report and an estimate zip for
   the release smoke test;

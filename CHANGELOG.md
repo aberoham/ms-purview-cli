@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `export read --match TERM` (repeatable) and `--match-query KQL` mark each record's `localMatch`: `matched`, with the terms found in `matchedTerms`; `notMatched`; or `unchecked` when no text was read, the item has attachments, which are not read, or the query could match an item holding none of its terms. Terms are whole words, phrases or `word*` prefixes, matched without case or accents in the subject, the whole body, link targets, attachment names, addresses and, with `--report`, the row's title, sender and conversation name. Records without either option have both fields `null`. The summary counts the marks. No record is left out because of its mark.
 - `parse items`, `export index` and `export read` refuse `--plain` (or `PURVIEW_PLAIN=true`) with an argument error instead of ignoring it and printing JSON Lines; they have no rows to print as tab-separated values.
 
 ## v0.5.2 - 2026-11-29

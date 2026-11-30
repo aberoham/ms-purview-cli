@@ -3,6 +3,11 @@
 ## Unreleased
 
 - `export read --match TERM` (repeatable) and `--match-query KQL` mark each record's `localMatch`: `matched`, with the terms found in `matchedTerms`; `notMatched`; or `unchecked` when no text was read, the item has attachments, which are not read, or the query could match an item holding none of its terms. Terms are whole words, phrases or `word*` prefixes, matched without case or accents in the subject, the whole body, link targets, attachment names, addresses and, with `--report`, the row's title, sender and conversation name. Records without either option have both fields `null`. The summary counts the marks. No record is left out because of its mark.
+- The guard's refusal names `--agreed-term` among the ways to narrow a query.
+- In the guard's report, an excluded address (`--exclude-from`, `NOT from:`) is reported as an exclusion, no longer with the hint to write `participants:x AND from:x`; two NOTs cancel for this. A `participants:` under a NOT is reported as not narrowing, as the verdict already treated it, and the hint for `to:`, `cc:` and `bcc:` names that property.
+- When an AND branch narrows nothing, the refusal's column points at its first term, subject or group instead of at a date or the start of the AND.
+- `--term` and `--participant` help says that each group is ANDed with the other flags.
+- `parse items`, `export index` and `export read` refuse `--plain` (or `PURVIEW_PLAIN=true`) with an argument error instead of ignoring it and printing JSON Lines; they have no rows to print as tab-separated values.
 - Add a manual page, `purview(1)` (`docs/purview.1`, in mdoc). The Unix release archives install it as `share/man/man1/purview.1`, and a test fails when the page and the command's flags disagree.
 
 ## v0.5.2 - 2026-11-29

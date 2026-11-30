@@ -1531,6 +1531,13 @@ Environment:
 .Pq set to Li true .
 .It Fl -plain
 Print list output as tab-separated values (TSV) with no header row.
+Refused, before any file is read, by
+.Cm parse items ,
+.Cm export index
+and
+.Cm export read ,
+which have no rows to print; they write JSON Lines, or one document with
+.Fl -json .
 Environment:
 .Ev PURVIEW_PLAIN
 .Pq set to Li true .

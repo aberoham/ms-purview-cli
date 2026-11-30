@@ -103,8 +103,6 @@ The tool never places a hold.
 | `--json` | `PURVIEW_JSON` | JSON output; shapes per exit code in section 3.3 |
 | `--results-only` | `PURVIEW_RESULTS_ONLY` | With `--json` and exit 0, print `results` without the envelope |
 | `--plain` | `PURVIEW_PLAIN` | Tab-separated values (TSV), no header. Refused by the commands that write JSON Lines (`parse items`, `export index`, `export read`) |
-| `--select COLS` | `PURVIEW_SELECT` | Table or `--plain` columns by header name. An unknown name is an error, raised before sign-in in every output format; the error does not repeat the name. Every table's columns are listed in `docs/command-reference.md` |
-| `--plain` | `PURVIEW_PLAIN` | Tab-separated values (TSV), no header |
 | `--select COLS` | `PURVIEW_SELECT` | Table or `--plain` columns by header name. An unknown name is an error, raised before sign-in in every output format; the error does not repeat the name. Each table's columns are listed under its command in `docs/purview.1` |
 | `--account EMAIL` | `PURVIEW_ACCOUNT` | Stored identity to use. Matches the stored account key, or the `upn` claim recorded at sign-in, case-insensitively. No alias resolution (there is no `/me` read) and no fallback to another account |
 | `-v, --verbose` | `PURVIEW_VERBOSE` | Requests and sign-in steps on stderr, through the redactor (section 6.8) |

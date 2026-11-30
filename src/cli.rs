@@ -176,7 +176,7 @@ Examples:
     )]
     Auth(AuthArgs),
     #[command(
-        about = "List, show and create eDiscovery cases",
+        about = "List, show, create and close eDiscovery cases",
         after_help = "\
 Examples:
   purview case list

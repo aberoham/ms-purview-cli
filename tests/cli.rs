@@ -498,6 +498,28 @@ fn refused_before_sign_in(args: &[&str]) -> String {
         .to_owned()
 }
 
+/// The Teams context choice of `report` and `export create` is checked in a
+/// process with no stored account and no configuration directory, so it
+/// cannot depend on sign-in having happened.
+#[test]
+fn the_teams_context_choice_is_refused_before_sign_in() {
+    let case = "00000000-0000-4000-8000-000000000031";
+    let search = "00000000-0000-4000-8000-000000000032";
+    for command in [&["report"][..], &["export", "create"][..]] {
+        for choice in [&[][..], &["--teams-context", "--no-teams-context"][..]] {
+            for dry_run in [false, true] {
+                let mut args: Vec<&str> = command.to_vec();
+                args.extend_from_slice(&[case, search]);
+                args.extend_from_slice(choice);
+                if dry_run {
+                    args.push("--dry-run");
+                }
+                assert_eq!(refused_before_sign_in(&args), "CommandFailed", "{args:?}");
+            }
+        }
+    }
+}
+
 const SEARCH_CREATE: &[&str] = &[
     "search",
     "create",

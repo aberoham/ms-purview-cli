@@ -394,6 +394,13 @@ async fn bad_flags_are_refused_before_the_zip_is_read_and_never_repeated() {
         "{}",
         run.stderr
     );
+    // There are no rows to print as tab-separated values, so --plain is
+    // refused, not ignored.
+    let rows = self::run(dir.path(), &["--plain", "parse", "items", zip]).await;
+    assert_eq!(rows.code, 1);
+    assert!(rows.stdout.is_empty());
+    assert!(rows.stderr.contains("--plain"), "{}", rows.stderr);
+    assert!(!rows.stderr.contains("cannot be read"), "{}", rows.stderr);
 }
 
 #[tokio::test]

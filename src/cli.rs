@@ -2576,6 +2576,25 @@ fn max_unique(value: Option<usize>) -> Result<usize> {
     Ok(max_unique)
 }
 
+/// The output mode of a command that writes JSON Lines (`parse items`,
+/// `export index`, `export read`): true for one `--json` document. These
+/// commands have no table, so `--plain` is refused rather than ignored, and
+/// `--jsonl` is refused with `--json`. A failure must print where the
+/// output mode says, so the modes are never combined.
+fn json_lines_output(output: &OutputOptions, jsonl: bool) -> Result<bool> {
+    match output.format {
+        crate::output::OutputFormat::Plain => Err(PurviewError::message(
+            "--plain (or PURVIEW_PLAIN) asks for tab-separated rows, which this command does \
+             not write; it writes JSON Lines, or one document with --json",
+        )),
+        crate::output::OutputFormat::Json if jsonl => Err(PurviewError::message(
+            "--jsonl and --json (or PURVIEW_JSON) ask for different output; give one",
+        )),
+        crate::output::OutputFormat::Json => Ok(true),
+        crate::output::OutputFormat::Table => Ok(false),
+    }
+}
+
 /// `purview parse items`: local. The flags are checked, then config.json's
 /// limits, then the zip is read.
 fn parse_items(env: &mut Env, output: &OutputOptions, args: ParseItemsArgs) -> Result<Outcome> {
@@ -2584,14 +2603,7 @@ fn parse_items(env: &mut Env, output: &OutputOptions, args: ParseItemsArgs) -> R
     }
     let filters = args.filters.filters()?;
     let max_unique = max_unique(args.max_unique)?;
-    let json = output.format == crate::output::OutputFormat::Json;
-    if args.jsonl && json {
-        // A failure must print where the output mode says, so the two are
-        // never combined.
-        return Err(PurviewError::message(
-            "--jsonl and --json (or PURVIEW_JSON) ask for different output; give one",
-        ));
-    }
+    let json = json_lines_output(output, args.jsonl)?;
     if args.force_buffer && !json {
         return Err(PurviewError::message(
             "--force-buffer goes with --json, which writes one document",
@@ -2753,12 +2765,7 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
     if args.report.as_ref().is_some_and(blank) {
         return Err(PurviewError::message("--report was given an empty value"));
     }
-    let json = output.format == crate::output::OutputFormat::Json;
-    if args.jsonl && json {
-        return Err(PurviewError::message(
-            "--jsonl and --json (or PURVIEW_JSON) ask for different output; give one",
-        ));
-    }
+    let json = json_lines_output(output, args.jsonl)?;
     if args.force_buffer && !json {
         return Err(PurviewError::message(
             "--force-buffer goes with --json, which writes one document",
@@ -2827,12 +2834,7 @@ fn export_index(env: &mut Env, output: &OutputOptions, args: ExportIndexArgs) ->
     if args.report.as_ref().is_some_and(blank) {
         return Err(PurviewError::message("--report was given an empty value"));
     }
-    let json = output.format == crate::output::OutputFormat::Json;
-    if args.jsonl && json {
-        return Err(PurviewError::message(
-            "--jsonl and --json (or PURVIEW_JSON) ask for different output; give one",
-        ));
-    }
+    let json = json_lines_output(output, args.jsonl)?;
     if args.force_buffer && !json {
         return Err(PurviewError::message(
             "--force-buffer goes with --json, which writes one document",

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `parse items`, `export index` and `export read` refuse `--plain` (or `PURVIEW_PLAIN=true`) with an argument error instead of ignoring it and printing JSON Lines; they have no rows to print as tab-separated values.
+
 ## v0.5.2 - 2026-11-29
 
 - `export read` says why an item has no body text: `rtfOnly` (only compressed RTF, not decoded; was `noBody`), `attachmentOnly` (the content is in its attachments), `emptyBody` (a body with no text) or `noBody` (none). Each attachment also gives `contentType` and `embedded`. The stderr summary lists the items with an error by entry, with their error, attachment count, class and date, because they were not read and may be the hits.

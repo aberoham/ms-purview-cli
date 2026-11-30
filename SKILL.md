@@ -259,7 +259,8 @@ output that anyone else will see.
 - `--thread-dedup` drops an item that repeats an earlier one.
 - `--report <Reports-…zip>` joins each item to its report row. With it,
   the filters `--since`, `--until`, `--subject-regex`, `--class`,
-  `--sender`, `--exclude-sender` and `--workload` choose items before they
+  `--sender`, `--exclude-sender`, `--sender-domain` and `--workload`
+  choose items before they
   are read, and `--immutable-id` reads only the items named. The filters
   and `--immutable-id` need `--report`. An item with no report row is
   still read, whatever the filters say, so that it is reported

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add `--sender-domain DOMAIN` (repeatable) to the filters of `parse items`, `parse profile` and `export read --report`: it keeps rows whose sender's address is at one of the domains, ignoring case. A Teams thread or a list of addresses never matches, and a value that is not a domain, such as an address, is refused before any file is read.
+- The `--subject-regex` help says that a Teams message's `Subject/Title` holds the start of its text, which the filter matches.
+
 ## v0.5.2 - 2026-11-29
 
 - `export read` says why an item has no body text: `rtfOnly` (only compressed RTF, not decoded; was `noBody`), `attachmentOnly` (the content is in its attachments), `emptyBody` (a body with no text) or `noBody` (none). Each attachment also gives `contentType` and `embedded`. The stderr summary lists the items with an error by entry, with their error, attachment count, class and date, because they were not read and may be the hits.

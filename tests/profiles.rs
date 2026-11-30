@@ -454,6 +454,28 @@ async fn filters_apply_to_rows_before_they_are_counted() {
     .await;
     assert_eq!(one.profile()["items"], 1);
     assert_eq!(one.profile()["teamsConversations"]["items"], 1);
+    let domain = run(
+        dir.path(),
+        &[
+            "--json",
+            "parse",
+            "profile",
+            zip,
+            "--sender-domain",
+            "contoso.example",
+        ],
+    )
+    .await;
+    assert_eq!(domain.code, 0, "{}", domain.stderr);
+    let domains = &domain.profile()["senderDomains"]["top"];
+    assert!(
+        domains
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.to_string().contains("contoso.example")),
+        "{domains}"
+    );
 }
 
 #[tokio::test]

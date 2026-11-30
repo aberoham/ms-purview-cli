@@ -351,6 +351,18 @@ async fn filters_apply_to_rows_before_they_are_counted() {
     .await;
     assert_eq!(run5.code, 0);
     assert!(run5.stdout.is_empty());
+    let run6 = run(
+        dir.path(),
+        &[
+            "parse",
+            "items",
+            zip,
+            "--sender-domain",
+            " FABRIKAM.example ",
+        ],
+    )
+    .await;
+    assert_eq!(keys(&run6), ["<m2@contoso.example>"]);
 }
 
 #[tokio::test]
@@ -371,6 +383,19 @@ async fn bad_flags_are_refused_before_the_zip_is_read_and_never_repeated() {
             "--since is after --until",
         ),
         (vec!["--max-unique", "0"], "--max-unique"),
+        (vec!["--sender-domain", " "], "--sender-domain"),
+        (
+            vec!["--sender-domain", "secret-pattern@contoso.example"],
+            "--sender-domain must be a domain",
+        ),
+        (
+            vec!["--sender-domain", "secret-pattern"],
+            "--sender-domain must be a domain",
+        ),
+        (
+            vec!["--sender-domain", "secret-pattern.\u{7}example"],
+            "--sender-domain must be a domain",
+        ),
         (vec!["--jsonl"], "--jsonl and --json"),
     ] {
         let mut argv = vec!["--json", "parse", "items", zip];

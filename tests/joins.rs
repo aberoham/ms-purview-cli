@@ -402,6 +402,10 @@ async fn bad_flag_values_are_refused_before_any_input_is_read() {
         (vec!["--class", " "], "--class"),
         (vec!["--class", "IPM.Note"], "give the report with --report"),
         (
+            vec!["--sender-domain", "contoso.example"],
+            "give the report with --report",
+        ),
+        (
             vec!["--immutable-id", "IMM1"],
             "give the report with --report",
         ),

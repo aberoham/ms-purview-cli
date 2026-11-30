@@ -331,6 +331,9 @@ pub struct Filters {
     /// Sender addresses as `sender_address` gives them; a row matching one
     /// is left out.
     pub exclude_senders: Vec<String>,
+    /// Sender domains, lowercased; a row's `sender_domain` must be one.
+    /// A sender that names no person has no domain and never matches.
+    pub sender_domains: Vec<String>,
     /// `Workload`, lowercased; compared ignoring case.
     pub workload: Option<String>,
     /// Whether Copilot conversations (`is_copilot_class`) are kept. They
@@ -348,6 +351,7 @@ impl Filters {
             && self.class_prefix.is_none()
             && self.senders.is_empty()
             && self.exclude_senders.is_empty()
+            && self.sender_domains.is_empty()
             && self.workload.is_none()
     }
 
@@ -391,6 +395,15 @@ impl Filters {
         if address
             .as_ref()
             .is_some_and(|address| self.exclude_senders.contains(address))
+        {
+            return false;
+        }
+        if !self.sender_domains.is_empty()
+            && !item
+                .sender
+                .as_deref()
+                .and_then(sender_domain)
+                .is_some_and(|domain| self.sender_domains.contains(&domain))
         {
             return false;
         }
@@ -878,6 +891,42 @@ mod tests {
             ..Filters::default()
         };
         assert_eq!(filtered(&filters), vec!["IMM4"]);
+    }
+
+    #[test]
+    fn the_sender_domain_filter_matches_the_domain_and_never_a_thread() {
+        let filters = Filters {
+            sender_domains: vec!["contoso.example".into()],
+            ..Filters::default()
+        };
+        assert_eq!(filtered(&filters), vec!["<m1@contoso.example>", "IMM4"]);
+        let filters = Filters {
+            sender_domains: vec!["fabrikam.example".into(), "thread.v2".into()],
+            ..Filters::default()
+        };
+        // `Name <addr>` gives the address's domain; a thread id has none.
+        assert_eq!(filtered(&filters), vec!["<m2@contoso.example>"]);
+        let row = one(",IMM9,IPM.Note,,A@CONTOSO.EXAMPLE,S,,,1,Exchange,True,L1");
+        let filters = Filters {
+            sender_domains: vec!["contoso.example".into()],
+            ..Filters::default()
+        };
+        assert!(filters.matches(&row));
+        let row =
+            one(",IMM9,IPM.Note,,a@contoso.example; b@contoso.example,S,,,1,Exchange,True,L1");
+        assert!(!filters.matches(&row));
+    }
+
+    #[test]
+    fn the_subject_filter_reads_a_teams_rows_title() {
+        let row = one(
+            ",IMM9,IPM.SkypeTeams.Message,,19:x@thread.v2,Orders go live today,,Group,1,Exchange,False,L1",
+        );
+        let filters = Filters {
+            subject: Some(Regex::new("go live").unwrap()),
+            ..Filters::default()
+        };
+        assert!(filters.matches(&row));
     }
 
     #[test]

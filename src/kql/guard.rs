@@ -374,10 +374,10 @@ impl Classified<'_> {
     }
 }
 
-/// Whether a node is of a kind that narrows when its text is specific: a
-/// term, a subject, a group or an OR. A date, a kind, an address property
-/// other than `participants:`, and a NOT never narrow, so pointing at one
-/// would not show what to change.
+/// Whether a node is of a kind that can narrow: a term or subject whose
+/// text is specific, a `participants:` restriction, or a group, AND or OR
+/// holding one. A date, a kind, another address property and a NOT never
+/// narrow, so pointing at one would not show what to change.
 fn could_narrow(node: &Node) -> bool {
     match node {
         Node::Leaf(leaf) => matches!(
@@ -385,6 +385,10 @@ fn could_narrow(node: &Node) -> bool {
             LeafKind::Phrase(_)
                 | LeafKind::Word(_)
                 | LeafKind::Restriction(Restriction::Subject { .. })
+                | LeafKind::Restriction(Restriction::Address {
+                    property: super::lexer::AddressProperty::Participants,
+                    ..
+                })
         ),
         Node::Not { .. } => false,
         Node::Group { inner, .. } => could_narrow(inner),

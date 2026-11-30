@@ -392,6 +392,11 @@ mod tests {
     fn a_group_of_filters_is_not_where_the_refusal_points() {
         let at = |kql: &str| analyse(kql, &GuardConfig::default()).unwrap().unnarrowed_at;
         assert_eq!(at("kind:email AND (kind:email) AND retention"), Some(33));
+        // An OR with a participants: branch points at its branch that fails.
+        assert_eq!(
+            at("sent>=2025-01-01 AND (participants:alex@contoso.example OR kind:email)"),
+            Some(60)
+        );
     }
 
     #[test]

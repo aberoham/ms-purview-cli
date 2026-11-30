@@ -179,8 +179,8 @@ From the queries sampled in one tenant (Observed):
 1. Whether a missing eDiscovery role gives 403 (not checked in PR 1.4; Assumption).
 2. Non-empty custodian and non-custodial source lists. Additional sources were observed
    in PR 7.0.
-5. Exports without Teams context (PR 4.1). An item report without it was observed in
-   PR 2.5.
+5. Exports of mail without Teams context (PR 4.1). An item report without it was
+   observed in PR 2.5, and an export of documents without it in PR 7.0.
 6. Case close and hold reads on a case with holds; PR 2.6 checked a case with none.
 7. Throttling.
 8. The shapes of `failed`, `partiallySucceeded`, `submissionFailed` and `resultInfo`.
@@ -589,12 +589,12 @@ codes and ratios are recorded here.
 - **Sources change what is searched, and `dataSourceScopes` does not show it.** The same
   query was estimated on four searches, each created with `allTenantMailboxes`. (Observed)
 
-  | Sources added | Locations searched | Mailboxes searched (`mailboxCount`) |
-  |---|---|---|
-  | none | the whole tenant's | the whole tenant's |
-  | one mailbox and two sites | about a thousandth as many | one |
-  | one site | the whole tenant's, plus the site | the whole tenant's |
-  | one mailbox with no hits and one OneDrive | a handful | none |
+  | Sources added | Locations searched |
+  |---|---|
+  | none | the whole tenant's |
+  | one mailbox and two sites | about a thousandth as many, all of them the named sources |
+  | one site | the whole tenant's, plus the site |
+  | one mailbox with no hits and one OneDrive | a handful, with hits only in the OneDrive |
 
   A mailbox source replaces the tenant-wide mailbox scope, even when that mailbox has no
   hits; a site source adds to it. `dataSourceScopes` read `allTenantMailboxes` throughout.

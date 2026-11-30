@@ -51,7 +51,8 @@ refresh, and the tool refuses a refresh whose permission set changed, each
 assigned user is expected to sign in once after an administrator changes the
 grant (Derived; to be observed). Sign in again the way you signed in before:
 `purview auth login --read-only` for a read-only session, since `purview auth
-login` alone records a read-write one.
+login` alone records a read-write one. The refresh error today names plain
+`purview auth login`; PR 7.1 makes it keep the session kind.
 
 Permissions are not enough on their own. The person signing in also needs a
 Purview role: membership of the eDiscovery Manager or eDiscovery Administrator

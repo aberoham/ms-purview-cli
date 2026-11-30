@@ -465,7 +465,7 @@ Planned in phase 7 (section 11): searches over named people and sites.
   /users?$filter=mail eq '<address>'`, then by `userPrincipalName`, then by
   `proxyAddresses/any(…)`, with a single quote in the address doubled as OData requires.
   The user's object id is its identity; the address sent as `email` is the user's
-  `mail`, which a read-back is compared with. Only with `--with-onedrive` is `GET
+  `mail`, which a read-back is compared with. Only with `--with-onedrive` (or `search source add --onedrive`) is `GET
   /users/{id}?$select=id,mySite` read; the OneDrive URL is always looked up, never typed.
   These reads go below `/v1.0/users`, outside the case routes, and may need a
   `ConsistencyLevel: eventual` header and a kept `$count` option for the alias form
@@ -474,13 +474,17 @@ Planned in phase 7 (section 11): searches over named people and sites.
   or (with `--with-onedrive`) without a `mySite`; two `--person` values that resolve to
   one user; a `--site` that repeats another or equals a looked-up OneDrive; a site URL
   that is not of the allowed form. Each refusal names the flag and its position on the
-  command line (`--person #3`, `--site #2`), never the value, in text and JSON alike.
+  command line (`--person #3`, `--site #2`), never the value, in text and JSON alike. Graph's error text from a source POST or a
+  directory read is not repeated either, since it can hold the address: an outcome shows the
+  flag position, the HTTP status and Graph's error code. The `$filter` value of a directory
+  read is redacted in `--verbose` lines and traces.
 - **The writes.** The search is created as today, with `allTenantMailboxes`, then each
   source is added with one `POST …/searches/{search}/additionalSources`, mailbox sources
   first, under one approval (section 6.2). The intended list (each source's kind and its
   canonical address or URL, and for a person the object id) is written into the search's
-  description between markers. `--description`, `--reason` and `--agreed-term` may not
-  contain the markers.
+  description between markers. The rendered description, whatever its template,
+  `{query_summary}`, `naming.marker` or flags put in it, is refused before anything is sent
+  if it holds the markers anywhere but in the one list the tool writes.
 - **The plan** names every source and says "Places no hold"; it no longer says "every
   mailbox in the tenant" for a search with sources.
 - **The guard** on `search create --person` follows section 6.3's named rule.
@@ -2747,8 +2751,9 @@ Anything other than these two shapes is refused:
 
 The plan pins the search id, its scope, its query and the canonical source list it
 verified. After approval, just before the action is sent, `recheck` reads the search and
-all three lists again and refuses with `SearchChanged` when anything differs from what
-the plan showed, not only from the description.
+all three lists again. A scope that is no longer `allTenantMailboxes` refuses as today
+(`ScopeUnverified` or `ScopeNotAllowed`); any other difference from what the plan showed,
+not only from the description, refuses with `SearchChanged`.
 
 After an estimate on a named search, the command compares the Locations file with the
 intended sources and warns about a location that was not intended or an intended source
@@ -3917,7 +3922,8 @@ marked there as a proposal are settled in review of PR 7.1.
   section 6.2; the named shape of the action preflight, the plan snapshot and `recheck`
   (section 6.4), and the location comparison after an estimate; the guard change of
   section 6.3; plans and effects that name sources; `docs/safety.md`, `docs/auth.md`,
-  `SKILL.md`, the manual page and `AGENTS.md`.
+  `SKILL.md`, the manual page and `AGENTS.md`. The refresh error that asks for a new sign-in
+  names `--read-only` when the stored session is read-only.
 - `contrib/create-purview-app.sh` and its fake `az` request `User.Read.All` and grant it,
   and add `eDiscovery.Read.All` to each Graph grant, so a `--read-only` sign-in needs no
   admin consent (a field test of v0.5.3 needed one). How `CONSENT=tenant`, `READ_ONLY=1`

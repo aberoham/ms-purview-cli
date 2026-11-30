@@ -567,8 +567,9 @@ codes and ratios are recorded here.
     directory object id and `displayName` the person's name. The documentation's example
     shows `mailbox,site` and a OneDrive URL for the same request; this tenant did not do
     that. (Observed)
-  - Each add changed the search's `lastModifiedBy` and `lastModifiedDateTime` to the
-    signed-in user and the tool's registration. (Observed)
+  - Each add set the search's `lastModifiedBy` to the signed-in user, with the tool's
+    registration as its application, and moved `lastModifiedDateTime` to the time of the
+    add. (Observed)
 - **A person's OneDrive.**
   - `userSource` by primary address with `includedSources: "site"`: **400** `Unable to find
     site for user. Try again with includedSources set to 'mailbox' or with another user.`
@@ -588,7 +589,7 @@ codes and ratios are recorded here.
 - **Sources change what is searched, and `dataSourceScopes` does not show it.** The same
   query was estimated on four searches, each created with `allTenantMailboxes`. (Observed)
 
-  | Sources added | Locations searched | Mailboxes |
+  | Sources added | Locations searched | Mailboxes searched (`mailboxCount`) |
   |---|---|---|
   | none | the whole tenant's | the whole tenant's |
   | one mailbox and two sites | about a thousandth as many | one |
@@ -608,21 +609,23 @@ codes and ratios are recorded here.
   `ArchiveMailBox` or `SystemMailbox` as before. (Observed) A tenant-wide estimate in the
   same session had a failed mailbox location (`GatewayTimeout`, "could be transient"), as
   in #63. (Observed)
-- **Item report of documents** (a search narrowed to one OneDrive, no Teams context): the
+- **Item report of documents** (a search holding a mailbox source with no hits and one
+  OneDrive site source, so every hit came from the OneDrive; no Teams context): the
   zip held the same Items, Locations, Settings and Summary files, with the same columns as a
   mail report; every row had `Workload` `SharePoint` and `Item class` `IPM.File`, with the
   file name, extension, original path, document link, document authors, created and modified
   times and `Native SHA 256` filled. `parse items` read it unchanged, and keyed every row by
   the `Internet message ID` column, which documents fill; what that value is for a file is
   not known. (Observed)
-- **Export of documents** (same search, `exportFormat: msg`, no Teams context): one report
-  part and one items part. Documents were at `SharePoint/Items/<32 hex>.<original
+- **Export of documents** (same search, `exportFormat: msg`, no Teams context): a report
+  part and an items part. Documents were at `SharePoint/Items/<32 hex>.<original
   extension>`, in their native format (PDF and Word most, then Excel, OneNote, PowerPoint,
   zip and a few others), beside the `Exchange/Items/<32 hex>.msg` layout of mail; `msg`
   applies to mail only. The report listed slightly fewer items than the estimate, and the
   part held slightly fewer files than the report. (Observed) `export index` refused the
-  part with "holds report files or other zips", because a user's own `.zip` or `.csv`
-  document looks like a report file. (Observed)
+  part with "holds report files or other zips". (Observed) The part held users' own `.zip`
+  documents, which the check takes for a nested report package; a document's `.csv` name
+  cannot match the report names it looks for. (Derived, from the code)
 - **Directory lookup for a OneDrive URL**, read with another client's token (the Azure
   command-line interface's), not yet with the tool's registration:
   - `GET /users/{address}` answered **404** for a primary address that is not the user's
@@ -632,8 +635,9 @@ codes and ratios are recorded here.
     user.
   - `GET /users/{id}?$select=id,mySite` returned the OneDrive URL with a trailing slash,
     where the site source read back its `webUrl` without one.
-  - An alias needs `proxyAddresses/any(…)`, with `ConsistencyLevel: eventual` and
-    `$count=true`.
+  - An alias was found with `proxyAddresses/any(…)`, sent with `ConsistencyLevel: eventual`
+    and `$count=true`. Whether the default query mode also serves it, as the documentation
+    says for equality filters, was not tried.
 
   (Observed) Which permission the tool needs for these reads, expected to be
   `User.Read.All` (Docs), is still to be checked with its own token.

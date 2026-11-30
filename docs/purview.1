@@ -376,8 +376,8 @@ or
 .Li unknown
 .Pq any other read error ,
 each exiting 0; a broken sign-in or failed refresh exits 1.
-Reads the download token expiry from local metadata without sending that
-token.
+Reads the download token expiry from the stored credential without sending
+that token.
 Accepts no subcommand-specific flags.
 .It Cm auth list
 List signed-in accounts from the local account metadata files;
@@ -485,8 +485,8 @@ with
 .Li CaseHasHolds ,
 and any failed or partial read refuses with
 .Li ClosePrecheckFailed ,
-except that a sign-in that cannot supply a token fails with
-.Li TokenUnavailable .
+except that a sign-in that cannot supply a token fails with its own
+authentication or credential-store error.
 Interactive approval requires typing the case name.
 Never reopens a case and never deletes local downloads; if the data directory
 holds downloads for the case, prints a notice naming the folder.
@@ -1075,7 +1075,9 @@ one, its conversation, date, and sender.
 The conversation is the report's
 .Li Conversation name ,
 else the normalised subject; the date is the report's, else the sent time.
-An item with an error, or with no report row, is always kept.
+An item with an error, or one that did not join a row of the given
+.Fl -report ,
+is always kept.
 .It Fl -entry Ar NAME
 Repeatable.
 Read only the named zip entry
@@ -1498,15 +1500,22 @@ Environment:
 Comma-separated column header names to include in table or
 .Fl -plain
 output.
-Commands check the names before sign-in, in every format, except
-.Cm case get ,
-.Cm search get ,
-.Cm operation get ,
-.Cm version
+Only the commands that print a table check the names, before sign-in and in
+every format:
+.Cm case list ,
+.Cm search list ,
+.Cm operation list ,
+.Cm download ,
+.Cm parse locations ,
+.Cm parse failures ,
+.Cm parse summary ,
+.Cm parse profile ,
+.Cm kql ,
 and
-.Cm auth list Fl -json ,
-which do not check them.
-Refused on write commands.
+.Cm auth list
+without
+.Fl -json .
+Other read commands ignore it, and write commands refuse it.
 Environment:
 .Ev PURVIEW_SELECT .
 .It Fl -account Ar EMAIL

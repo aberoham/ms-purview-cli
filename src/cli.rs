@@ -1643,6 +1643,18 @@ struct ExportReadArgs {
     )]
     immutable_ids: Vec<String>,
     #[arg(
+        long = "match",
+        value_name = "TERM",
+        help = "Mark each record's localMatch: whether its own text holds this word, phrase or prefix (word*); may be repeated"
+    )]
+    matches: Vec<String>,
+    #[arg(
+        long,
+        value_name = "KQL",
+        help = "Mark each record's localMatch by the words and phrases of this query, such as the search's contentQuery"
+    )]
+    match_query: Option<String>,
+    #[arg(
         long,
         help = "Write JSON Lines, the default; refused with --json or PURVIEW_JSON"
     )]
@@ -2786,6 +2798,7 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
             "the filters and --immutable-id read the report's rows; give the report with --report",
         ));
     }
+    let matcher = crate::export::hits::Matcher::new(&args.matches, args.match_query.as_deref())?;
     let options = crate::msg::ParseOptions {
         body: match args.body {
             BodyArg::Text => crate::msg::BodyWanted::Text,
@@ -2793,6 +2806,7 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
             BodyArg::None => crate::msg::BodyWanted::None,
         },
         headers: args.headers,
+        match_text: matcher.is_some(),
     };
     let request = ReadRequest {
         zips: args.zips,
@@ -2808,6 +2822,7 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
         filters,
         entries,
         immutable_ids,
+        matcher,
     };
     let produced = crate::export::read::run(env, output, &request)?;
     Ok(Outcome {

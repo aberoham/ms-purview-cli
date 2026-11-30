@@ -112,6 +112,9 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     "entry",
     "part",
     "errorDetail",
+    // The terms a record matched, which `--match-query` may take from a
+    // search's `contentQuery`, itself tenant text.
+    "matchedTerms",
     // `parse items` records: the title and key as senders wrote them, and
     // the domain taken from the sender.
     "title",

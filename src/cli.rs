@@ -615,13 +615,15 @@ struct QueryArgs {
     #[arg(
         long = "term",
         value_name = "TEXT",
-        help = "A word or phrase to search for, quoted in the query; repeat for more, all ORed"
+        help = "A word or phrase to search for, quoted in the query; repeat for more, all ORed; \
+                the group is ANDed with --participant and the other flags"
     )]
     terms: Vec<String>,
     #[arg(
         long = "participant",
         value_name = "ADDR",
-        help = "A full address that sent or received the item; repeat for more, all ORed"
+        help = "A full address that sent or received the item; repeat for more, all ORed; \
+                the group is ANDed with --term and the other flags"
     )]
     participants: Vec<String>,
     #[arg(

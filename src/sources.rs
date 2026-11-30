@@ -32,6 +32,14 @@ impl SiteUrl {
     /// space, a control character, `;`, `[` or `]`, so that it can be
     /// written into the intended list as typed.
     pub fn parse(text: &str) -> Option<Self> {
+        // A port, even the default one that URL parsing drops, is refused
+        // as typed.
+        let authority = text
+            .strip_prefix("https://")
+            .map(|rest| rest.split('/').next().unwrap_or_default());
+        if authority.is_some_and(|authority| authority.contains(':')) {
+            return None;
+        }
         if text
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ';' | '[' | ']'))
@@ -415,6 +423,13 @@ pub fn differences(list: &IntendedList, items: &[Value]) -> Vec<String> {
     problems
 }
 
+/// Whether `items` hold a user source for the user `id`, of any shape.
+pub fn user_source_present(id: &str, items: &[Value]) -> bool {
+    items
+        .iter()
+        .any(|item| matches!(present(item).0, Present::User { id: Some(found), .. } if found == id))
+}
+
 /// Whether `intended` is among `items`, by the same rule as `differences`.
 pub fn is_present(intended: &Intended, items: &[Value]) -> bool {
     items.iter().any(|item| matches(intended, &present(item).0))
@@ -476,6 +491,7 @@ mod tests {
             "http://contoso.sharepoint.example/sites/a",
             "https://user@contoso.sharepoint.example/sites/a",
             "https://contoso.sharepoint.example:8443/sites/a",
+            "https://contoso.sharepoint.example:443/sites/a",
             "https://contoso.sharepoint.example/sites/a?x=1",
             "https://contoso.sharepoint.example/sites/a#b",
             "https://contoso.sharepoint.example/sites/a b",

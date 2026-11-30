@@ -303,8 +303,8 @@ pub async fn check_search(
         Some(_) => {
             return Err(PurviewError::ScopeNotAllowed(format!(
                 "search {} has a dataSourceScopes other than {ALL_TENANT_MAILBOXES}, and an action \
-                 runs only on a search over every tenant mailbox and nothing else; nothing was \
-                 sent",
+                 runs only on a search with that scope, over every tenant mailbox or over the \
+                 named sources of its intended list; nothing was sent",
                 search.id
             )))
         }

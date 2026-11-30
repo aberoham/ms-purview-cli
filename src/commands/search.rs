@@ -1004,6 +1004,43 @@ impl SourceAdd {
     }
 }
 
+/// The additional sources of a search, read to the end, for `search
+/// source add`: a failed read keeps only Graph's code and status, since its
+/// message can quote an address.
+async fn sources_to_add_to(
+    graph: &crate::graph::GraphClient,
+    case: CaseId,
+    search: SearchId,
+    log: &mut (dyn Write + Send),
+) -> Result<Vec<Value>> {
+    additional_sources(graph, case, search, log)
+        .await
+        .map_err(|error| {
+            if error.is_token_unavailable() {
+                return error;
+            }
+            let (code, status) = error.metadata();
+            PurviewError::SourcesUnverified(format!(
+                "the additional sources of search {search} could not be read to their end                  ({code}, HTTP {status}), so the source cannot be shown to be missing; nothing was                  sent"
+            ))
+        })
+}
+
+/// Refuses a mailbox whose user already has a user source of another
+/// shape on the search: Graph refuses a second user source for the same
+/// mailbox (Observed), and the existing one does not match the list.
+fn conflicting_user_source(list: &IntendedList, index: usize, items: &[Value]) -> Result<()> {
+    if let Intended::Mailbox { id, .. } = &list.sources()[index] {
+        if crate::sources::user_source_present(id, items) {
+            return Err(PurviewError::SourceRefused(format!(
+                "{} has a user source on the search already, but not one that matches the                  intended list (another includedSources or address); nothing was sent. Create a                  new search",
+                list.label(index)
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The additional sources of a search, read to the end.
 async fn additional_sources(
     graph: &crate::graph::GraphClient,
@@ -1105,19 +1142,7 @@ impl WriteCommand for SourceAdd {
                 )));
             }
         }
-        let items = additional_sources(preflight.graph, case.id, search.id, preflight.log)
-            .await
-            .map_err(|error| {
-                if error.is_token_unavailable() {
-                    return error;
-                }
-                let (code, status) = error.metadata();
-                PurviewError::SourcesUnverified(format!(
-                    "the additional sources of search {} could not be read to their end ({code}, \
-                     HTTP {status}), so the source cannot be shown to be missing; nothing was sent",
-                    search.id
-                ))
-            })?;
+        let items = sources_to_add_to(preflight.graph, case.id, search.id, preflight.log).await?;
         let source = &list.sources()[index];
         if crate::sources::is_present(source, &items) {
             return Err(PurviewError::SourceRefused(format!(
@@ -1126,6 +1151,7 @@ impl WriteCommand for SourceAdd {
                 search.id
             )));
         }
+        conflicting_user_source(&list, index, &items)?;
         let body = serde_json::to_value(source.body())?;
         let effects = vec![
             format!(
@@ -1191,16 +1217,37 @@ impl WriteCommand for SourceAdd {
             crate::sources::Found::One(again) if again == list => {}
             _ => return Err(changed("its intended list is not the one shown")),
         }
-        let items = additional_sources(preflight.graph, case, search, preflight.log)
-            .await
-            .map_err(|error| {
-                error.context(format!(
-                    "reading the sources of search {search} again after approval; nothing was \
-                     sent"
-                ))
-            })?;
+        let items = sources_to_add_to(preflight.graph, case, search, preflight.log).await?;
         if crate::sources::is_present(&list.sources()[index], &items) {
             return Err(changed(&format!("{} is present now", list.label(index))));
+        }
+        conflicting_user_source(&list, index, &items)?;
+        // The person again: the directory must still give the listed user
+        // the listed address (or OneDrive) just before it is sent.
+        if let Some(address) = &self.person {
+            let person = find_person(
+                preflight.graph,
+                address,
+                "--person",
+                self.onedrive,
+                preflight.log,
+            )
+            .await?;
+            let same = match &list.sources()[index] {
+                Intended::Mailbox { id, mail } => {
+                    person.id == *id && person.mail.eq_ignore_ascii_case(mail)
+                }
+                Intended::OneDrive { id, url } => {
+                    person.id == *id && person.onedrive.as_ref().is_some_and(|now| now.same(url))
+                }
+                Intended::Site { .. } => false,
+            };
+            if !same {
+                return Err(changed(&format!(
+                    "the directory no longer gives {} as the intended list holds it",
+                    list.label(index)
+                )));
+            }
         }
         Ok(())
     }

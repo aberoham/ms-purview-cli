@@ -14,7 +14,7 @@
 //! section 6.2): the create, then one `AddSource` per source, whose path
 //! holds `{search}` until the create answers. One approval covers the
 //! series; `ApprovedWrite::split_series` yields the create, and
-//! `PendingSources::bind` the source requests, each sent once.
+//! `PendingSources::bind_sources` the source requests, each sent once.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -459,7 +459,10 @@ impl PendingSources {
     /// send order, with that search's id. The id comes only from the
     /// create's own answer, `response`, and must parse as a `SearchId`;
     /// `None` when it does not, and then nothing can be sent.
-    pub fn bind(self, response: &WriteResponse) -> Option<(SearchId, Vec<ApprovedWrite>)> {
+    pub(crate) fn bind_sources(
+        self,
+        response: &WriteResponse,
+    ) -> Option<(SearchId, Vec<ApprovedWrite>)> {
         let search = response
             .body
             .as_ref()
@@ -992,7 +995,7 @@ mod tests {
         };
         let search = SearchId::parse("00000000-0000-4000-8000-000000000012").unwrap();
         let (bound, sources) = pending
-            .bind(&answer(Some(json!({"id": search.to_string()}))))
+            .bind_sources(&answer(Some(json!({"id": search.to_string()}))))
             .unwrap();
         assert_eq!(bound, search);
         assert_eq!(sources.len(), 2);

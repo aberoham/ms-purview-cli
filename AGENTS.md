@@ -656,7 +656,7 @@ No route may add custodians, non-custodial data sources or holds;
 A search with sources is the one plan that holds several requests: the
 create, then one `AddSource` per source (`WritePlan::with_sources`), under
 one approval. `ApprovedWrite::split_series` yields the create and a
-`PendingSources`, which `bind` fills with the search id from the create's
+`PendingSources`, which `bind_sources` fills with the search id from the create's
 answer; the runner sends them from its one `send_write` call, and the first
 source that does not succeed stops the series.
 

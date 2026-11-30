@@ -2519,7 +2519,7 @@ one plan that holds several requests, decided with the design on 30 November 202
   section 6.2 above.
 - **Binding.** `ApprovedWrite::split_series` yields the create, which carries the whole
   plan, and a `PendingSources` that is not `Clone`; a second split yields none.
-  `PendingSources::bind` takes the create's own answer and binds `{search}` to its `id`,
+  `PendingSources::bind_sources`, which only the write runner calls (a source scan checks it), takes the create's own answer and binds `{search}` to its `id`,
   which must parse as a `SearchId`; only that typed path segment can be bound. A create that answers
   without a usable id stops the series before any source request, exits 4, and never binds
   a search found by name.

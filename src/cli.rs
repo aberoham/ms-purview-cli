@@ -230,12 +230,14 @@ Examples:
     #[command(
         about = "Run a search's estimate: hit counts per location, without collecting items",
         long_about = "\
-Run an estimate of a search over every tenant mailbox: the counts of items \
-and locations with hits, without collecting any item. Before anything is \
-sent, the search must cover all tenant mailboxes and nothing else, with no \
-custodian, non-custodial or additional sources, and its query must pass the \
-guard against generic tenant-wide searches (--allow-generic with --reason \
-overrides a query that is not narrowed). An estimate of the case not yet \
+Run an estimate of a search: the counts of items and locations with hits, \
+without collecting any item. Before anything is sent, the search must cover \
+all tenant mailboxes with no custodian, non-custodial or additional sources, \
+or be a search over named people whose additional sources equal the intended \
+list in its description ('search create --person'); and its query must pass \
+the guard against generic tenant-wide searches (--allow-generic with --reason \
+overrides a query that is not narrowed; on a named search the generic-term \
+rule does not apply). An estimate of the case not yet \
 finished may be a duplicate, and needs --allow-concurrent.
 
 After approval, the estimate is polled to its end, then its report zip is \
@@ -254,12 +256,12 @@ Examples:
     #[command(
         about = "Run a search's item report: one row of metadata per item copy, no content",
         long_about = "\
-Run an item report of a search over every tenant mailbox: a zip with one \
-row of metadata (sender, recipients, subject, dates, location) per copy of \
-each item found, and no message bodies or attachments. The search gets the \
-same checks as for estimate: every tenant mailbox and nothing else, no \
-sources, and a query that passes the guard (--allow-generic with --reason \
-overrides a query that is not narrowed).
+Run an item report of a search: a zip with one row of metadata (sender, \
+recipients, subject, dates, location) per copy of each item found, and no \
+message bodies or attachments. The search gets the same checks as for \
+estimate: every tenant mailbox with no sources, or named sources equal to \
+its intended list, and a query that passes the guard (--allow-generic with \
+--reason overrides a query that is not narrowed).
 
 The size of the search's latest estimate must be within \
 volume.max_export_size in config.json (default 10GiB). A larger estimate, \
@@ -1476,11 +1478,12 @@ enum ExportCommand {
     #[command(
         about = "Export a search's items as .msg files, with their item report",
         long_about = "\
-Run an export of a search over every tenant mailbox: a copy of every item \
-found, with its message body and attachments, as .msg files in one or more \
-Items.*.zip parts, and the item report in a Reports-…zip part. The search \
-gets the same checks as for report: every tenant mailbox and nothing else, \
-no sources, a query that passes the guard (--allow-generic with --reason \
+Run an export of a search: a copy of every item found, with its message \
+body and attachments, as .msg files in one or more Items.*.zip parts \
+(documents in their own format), and the item report in a Reports-…zip \
+part. The search gets the same checks as for report: every tenant mailbox \
+with no sources, or named sources equal to its intended list, a query that \
+passes the guard (--allow-generic with --reason \
 overrides a query that is not narrowed), and a latest estimate within \
 volume.max_export_size in config.json (default 10GiB), else --allow-large \
 with --reason. An export holds more than the estimate counts, and its \
@@ -3587,7 +3590,7 @@ async fn run_write(
                         }
                     });
                     let bound = match (pending.take(), &created) {
-                        (Some(pending), Some((_, response))) => pending.bind(response),
+                        (Some(pending), Some((_, response))) => pending.bind_sources(response),
                         _ => None,
                     };
                     if let (Some((search, requests)), Some(series)) = (bound, series.as_mut()) {

@@ -1119,3 +1119,98 @@ async fn source_add_rereads_the_sources_after_approval() {
     assert_eq!(run.json()["error"]["code"], "SearchChanged");
     assert!(writes(&harness).await.is_empty());
 }
+
+// Fixes after the second review.
+
+/// A case and a search with Alex's mailbox and a site in its list, for
+/// `search source add --person`.
+async fn ready_for_person_add(harness: &Harness) {
+    get(
+        harness,
+        &format!("{CASES}/{CASE}"),
+        graph_fixture("case-get.json", &harness.graph.uri()),
+    )
+    .await;
+    get(
+        harness,
+        &format!("{CASES}/{CASE}/searches/{SEARCH}"),
+        search_record(Some(&alex_and_site())),
+    )
+    .await;
+}
+
+fn add_alex() -> Vec<&'static str> {
+    vec![
+        "search", "source", "add", CASE, SEARCH, "--person", ALEX, "--json", "--yes",
+    ]
+}
+
+#[tokio::test]
+async fn source_add_refuses_a_user_source_of_another_shape() {
+    let harness = signed_in().await;
+    ready_for_person_add(&harness).await;
+    person(&harness, ALEX, ALEX_ID, None).await;
+    let mut wider = user_source(ALEX_ID, ALEX);
+    wider["includedSources"] = json!("mailbox,site");
+    get(&harness, &sources_path(SEARCH), page(vec![wider])).await;
+    let run = harness.run(&add_alex()).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "SourceRefused");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("not one that matches"),
+        "{error}"
+    );
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn source_add_keeps_graphs_text_out_of_a_failed_reread() {
+    let harness = signed_in().await;
+    ready_for_person_add(&harness).await;
+    person(&harness, ALEX, ALEX_ID, None).await;
+    Mock::given(method("GET"))
+        .and(path(sources_path(SEARCH)))
+        .respond_with(json_response(200, page(Vec::new())))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(sources_path(SEARCH)))
+        .respond_with(json_response(
+            403,
+            json!({"error": {"code": "Forbidden", "message": format!("denied for {ALEX}")}}),
+        ))
+        .with_priority(2)
+        .mount(&harness.graph)
+        .await;
+    let run = harness.run(&add_alex()).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = run.json()["error"].clone();
+    assert_eq!(error["code"], "SourcesUnverified");
+    assert!(!error.to_string().contains("alex@"), "{error}");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn source_add_rereads_the_person_after_approval() {
+    let harness = signed_in().await;
+    ready_for_person_add(&harness).await;
+    get(&harness, &sources_path(SEARCH), page(Vec::new())).await;
+    // The directory gives the address to another user after the plan.
+    get_then(
+        &harness,
+        "/v1.0/users",
+        page(vec![json!({"id": ALEX_ID, "mail": ALEX})]),
+        page(vec![json!({"id": SAM_ID, "mail": ALEX})]),
+    )
+    .await;
+    let run = harness.run(&add_alex()).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "SearchChanged");
+    assert!(writes(&harness).await.is_empty());
+}

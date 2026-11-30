@@ -1959,7 +1959,10 @@ exits 1 with
 .Sh THE GUARD
 Every search created or run by
 .Nm
-covers all tenant mailboxes.
+covers all tenant mailboxes, unless it was made with
+.Fl -person ,
+when it covers only its named sources and the generic-term rule does not
+apply.
 The guard refuses queries that are not narrowed before any Purview write is
 sent.
 A query given on the command line is checked before sign-in; the saved query

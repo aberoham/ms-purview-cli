@@ -4667,9 +4667,13 @@ mod tests {
             "--participant",
             "alex@contoso.example",
         ];
+        // kql reads config.json, so each run gets an empty directory of its
+        // own rather than the host's configuration.
         let run = |vars: &'static [(&'static str, &'static str)],
                    flags: &'static [&'static str]| async move {
+            let dir = tempfile::tempdir().unwrap();
             let (mut env, captured) = Env::in_memory();
+            env.config_dir = Some(dir.path().join("config"));
             with_vars(&mut env, vars);
             let mut argv = vec!["purview"];
             argv.extend_from_slice(flags);
@@ -4701,6 +4705,31 @@ mod tests {
         assert_eq!(outcome.exit_code, 1);
         assert!(captured.stdout.text().is_empty());
         assert!(captured.stderr.text().starts_with("Error: "));
+
+        // So does an invalid variable, and a failure after parsing.
+        for (vars, argv) in [
+            (
+                &[("PURVIEW_JSON", "true"), ("PURVIEW_PLAIN", "yes")][..],
+                &["purview", "--plain", "version"][..],
+            ),
+            (
+                &[("PURVIEW_JSON", "true")][..],
+                &["purview", "--plain", "kql", "--term", "retention"][..],
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut env, captured) = Env::in_memory();
+            env.config_dir = Some(dir.path().join("config"));
+            with_vars(&mut env, vars);
+            let outcome = execute_with(env, argv.to_vec()).await;
+            assert_eq!(outcome.exit_code, 1, "{argv:?}");
+            assert!(outcome.stdout_value.is_none(), "{argv:?}");
+            assert!(
+                captured.stderr.text().contains("Error: "),
+                "{argv:?}: {}",
+                captured.stderr.text()
+            );
+        }
     }
 
     #[tokio::test]
@@ -4985,6 +5014,15 @@ mod tests {
         assert!(!json_requested(&args(&["purview", "--", "--json"]), false));
         assert!(!json_requested(&args(&["--json"]), false));
         assert!(json_requested(&args(&["purview"]), true));
+        assert!(!json_requested(&args(&["purview", "--plain", "x"]), true));
+        assert!(json_requested(
+            &args(&["purview", "x", "--", "--plain"]),
+            true
+        ));
+        assert!(json_requested(
+            &args(&["purview", "--plain", "--json"]),
+            true
+        ));
     }
 
     #[test]

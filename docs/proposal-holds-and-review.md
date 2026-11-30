@@ -24,7 +24,8 @@ Status: draft for review. It answers #61 (holds) and #62 (review sets), and buil
 From one tenant's unified audit log for eDiscovery, one month (Observed in the audit log). It
 shows habits in that extract, not a population.
 
-- Every hold created held all content, with no query. Some had both mailbox and site
+- Every hold created had an empty query field, which Graph documents as holding all content
+  in the locations. Some had both mailbox and site
   locations, some a mailbox alone, and some showed no locations at creation.
 - Most hold updates showed no visible change in the log; some changed mailbox and site
   locations.

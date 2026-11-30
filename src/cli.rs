@@ -482,8 +482,9 @@ struct ItemFilterArgs {
         long,
         value_name = "DOMAIN",
         help = "Keep rows whose sender's address is at DOMAIN, ignoring case, such as \
-                contoso.example; repeat for any of several. A Teams thread or a list of \
-                addresses never matches"
+                contoso.example; repeat for any of several. The domain is matched as the \
+                report gives it, before identity.domain_aliases. A Teams thread or a list \
+                of addresses never matches"
     )]
     sender_domain: Vec<String>,
     #[arg(
@@ -2581,10 +2582,11 @@ impl ItemFilterArgs {
     }
 }
 
-/// A `--sender-domain` value, trimmed and lowercased: dot-separated labels
-/// of letters, digits and hyphens, at least two, none empty or starting or
-/// ending with a hyphen. Anything else, an address included, is refused
-/// without repeating the value.
+/// A `--sender-domain` value, trimmed and lowercased: at least two
+/// dot-separated labels of letters (in any script, as a report can give
+/// them), digits and hyphens, none empty or starting or ending with a
+/// hyphen. Anything else, an address included, is refused without
+/// repeating the value.
 fn sender_domain_arg(value: &str) -> Result<String> {
     explicit("--sender-domain", value)?;
     let domain = value.trim().to_lowercase();
@@ -2593,7 +2595,7 @@ fn sender_domain_arg(value: &str) -> Result<String> {
             && label.len() <= 63
             && !label.starts_with('-')
             && !label.ends_with('-')
-            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && label.chars().all(|c| c.is_alphanumeric() || c == '-')
     };
     let labels: Vec<&str> = domain.split('.').collect();
     if domain.len() > 253 || labels.len() < 2 || !labels.iter().all(|part| label(part)) {
@@ -4550,6 +4552,17 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    #[test]
+    fn a_sender_domain_may_use_any_script_but_not_invisible_characters() {
+        assert_eq!(
+            sender_domain_arg(" Bücher.Contoso.Example ").unwrap(),
+            "bücher.contoso.example"
+        );
+        for value in ["a\u{200b}b.example", "-a.example", "a..example", "example"] {
+            assert!(sender_domain_arg(value).is_err(), "{value:?}");
+        }
+    }
 
     fn with_vars(env: &mut Env, vars: &[(&str, &str)]) {
         for (name, value) in vars {

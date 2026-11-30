@@ -234,6 +234,94 @@ static HR: LazyLock<Regex> =
 /// The HTML as plain text: cleaned, converted with no markers and no
 /// link footnotes, then with VML leftovers and trailing spaces removed.
 /// `None` when it cannot be converted, including a panic in the converter.
+/// The targets of the links in `html`: each `href` attribute's value
+/// outside comments, in the order the markup gives them, with character
+/// references (`&#101;`, `&amp;`) and percent escapes decoded, so that
+/// `/r&#101;newal` reads as `/renewal`. The text `html_to_text` makes never
+/// shows them, so local matching reads them here; they are never output.
+pub fn link_targets(html: &str) -> Vec<String> {
+    static COMMENT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<!--.*?(?:-->|\z)").expect("a valid pattern"));
+    static HREF: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)[\s"'/]href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#)
+            .expect("a valid pattern")
+    });
+    let html = COMMENT.replace_all(html, " ");
+    HREF.captures_iter(&html)
+        .filter_map(|captures| {
+            captures
+                .get(1)
+                .or_else(|| captures.get(2))
+                .or_else(|| captures.get(3))
+        })
+        .map(|target| percent_decoded(&references_decoded(target.as_str())))
+        .filter(|target| !target.trim().is_empty())
+        .collect()
+}
+
+/// `text` with its character references decoded as HTML decodes them in
+/// an attribute: numeric ones, and every named one in HTML's table, with or
+/// without its `;` where HTML allows that. In an attribute, a reference
+/// without its `;` that `=` or a letter or digit follows is left as it is,
+/// so `?a=1&amp=2` and `&quota=5` keep their names. Anything else is kept.
+fn references_decoded(text: &str) -> String {
+    use markup5ever::data::NAMED_ENTITIES;
+    static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)&(?:#x([0-9a-f]{1,6});?|#([0-9]{1,7});?|([a-z][a-z0-9]{0,31};?))")
+            .expect("a valid pattern")
+    });
+    REFERENCE
+        .replace_all(text, |captures: &regex::Captures<'_>| {
+            let code = captures
+                .get(1)
+                .and_then(|hex| u32::from_str_radix(hex.as_str(), 16).ok())
+                .or_else(|| captures.get(2).and_then(|dec| dec.as_str().parse().ok()));
+            if let Some(code) = code {
+                return char::from_u32(code).unwrap_or(' ').to_string();
+            }
+            let name = captures.get(3).map_or("", |name| name.as_str());
+            let end = captures.get(0).map_or(0, |whole| whole.end());
+            let followed = text[end..]
+                .chars()
+                .next()
+                .is_some_and(|next| next == '=' || next.is_ascii_alphanumeric());
+            if !name.ends_with(';') && followed {
+                return captures[0].to_owned();
+            }
+            match NAMED_ENTITIES.get(name) {
+                Some(&(first, second)) if first != 0 => [first, second]
+                    .into_iter()
+                    .filter(|code| *code != 0)
+                    .filter_map(char::from_u32)
+                    .collect(),
+                _ => captures[0].to_owned(),
+            }
+        })
+        .into_owned()
+}
+
+/// `text` with each `%XX` escape decoded, read as UTF-8 with any byte that
+/// is not replaced.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = |byte: u8| (byte as char).to_digit(16);
+        match (bytes[at], bytes.get(at + 1), bytes.get(at + 2)) {
+            (b'%', Some(&high), Some(&low)) if hex(high).is_some() && hex(low).is_some() => {
+                out.push((hex(high).unwrap_or(0) * 16 + hex(low).unwrap_or(0)) as u8);
+                at += 3;
+            }
+            (byte, _, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub fn html_to_text(html: &str) -> Option<String> {
     let cleaned = REMOVED_HTML.replace_all(html, "");
     let cleaned = VML_STYLE.replace_all(&cleaned, "");
@@ -267,6 +355,31 @@ pub fn html_to_text(html: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_targets_are_decoded_and_comments_left_out() {
+        let html = r#"<p><a href="/r&#101;newal">open</a> <a HREF='/a&amp;b%2Dc'>x</a>
+            <!-- href="/decoy" --> <area href=/plain&#x41;>
+            <a href="">empty</a> <a title="href=/attr">t</a></p>"#;
+        // An attribute value that reads as `href=` is taken too: it can only
+        // add a match, which is the safe direction.
+        assert_eq!(
+            link_targets(html),
+            ["/renewal", "/a&b-c", "/plainA", "/attr"]
+        );
+        // An unclosed comment hides the rest; a bad escape is kept.
+        assert_eq!(link_targets(r#"<!-- <a href="/x">"#), Vec::<String>::new());
+        assert_eq!(link_targets(r#"<a href="/%zz&nosuch;">"#), ["/%zz&nosuch;"]);
+        assert_eq!(
+            link_targets(r#"<a href="/caf&eacute;-&Eacute;t&eacute&#233">"#),
+            ["/café-Étéé"]
+        );
+        // Query names that begin like a reference keep their names.
+        assert_eq!(
+            link_targets(r#"<a href="/r?id=1&quota=5&amp=1&gtm=2&amplitude=3&amp;x=4">"#),
+            ["/r?id=1&quota=5&amp=1&gtm=2&amplitude=3&x=4"]
+        );
+    }
 
     #[test]
     fn html_is_preferred_and_cleaned() {

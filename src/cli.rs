@@ -2064,7 +2064,7 @@ async fn drive<P>(
     let mut printer = Printer::default();
     let mut outcome = match (parsed, defaults) {
         (Ok((globals, payload)), Ok(defaults)) => {
-            let json_mode = globals.json || defaults.json;
+            let json_mode = output_format(&globals, &defaults) == OutputFormat::Json;
             let result = match (
                 output_options(&globals, &defaults),
                 Globals::new(&globals, &defaults),
@@ -2091,7 +2091,7 @@ async fn drive<P>(
             );
             printer.fail(
                 &mut env,
-                globals.json || json_default,
+                globals.json || (json_default && !globals.plain),
                 &PurviewError::message(message),
             )
         }
@@ -2106,21 +2106,31 @@ async fn drive<P>(
     outcome
 }
 
+/// The output format: a flag given on the command line wins over the
+/// `PURVIEW_*` variable behind the other one, so `--plain` overrides
+/// `PURVIEW_JSON=true` and `--json` overrides `PURVIEW_PLAIN=true`. With
+/// both flags, or both variables and no flag, JSON wins.
+fn output_format(cli: &GlobalArgs, defaults: &FlagDefaults) -> OutputFormat {
+    if cli.json {
+        OutputFormat::Json
+    } else if cli.plain {
+        OutputFormat::Plain
+    } else if defaults.json {
+        OutputFormat::Json
+    } else if defaults.plain {
+        OutputFormat::Plain
+    } else {
+        OutputFormat::Table
+    }
+}
+
 fn output_options(cli: &GlobalArgs, defaults: &FlagDefaults) -> Result<OutputOptions> {
-    let json = cli.json || defaults.json;
-    let plain = cli.plain || defaults.plain;
     let select = match cli.select.as_deref() {
         Some(value) => explicit("--select", value)?,
         None => defaults.select.clone().unwrap_or_default(),
     };
     Ok(OutputOptions {
-        format: if json {
-            OutputFormat::Json
-        } else if plain {
-            OutputFormat::Plain
-        } else {
-            OutputFormat::Table
-        },
+        format: output_format(cli, defaults),
         select,
         results_only: cli.results_only || defaults.results_only,
         wrap_untrusted: cli.wrap_untrusted || defaults.wrap_untrusted,
@@ -2268,14 +2278,12 @@ fn json_document(env: &Env, value: &Value) -> Option<(Value, Vec<u8>)> {
 }
 
 /// Whether a command line Clap refused asked for JSON: `--json` before any
-/// `--`, or `PURVIEW_JSON=true` in `Env`.
+/// `--`, or `PURVIEW_JSON=true` in `Env` unless `--plain` was given, as in
+/// `output_format`.
 fn json_requested(args: &[OsString], json_default: bool) -> bool {
-    json_default
-        || args
-            .iter()
-            .skip(1)
-            .take_while(|arg| *arg != "--")
-            .any(|arg| arg == "--json")
+    let flags: Vec<&OsString> = args.iter().skip(1).take_while(|arg| *arg != "--").collect();
+    flags.iter().any(|arg| *arg == "--json")
+        || (json_default && !flags.iter().any(|arg| *arg == "--plain"))
 }
 
 async fn run(
@@ -4651,6 +4659,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_format_flag_wins_over_the_other_formats_variable() {
+        const KQL: [&str; 5] = [
+            "kql",
+            "--term",
+            "orders-api",
+            "--participant",
+            "alex@contoso.example",
+        ];
+        // kql reads config.json, so each run gets an empty directory of its
+        // own rather than the host's configuration.
+        let run = |vars: &'static [(&'static str, &'static str)],
+                   flags: &'static [&'static str]| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut env, captured) = Env::in_memory();
+            env.config_dir = Some(dir.path().join("config"));
+            with_vars(&mut env, vars);
+            let mut argv = vec!["purview"];
+            argv.extend_from_slice(flags);
+            argv.extend_from_slice(&KQL);
+            let outcome = execute_with(env, argv).await;
+            assert_eq!(outcome.exit_code, 0, "{}", captured.stderr.text());
+            captured.stdout.text()
+        };
+        let is_json = |text: &str| serde_json::from_str::<Value>(text).is_ok();
+        assert!(!is_json(
+            &run(&[("PURVIEW_JSON", "true")], &["--plain"]).await
+        ));
+        assert!(run(&[("PURVIEW_JSON", "true")], &["--plain"])
+            .await
+            .contains('\t'));
+        assert!(is_json(
+            &run(&[("PURVIEW_PLAIN", "true")], &["--json"]).await
+        ));
+        assert!(is_json(&run(&[("PURVIEW_JSON", "true")], &[]).await));
+        assert!(is_json(
+            &run(&[("PURVIEW_JSON", "true"), ("PURVIEW_PLAIN", "true")], &[]).await
+        ));
+        assert!(is_json(&run(&[], &["--plain", "--json"]).await));
+
+        // An argument error follows the same rule.
+        let (mut env, captured) = Env::in_memory();
+        with_vars(&mut env, &[("PURVIEW_JSON", "true")]);
+        let outcome = execute_with(env, ["purview", "--plain", "version", "--bogus"]).await;
+        assert_eq!(outcome.exit_code, 1);
+        assert!(captured.stdout.text().is_empty());
+        assert!(captured.stderr.text().starts_with("Error: "));
+
+        // So does an invalid variable, and a failure after parsing.
+        for (vars, argv) in [
+            (
+                &[("PURVIEW_JSON", "true"), ("PURVIEW_PLAIN", "yes")][..],
+                &["purview", "--plain", "version"][..],
+            ),
+            (
+                &[("PURVIEW_JSON", "true")][..],
+                &["purview", "--plain", "kql", "--term", "retention"][..],
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut env, captured) = Env::in_memory();
+            env.config_dir = Some(dir.path().join("config"));
+            with_vars(&mut env, vars);
+            let outcome = execute_with(env, argv.to_vec()).await;
+            assert_eq!(outcome.exit_code, 1, "{argv:?}");
+            assert!(outcome.stdout_value.is_none(), "{argv:?}");
+            assert!(
+                captured.stderr.text().contains("Error: "),
+                "{argv:?}: {}",
+                captured.stderr.text()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn an_invalid_flag_variable_is_an_argument_error() {
         let (mut env, captured) = Env::in_memory();
         with_vars(&mut env, &[("PURVIEW_PLAIN", "yes")]);
@@ -4932,6 +5014,15 @@ mod tests {
         assert!(!json_requested(&args(&["purview", "--", "--json"]), false));
         assert!(!json_requested(&args(&["--json"]), false));
         assert!(json_requested(&args(&["purview"]), true));
+        assert!(!json_requested(&args(&["purview", "--plain", "x"]), true));
+        assert!(json_requested(
+            &args(&["purview", "x", "--", "--plain"]),
+            true
+        ));
+        assert!(json_requested(
+            &args(&["purview", "--plain", "--json"]),
+            true
+        ));
     }
 
     #[test]

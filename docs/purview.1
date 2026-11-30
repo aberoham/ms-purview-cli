@@ -1984,14 +1984,16 @@ Text variables treat empty or whitespace-only values as unset, except
 where only the empty value is unset.
 An explicit command-line flag overrides its text variable, and an explicit
 blank flag is an error.
-The output format is the exception: JSON wins whenever either
-.Fl -json
-or
-.Ev PURVIEW_JSON Ns = Ns Li true
-is given, so
+For the output format, a flag given on the command line wins over the other
+format's variable:
 .Fl -plain
-does not override
-.Ev PURVIEW_JSON Ns = Ns Li true .
+overrides
+.Ev PURVIEW_JSON Ns = Ns Li true ,
+and
+.Fl -json
+overrides
+.Ev PURVIEW_PLAIN Ns = Ns Li true .
+With both flags, or both variables and no flag, JSON wins.
 .Bl -tag -width Ds
 .It Ev PURVIEW_ACCOUNT
 Default for

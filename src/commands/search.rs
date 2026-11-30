@@ -1021,7 +1021,9 @@ async fn sources_to_add_to(
             }
             let (code, status) = error.metadata();
             PurviewError::SourcesUnverified(format!(
-                "the additional sources of search {search} could not be read to their end                  ({code}, HTTP {status}), so the source cannot be shown to be missing; nothing was                  sent"
+                "the additional sources of search {search} could not be read to their end \
+                 ({code}, HTTP {status}), so the source cannot be shown to be missing; nothing \
+                 was sent"
             ))
         })
 }
@@ -1033,7 +1035,9 @@ fn conflicting_user_source(list: &IntendedList, index: usize, items: &[Value]) -
     if let Intended::Mailbox { id, .. } = &list.sources()[index] {
         if crate::sources::user_source_present(id, items) {
             return Err(PurviewError::SourceRefused(format!(
-                "{} has a user source on the search already, but not one that matches the                  intended list (another includedSources or address); nothing was sent. Create a                  new search",
+                "{} has a user source on the search already, but not one that matches the \
+                 intended list (another includedSources or address); nothing was sent. Create a \
+                 new search",
                 list.label(index)
             )));
         }

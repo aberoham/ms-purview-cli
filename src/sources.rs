@@ -34,9 +34,11 @@ impl SiteUrl {
     pub fn parse(text: &str) -> Option<Self> {
         // A port, even the default one that URL parsing drops, is refused
         // as typed.
+        let scheme = "https://";
         let authority = text
-            .strip_prefix("https://")
-            .map(|rest| rest.split('/').next().unwrap_or_default());
+            .get(..scheme.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
+            .map(|_| text[scheme.len()..].split('/').next().unwrap_or_default());
         if authority.is_some_and(|authority| authority.contains(':')) {
             return None;
         }
@@ -492,6 +494,7 @@ mod tests {
             "https://user@contoso.sharepoint.example/sites/a",
             "https://contoso.sharepoint.example:8443/sites/a",
             "https://contoso.sharepoint.example:443/sites/a",
+            "HTTPS://contoso.sharepoint.example:443/sites/a",
             "https://contoso.sharepoint.example/sites/a?x=1",
             "https://contoso.sharepoint.example/sites/a#b",
             "https://contoso.sharepoint.example/sites/a b",

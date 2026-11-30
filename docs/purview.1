@@ -85,7 +85,7 @@
 .Nm
 .Cm report
 .Op Fl -name Ar NAME
-.Op Fl -no-teams-context
+.Fl -teams-context | Fl -no-teams-context
 .Op Fl -allow-generic
 .Op Fl -allow-large
 .Op Fl -reason Ar TEXT
@@ -103,7 +103,7 @@
 .Nm
 .Cm export create
 .Op Fl -name Ar NAME
-.Op Fl -no-teams-context
+.Fl -teams-context | Fl -no-teams-context
 .Op Fl -allow-generic
 .Op Fl -allow-large
 .Op Fl -reason Ar TEXT
@@ -699,13 +699,24 @@ Default:
 .Li naming.export_name
 in
 .Pa config.json .
-.It Fl -no-teams-context
-Omit contextual messages around each Microsoft Teams hit
-.Pq omits Li additionalOptions: teamsAndYammerConversations .
-Also controlled by
+.It Fl -teams-context
+Include the messages around each Microsoft Teams hit
+.Pq Li additionalOptions: teamsAndYammerConversations .
+Exactly one of
+.Fl -teams-context
+and
+.Fl -no-teams-context
+is required on every run, dry runs included, and is checked before sign-in;
+no flag or both is an argument error.
 .Li defaults.teams_context
 in
-.Pa config.json .
+.Pa config.json
+no longer decides and is ignored.
+When the search cannot match Teams items, the plan says so and gives no growth
+estimate.
+.It Fl -no-teams-context
+Omit contextual messages around each Microsoft Teams hit
+.Pq omits Li additionalOptions .
 .It Fl -allow-generic
 Override a not-narrowed guard verdict.
 Requires
@@ -816,6 +827,15 @@ Accepts:
 Export display name in Purview.
 Default:
 .Li naming.export_name .
+.It Fl -teams-context
+Send
+.Li additionalOptions: teamsAndYammerConversations,includeReport .
+Exactly one of
+.Fl -teams-context
+and
+.Fl -no-teams-context
+is required, as for
+.Cm report .
 .It Fl -no-teams-context
 Send
 .Li additionalOptions: includeReport
@@ -2085,8 +2105,6 @@ Default account address and saved per-account
 and
 .Li tenant_id .
 .It Li defaults
-.Li teams_context
-.Pq boolean, default Li true ,
 .Li data_dir
 .Pq path or Li null ,
 .Li top
@@ -2355,17 +2373,17 @@ purview search create 00000000-0000-4000-8000-000000000001 \e
 Run an estimate and verify that every location was searched:
 .Bd -literal -offset indent
 purview estimate 00000000-0000-4000-8000-000000000001 \e
-  orders-api-mail --dry-run
+  orders-api-mail --no-teams-context --dry-run
 purview estimate 00000000-0000-4000-8000-000000000001 \e
-  orders-api-mail --yes --strict
+  orders-api-mail --teams-context --yes --strict
 .Ed
 .Pp
 Collect a metadata-only item report with a profile:
 .Bd -literal -offset indent
 purview report 00000000-0000-4000-8000-000000000001 \e
-  orders-api-mail --dry-run
+  orders-api-mail --no-teams-context --dry-run
 purview report 00000000-0000-4000-8000-000000000001 \e
-  orders-api-mail --yes --strict --profile
+  orders-api-mail --no-teams-context --yes --strict --profile
 .Ed
 .Pp
 Export items as
@@ -2373,9 +2391,9 @@ Export items as
 files once the report confirms the scope:
 .Bd -literal -offset indent
 purview export create 00000000-0000-4000-8000-000000000001 \e
-  orders-api-mail --dry-run
+  orders-api-mail --teams-context --dry-run
 purview export create 00000000-0000-4000-8000-000000000001 \e
-  orders-api-mail --yes --strict
+  orders-api-mail --teams-context --yes --strict
 .Ed
 .Pp
 Read exported items into a file beside the downloaded archive with untrusted
@@ -2483,6 +2501,9 @@ because context covers whole days of matching conversations
 .Pq Derived .
 .Cm export create Fl -no-teams-context
 is experimental and has not been observed against a live tenant.
+.Li defaults.teams_context ,
+which used to switch context off, is ignored since the
+choice became required on each run.
 .It
 Searches that can match Teams messages also match Microsoft 365 Copilot
 conversations

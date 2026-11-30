@@ -222,10 +222,13 @@ context on (Observed), and the plan says so with the estimate's count.
 Without Teams context the one report observed held one row per estimated
 item (Observed), and that plan says so instead.
 
-A report asks for the messages around each Teams hit
-(`additionalOptions: teamsAndYammerConversations`, Observed).
-`--no-teams-context`, or `defaults.teams_context: false`, leaves it out,
-so that Teams hits come without the messages around them. Graph accepted
+A report and an export need a Teams context choice on every run:
+exactly one of `--teams-context`, which asks for the messages around
+each Teams hit (`additionalOptions: teamsAndYammerConversations`,
+Observed), and `--no-teams-context`, which leaves them out. No flag, or
+both, is refused before sign-in; `defaults.teams_context` in
+`config.json` no longer decides. When the search cannot match Teams
+items, the plan says the choice adds no Teams context. Graph accepted
 that body; the report held one row per estimated item, as many mail rows
 as with Teams context on and about a fifth of the Teams rows, and its
 Settings file showed contextual conversations off (Observed, one run). Its zip has no Statistics file (Observed), so its

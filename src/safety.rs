@@ -425,8 +425,6 @@ pub struct WriteSettings {
     pub report: crate::report::ReportLimits,
     /// The volume warning's limits (`volume` in `config.json`).
     pub volume: crate::report::volume::VolumeLimits,
-    /// `defaults.teams_context`, `true` unless set to `false`.
-    pub teams_context: bool,
     /// What a profile needs, for a command whose `profiles()` is true.
     pub profile: Option<ProfileSettings>,
     /// `defaults.data_dir`, or the test root, for a command whose
@@ -542,12 +540,6 @@ pub trait WriteCommand: Send {
     /// bad setting there stops only the commands that use it.
     fn volume_use(&self) -> crate::report::volume::VolumeUse {
         crate::report::volume::VolumeUse::None
-    }
-
-    /// Whether the command reads `defaults.teams_context`, so that a bad
-    /// setting there stops only the commands that use it.
-    fn reads_teams_context(&self) -> bool {
-        false
     }
 
     /// Whether the command looks at what was downloaded for a case, so

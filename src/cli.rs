@@ -266,9 +266,10 @@ volume.max_export_size in config.json (default 10GiB). A larger estimate, \
 no estimate, a failed one or one older than the search's last change is \
 refused: run estimate first, narrow the query, or pass --allow-large with \
 --reason. A report can hold more rows than the estimate counts items, \
-many per estimated item with Teams context on. Teams context (the messages around each Teams hit) is \
-on; --no-teams-context, or defaults.teams_context false, turns it off, so \
-that Teams hits come without the messages around them. An item report or \
+many per estimated item with Teams context on. Teams context is the \
+messages around each Teams hit; choose it for each run with exactly one of \
+--teams-context and --no-teams-context, which is checked before sign-in. \
+defaults.teams_context in config.json no longer decides. An item report or \
 export of the case not yet finished may be a duplicate, and needs --allow-concurrent. The reasons of the overrides \
 go into the operation's description.
 
@@ -280,17 +281,17 @@ command changes Purview: it shows a plan and sends it only when approved, \
 by --yes or by answering y at a terminal.",
         after_help = "\
 Examples:
-  purview report <case> <search> --dry-run
-  purview report <case> <search> --yes --strict
-  purview report <case> <search> --yes --allow-large --reason \"approved by the requester\""
+  purview report <case> <search> --no-teams-context --dry-run
+  purview report <case> <search> --no-teams-context --yes --strict
+  purview report <case> <search> --teams-context --yes --allow-large --reason \"approved by the requester\""
     )]
     Report(ReportArgs),
     #[command(
         about = "Export a search's items as .msg files, and read the exported items",
         after_help = "\
 Examples:
-  purview export create <case> <search> --dry-run
-  purview export create <case> <search> --yes --strict
+  purview export create <case> <search> --teams-context --dry-run
+  purview export create <case> <search> --teams-context --yes --strict
   purview export index <items.zip> --report <Reports-…zip> > index.jsonl
   purview export read Items.1.001.export.zip > items.jsonl"
     )]
@@ -1297,7 +1298,15 @@ struct ReportArgs {
         help = "The report's name in Purview (default: naming.export_name in config.json)"
     )]
     name: Option<String>,
-    #[arg(long, help = "Leave out the messages around each Teams hit")]
+    #[arg(
+        long,
+        help = "Include the messages around each Teams hit; this or --no-teams-context is required"
+    )]
+    teams_context: bool,
+    #[arg(
+        long,
+        help = "Leave out the messages around each Teams hit; this or --teams-context is required"
+    )]
     no_teams_context: bool,
     #[arg(
         long,
@@ -1393,8 +1402,10 @@ no sources, a query that passes the guard (--allow-generic with --reason \
 overrides a query that is not narrowed), and a latest estimate within \
 volume.max_export_size in config.json (default 10GiB), else --allow-large \
 with --reason. An export holds more than the estimate counts, and its \
-download is large. Teams context is on; --no-teams-context, or \
-defaults.teams_context false, turns it off, and is experimental. An item \
+download is large. Choose Teams context for each run with exactly one of \
+--teams-context and --no-teams-context, which is checked before sign-in; \
+defaults.teams_context in config.json no longer decides, and an export \
+without context is experimental. An item \
 report or export of the case not yet finished may be a duplicate, and \
 needs --allow-concurrent.
 
@@ -1414,9 +1425,9 @@ printed. --strict makes incomplete or unchecked exit 4. A stopped export resumes
 when approved, by --yes or by answering y at a terminal.",
         after_help = "\
 Examples:
-  purview export create <case> <search> --dry-run
-  purview export create <case> <search> --yes --strict
-  purview export create <case> <search> --yes --no-wait --json"
+  purview export create <case> <search> --teams-context --dry-run
+  purview export create <case> <search> --teams-context --yes --strict
+  purview export create <case> <search> --teams-context --yes --no-wait --json"
     )]
     Create(ExportCreateArgs),
     #[command(
@@ -1699,7 +1710,13 @@ struct ExportCreateArgs {
     name: Option<String>,
     #[arg(
         long,
-        help = "Leave out the messages around each Teams hit (experimental: not yet observed)"
+        help = "Include the messages around each Teams hit; this or --no-teams-context is required"
+    )]
+    teams_context: bool,
+    #[arg(
+        long,
+        help = "Leave out the messages around each Teams hit (experimental: not yet observed); \
+                this or --teams-context is required"
     )]
     no_teams_context: bool,
     #[arg(
@@ -2414,7 +2431,7 @@ async fn run(
                 case: CaseKey::parse(&args.case)?,
                 search: SearchKey::parse(&args.search)?,
                 name,
-                no_teams_context: args.no_teams_context,
+                teams_context: teams_context_choice(args.teams_context, args.no_teams_context)?,
                 allow_generic: args.allow_generic,
                 allow_large: args.allow_large,
                 reason,
@@ -2455,7 +2472,7 @@ async fn run(
                 case: CaseKey::parse(&args.case)?,
                 search: SearchKey::parse(&args.search)?,
                 name,
-                no_teams_context: args.no_teams_context,
+                teams_context: teams_context_choice(args.teams_context, args.no_teams_context)?,
                 allow_generic: args.allow_generic,
                 allow_large: args.allow_large,
                 reason,
@@ -2634,6 +2651,21 @@ fn sender_domain_arg(value: &str) -> Result<String> {
         ));
     }
     Ok(domain)
+}
+
+/// The Teams context choice of `report` and `export create`: exactly one of
+/// the two flags, checked before sign-in, because a standing setting cannot
+/// say whether a collection is for counting hits or for reading around them
+/// (#45).
+fn teams_context_choice(teams_context: bool, no_teams_context: bool) -> Result<bool> {
+    match (teams_context, no_teams_context) {
+        (true, false) => Ok(true),
+        (false, true) => Ok(false),
+        _ => Err(PurviewError::message(
+            "Choose exactly one of --teams-context to include messages surrounding Teams hits \
+             or --no-teams-context to collect hits without those surrounding messages.",
+        )),
+    }
 }
 
 /// `--max-unique`, or its default; zero is refused.
@@ -3218,11 +3250,6 @@ async fn write_command(
             crate::report::ReportLimits::from_config(&Default::default())?
         },
         volume: crate::report::volume::VolumeLimits::read(&stored.extra, command.volume_use())?,
-        teams_context: if command.reads_teams_context() {
-            commands::report::teams_context_setting(&stored.extra)?
-        } else {
-            true
-        },
         // Read only by a command that makes a profile, as for the others.
         profile: if command.profiles() {
             Some(safety::ProfileSettings {

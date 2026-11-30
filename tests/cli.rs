@@ -788,7 +788,15 @@ fn only_export_create_calls_no_teams_context_experimental() {
         export.contains("experimental: not yet observed"),
         "{export}"
     );
-    assert!(export.contains("and is experimental"), "{export}");
+    assert!(
+        export.contains("an export without context is experimental"),
+        "{export}"
+    );
+    // Both commands require the choice and say so.
+    for text in [&report, &export] {
+        assert!(text.contains("--teams-context"), "{text}");
+        assert!(text.contains("defaults.teams_context in config.json no longer decides"));
+    }
 }
 
 #[test]

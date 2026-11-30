@@ -118,9 +118,12 @@ write is sent once and never retried. If it fails with
 
 ## Teams context: off to count, on to read
 
-`report` and `export create` include the messages around each Teams hit
-unless `--no-teams-context` is given. The context is whole days of each
-conversation with a hit, not a few messages around it.
+`report` and `export create` require a choice on every run: exactly one
+of `--teams-context`, which includes the messages around each Teams hit,
+and `--no-teams-context`. Ask the requester which, unless they have
+said, and pass the same flag to the dry run and to the run they approve.
+The context is whole days of each conversation with a hit, not a few
+messages around it.
 
 - **Counting and profiling** (`report`): when the latest estimate is above
   `volume.warn_hits` (5,000 by default), pass `--no-teams-context`, and
@@ -132,9 +135,10 @@ conversation with a hit, not a few messages around it.
   search term. Narrow the search first, with terms, participants and
   dates.
 
-`defaults.teams_context: false` in `config.json` also turns it off, so
-check the dry-run plan: its body's `additionalOptions` holds
-`teamsAndYammerConversations` when it is on.
+`defaults.teams_context` in `config.json` no longer decides. The dry-run
+plan shows the choice: its body's `additionalOptions` holds
+`teamsAndYammerConversations` when it is on, and the plan says when the
+search cannot match Teams items, so the choice adds nothing.
 
 ## An export can be many times its estimate
 
@@ -189,7 +193,7 @@ an item in each mailbox, so raw rows overcount. Count unique items:
 - `purview --wrap-untrusted parse items <zip> > <file>` writes one record
   per unique item, with `copies` and `locations`. Write the file beside the
   zip in the data directory, as for `export read` below.
-- `purview report <case> <search> --strict --profile` adds the profile to
+- `purview report <case> <search> --no-teams-context --strict --profile` adds the profile to
   the report's result. Run it with `--dry-run` first, as every write.
 
 Use an item report before an export. It holds no bodies or attachments,

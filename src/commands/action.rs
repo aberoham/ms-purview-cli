@@ -44,6 +44,13 @@ const SOURCES: [(SearchSources, &str); 3] = [
     (SearchSources::Additional, "additional"),
 ];
 
+/// Whether a query cannot match Teams items (`kql::parser::excludes_teams`):
+/// every branch is restricted to email. A query that does not parse is
+/// taken as able to match them.
+pub fn excludes_teams(query: &str) -> bool {
+    crate::kql::parser::parse(query).is_ok_and(|node| crate::kql::parser::excludes_teams(&node))
+}
+
 /// The plan warning for a query that can match Teams messages: Microsoft
 /// 365 Copilot conversations are stored with them, and a Teams search finds
 /// them (Observed, 29 November 2026). `None` for a query that excludes

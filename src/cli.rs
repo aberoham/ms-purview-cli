@@ -2590,7 +2590,7 @@ impl ItemFilterArgs {
 /// domain silently match nothing.
 fn sender_domain_arg(value: &str) -> Result<String> {
     explicit("--sender-domain", value)?;
-    let domain = value.trim().to_lowercase();
+    let domain = value.trim().to_ascii_lowercase();
     let label = |label: &str| {
         !label.is_empty()
             && label.len() <= 63
@@ -4562,6 +4562,7 @@ mod tests {
         );
         for value in [
             "con\u{3164}toso.example",
+            "\u{212a}.example",
             "a\u{200b}b.example",
             "a\u{2488}example",
             "bücher.example",

@@ -529,7 +529,8 @@ check whether the other repository needs the same fix.
 - Argument errors, including Clap's and an invalid `PURVIEW_*` value, follow
   the same rule. Their code is `CommandFailed`; the human form is `Error: `
   and the message, then Clap's usage. `--json` before a `--`, or
-  `PURVIEW_JSON=true`, asks for the JSON shape. `--help` exits 0 on stdout.
+  `PURVIEW_JSON=true` without `--plain`, asks for the JSON shape. `--help`
+  exits 0 on stdout.
 - If stdout cannot be written or flushed, the command exits 1 with
   `Error: could not write to standard output: …` on stderr, whatever it
   printed before. No second JSON document follows a partial one.

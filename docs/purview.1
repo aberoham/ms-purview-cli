@@ -146,6 +146,9 @@
 .Op Fl -headers
 .Op Fl -cut-quoted
 .Op Fl -thread-dedup
+.Op Fl -match Ar TERM
+.No ...
+.Op Fl -match-query Ar KQL
 .Op Fl -entry Ar NAME
 .No ...
 .Op Fl -immutable-id Ar ID
@@ -1078,6 +1081,41 @@ else the normalised subject; the date is the report's, else the sent time.
 An item with an error, or one that did not join a row of the given
 .Fl -report ,
 is always kept.
+.It Fl -match Ar TERM
+Repeatable.
+Mark each record's
+.Li localMatch
+by whether its own text holds
+.Ar TERM :
+a whole word, a phrase, or a
+.Li word*
+prefix, matched without case or accents in the
+subject, the whole body, link targets, attachment names, addresses and, with
+.Fl -report ,
+the row's title, sender and conversation name.
+The mark is
+.Li matched ,
+with the terms found in
+.Li matchedTerms ;
+.Li notMatched ;
+or
+.Li unchecked
+when no text was read, the item has attachments, which are not read, or the
+query could match an item holding none of its terms.
+No record is left out because of its mark, and the summary counts the marks.
+Without
+.Fl -match
+or
+.Fl -match-query ,
+both fields are
+.Li null .
+.It Fl -match-query Ar KQL
+Mark each record's
+.Li localMatch
+by the words and phrases of
+.Ar KQL ,
+such as the search's
+.Li contentQuery .
 .It Fl -entry Ar NAME
 Repeatable.
 Read only the named zip entry

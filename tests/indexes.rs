@@ -463,6 +463,10 @@ async fn bad_flags_and_limits_are_refused_without_repeating_values() {
     let plain = run(dir.path(), &["export", "index", zip, "--force-buffer"]).await;
     assert_eq!(plain.code, 1);
     assert!(plain.stderr.contains("--force-buffer goes with --json"));
+    let rows = run(dir.path(), &["--plain", "export", "index", zip]).await;
+    assert_eq!(rows.code, 1);
+    assert!(rows.stdout.is_empty());
+    assert!(rows.stderr.contains("--plain"), "{}", rows.stderr);
 
     // limits.export_zip_entries caps the entries, counted with the
     // directories.

@@ -232,33 +232,51 @@ impl Classified<'_> {
     }
 
     /// The column of a branch that is not narrowed, the smallest that
-    /// explains the verdict: an OR's first such child, an AND none of whose
-    /// children narrows, a NOT, or a leaf.
+    /// explains the verdict: an OR's first such child; for an AND none of
+    /// whose children narrows, its first child that could have narrowed
+    /// (a term, a subject, a group), else the AND itself; a NOT; or a leaf.
     fn unnarrowed_at(&self, node: &Node) -> Option<usize> {
         if self.narrowed(node) {
             return None;
         }
         match node {
             Node::Or(children) => children.iter().find_map(|child| self.unnarrowed_at(child)),
+            Node::And(children) => children
+                .iter()
+                .find(|child| could_narrow(child))
+                .and_then(|child| self.unnarrowed_at(child))
+                .or(Some(node.column())),
             Node::Group { inner, .. } => self.unnarrowed_at(inner),
             _ => Some(node.column()),
         }
     }
 
-    fn leaves(&self, node: &Node, negated: bool, out: &mut Vec<LeafReport>) {
+    /// Collects the leaves. `negated` is whether any NOT encloses a leaf,
+    /// which the verdict treats as not narrowing; `excluded` is whether an
+    /// odd number do, so that the leaf's items are left out, which only the
+    /// reason text uses.
+    fn leaves(&self, node: &Node, polarity: Polarity, out: &mut Vec<LeafReport>) {
         match node {
-            Node::Leaf(leaf) => out.push(self.report(leaf, negated)),
-            Node::Not { inner, .. } => self.leaves(inner, true, out),
-            Node::Group { inner, .. } => self.leaves(inner, negated, out),
+            Node::Leaf(leaf) => out.push(self.report(leaf, polarity)),
+            Node::Not { inner, .. } => self.leaves(
+                inner,
+                Polarity {
+                    negated: true,
+                    excluded: !polarity.excluded,
+                },
+                out,
+            ),
+            Node::Group { inner, .. } => self.leaves(inner, polarity, out),
             Node::And(children) | Node::Or(children) => {
                 for child in children {
-                    self.leaves(child, negated, out);
+                    self.leaves(child, polarity, out);
                 }
             }
         }
     }
 
-    fn report(&self, leaf: &super::parser::Leaf, negated: bool) -> LeafReport {
+    fn report(&self, leaf: &super::parser::Leaf, polarity: Polarity) -> LeafReport {
+        let Polarity { negated, excluded } = polarity;
         let restriction = |field, value: String, class, reason: &str| LeafReport {
             column: leaf.column,
             field,
@@ -277,19 +295,37 @@ impl Classified<'_> {
                 ("subject", value, *quoted)
             }
             LeafKind::Restriction(Restriction::Address { property, address }) => {
-                return if *property == super::lexer::AddressProperty::Participants {
+                let participants = *property == super::lexer::AddressProperty::Participants;
+                return if participants && !negated {
                     restriction(
                         property.name(),
                         address.clone(),
                         "narrowing",
                         "participants: on a full address",
                     )
+                } else if participants {
+                    restriction(
+                        property.name(),
+                        address.clone(),
+                        "not narrowing",
+                        "participants: under a NOT, which does not narrow",
+                    )
+                } else if excluded {
+                    restriction(
+                        property.name(),
+                        address.clone(),
+                        "not narrowing",
+                        "an exclusion, which leaves items out but does not narrow",
+                    )
                 } else {
                     restriction(
                         property.name(),
                         address.clone(),
                         "not narrowing",
-                        "only participants: narrows; write participants:x AND from:x",
+                        &format!(
+                            "only participants: narrows; write participants:x AND {}:x",
+                            property.name()
+                        ),
                     )
                 };
             }
@@ -338,6 +374,35 @@ impl Classified<'_> {
     }
 }
 
+/// Whether a node is of a kind that can narrow: a term or subject whose
+/// text is specific, a `participants:` restriction, or a group, AND or OR
+/// holding one. A date, a kind, another address property and a NOT never
+/// narrow, so pointing at one would not show what to change.
+fn could_narrow(node: &Node) -> bool {
+    match node {
+        Node::Leaf(leaf) => matches!(
+            leaf.kind,
+            LeafKind::Phrase(_)
+                | LeafKind::Word(_)
+                | LeafKind::Restriction(Restriction::Subject { .. })
+                | LeafKind::Restriction(Restriction::Address {
+                    property: super::lexer::AddressProperty::Participants,
+                    ..
+                })
+        ),
+        Node::Not { .. } => false,
+        Node::Group { inner, .. } => could_narrow(inner),
+        Node::And(children) | Node::Or(children) => children.iter().any(could_narrow),
+    }
+}
+
+/// Where a leaf sits under NOTs; see `Classified::leaves`.
+#[derive(Debug, Clone, Copy, Default)]
+struct Polarity {
+    negated: bool,
+    excluded: bool,
+}
+
 impl From<KqlError> for PurviewError {
     fn from(error: KqlError) -> Self {
         Self::KqlNotUnderstood {
@@ -356,7 +421,7 @@ pub fn analyse(kql: &str, config: &GuardConfig) -> Result<Analysis> {
         lists: &config.lists,
     };
     let mut leaves = Vec::new();
-    classified.leaves(&root, false, &mut leaves);
+    classified.leaves(&root, Polarity::default(), &mut leaves);
     Ok(Analysis {
         kql: kql.to_owned(),
         narrowed: classified.narrowed(&root),
@@ -375,8 +440,8 @@ pub fn generic_query(analysis: &Analysis) -> PurviewError {
     PurviewError::GenericQuery(format!(
         "the query is not narrowed: {place} can match messages without a specific term or a \
          participants: restriction on a full address. Add --participant, use a more specific \
-         term, or add the term to guard.specific_terms in config.json; docs/safety.md explains \
-         the rules"
+         term, pass --agreed-term for a name the requester agrees is specific, or add the term \
+         to guard.specific_terms in config.json; docs/safety.md explains the rules"
     ))
 }
 

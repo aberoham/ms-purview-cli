@@ -117,7 +117,7 @@ The tool never places a hold.
 | `--trace DIR` | `PURVIEW_TRACE_DIR` | Record Graph and download exchanges as JSON (section 4.9) |
 | `-V, --version` | none | Print what `purview version` prints, as plain text, after any command too; `purview --json version` gives JSON |
 | `-h, --help` | none | Help for the command, on stdout, exit 0 |
-| `--wrap-untrusted` | `PURVIEW_WRAP_UNTRUSTED` | In JSON, wrap free text that tenant users or outside senders control as `[UNTRUSTED:<id>]…[/UNTRUSTED:<id>]`, with one random id per document and an `untrustedNotice` in the envelope. It covers every non-empty string under a key in `output::UNTRUSTED_KEYS`, at any depth, in arrays and nested objects too: names, descriptions, queries and file names, the guard's uncommon words, the location and message fields of report files, and the subject, address, body, header, entry, status and match fields of `export read`, `export index`, `export attachment`, `parse items` and `parse profile`. A JSON Lines run uses one id for the run and prints the notice on stderr; `--results-only` prints the wrapped results without the notice |
+| `--wrap-untrusted` | `PURVIEW_WRAP_UNTRUSTED` | In JSON, wrap free text that tenant users or outside senders control as `[UNTRUSTED:<id>]…[/UNTRUSTED:<id>]`, with one random id per document and an `untrustedNotice` in the envelope. It covers every non-empty string under a key in `output::UNTRUSTED_KEYS`, at any depth, in arrays and nested objects too: names, descriptions, queries and file names, the guard's uncommon words, the location and message fields of report files, and the subject, address, body, header, entry, status and match fields of `export read`, `export index`, `export attachment`, `parse items` and `parse profile`. A JSON Lines run uses one id for the run and prints the notice on stderr; `--results-only` prints the wrapped results without the notice, except where an exit 4 prints the whole envelope |
 
 `PURVIEW_CONFIG_DIR` is an environment variable only; there is no flag. `--color` is not
 offered: `entra` keeps it only for compatibility, and `purview` has none to keep.
@@ -256,7 +256,7 @@ Query flags (shared with `search create`):
 | `--kind email\|teams` | `kind:email` or `kind:microsoftteams` |
 | `--exclude-from ADDR` (repeatable) | `NOT from:ADDR`, each ANDed |
 | `--kql KQL` | raw query; conflicts with the six flags above |
-| `--agreed-term TEXT` (repeatable) | no change to the KQL: a phrase the requester agrees is a name counts as specific for this command, and may be given with `--kql`. `kql` shows it in its analysis; a write command lists it in the plan and records it in the description. A term in `guard.generic_terms` still wins and is reported as overridden |
+| `--agreed-term TEXT` (repeatable) | no change to the KQL: a phrase the requester agrees is a name counts as specific for this command, and may be given with `--kql`. `kql` shows the resulting classification in its analysis. A write command lists it in its plan, and `search create`, `report` and `export create` also record it in the description they send. A term in `guard.generic_terms` still wins: `kql` shows it as `ConfiguredGeneric`, and a write plan says the agreement was overridden |
 
 The builder's local verdict runs before sign-in. A query that arrives from the service (an
 existing search) can only be checked after it is fetched (section 6.4).
@@ -1005,7 +1005,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--body text\|html\|none` | default `text` |
 | `--max-body-chars N` | default 200,000; longer bodies are cut and `bodyTruncated` set |
 | `--cut-quoted` | cut at the first quoted-reply marker |
-| `--thread-dedup` | drop an item with the same Internet message ID as an earlier kept item, or, for an item without one, the same conversation (the report's, else the normalised subject), date (the report's, else the sent time) and sender; an item missing any of the three is kept. An item with an error, or one that did not join a row of `--report`, is always kept; applied after reordering |
+| `--thread-dedup` | drop an item with the same Internet message ID as an earlier kept item, or, for an item without one, the same conversation (the report's, else the normalised subject), date (the report's, else the sent time) and sender; an item with no Internet message ID and missing any of the three is kept. An item with an error, or one that did not join a row of `--report`, is always kept, and an item with an error is not remembered, so a later readable copy is kept too; applied after reordering |
 | `--headers` | include transport headers when present |
 | `--max-entry-bytes SIZE` | default 64 MiB per `.msg` |
 | `--jobs N` | parse threads, 1 to 16, default 4 |
@@ -1019,8 +1019,9 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 
 At the end it writes a summary to stderr: items read and failed, each broken down by item
 class, and, with `--report`, the items joined and unjoined. Exit 4 if any item failed to
-parse (its record has `error` set), an item read has no report row (its record has
-`joined: false`), or an `--entry` or `--immutable-id` matched nothing.
+parse (its record has `error` set), an item read has no report row (its record, when
+written, has `joined: false`; a Copilot conversation left out by default is counted but
+not written), or an `--entry` or `--immutable-id` matched nothing.
 The command refuses to run when stdout is a terminal, always: bodies are colleagues'
 and outsiders' mail. Section 9 explains where the output should go.
 
@@ -1668,7 +1669,7 @@ that name.
 **Zip limits.** The byte limits are counted on bytes actually read, through counting `Read`
 adapters; the entry count is checked against the zip's declared count first, and a `.msg`
 whose declared size is over its limit is refused before it is read. The ratio uses the
-declared compressed size, capped at the file's length, and is checked only past 1 MiB of
+declared compressed size, capped at the zip's length up to its end record, and is checked only past 1 MiB of
 output:
 
 | Limit | Report and estimate zips | Export items zips |
@@ -1678,10 +1679,10 @@ output:
 | Decompressed bytes, total | 64 GiB | unbounded; each entry is read and dropped |
 | Compression ratio per entry, checked during reading | 1,000 | 1,000 |
 
-`export index` reads the entry limits from config (`limits.report_zip_entries`,
-`limits.export_zip_entries`), and the report readers read the CSV record budget
-(`limits.csv_max_record_bytes`); `export read` and `export attachment` use the built-in
-entry counts. `--max-entry-bytes` sets the per-entry limit of an items zip; the other
+The `parse` commands and `export index` read the limits in config
+(`limits.report_zip_entries`, `limits.export_zip_entries`,
+`limits.csv_max_record_bytes`); `export read`, its `--report` included, and
+`export attachment` use the built-in limits. `--max-entry-bytes` sets the per-entry limit of an items zip; the other
 byte limits and the ratio are fixed in the code. In the observed tenant, a large item report was tens
 of megabytes compressed and about eleven times larger uncompressed (Observed). An item
 export with several thousand items stayed far below the export entry limit (Observed).

@@ -7,6 +7,7 @@
 - In the guard's report, an excluded address (`--exclude-from`, `NOT from:`) is reported as an exclusion, no longer with the hint to write `participants:x AND from:x`; two NOTs cancel for this. A `participants:` under a NOT is reported as not narrowing, as the verdict already treated it, and the hint for `to:`, `cc:` and `bcc:` names that property.
 - When an AND branch narrows nothing, the refusal's column points at its first term, subject or group instead of at a date or the start of the AND.
 - `--term` and `--participant` help says that each group is ANDed with the other flags.
+- `parse items`, `export index` and `export read` refuse `--plain` (or `PURVIEW_PLAIN=true`) with an argument error instead of ignoring it and printing JSON Lines; they have no rows to print as tab-separated values.
 
 ## v0.5.2 - 2026-11-29
 

@@ -1005,6 +1005,8 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--jsonl` (default), `--json [--force-buffer]` | as for `parse items`: `--json` is refused above 10,000 items unless `--force-buffer` |
 | filters | as for `parse items` |
 | `--include-copilot` | read Copilot conversations too; left out and counted by default (see `parse items`) |
+| `--match TERM` (repeatable) | mark each record's `localMatch`: whether the item's own text holds this word, phrase or prefix (`word*`) |
+| `--match-query KQL` | mark it by the words and phrases of this query outside `NOT`, such as the search's `contentQuery` |
 
 At the end it writes a summary to stderr: items read, joined, unjoined and failed, each
 broken down by item class. Exit 4 if any item failed to parse or join; those items still get
@@ -1234,6 +1236,41 @@ Settled in PR 5.3 (the CI cross-check):
 - `extract-msg`'s own dependencies are held by `exclude-newer` in the script's metadata,
   not a lock file, because a lock file holds package index URLs that the public-data lint
   refuses. The job pins `uv` by version and `astral-sh/setup-uv` by SHA.
+
+Settled in the hit-marking PR (backlog item F25, part B1). Abe decided on 29 November 2026
+that no record is left out for its mark, that `--match` and `--match-query` are both given,
+that any attachment makes a miss `unchecked`, and that `--body none` and `--body html` read
+the text for matching; the rest was settled in review:
+- `--match` and `--match-query` set `localMatch` and `matchedTerms` on every record
+  (section 4.11, "Marking local matches"). Without either, both are `null`. The two may be
+  given together; their terms are pooled. A record is never left out for its mark:
+  `--hits-only` and `--context N` wait for a conversation key (part B2), because the field
+  test's findings relied on context messages that held no term, and zip order is not
+  conversation order.
+- `--match-query` is read by the guard's parser, so a portal query outside its subset is
+  refused and `--match` takes its terms instead. It runs no guard and checks no
+  narrowing. The query is not the search: copy it from `search get <case> <search> --json
+  --results-only` only after that command exits 0, check that `contentQuery` is a string
+  that is not blank, and run that `search get` without `--wrap-untrusted` and with
+  `PURVIEW_WRAP_UNTRUSTED=false`, because the parser refuses its markers.
+- A value of `--match` is refused, by its place and never repeated, when it is blank,
+  holds a control or invisible character or a web address, has a `*` other than one at
+  its end after a letter or digit, or holds no letter or digit. A query is refused when
+  it does not parse, with the parser's column and reason, or has no word, phrase or
+  `subject:` value outside `NOT`. Each is refused before any zip is opened.
+- Under `--body none` and `--body html` the text body is read for matching in the same
+  parse, as `--body text` would give it, and thrown away; the record is the same as
+  without matching apart from the two fields. A text that cannot be read makes the item
+  `unchecked`; under `--body none` its `error` stays `null`, as before.
+- The summary gains `marked by local match: N matched, N not matched, N unchecked (N with
+  no text read, N with attachments not read, N where the query can match without a
+  term)`, counting the records read after Copilot conversations are left out and before
+  `--thread-dedup` drops repeats, and printed on every run with a match option, with
+  zeroes when nothing was read. The exit code does not change.
+- `matchedTerms` is in `UNTRUSTED_KEYS`: a query's terms are tenant text.
+- On the maintainer's private export (31 mail items), 14 items have attachments, 11 of
+  them only image file names (by extension), so each of those 14 is `unchecked` unless it
+  matches (Observed, counts only). The rate on Teams items is not observed.
 
 #### `purview inventory cases` (read; phase 6)
 
@@ -1815,7 +1852,7 @@ An entry over the cap gets
  "sent":"2025-03-02T09:13:58Z","received":"2025-03-02T09:14:00Z",
  "attachments":[{"name":"plan.xlsx","size":48211,"contentType":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","embedded":false}],
  "headers":null,"body":"…","bodySource":"html","bodyTruncated":false,"quotedCut":true,
- "error":null}
+ "localMatch":null,"matchedTerms":null,"error":null}
 ```
 
 `date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` come
@@ -1934,6 +1971,65 @@ whatever properties can be read, with `error: "unsupportedClass"` when they have
   `^-----\s*Original Message\s*-----`, `^On .+ wrote:$` or `^_{32}$`.
 - `--thread-dedup` keys on (`conversationName`, or the normalised subject; date; sender), as
   the notes suggest.
+
+**Marking local matches.** `--match` and `--match-query` (`export/hits.rs`) mark whether an
+item's own text holds a term. A local match is evidence; a local miss is not evidence that
+Purview did not match the item, since Purview's index also reads attachments and text in
+images (Derived from F29 of the field test: the search terms were inside a PNG screenshot
+and an attached text file of items the export returned, Observed, though in an export with
+Teams context that alone does not show they were hits) and, Assumption, metadata the item
+does not show.
+- **Terms.** A term is a word, a phrase, or either ending in `*`, which makes its last word
+  a prefix. From `--match-query`, the words, phrases and `subject:` values that are under
+  an even number of `NOT`s, in the order the query writes them; restrictions are not
+  terms. Terms that fold to the same words are one, shown as first given, `--match`
+  first.
+- **Words.** Text and terms are decomposed (Unicode NFD), then folded as the guard folds
+  words (lower case, every combining mark removed in any script, final sigma read as
+  sigma, ligatures split, and `ł`, `đ`, `ħ` and `ı`, which NFD leaves whole, read as `l`,
+  `d`, `h` and `i`), so a precomposed letter and the letter with its combining mark read
+  the same; then split at every character that is not a letter or a digit, so
+  `orders-api` and `brindlewick.example` are phrases of two words.
+  A phrase matches the same words in a row; a word matches a whole word. Assumption:
+  Purview's keyword matching is by whole words, case-insensitive and not stemmed, with
+  language-dependent word breaking that this does not copy. If Purview stems, a word it
+  matched by its stem is `notMatched` here, the unsafe direction. Text without spaces
+  between words, such as Japanese, is one word here.
+- **Fields.** Each is matched on its own, so a phrase never runs from one into the next:
+  the subject, the conversation topic, the text body before `--cut-quoted` and
+  `--max-body-chars` cut it and before its URLs lose their queries, the `href` targets of
+  the HTML body outside comments, with character references and percent escapes decoded
+  (its text never shows them; an attribute value that reads `href=…` is taken too, which
+  can only add a match), each attachment's name, each sender's and
+  recipient's name and address, and, with `--report`, the row's `Subject/Title`, `Sender`
+  and `Conversation name`.
+- **The mark.** `localMatch` is `matched` when any term is found, with `matchedTerms` the
+  terms found, also when the item has an error (which still counts for exit 4). Otherwise
+  `matchedTerms` is `[]` and `localMatch` is `unchecked` when no text was read (an error,
+  a record that could not be parsed, or a text body that could not be read), when the item
+  has any attachment (none is read, and an image's name says nothing of its content:
+  Teams inline images have no extension, Observed), or when the query could match an item
+  holding none of its terms (an OR branch with no term, such as `orders-api OR
+  participants:…`, or a negated word on its own; NOT swaps AND and OR, as the guard's
+  `every_match` does). With `--report`, a row whose `Has attachment` is `True` counts as
+  an attachment, though the `.msg` holds none. Otherwise it is `notMatched`.
+- Matching runs in the parse workers, on each item alone, so the output is the same for
+  every `--jobs`. Each body stream is read from the container once and reused, so that
+  matching never spends the read budget of twice the item's size. Words are read one at
+  a time, keeping only as many as the longest term has, so a body costs one folded copy.
+  The text read for matching is dropped before the record leaves the worker.
+- A record replaced because it held a secret (`redactionFailed`) keeps `entry`, `part`,
+  `localMatch` and `matchedTerms` (`null` without a match option), which changes the
+  shape PR 5.1 settled; if that record still holds a secret, it is `{"error":
+  "redactionFailed"}` alone, as before. A record for an item that could not be parsed
+  has `localMatch` `unchecked` and `matchedTerms` `[]` on a matching run.
+- The text body is read only when a body made from it may be wanted: always under
+  `--body text`, under `--body html` when the HTML is only white space, and under either
+  of the others with a match option. A text stream that cannot be read fails the item as
+  `cfbInvalid`, so with a match option an item whose text stream is damaged fails under
+  `--body none` and `--body html` too, where without one it does not (open item). Link
+  targets decode every named character reference of HTML's table (`&eacute;`), through
+  `markup5ever`, which `html2text` already uses.
 
 ---
 
@@ -3345,6 +3441,8 @@ The `aberoham/homebrew-tap` formula `purview` reads releases, as it does for `en
 | `crossbeam-channel` | | 5.2 |
 | `encoding_rs` | | 5.2 |
 | `html2text` | | 5.2 |
+| `unicode-normalization` | | hit marking (`export read --match`) |
+| `markup5ever` | (the version `html2text` uses) | hit marking: HTML's named character references |
 
 Dev-dependencies: `wiremock`, `assert_cmd`, `predicates`, `tempfile`, and `libc` for the
 memory test's peak resident memory (PR 5.2a).
@@ -3650,6 +3748,10 @@ that does not depend on whether the claim is true. The table says which:
 14. Hold reads at scale and case types beyond Premium (PR 6.1).
 15. Case delete. Graph v1.0 documents none: the Microsoft Learn page for it returned 404.
     No delete call has been made. The tool does not implement delete.
+16. Which report column or `.msg` property identifies a Teams conversation, for a
+    conversation key and `--context` (backlog item 1, part B2), and how many Teams records
+    `--match` leaves `unchecked`. On the 31 mail items, `PidTagConversationId` is filled on
+    every item with 8 distinct values (Observed, counts only).
 
 ### 12.3 Risks
 

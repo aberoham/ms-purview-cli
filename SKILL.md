@@ -270,6 +270,31 @@ output that anyone else will see.
 - `purview export index <items.zip> --report <Reports-…zip>` lists the
   items and their rows without reading any message.
 
+**Find the hits with `--match`.** A search with Teams context returns far
+more messages than hold a search term. `--match <term>` (repeatable) or
+`--match-query <query>` marks each record's `localMatch`: `matched` (with
+`matchedTerms`), `notMatched`, or `unchecked`. Read the `matched` records
+first, then the messages around each one in the same conversation and on
+the same day: context messages hold no term and can still hold what the
+question needs. Nothing is left out because of its mark. No field names a
+Teams conversation yet: never group messages by `to` alone, which leaves
+out the sender, so that each person's messages look like a conversation of
+their own.
+
+- `unchecked` means the tool could not tell: no text was read, the item
+  has attachments (Purview's index reads text in images and attached
+  files; the tool does not), or the query could match without a term.
+  Look at `unchecked` items that sit near a hit; never report one as "not
+  a hit".
+- `notMatched` means only that the item's own text holds no term. It is
+  not proof that Purview did not match it.
+- `--match-query` takes the search's own query. Run
+  `PURVIEW_WRAP_UNTRUSTED=false purview search get <case> <search> --json
+  --results-only` without `--wrap-untrusted`, check
+  that it exited 0 and that `contentQuery` is a string that is not blank,
+  then pass that string. If the parser refuses a query written in the
+  portal, give its terms with `--match`.
+
 **Check the exit code.** Exit 4 means the run is incomplete. The summary on
 stderr ends with one line per reason, `incomplete: <code>: <message>`:
 

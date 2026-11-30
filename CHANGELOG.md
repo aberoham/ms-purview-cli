@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `export read --match TERM` (repeatable) and `--match-query KQL` mark each record's `localMatch`: `matched`, with the terms found in `matchedTerms`; `notMatched`; or `unchecked` when no text was read, the item has attachments, which are not read, or the query could match an item holding none of its terms. Terms are whole words, phrases or `word*` prefixes, matched without case or accents in the subject, the whole body, link targets, attachment names, addresses and, with `--report`, the row's title, sender and conversation name. Records without either option have both fields `null`. The summary counts the marks. No record is left out because of its mark.
 - Add `--sender-domain DOMAIN` (repeatable) to the filters of `parse items`, `parse profile` and `export read --report`: it keeps rows whose sender's address is at one of the domains, ignoring case. A Teams thread or a list of addresses never matches, and a value that is not a domain, such as an address, is refused before any file is read.
 - The `--subject-regex` help says that a Teams message's `Subject/Title` holds the start of its text, which the filter matches.
 

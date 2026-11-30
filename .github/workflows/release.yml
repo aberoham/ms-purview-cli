@@ -154,8 +154,10 @@ jobs:
         run: |
           set -euo pipefail
           package="purview-${RELEASE_TAG}-${TARGET}"
-          mkdir -p "dist/${package}/bin" "dist/${package}/share/doc/purview/contrib"
+          mkdir -p "dist/${package}/bin" "dist/${package}/share/doc/purview/contrib" \
+            "dist/${package}/share/man/man1"
           cp "target/${TARGET}/release/purview" "dist/${package}/bin/purview"
+          cp docs/purview.1 "dist/${package}/share/man/man1/purview.1"
           cp README.md SKILL.md LICENSE NOTICE CHANGELOG.md "dist/${package}/share/doc/purview/"
           cp -R docs "dist/${package}/share/doc/purview/docs"
           # The app registration script (docs/auth.md), and resign.sh for

@@ -450,7 +450,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   writes;
   `tests/write_allow_list.rs` scans `src/` and `build.rs` for HTTP write
   methods, and allows a POST to be built only in `send_write` and the
-  identity client; `tests/fixture_lint.rs` is the public-data lint.
+  identity client; `tests/fixture_lint.rs` is the public-data lint;
+  `tests/man_page.rs` checks that `docs/purview.1`, the manual page, names
+  exactly the flags of the Clap tree (`cli::command`), and that each
+  command's SYNOPSIS lists exactly its own flags. A change to a flag
+  needs the same change in the page; check it with `mandoc -T lint`.
 - `contrib/resign.sh` gives local macOS builds a stable signing identity.
   `contrib/install.sh` tests, builds, signs and installs the per-user
   `~/.local/bin/purview`.

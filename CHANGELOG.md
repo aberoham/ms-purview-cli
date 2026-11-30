@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add a manual page, `purview(1)` (`docs/purview.1`, in mdoc). The Unix release archives install it as `share/man/man1/purview.1`, and a test fails when the page and the command's flags disagree.
+
 ## v0.5.2 - 2026-11-29
 
 - `export read` says why an item has no body text: `rtfOnly` (only compressed RTF, not decoded; was `noBody`), `attachmentOnly` (the content is in its attachments), `emptyBody` (a body with no text) or `noBody` (none). Each attachment also gives `contentType` and `embedded`. The stderr summary lists the items with an error by entry, with their error, attachment count, class and date, because they were not read and may be the hits.

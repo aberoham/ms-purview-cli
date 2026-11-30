@@ -1924,6 +1924,13 @@ fn explicit(flag: &str, value: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
+/// The whole Clap tree, for the test that keeps `docs/purview.1` in step
+/// with the flags the binary accepts.
+#[doc(hidden)]
+pub fn command() -> clap::Command {
+    Cli::command()
+}
+
 /// What a command produced. Exit code 0 is success; a fatal error is an
 /// `Err` from the command, which the top-level printer turns into exit 1.
 /// `stdout_value` is the JSON document written to stdout, after redaction,

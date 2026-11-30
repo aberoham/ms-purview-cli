@@ -103,7 +103,7 @@ The tool never places a hold.
 | `--json` | `PURVIEW_JSON` | JSON output; shapes per exit code in section 3.3 |
 | `--results-only` | `PURVIEW_RESULTS_ONLY` | With `--json` and exit 0, print `results` without the envelope |
 | `--plain` | `PURVIEW_PLAIN` | Tab-separated values (TSV), no header |
-| `--select COLS` | `PURVIEW_SELECT` | Table or `--plain` columns by header name. An unknown name is an error, raised before sign-in in every output format; the error does not repeat the name. Every table's columns are listed in `docs/command-reference.md` |
+| `--select COLS` | `PURVIEW_SELECT` | Table or `--plain` columns by header name. An unknown name is an error, raised before sign-in in every output format; the error does not repeat the name. Each table's columns are listed under its command in `docs/purview.1` |
 | `--account EMAIL` | `PURVIEW_ACCOUNT` | Stored identity to use. Matches the stored account key, or the `upn` claim recorded at sign-in, case-insensitively. No alias resolution (there is no `/me` read) and no fallback to another account |
 | `-v, --verbose` | `PURVIEW_VERBOSE` | Requests and sign-in steps on stderr, through the redactor (section 6.8) |
 | `--timeout SECS` | `PURVIEW_TIMEOUT` | Per-request Graph timeout. `0` means 60; at most 600. Downloads use their own timeouts (section 4.7) |
@@ -3205,8 +3205,11 @@ Offline contracts only, as in `entra`:
   - the "not yet observed" list from section 12.
 
   Every PR that depends on a new observation updates it.
-- **`docs/command-reference.md`:** every command with its class, required permission,
-  flags, output columns (the source for `--select`), exit codes and JSON shapes.
+- **`docs/purview.1`:** the manual page, in mdoc: every command and flag, the query flags,
+  write safety, the guard, environment, files and exit status. `tests/man_page.rs` fails
+  when it names a flag the binary lacks or omits one it has. The Unix release archives
+  install it as `share/man/man1/purview.1`. Output columns and JSON shapes stay in
+  section 3.
 - **`docs/safety.md`:** section 6 in full, including the KQL grammar, the classifier rules,
   the built-in generic list and the known errors.
 - **`docs/troubleshooting.md`:**

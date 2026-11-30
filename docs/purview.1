@@ -140,6 +140,8 @@
 .No ...
 .Op Fl -exclude-sender Ar ADDR
 .No ...
+.Op Fl -sender-domain Ar DOMAIN
+.No ...
 .Op Fl -workload Ar W
 .Op Fl -include-copilot
 .Op Fl -body Cm text | html | none
@@ -206,6 +208,8 @@
 .No ...
 .Op Fl -exclude-sender Ar ADDR
 .No ...
+.Op Fl -sender-domain Ar DOMAIN
+.No ...
 .Op Fl -workload Ar W
 .Op Fl -include-copilot
 .Op Fl -jsonl
@@ -222,6 +226,8 @@
 .Op Fl -sender Ar ADDR
 .No ...
 .Op Fl -exclude-sender Ar ADDR
+.No ...
+.Op Fl -sender-domain Ar DOMAIN
 .No ...
 .Op Fl -workload Ar W
 .Op Fl -include-copilot
@@ -1040,6 +1046,16 @@ Exclude items whose report sender matches
 ignoring case.
 Requires
 .Fl -report .
+.It Fl -sender-domain Ar DOMAIN
+Repeatable.
+Keep only items whose report sender's address is at
+.Ar DOMAIN ,
+ignoring case, such as
+.Li contoso.example .
+The value is ASCII letters, digits and hyphens in at least two labels, and is
+matched as the report gives it, before
+.Li identity.domain_aliases .
+A Teams thread identifier or a list of addresses never matches.
 .It Fl -workload Ar W
 Keep items whose report
 .Li Workload
@@ -1382,6 +1398,16 @@ Repeatable.
 Exclude rows sent by
 .Ar ADDR ,
 ignoring case.
+.It Fl -sender-domain Ar DOMAIN
+Repeatable.
+Keep only rows whose report sender's address is at
+.Ar DOMAIN ,
+ignoring case, such as
+.Li contoso.example .
+The value is ASCII letters, digits and hyphens in at least two labels, and is
+matched as the report gives it, before
+.Li identity.domain_aliases .
+A Teams thread identifier or a list of addresses never matches.
 .It Fl -workload Ar W
 Keep rows whose
 .Li Workload
@@ -1434,7 +1460,7 @@ otherwise a table with columns
 .Li SECTION , NAME , COUNT .
 Accepts:
 .Bl -tag -width Ds -compact
-.It Fl -since Ar DATE , Fl -until Ar DATE , Fl -subject-regex Ar RE , Fl -class Ar PREFIX , Fl -sender Ar ADDR , Fl -exclude-sender Ar ADDR , Fl -workload Ar W , Fl -include-copilot
+.It Fl -since Ar DATE , Fl -until Ar DATE , Fl -subject-regex Ar RE , Fl -class Ar PREFIX , Fl -sender Ar ADDR , Fl -exclude-sender Ar ADDR , Fl -sender-domain Ar DOMAIN , Fl -workload Ar W , Fl -include-copilot
 Row filters identical to
 .Cm parse items .
 .It Fl -top Ar N

@@ -401,6 +401,16 @@ async fn bad_flags_are_refused_before_the_zip_is_read_and_never_repeated() {
     assert!(rows.stdout.is_empty());
     assert!(rows.stderr.contains("--plain"), "{}", rows.stderr);
     assert!(!rows.stderr.contains("cannot be read"), "{}", rows.stderr);
+    assert!(rows.stderr.contains("--jsonl"), "{}", rows.stderr);
+
+    // PURVIEW_PLAIN asks for the same and is refused the same way.
+    let (mut env, captured) = Env::in_memory();
+    env.config_dir = Some(dir.path().join("config"));
+    env.vars.insert("PURVIEW_PLAIN".into(), "true".into());
+    let outcome = execute_with(env, vec!["purview", "parse", "items", zip]).await;
+    assert_eq!(outcome.exit_code, 1);
+    assert!(captured.stdout.text().is_empty());
+    assert!(captured.stderr.text().contains("PURVIEW_PLAIN"));
 }
 
 #[tokio::test]

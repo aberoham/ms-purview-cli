@@ -2585,7 +2585,7 @@ fn json_lines_output(output: &OutputOptions, jsonl: bool) -> Result<bool> {
     match output.format {
         crate::output::OutputFormat::Plain => Err(PurviewError::message(
             "--plain (or PURVIEW_PLAIN) asks for tab-separated rows, which this command does \
-             not write; it writes JSON Lines, or one document with --json",
+             not write; use --jsonl for JSON Lines or --json for one document",
         )),
         crate::output::OutputFormat::Json if jsonl => Err(PurviewError::message(
             "--jsonl and --json (or PURVIEW_JSON) ask for different output; give one",

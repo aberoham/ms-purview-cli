@@ -307,17 +307,23 @@ enum Present {
     Other,
 }
 
+/// The two source types the tool adds, as `@odata.type` reads them back
+/// (Observed, PR 7.0), with or without the leading `#`.
+const USER_SOURCE: &str = "microsoft.graph.security.userSource";
+const SITE_SOURCE: &str = "microsoft.graph.security.siteSource";
+
 fn present(item: &Value) -> (Present, Option<String>) {
     let kind = item["@odata.type"].as_str().unwrap_or_default();
+    let kind = kind.strip_prefix('#').unwrap_or(kind);
     let text = |value: &Value| value.as_str().map(str::to_owned);
     let hold = text(&item["holdStatus"]);
-    let source = if kind.ends_with(".userSource") {
+    let source = if kind == USER_SOURCE {
         Present::User {
             id: item["id"].as_str().and_then(object_id),
             email: text(&item["email"]),
             included: text(&item["includedSources"]),
         }
-    } else if kind.ends_with(".siteSource") {
+    } else if kind == SITE_SOURCE {
         Present::Site {
             url: item["site"]["webUrl"]
                 .as_str()
@@ -331,9 +337,10 @@ fn present(item: &Value) -> (Present, Option<String>) {
 
 /// Whether `holdStatus` says the source is not on hold: `0`, as every
 /// source read back so far (Observed, PR 7.0), or `notApplied`, the
-/// documented member (Docs). Reading `0` as "not on hold" is Derived.
+/// documented member (Docs). Reading `0` as "not on hold" is Derived. A
+/// missing value, or one of another type, cannot show that, so it fails.
 fn not_on_hold(hold: Option<&str>) -> bool {
-    matches!(hold, None | Some("0") | Some("notApplied"))
+    matches!(hold, Some("0") | Some("notApplied"))
 }
 
 fn matches(intended: &Intended, found: &Present) -> bool {
@@ -565,13 +572,25 @@ mod tests {
         let mut other = exact.clone();
         other[0] = user(SAM, "alex@contoso.example", "mailbox");
         assert_eq!(differences(&list, &other).len(), 2);
-        let mut held = exact.clone();
-        held[1]["holdStatus"] = json!("applied");
-        assert_eq!(differences(&list, &held).len(), 1);
+        for hold in [json!("applied"), json!(1), Value::Null] {
+            let mut held = exact.clone();
+            held[1]["holdStatus"] = hold.clone();
+            assert_eq!(differences(&list, &held).len(), 1, "{hold}");
+        }
+        let mut unheld = exact.clone();
+        unheld[1].as_object_mut().unwrap().remove("holdStatus");
+        assert_eq!(differences(&list, &unheld).len(), 1);
+        let mut notapplied = exact.clone();
+        notapplied[1]["holdStatus"] = json!("notApplied");
+        assert!(differences(&list, &notapplied).is_empty());
+        // Only the two types the tool adds, not anything ending like them.
+        let mut lookalike = exact.clone();
+        lookalike[0]["@odata.type"] = json!("#microsoft.graph.other.userSource");
+        assert_eq!(differences(&list, &lookalike).len(), 2);
         let mut odd = exact;
         odd.push(json!({"@odata.type": "#microsoft.graph.security.unifiedGroupSource"}));
         let found = differences(&list, &odd);
-        assert_eq!(found.len(), 1);
-        assert!(!found[0].contains("alex"), "{found:?}");
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|f| !f.contains("alex")), "{found:?}");
     }
 }

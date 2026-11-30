@@ -483,9 +483,12 @@ Searches over named people and sites (phase 7, PR 7.1).
   position on the command line (`--person #3`, `--site #2`), never the value, in text and
   JSON alike. Graph's error text from a source POST or a directory read is not repeated
   either, since it can hold the address: an outcome shows the source's kind and position,
-  the HTTP status and Graph's error code. On a directory read, `redact::url` withholds the
-  `$filter` value and every path segment after `users` that is not an object id, in
-  `--verbose` lines and traces.
+  the HTTP status and Graph's error code; a `search source add` that Graph refuses keeps
+  Graph's code and status and replaces its message. On a directory read, `redact::url`
+  withholds the `$filter` value and every path segment after `users` that is not an object
+  id, in `--verbose` lines and in the trace's URLs. A `--trace` file still records Graph's
+  answers in full, as it does for every request (section 4.9). The mail lookup reads its
+  paging links only on `/users` and keeps only a row whose `mail` is the address.
 - **The writes.** The search is created as today, with `allTenantMailboxes`, then each
   source is added with one `POST …/searches/{search}/additionalSources`, mailbox sources
   first, then OneDrives, then sites, under one approval (section 6.2). The intended list is
@@ -507,8 +510,12 @@ Searches over named people and sites (phase 7, PR 7.1).
   adds one missing source to a search whose description holds an intended list that
   contains it, under its own approval: the mailbox, or with `--onedrive` that person's
   OneDrive looked up in the directory, or a site. The body is the list's own entry. It
-  refuses a source not in the list and one a complete read shows already present
-  (`SourceRefused`), and a search with no list or a malformed one (`SourcesUnverified`).
+  refuses a source not in the list, one a complete read shows already present, and a
+  person whose `mail` in the directory is no longer the address the list holds, since that
+  address may now be someone else's (`SourceRefused`); and a search with no list or a
+  malformed one (`SourcesUnverified`). After approval it reads the search and its sources
+  again: a list other than the plan's, or the source now present, refuses with
+  `SearchChanged`.
   Its result is Graph's answer with `readBack`; exit 4 when the read does not show the
   source. After an unclear outcome it reads the sources and says whether the source is
   present.
@@ -2511,9 +2518,9 @@ one plan that holds several requests, decided with the design on 30 November 202
   share an encoding (`safety::series_digest`). A single request keeps the digest of
   section 6.2 above.
 - **Binding.** `ApprovedWrite::split_series` yields the create, which carries the whole
-  plan, and a `PendingSources` that is not `Clone`. After the create answers, the runner
-  binds `{search}` to the `id` in Graph's answer, which must parse as a `SearchId`
-  (`PendingSources::bind`); only that typed path segment can be bound. A create that answers
+  plan, and a `PendingSources` that is not `Clone`; a second split yields none.
+  `PendingSources::bind` takes the create's own answer and binds `{search}` to its `id`,
+  which must parse as a `SearchId`; only that typed path segment can be bound. A create that answers
   without a usable id stops the series before any source request, exits 4, and never binds
   a search found by name.
 - **Sending.** The runner sends the create and then each bound source request from its one
@@ -2527,8 +2534,8 @@ one plan that holds several requests, decided with the design on 30 November 202
   with it (`sent`, `refused` with Graph's code and status, `unclear`, `not sent`), and what a
   complete read showed (`present`, `absent`, or `unread` when the read failed, did not reach
   its last page, or no search id was known). A source refused as a duplicate is `present`
-  when the read shows it. Sources the read shows that the list does not hold, or that are on
-  hold, are reasons too.
+  when the read shows it, and still a reason, because the series stopped there. Sources the
+  read shows that the list does not hold, or that are on hold, are reasons too.
 - **Finishing.** `search source add` (section 3.5) sends a source again only when a
   complete read shows it absent. Graph refused a duplicate `userSource` per source type
   (`docs/api-notes.md`, PR 7.0); a duplicate `siteSource` is not yet observed.
@@ -2778,7 +2785,11 @@ Anything other than these two shapes is refused:
   it: each `userSource` with the listed object id and `mail` and `includedSources`
   exactly `mailbox` (and, when the read-back carries `email`, that address), each
   `siteSource` with the listed URL, none missing, none extra, none with a `holdStatus` other
-  than `0` or `notApplied` (section 6.5), and at least one mailbox. Duplicate or malformed
+  than the string `0` or `notApplied` (a missing one included; section 6.5), and at least
+  one mailbox. A source's `@odata.type` must be exactly `userSource` or `siteSource` of
+  `microsoft.graph.security`. A search whose `description` is absent from Graph's answer,
+  or not a string or `null`, refuses with `SourcesUnverified`, because only the list tells
+  a search whose sources never landed from a tenant-wide one. Duplicate or malformed
   markers, a difference or a site-only list refuses with `SourcesUnverified`; a list that
   cannot be read refuses with `ScopeUnverified`, as before. The message names sources by
   kind and position, never by address.

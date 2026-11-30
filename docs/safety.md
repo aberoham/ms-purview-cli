@@ -172,8 +172,12 @@ either way (Observed). So:
 `search source add <case> <search>` adds one source of the list that a
 complete read shows missing, under its own approval: `--person` for the
 mailbox, `--person --onedrive` for the OneDrive, or `--site`. A source not
-in the list, or present already, is refused (`SourceRefused`); a search
-with no list, or a malformed one, is refused (`SourcesUnverified`). Graph
+in the list, or present already, and a person whose mail address in the
+directory is no longer the one the list holds, are refused
+(`SourceRefused`); a search with no list, or a malformed one, is refused
+(`SourcesUnverified`). After approval the list and the source's absence
+are read again (`SearchChanged`). Graph's message about a refused source is
+not shown, because it can quote the address or URL. Graph
 refused a duplicate user source per source type (Observed), so sending a
 source the read shows absent is safe; a duplicate site source is not yet
 observed.
@@ -199,8 +203,8 @@ given, whoever created it:
     mailbox, and additional sources equal to it: each mailbox a user source
     with the listed object id and mail and `includedSources` exactly
     `mailbox`, each OneDrive or site a site source with the listed URL, none
-    missing, none extra, and none with a `holdStatus` other than `0` or
-    `notApplied`. A list with no sources (they never landed), a malformed
+    missing, none extra, and each with a `holdStatus` of `0` or `notApplied`
+    (a missing one fails). A description Graph did not return refuses too. A list with no sources (they never landed), a malformed
     or site-only list, or any difference refuses with `SourcesUnverified`.
     The plan names every source and says the action runs over them, not
     over every mailbox.

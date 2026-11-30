@@ -226,6 +226,19 @@ fn named_sources(search: &SearchRef, additional: &[Value]) -> Result<Option<Inte
     let unverified = |what: String| {
         PurviewError::SourcesUnverified(format!("search {} {what}; nothing was sent", search.id))
     };
+    // A description that is absent or not a string cannot show whether it
+    // holds a list, and only the list tells a search whose sources never
+    // landed from a tenant-wide one. `null` reads as no description.
+    match search.record.raw.get("description") {
+        Some(Value::String(_) | Value::Null) => {}
+        _ => {
+            return Err(unverified(
+                "has no readable description in Graph's answer, so whether it holds an \
+                 intended list of sources cannot be checked"
+                    .into(),
+            ))
+        }
+    }
     match crate::sources::find(search.record.description.as_deref()) {
         crate::sources::Found::None if additional.is_empty() => Ok(None),
         crate::sources::Found::None => Err(PurviewError::SearchHasSources(format!(
@@ -327,7 +340,7 @@ pub async fn check_search(
         if !items.is_empty() {
             return Err(PurviewError::SearchHasSources(format!(
                 "search {} has {} {name} source{}, which an action would also collect from; an \
-                 action runs only on a search over every tenant mailbox with no sources; nothing \
+                 action runs only on a search with no custodian or non-custodial sources; nothing \
                  was sent",
                 search.id,
                 items.len(),

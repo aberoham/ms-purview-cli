@@ -677,14 +677,18 @@ Run an estimate
 .Pq Li estimateStatistics
 of
 .Ar SEARCH
-across all tenant mailboxes to obtain hit counts per location without
-collecting item content.
+across all tenant mailboxes, or across the named sources of a search made with
+.Fl -person ,
+to obtain hit counts per location without collecting item content.
 Preflight verifies that
 .Li dataSourceScopes
 is exactly
 .Li allTenantMailboxes ,
-all three source lists are empty, the saved query passes the guard, and no
-unfinished estimate in the case is a possible duplicate.
+the custodian and non-custodial source lists are empty, the additional sources
+are either none or exactly the intended list in the search's description
+.Pq otherwise Li SourcesUnverified ,
+the saved query passes the guard, and no unfinished estimate in the case is a
+possible duplicate.
 Rechecks after approval, sends one POST, polls to completion, downloads the
 report zip, parses
 .Pa Locations-*.csv

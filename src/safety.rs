@@ -381,6 +381,9 @@ enum Approver {
 pub struct ApprovedWrite {
     plan: WritePlan,
     approval: Approval,
+    /// Whether its source requests have been handed out, so that a series
+    /// can be split once only.
+    split: bool,
 }
 
 impl ApprovedWrite {
@@ -411,9 +414,9 @@ impl ApprovedWrite {
 
     /// The first request, carrying the whole plan, and for a series the
     /// source requests still to be bound to the search the create makes.
-    pub fn split_series(self) -> (ApprovedWrite, Option<PendingSources>) {
-        let pending = match (self.plan.route, self.plan.sources.is_empty()) {
-            (WriteRoute::CreateSearch(case), false) => Some(PendingSources {
+    pub fn split_series(mut self) -> (ApprovedWrite, Option<PendingSources>) {
+        let pending = match (self.plan.route, self.plan.sources.is_empty(), self.split) {
+            (WriteRoute::CreateSearch(case), false, false) => Some(PendingSources {
                 case,
                 bodies: self.plan.sources.clone(),
                 command: self.plan.command,
@@ -423,6 +426,7 @@ impl ApprovedWrite {
             }),
             _ => None,
         };
+        self.split = true;
         (self, pending)
     }
 }
@@ -450,13 +454,21 @@ impl PendingSources {
         self.bodies.is_empty()
     }
 
-    /// The source requests with `{search}` bound to the search the create
-    /// made, each an `ApprovedWrite` under the series' approval, in send
-    /// order. Only a `SearchId`, parsed from Graph's answer, can be bound.
-    pub fn bind(self, search: SearchId) -> Vec<ApprovedWrite> {
+    /// The source requests with `{search}` bound to the search the
+    /// create made, each an `ApprovedWrite` under the series' approval, in
+    /// send order, with that search's id. The id comes only from the
+    /// create's own answer, `response`, and must parse as a `SearchId`;
+    /// `None` when it does not, and then nothing can be sent.
+    pub fn bind(self, response: &WriteResponse) -> Option<(SearchId, Vec<ApprovedWrite>)> {
+        let search = response
+            .body
+            .as_ref()
+            .and_then(|body| body["id"].as_str())
+            .and_then(SearchId::parse)?;
         let route = WriteRoute::AddSource(self.case, search);
         let path = format!("/{}", route.segments().join("/"));
-        self.bodies
+        let requests = self
+            .bodies
             .into_iter()
             .map(|body| ApprovedWrite {
                 plan: WritePlan {
@@ -475,15 +487,21 @@ impl PendingSources {
                     sources: Vec::new(),
                 },
                 approval: self.approval,
+                split: true,
             })
-            .collect()
+            .collect();
+        Some((search, requests))
     }
 }
 
 /// The only way to an `ApprovedWrite`, and only `decide` holds an
 /// `Approval` to give it.
 fn approve(plan: WritePlan, approval: Approval) -> ApprovedWrite {
-    ApprovedWrite { plan, approval }
+    ApprovedWrite {
+        plan,
+        approval,
+        split: false,
+    }
 }
 
 /// The flags and terminal state approval depends on.
@@ -961,10 +979,22 @@ mod tests {
         };
         let (first, pending) = write.split_series();
         assert_eq!(first.route(), series().route());
+        // A second split hands out nothing.
+        let (first, again) = first.split_series();
+        assert!(again.is_none());
+        assert_eq!(first.route(), series().route());
         let pending = pending.unwrap();
         assert_eq!(pending.len(), 2);
+        let answer = |body: Option<Value>| WriteResponse {
+            status: 201,
+            location: None,
+            body,
+        };
         let search = SearchId::parse("00000000-0000-4000-8000-000000000012").unwrap();
-        let sources = pending.bind(search);
+        let (bound, sources) = pending
+            .bind(&answer(Some(json!({"id": search.to_string()}))))
+            .unwrap();
+        assert_eq!(bound, search);
         assert_eq!(sources.len(), 2);
         for source in &sources {
             assert!(matches!(source.route(), WriteRoute::AddSource(_, s) if s == search));

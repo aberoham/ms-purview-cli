@@ -48,10 +48,15 @@ async fn get(harness: &Harness, at: &str, body: Value) {
 
 /// A GET that answers `first` once, then `later`.
 async fn get_then(harness: &Harness, at: &str, first: Value, later: Value) {
+    get_n_then(harness, at, 1, first, later).await;
+}
+
+/// A GET that answers `first` `times` times, then `later`.
+async fn get_n_then(harness: &Harness, at: &str, times: u64, first: Value, later: Value) {
     Mock::given(method("GET"))
         .and(path(at))
         .respond_with(json_response(200, first))
-        .up_to_n_times(1)
+        .up_to_n_times(times)
         .with_priority(1)
         .mount(&harness.graph)
         .await;
@@ -785,7 +790,16 @@ async fn ready_for_add(
         search_record(description),
     )
     .await;
-    get_then(harness, &sources_path(SEARCH), page(present), page(after)).await;
+    // The plan and the read after approval see `present`; the read after
+    // the POST sees `after`.
+    get_n_then(
+        harness,
+        &sources_path(SEARCH),
+        2,
+        page(present),
+        page(after),
+    )
+    .await;
     post(
         harness,
         &sources_path(SEARCH),
@@ -862,5 +876,246 @@ async fn source_add_needs_an_intended_list() {
         .await;
     assert_eq!(run.outcome.exit_code, 1);
     assert_eq!(run.json()["error"]["code"], "SourcesUnverified");
+    assert!(writes(&harness).await.is_empty());
+}
+
+// Fixes after the first review.
+
+#[tokio::test]
+async fn a_source_refused_but_present_still_exits_4() {
+    let harness = signed_in().await;
+    ready_for_named(
+        &harness,
+        created(Some(NEW_SEARCH)),
+        vec![user_source(ALEX_ID, ALEX), user_source(SAM_ID, SAM)],
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(sources_path(NEW_SEARCH)))
+        .respond_with(json_response(200, json!({"id": "x"})))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(sources_path(NEW_SEARCH)))
+        .respond_with(json_response(
+            400,
+            json!({"error": {"code": "BadRequest", "message": "already included"}}),
+        ))
+        .with_priority(2)
+        .mount(&harness.graph)
+        .await;
+    let run = harness.run(&named_create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let outcomes = &run.json()["results"]["result"]["sourceOutcomes"];
+    assert_eq!(outcomes[1]["sent"], "refused");
+    assert_eq!(outcomes[1]["readBack"], "present");
+}
+
+#[tokio::test]
+async fn a_directory_row_with_another_mail_is_not_a_match() {
+    let harness = signed_in().await;
+    ready(&harness).await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .respond_with(json_response(
+            200,
+            page(vec![json!({"id": SAM_ID, "mail": SAM})]),
+        ))
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1.0/users/{ALEX}")))
+        .respond_with(json_response(
+            404,
+            json!({"error": {"code": "Request_ResourceNotFound", "message": "User not found"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    let args = [
+        "search",
+        "create",
+        CASE,
+        "--name",
+        "named",
+        "--term",
+        "retention",
+        "--person",
+        ALEX,
+        "--json",
+        "--yes",
+    ];
+    let error = refused(&harness, &args).await;
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("--person #1 matches no user"));
+}
+
+#[tokio::test]
+async fn two_people_with_one_onedrive_are_refused_by_position() {
+    let harness = signed_in().await;
+    ready(&harness).await;
+    person(&harness, ALEX, ALEX_ID, Some(ALEX_DRIVE)).await;
+    person(&harness, SAM, SAM_ID, Some(ALEX_DRIVE)).await;
+    let error = refused(
+        &harness,
+        &named_create(&["--with-onedrive", "--json", "--yes"]),
+    )
+    .await;
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("--person #2 and --person #1 have the same OneDrive URL"));
+}
+
+#[tokio::test]
+async fn a_search_without_a_readable_description_is_refused() {
+    let harness = signed_in().await;
+    let search = format!("{CASES}/{CASE}/searches/{SEARCH}");
+    let mut record = search_record(None);
+    record.as_object_mut().unwrap().remove("description");
+    get(&harness, &search, record).await;
+    for empty in ["custodianSources", "noncustodialSources"] {
+        get(&harness, &format!("{search}/{empty}"), page(Vec::new())).await;
+    }
+    get(&harness, &sources_path(SEARCH), page(Vec::new())).await;
+    get(
+        &harness,
+        &format!("{CASES}/{CASE}/operations"),
+        page(Vec::new()),
+    )
+    .await;
+    let run = estimate(&harness, &["--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "SourcesUnverified");
+}
+
+#[tokio::test]
+async fn source_add_refuses_a_person_whose_mail_changed() {
+    let harness = signed_in().await;
+    ready_for_add(&harness, Some(&alex_and_site()), Vec::new(), Vec::new()).await;
+    // The directory now gives the listed user another address.
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .respond_with(json_response(
+            200,
+            page(vec![
+                json!({"id": ALEX_ID, "mail": "alex.new@contoso.example"}),
+            ]),
+        ))
+        .mount(&harness.graph)
+        .await;
+    get(
+        &harness,
+        "/v1.0/users/alex.new@contoso.example",
+        json!({"id": ALEX_ID, "mail": "alex.new@contoso.example"}),
+    )
+    .await;
+    let run = harness
+        .run(&[
+            "search",
+            "source",
+            "add",
+            CASE,
+            SEARCH,
+            "--person",
+            "alex.new@contoso.example",
+            "--json",
+            "--yes",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "SourceRefused");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("no longer the one"),
+        "{error}"
+    );
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn source_add_does_not_repeat_graphs_message() {
+    let harness = signed_in().await;
+    get(
+        &harness,
+        &format!("{CASES}/{CASE}"),
+        graph_fixture("case-get.json", &harness.graph.uri()),
+    )
+    .await;
+    get(
+        &harness,
+        &format!("{CASES}/{CASE}/searches/{SEARCH}"),
+        search_record(Some(&alex_and_site())),
+    )
+    .await;
+    get(
+        &harness,
+        &sources_path(SEARCH),
+        page(vec![user_source(ALEX_ID, ALEX)]),
+    )
+    .await;
+    post(
+        &harness,
+        &sources_path(SEARCH),
+        json_response(
+            400,
+            json!({"error": {"code": "BadRequest", "message": format!("Site {SITE} not found")}}),
+        ),
+    )
+    .await;
+    let run = harness
+        .run(&[
+            "search", "source", "add", CASE, SEARCH, "--site", SITE, "--json", "--yes",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "BadRequest");
+    assert_eq!(error["status"], 400);
+    assert!(!error.to_string().contains("sites/orders"), "{error}");
+}
+
+#[tokio::test]
+async fn source_add_rereads_the_sources_after_approval() {
+    let harness = signed_in().await;
+    get(
+        &harness,
+        &format!("{CASES}/{CASE}"),
+        graph_fixture("case-get.json", &harness.graph.uri()),
+    )
+    .await;
+    get(
+        &harness,
+        &format!("{CASES}/{CASE}/searches/{SEARCH}"),
+        search_record(Some(&alex_and_site())),
+    )
+    .await;
+    get_then(
+        &harness,
+        &sources_path(SEARCH),
+        page(vec![user_source(ALEX_ID, ALEX)]),
+        page(vec![user_source(ALEX_ID, ALEX), site_source(SITE)]),
+    )
+    .await;
+    post(
+        &harness,
+        &sources_path(SEARCH),
+        json_response(200, json!({"id": "x"})),
+    )
+    .await;
+    let run = harness
+        .run(&[
+            "search", "source", "add", CASE, SEARCH, "--site", SITE, "--json", "--yes",
+        ])
+        .await;
+    // The plan read it absent; the read after approval shows it present.
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "SearchChanged");
     assert!(writes(&harness).await.is_empty());
 }

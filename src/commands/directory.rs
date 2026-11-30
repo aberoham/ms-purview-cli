@@ -70,8 +70,10 @@ pub async fn find_person(
     let refused =
         |what: &str| PurviewError::SourceRefused(format!("{flag} {what}; nothing was sent"));
     let select = "id,userPrincipalName,mail";
-    let by_mail = graph
-        .list(
+    // Paging links must stay on the users collection, and only a row whose
+    // `mail` is the address counts as a match.
+    let by_mail: Vec<Value> = graph
+        .list_bound(
             &ReadRoute::Users,
             &Query::new()
                 .with(QueryKey::Filter, mail_filter(address))
@@ -80,7 +82,14 @@ pub async fn find_person(
         )
         .await
         .and_then(|listing| listing.complete())
-        .map_err(|error| read_failed(error, flag))?;
+        .map_err(|error| read_failed(error, flag))?
+        .into_iter()
+        .filter(|user| {
+            user["mail"]
+                .as_str()
+                .is_some_and(|mail| mail.trim().eq_ignore_ascii_case(address))
+        })
+        .collect();
     let user = match by_mail.len() {
         1 => by_mail.into_iter().next().unwrap_or(Value::Null),
         0 => {

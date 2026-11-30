@@ -3560,6 +3560,7 @@ async fn run_write(
             // A series sends its create, then each source request bound to
             // the search the create made, once each, from this one call
             // site; the first source that does not succeed stops it.
+            let source_request = matches!(write.route(), crate::routes::WriteRoute::AddSource(..));
             let (first, mut pending) = write.split_series();
             let mut queue = std::collections::VecDeque::from([first]);
             let mut created: Option<(safety::WritePlan, crate::graph::WriteResponse)> = None;
@@ -3574,21 +3575,24 @@ async fn run_write(
                     created = Some(match sent {
                         Ok(sent) => sent,
                         Err(error) => {
-                            return Err(
-                                unclear_write(error, command, graph, account, env, globals).await
+                            let error = if source_request {
+                                without_graph_text(error)
+                            } else {
+                                error
+                            };
+                            return Err(unclear_write(
+                                error, command, graph, account, env, globals,
                             )
+                            .await);
                         }
                     });
-                    let search = created
-                        .as_ref()
-                        .and_then(|(_, response)| response.body.as_ref())
-                        .and_then(|body| body["id"].as_str())
-                        .and_then(crate::routes::SearchId::parse);
-                    if let (Some(pending), Some(search), Some(series)) =
-                        (pending.take(), search, series.as_mut())
-                    {
+                    let bound = match (pending.take(), &created) {
+                        (Some(pending), Some((_, response))) => pending.bind(response),
+                        _ => None,
+                    };
+                    if let (Some((search, requests)), Some(series)) = (bound, series.as_mut()) {
                         series.search = Some(search);
-                        queue.extend(pending.bind(search));
+                        queue.extend(requests);
                     }
                     continue;
                 }
@@ -3649,6 +3653,31 @@ async fn run_write(
             };
             print_applied(env, output, &redactor, &plan, result, reasons)
         }
+    }
+}
+
+/// The error of a source request with Graph's own text removed: Graph's
+/// message about a source can quote the address or URL sent
+/// (`docs/SPEC.md` section 3.5), so only its code and status are kept.
+fn without_graph_text(error: PurviewError) -> PurviewError {
+    match error {
+        PurviewError::Graph(mut details) => {
+            details.message = "Graph's message about a source is not shown, because it can \
+                               quote the address or URL sent"
+                .to_owned();
+            PurviewError::Graph(details)
+        }
+        PurviewError::WriteOutcomeUnknown {
+            candidates, notes, ..
+        } => PurviewError::WriteOutcomeUnknown {
+            reason: "the source request was sent, but whether Graph applied it is not known \
+                     (Graph's message is not shown, because it can quote the address or URL \
+                     sent)"
+                .to_owned(),
+            candidates,
+            notes,
+        },
+        other => other,
     }
 }
 

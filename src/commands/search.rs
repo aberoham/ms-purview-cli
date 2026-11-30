@@ -460,6 +460,8 @@ impl SearchCreate {
     async fn intended(&self, preflight: &mut Preflight<'_>) -> Result<IntendedList> {
         let mut sources = Vec::new();
         let mut people: Vec<String> = Vec::new();
+        let mut drives: Vec<SiteUrl> = Vec::new();
+        let mut drive_owners: Vec<usize> = Vec::new();
         for (index, address) in self.persons.iter().enumerate() {
             let flag = format!("--person #{}", index + 1);
             let person = find_person(
@@ -482,6 +484,15 @@ impl SearchCreate {
                 mail: person.mail,
             });
             if let Some(url) = person.onedrive {
+                if let Some(first) = drives.iter().position(|seen: &SiteUrl| seen.same(&url)) {
+                    return Err(PurviewError::SourceRefused(format!(
+                        "{flag} and --person #{} have the same OneDrive URL in the directory; \
+                         nothing was sent",
+                        drive_owners[first] + 1
+                    )));
+                }
+                drives.push(url.clone());
+                drive_owners.push(index);
                 sources.push(Intended::OneDrive { id: person.id, url });
             }
         }
@@ -498,13 +509,9 @@ impl SearchCreate {
             }
             sources.push(Intended::Site { url: url.clone() });
         }
-        IntendedList::new(sources).ok_or_else(|| {
-            PurviewError::SourceRefused(
-                "two of the sources are one site (two people share a OneDrive URL); nothing was \
-                 sent"
-                    .to_owned(),
-            )
-        })
+        // Every repeat is refused above by position; this cannot fail.
+        IntendedList::new(sources)
+            .ok_or_else(|| PurviewError::message("the intended sources could not be listed"))
     }
 }
 
@@ -553,7 +560,10 @@ fn sources_outcome(
             }
             SourceSend::Unclear | SourceSend::NotSent => String::new(),
         };
-        if series.search.is_some() && read_back != "present" {
+        // A request that did not succeed is a reason even when the read
+        // shows the source: the series stopped there.
+        let sent = matches!(send, SourceSend::Sent { .. });
+        if series.search.is_some() && (!sent || read_back != "present") {
             reasons.push(json!({
                 "code": "SourcesIncomplete",
                 "message": format!("{label}: {}{detail}; read back: {read_back}", send.label()),
@@ -1079,6 +1089,22 @@ impl WriteCommand for SourceAdd {
                 search.id
             )));
         };
+        // The list's address is what is sent. If the directory now gives
+        // the user another one, the listed address may belong to someone
+        // else by now, so nothing is sent.
+        if let (Intended::Mailbox { mail: listed, .. }, Intended::Mailbox { mail: now, .. }) =
+            (&list.sources()[index], &wanted)
+        {
+            if !listed.eq_ignore_ascii_case(now) {
+                return Err(PurviewError::SourceRefused(format!(
+                    "--person names the user of {} of search {}, whose mail address in the \
+                     directory is no longer the one in the intended list; nothing was sent. \
+                     Create a new search",
+                    list.label(index),
+                    search.id
+                )));
+            }
+        }
         let items = additional_sources(preflight.graph, case.id, search.id, preflight.log)
             .await
             .map_err(|error| {
@@ -1138,6 +1164,45 @@ impl WriteCommand for SourceAdd {
             preflight: preflight_lines,
             blocked: None,
         })?))
+    }
+
+    /// The search's intended list and sources again, after approval: the
+    /// list must be the one the plan showed and the source still missing.
+    async fn recheck(&mut self, preflight: &mut Preflight<'_>) -> Result<()> {
+        let Some((case, search, list, index)) = self.planned.clone() else {
+            return Err(PurviewError::message(
+                "source add was approved without a plan",
+            ));
+        };
+        let changed = |what: &str| {
+            PurviewError::SearchChanged(format!(
+                "search {search} changed after the plan was shown ({what}); nothing was sent. Run \
+                 the command again to see a new plan"
+            ))
+        };
+        let record = resolve_search(preflight.graph, case, &SearchKey::Id(search), preflight.log)
+            .await
+            .map_err(|error| {
+                error.context(format!(
+                    "reading search {search} again after approval; nothing was sent"
+                ))
+            })?;
+        match crate::sources::find(record.record.description.as_deref()) {
+            crate::sources::Found::One(again) if again == list => {}
+            _ => return Err(changed("its intended list is not the one shown")),
+        }
+        let items = additional_sources(preflight.graph, case, search, preflight.log)
+            .await
+            .map_err(|error| {
+                error.context(format!(
+                    "reading the sources of search {search} again after approval; nothing was \
+                     sent"
+                ))
+            })?;
+        if crate::sources::is_present(&list.sources()[index], &items) {
+            return Err(changed(&format!("{} is present now", list.label(index))));
+        }
+        Ok(())
     }
 
     async fn applied(&mut self, after: &mut After<'_>, response: WriteResponse) -> Result<Applied> {

@@ -112,9 +112,9 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 **Added in `v0.5.3` (2026-11-30):**
 
 - A manual page, `purview(1)`, in the Unix release archives as `share/man/man1/purview.1`.
-- `export read --match TERM` and `--match-query KQL` mark whether each record's own text holds the search's terms (`localMatch`).
-- `--sender-domain DOMAIN` filters `parse items`, `parse profile` and `export read --report` by the sender's domain.
-- Guard refusals name `--agreed-term` and point at the term to change; an excluded sender is no longer told to become a participant.
+- `export read --match TERM` and `--match-query KQL` mark each record `matched`, `notMatched` or `unchecked` (`localMatch`) by its message fields and, with `--report`, its report row; the mark filters nothing.
+- `--sender-domain DOMAIN` filters report rows by the sender's domain in `parse items`, `parse profile` and `export read --report`; `export read` still writes an item with no report row, as `joined: false`.
+- Guard refusals name `--agreed-term` and point at a term to change when the failing branch has one; an excluded sender is no longer told to become a participant.
 - `--plain` on the command line overrides `PURVIEW_JSON=true` (and `--json` overrides `PURVIEW_PLAIN=true`); the commands that write JSON Lines refuse `--plain` instead of ignoring it.
 
 **Planned roadmap (not yet built, no dates):**

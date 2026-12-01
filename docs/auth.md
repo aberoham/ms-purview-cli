@@ -81,8 +81,9 @@ use the delegated permission `GroupMember.Read.All`.
   Graph grant, per user or once under `CONSENT=tenant`. It also adds
   `eDiscovery.Read.All`, so that `purview auth login --read-only` needs no
   further consent. With `READ_ONLY=1` it omits both directory permissions and
-  `eDiscovery.ReadWrite.All`, because only write commands look people up.
-- `auth login` does not ask for `User.Read.All`. The token carries it anyway
+  `eDiscovery.ReadWrite.All`, because only write commands look people or teams up.
+- `auth login` asks for neither `User.Read.All` nor `GroupMember.Read.All`
+  (the same is Derived for the second). The token carries `User.Read.All` anyway
   once the grant holds it, because the identity platform grants every
   consented permission whatever the sign-in asked for (Observed: a sign-in
   that asked only for `eDiscovery.ReadWrite.All` got `User.Read.All` too).

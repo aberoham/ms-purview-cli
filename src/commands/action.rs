@@ -157,24 +157,31 @@ pub fn channel_warning(query: &str, list: Option<&IntendedList>) -> Option<Strin
     if crate::kql::parser::excludes_teams(&node) {
         return None;
     }
-    let coverage = match list {
-        None => format!("one-to-one and group chats are searched, but {CHANNEL_GAP}"),
-        Some(list)
-            if list
-                .sources()
-                .iter()
-                .any(|s| matches!(s, Intended::Team { .. })) =>
-        {
-            "posts in standard channels are searched only in the teams named with --team, and \
-             one-to-one and group chats only in the named people's mailboxes (private and shared \
-             channels are untested)"
-                .into()
-        }
-        Some(_) => {
+    const UNTESTED: &str = "(private and shared channels are untested)";
+    let has = |team: bool| {
+        list.is_some_and(|list| {
+            list.sources().iter().any(|source| match source {
+                Intended::Team { .. } => team,
+                Intended::Mailbox { .. } => !team,
+                _ => false,
+            })
+        })
+    };
+    let coverage = match (list.is_some(), has(true), has(false)) {
+        (false, ..) => format!("one-to-one and group chats are searched, but {CHANNEL_GAP}"),
+        (true, true, true) => format!(
+            "posts in standard channels are searched only in the named teams, and one-to-one \
+             and group chats only in the named people's mailboxes {UNTESTED}"
+        ),
+        (true, true, false) => format!(
+            "posts in standard channels are searched only in the named teams; this search \
+             names no person, so no one-to-one or group chats are searched {UNTESTED}"
+        ),
+        (true, false, _) => format!(
             "this search names no team, so no posts in standard Teams channels are searched; \
-                    one-to-one and group chats are searched only in the named people's mailboxes"
-                .into()
-        }
+             one-to-one and group chats are searched only in the named people's mailboxes \
+             {UNTESTED}"
+        ),
     };
     Some(format!("this query can match Teams messages: {coverage}"))
 }
@@ -1307,4 +1314,42 @@ pub fn resume_check(after: &After<'_>, case: CaseId, operation: &OperationId) ->
     vec![format!(
         "purview --account={account} operation get {case} {operation} --wait --check"
     )]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The channel warning says what each kind of search covers.
+    #[test]
+    fn the_channel_warning_follows_the_sources_named() {
+        let person = Intended::Mailbox {
+            id: "00000000-0000-4000-8000-000000000001".into(),
+            mail: "alex@contoso.example".into(),
+        };
+        let team = Intended::Team {
+            id: "00000000-0000-4000-8000-000000000002".into(),
+            mail: "orders@contoso.example".into(),
+        };
+        let list = |sources: Vec<Intended>| IntendedList::new(sources).unwrap();
+        let query = "\"orders-api\"";
+        let warning = |list: Option<&IntendedList>| channel_warning(query, list).unwrap();
+        assert!(warning(None).contains("a search over every mailbox does not search"));
+        let both = warning(Some(&list(vec![person.clone(), team.clone()])));
+        assert!(
+            both.contains("only in the named teams, and one-to-one"),
+            "{both}"
+        );
+        let teams = warning(Some(&list(vec![team])));
+        assert!(
+            teams.contains("names no person, so no one-to-one"),
+            "{teams}"
+        );
+        let people = warning(Some(&list(vec![person])));
+        assert!(people.contains("names no team, so no posts"), "{people}");
+        for text in [&both, &teams, &people] {
+            assert!(text.ends_with("(private and shared channels are untested)"));
+        }
+        assert!(channel_warning("\"orders-api\" AND kind:email", None).is_none());
+    }
 }

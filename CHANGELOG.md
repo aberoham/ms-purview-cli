@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add repeatable `--team TEAM` to `search create` and `--team TEAM` to `search source add`. Give a team’s group id or mail address. A search of the group mailbox found standard-channel posts (Observed, #89). Plans describe channel and chat coverage for the selected sources.
+- Add repeatable `--team TEAM` to `search create` and `--team TEAM` to `search source add`. Give a team’s group id or mail address. A search of the group mailbox found standard-channel posts (Observed, #89). Plans describe channel and chat coverage for the selected sources. The team lookup needs the delegated permission `GroupMember.Read.All`, which `contrib/create-purview-app.sh` now requests and adds to each Graph grant (not with `READ_ONLY=1`); run it again on an existing registration, and each user signs in once more. `docs/auth.md` says what the permission allows and what the tool reads with it.
 
 - Add `search create --person ADDRESS` (repeatable), `--with-onedrive` and `--site URL` (repeatable): a search over named people's mailboxes, their OneDrives and SharePoint sites instead of every mailbox. Each person is looked up in the directory (by `mail`, then as a sign-in name), and each OneDrive URL is read from the directory, never typed. The search is created, then each source is added with one request, under one approval whose plan lists every request; the intended list is written into the search's description. A source that fails stops the rest, and the command exits 4 with `sourceOutcomes`. On such a search the guard's generic-term rule does not apply. A source cannot be removed from a search.
 - Add `search source add <case> <search> (--person ADDRESS [--onedrive] | --site URL)`, which adds one missing source of a search's intended list.

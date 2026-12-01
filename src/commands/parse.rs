@@ -451,6 +451,7 @@ pub fn profile(
         None,
         read.unique,
     );
+    channel_note(&mut env.stderr);
     if output.format == OutputFormat::Json {
         return Ok(Produced::success(Some(output.untrusted_json_value(
             read.profile.to_value(),
@@ -475,6 +476,12 @@ pub fn profile(
         .collect();
     write_rows(&mut env.stdout, output, PROFILE_COLUMNS, &table)?;
     Ok(Produced::success(None))
+}
+
+/// The note under the summary of `parse profile`: what a search over every
+/// mailbox leaves out of Teams (`action::CHANNEL_GAP`).
+pub fn channel_note(log: &mut dyn Write) {
+    let _ = writeln!(log, "  note: {}", super::action::CHANNEL_GAP);
 }
 
 /// The stderr summary of `parse items` and `parse profile` (`command`):

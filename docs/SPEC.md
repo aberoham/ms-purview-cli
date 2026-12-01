@@ -36,7 +36,9 @@ the notes and follows the same rule.
 - creates searches over every mailbox in the tenant, which covers mail and Teams chats.
   Standard-channel posts are stored in the team's group mailbox (Docs), and a search over
   every mailbox missed known standard-channel posts (Observed), so such a search does not
-  find them (Derived; `docs/api-notes.md`). Private and shared channels are untested;
+  find them (Derived; `docs/api-notes.md`). Private and shared channels are untested. The
+  plans of `search create`, `estimate`, `report` and `export create` say so when the query
+  can match Teams items, and so do the summaries of `parse profile` and `export read`;
 - runs estimates, item reports (`exportReport`) and item exports (`exportResult`), polls the
   resulting operations and downloads their files;
 - turns report zips into summaries: hit counts per location, failed locations, and a profile

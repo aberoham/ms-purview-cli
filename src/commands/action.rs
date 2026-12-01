@@ -67,6 +67,31 @@ pub fn copilot_warning(query: &str) -> Option<String> {
     })
 }
 
+/// What a search over every mailbox leaves out of Teams: posts in standard
+/// channels are kept in the team's group mailbox (Docs), which was not among
+/// such a search's locations and whose known posts it missed (Observed,
+/// #80), so such a search does not find them (Derived); private and shared
+/// channels are untested.
+/// The plan warnings and the summaries of `parse profile` and `export read`
+/// say it.
+pub const CHANNEL_GAP: &str = "a search over every mailbox does not search posts in standard \
+     Teams channels, which are kept in each team's group mailbox (private and shared channels \
+     are untested)";
+
+/// The plan warning for a query that can match Teams messages: one-to-one
+/// and group chats are searched, standard channel posts are not
+/// (`CHANNEL_GAP`). `None` for a query that excludes Teams, or one that
+/// cannot be parsed (the guard refuses those).
+pub fn channel_warning(query: &str) -> Option<String> {
+    let node = crate::kql::parser::parse(query).ok()?;
+    (!crate::kql::parser::excludes_teams(&node)).then(|| {
+        format!(
+            "this query can match Teams messages: one-to-one and group chats are searched, \
+             but {CHANNEL_GAP}"
+        )
+    })
+}
+
 /// A search that passed the action preflight.
 #[derive(Debug, Clone)]
 pub struct Checked {

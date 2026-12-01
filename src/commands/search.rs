@@ -459,6 +459,7 @@ impl WriteCommand for SearchCreate {
         ));
         warnings.extend(crate::kql::guard::uncommon_warning(&self.uncommon));
         warnings.extend(super::action::copilot_warning(&self.kql));
+        warnings.extend(super::action::channel_warning(&self.kql));
         if !crate::kql::parser::parse(&self.kql)
             .is_ok_and(|node| crate::kql::parser::has_end_date(&node))
         {

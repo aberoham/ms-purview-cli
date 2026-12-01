@@ -186,6 +186,7 @@ impl Report {
         ) {
             Ok(read) => {
                 super::parse::items_summary(log, "profile", &read.tally, None, read.unique);
+                super::parse::channel_note(log);
                 (read.profile.to_value(), None)
             }
             Err(error) => {
@@ -742,6 +743,7 @@ impl WriteCommand for Report {
         ));
         warnings.extend(crate::kql::guard::uncommon_count_warning(uncommon.len()));
         warnings.extend(super::action::copilot_warning(&query));
+        warnings.extend(super::action::channel_warning(&query));
         let collect = self.flags.collect;
         if excludes_teams {
             warnings.push(

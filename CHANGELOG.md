@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The plans of `search create`, `estimate`, `report` and `export create` warn, when the query can match Teams items, that a search over every mailbox does not search posts in standard Teams channels. The stderr summaries of `parse profile` (and `report --profile`) and `export read` carry the same note.
 - Documentation and help: a search over every mailbox does not find posts in standard Teams channels, which are stored in the team's group mailbox; one-to-one and group chats are found. Private and shared channels are untested. The README, `SKILL.md`, the manual page, `search create --help`, `docs/SPEC.md` and `docs/safety.md` no longer say that channel messages are covered, and `docs/api-notes.md` records the field test.
 
 ## v0.5.4 - 2026-12-01

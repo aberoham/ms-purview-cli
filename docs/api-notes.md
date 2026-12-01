@@ -758,5 +758,34 @@ recorded here.
 - **So** a team's standard-channel posts can be searched by adding its group mailbox as a
   `userSource` by address, which, like any mailbox source, replaces the tenant-wide mailbox
   scope (PR 7.0). (Derived)
-- **Not checked:** private and shared channels; whether a search with both people and a
-  group mailbox as sources lists both in its Locations file.
+- **Not checked:** private and shared channels.
+
+### PR 7.1: `--team` with the tool's own build
+
+Status: **run in field use** from a local build of the `named-sources` branch, after the
+registration and each assigned user's Graph grant gained `GroupMember.Read.All` through
+`contrib/create-purview-app.sh --apply` and the maintainer signed in again. It ran on new
+searches in the same test case and on the same team. Only shapes and status codes are
+recorded here.
+
+- **The grant.** After the script ran, a second dry run planned no change, and the next
+  `auth login --browser`, which asks only for `eDiscovery.ReadWrite.All`, returned a Graph
+  scope that also listed `GroupMember.Read.All`. (Observed)
+- **Group reads.** With that token, `GET /groups/{id}` and `GET /groups?$filter=mail eq
+  '<address>'` (no `ConsistencyLevel` header), each selecting
+  `id,mail,displayName,groupTypes,resourceProvisioningOptions`, found the team, with
+  `Unified` in `groupTypes` and `Team` in `resourceProvisioningOptions`. (Observed)
+- **A team-only search.** `search create --team` created the search and added the group
+  mailbox under one approval; the add answered **200** and the source read back present.
+  The action preflight accepted the search, and the estimate found the known
+  standard-channel post and completed. (Observed)
+- **A person and a team.** `search create --person --team` added both under one approval,
+  each **200** and read back present. The estimate's Locations file listed locations
+  labelled with the person's address and locations labelled with the group mailbox's
+  address, each with subtypes `PrimaryMailBox` and `SystemMailbox`; the person's
+  locations had no hits and were still listed. (Observed) So a named mailbox with no hits
+  appears in the Locations file.
+- **No hold.** Afterwards the case's `custodians`, `noncustodialDataSources` and
+  `legalHolds` each read empty to the last page. (Observed)
+- **Not checked:** private and shared channels; another permission for the group read,
+  such as `Group.ReadBasic.All`; a group that is not a team.

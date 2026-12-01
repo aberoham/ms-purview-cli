@@ -487,7 +487,7 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   These reads need `User.Read.All` (Docs; Observed with the tool's own token). A read the
   directory denies (403) refuses with a message naming that permission.
   For `--team`, read `GET /groups/{id}` or page through `GET /groups?$filter=mail eq …`
-  (Docs; neither has been observed), selecting
+  (Docs; Observed, `docs/api-notes.md`), selecting
   `id,mail,displayName,groupTypes,resourceProvisioningOptions`.
   Require one matching group with a valid id and mail, `Unified` in `groupTypes` and
   `Team` in `resourceProvisioningOptions` (Docs). A 403 names `GroupMember.Read.All`.

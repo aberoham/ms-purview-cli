@@ -70,9 +70,11 @@ use the delegated permission `GroupMember.Read.All`.
   `resourceProvisioningOptions`, which the tool needs to tell a team from
   another Microsoft 365 group, has not been tried; if one does, the tool
   can move to it.
-- **Not yet observed.** The group reads have run only against mocks.
-  Microsoft documents the `mail eq` filter on groups as supported by
-  default, and `Team` as a value of `resourceProvisioningOptions` (Docs).
+- **Observed.** Both group reads, the `mail eq` filter without a
+  `ConsistencyLevel` header and `Team` as a value of
+  `resourceProvisioningOptions` worked with the tool's own token once the
+  grant held the permission (`docs/api-notes.md`, "PR 7.1: `--team` with the
+  tool's own build"). A group that is not a team has not been tried.
 - When the sign-in holds no permission that allows the group read, Graph
   answers 403, and the command refuses with `SourceRefused`, naming
   `GroupMember.Read.All`. `--person` does not need it.

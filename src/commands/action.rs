@@ -128,7 +128,7 @@ pub fn location_warnings(
     if mailboxes == 0 && intended("mailbox") + intended("team") > 0 {
         warnings.push(
             "the estimate's Locations list no mailbox location, where the intended list has a \
-             mailbox (whether a mailbox with no hits is listed is not yet observed)"
+             mailbox (a named mailbox with no hits was still listed when this was observed)"
                 .to_owned(),
         );
     }

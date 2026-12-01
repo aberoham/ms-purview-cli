@@ -257,7 +257,10 @@
 is a command-line interface (CLI) that drives Microsoft Purview eDiscovery
 (Premium) through Microsoft Graph v1.0.
 It lists, inspects, creates, and closes cases; creates tenant-wide mailbox
-searches covering email and Microsoft Teams chat and channel messages; runs
+searches covering email and Microsoft Teams chats, but not standard Teams
+channel posts (see
+.Sx CAVEATS ) ;
+runs
 estimates, item reports, and item exports; downloads the resulting zip
 archives; and reads report and export archives locally without signing in.
 .Pp
@@ -2464,6 +2467,11 @@ RFC 3339 timestamps in UTC and ISO 8601 weeks starting Monday in UTC.
 .El
 .Sh CAVEATS
 .Bl -bullet -compact
+.It
+A search over every mailbox does not find posts in standard Teams
+channels, which are stored in the team's group mailbox; one-to-one and
+group chats are found.
+Private and shared channels have not been tested.
 .It
 Case display names are not unique; use case GUIDs when scripting.
 In the observed tenant, Microsoft Graph case records omit

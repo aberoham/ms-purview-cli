@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Documentation: a search over every mailbox does not cover posts in Teams channels, which are stored in the team's group mailbox; one-to-one and group chats are covered. The README, `SKILL.md`, `docs/SPEC.md` and `docs/safety.md` no longer say otherwise, and `docs/api-notes.md` records the field test.
+- Documentation and help: a search over every mailbox does not find posts in standard Teams channels, which are stored in the team's group mailbox; one-to-one and group chats are found. Private and shared channels are untested. The README, `SKILL.md`, the manual page, `search create --help`, `docs/SPEC.md` and `docs/safety.md` no longer say that channel messages are covered, and `docs/api-notes.md` records the field test.
 
 ## v0.5.4 - 2026-12-01
 

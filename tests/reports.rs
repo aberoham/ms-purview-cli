@@ -718,6 +718,11 @@ async fn the_plan_says_when_the_search_excludes_teams() {
             !excludes,
             "{query}: {warnings}"
         );
+        assert_eq!(
+            warnings.contains("does not search posts in standard Teams channels"),
+            !excludes,
+            "{query}: {warnings}"
+        );
     }
 }
 

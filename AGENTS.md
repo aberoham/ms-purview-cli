@@ -726,6 +726,12 @@ the fixture or the script; `docs/SPEC.md` section 3.5, "Settled in PR
 A passing suite does not show that the tenant behaves this way. Report live
 checks separately, and update `docs/api-notes.md` with what they observed.
 
+A live check that adds a source does so only to a new search created for the
+check, never to an existing one. A mailbox source replaces the tenant-wide
+mailbox scope, no call removes an additional source, and an existing search
+may be the baseline the check is compared with. Show every write to the
+maintainer as a dry-run plan, and send it only after approval.
+
 Before finishing, inspect `git diff --check` and the whole diff, and make
 sure no credentials, tenant identifiers or real data entered tests, docs,
 logs or commits.

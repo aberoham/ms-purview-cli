@@ -653,8 +653,9 @@ are recorded here.
   whose channels are all standard, was not among them. (Observed)
 - **Known standard-channel posts were missed.** Terms present only in that team's
   standard-channel posts, in a thread root and in a reply, were not found. Reading the channel through Microsoft Graph confirmed that the
-  posts still held the terms. Whether the posts were indexed was not checked
-  independently. (Observed)
+  posts still held the terms. (Observed) The thread root's term later proved to be only the
+  start of a longer token in the post, so that miss alone showed nothing; the follow-up
+  below repeated it with the whole token. (Observed)
 - **Where channel posts are stored.** Standard-channel messages are journaled to the group
   mailbox of the team; shared-channel copies go to a system mailbox associated with the
   parent team; for private channels the page names both a dedicated private-channel
@@ -663,5 +664,47 @@ are recorded here.
 - **So** a search over every mailbox does not find standard-channel posts. (Derived) One-to-
   one and group chat messages were found by other searches in the same field use.
   (Observed)
-- **Not checked:** private and shared channels; whether naming the team's group mailbox as
-  an additional source finds the posts (phase 7, PR 7.1).
+- **Not checked:** private and shared channels.
+
+### #89: a team's group mailbox as an additional source
+
+Status: **run in field use after v0.5.4**, from the same unpublished local build as PR 7.0
+(its `search add-source` sends one approved `POST …/searches/{search}/additionalSources`
+with a given body). It ran on new searches created for the check in an open test case, each
+holding the terms of the #80 test, and on the same team. Outputs and traces stayed outside
+the repository; only shapes and status codes are recorded here.
+
+- **A `userSource` naming the group mailbox is accepted.** A typed `userSource` with
+  `email` set to the team's group mailbox address and `includedSources: "mailbox"`
+  answered **200**. The answer and the read-back held `id` equal to the group's directory
+  object id, `displayName` the team's name, `includedSources: "mailbox"`,
+  `siteWebUrl: null` and `holdStatus: "0"`. (Observed)
+- **A `unifiedGroupSource` is refused.** Typed `unifiedGroupSource` bodies with
+  `includedSources: "mailbox"` and either `group: {"mail": …}` or a `group` binding
+  (`@odata.bind`) set to the group's `/v1.0/groups/{id}` URL each answered **400**
+  `BadRequest: Invalid
+  @odata.type #microsoft.graph.security.unifiedGroupSource for the data source.`, and the
+  search's sources and last-modified time stayed unchanged. (Observed) The
+  `additionalSources` page documents only `email` and `site`; group sources are documented
+  for custodians. (Docs)
+- **Channel posts are then found.** With the group mailbox as the only source, an estimate
+  found the reply that the tenant-wide search had missed, read back in an item report as
+  `Item class` `IPM.SkypeTeams.Message` with `Conversation type` `Channel`. With the thread
+  root's whole token as the query, the same source found the root, while a new tenant-wide
+  search on that token found nothing, and its Locations file did not list the group
+  mailbox. (Observed)
+- **Locations.** Every location of such an estimate is labelled with the group mailbox's
+  address, with subtypes `PrimaryMailBox` and `SystemMailbox` and several distinct location
+  ids, more than one per subtype. The team had more members than there were locations, so
+  they are not the members' mailboxes. (Observed) What each location holds is not known.
+- **A second kind of hit.** Besides the channel message, each estimate counted one item in a
+  `SystemMailbox` location; the item report showed it as `Item class`
+  `IPM.File.UIOMessaging`, filed under the same thread as the found reply, with no
+  `Conversation type`. (Observed) What it is, and which term it matched, is not known.
+- **No hold.** After each add, the case's `custodians`, `noncustodialDataSources` and
+  `legalHolds` each read empty to the last page. (Observed)
+- **So** a team's standard-channel posts can be searched by adding its group mailbox as a
+  `userSource` by address, which, like any mailbox source, replaces the tenant-wide mailbox
+  scope (PR 7.0). (Derived)
+- **Not checked:** private and shared channels; whether a search with both people and a
+  group mailbox as sources lists both in its Locations file.

@@ -11,6 +11,7 @@ This is a public repository. Keep every change free of real tenant or user data:
 - Use synthetic data only: `contoso.example` and `fabrikam.example` email addresses, and globally unique identifiers (GUIDs) of the form `00000000-0000-4000-8000-0000000000NN`.
 - Never commit access tokens, refresh tokens, device codes, tenant or application (client) identifiers, organisation names, domains, internal URLs, naming policies, or real mailbox, case or search data.
 - Write test fixtures by hand from documented shapes. Never copy recorded traffic into fixtures, even redacted.
+- The same rules apply to issues, issue comments and pull request descriptions, which are public as soon as they are posted. Check a draft with `PURVIEW_LINT_FILES=<file> cargo test --test fixture_lint named_files` before posting it with `--body-file`. Leave out by hand what the lint cannot catch: counts at tenant scale (locations, mailboxes, cases, item totals), the date or search window of a field test, and what an investigation was about. "Public repository data rules" in [AGENTS.md](AGENTS.md) has the full list.
 
 ## Safety and service claims
 

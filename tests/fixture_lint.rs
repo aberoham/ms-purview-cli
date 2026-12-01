@@ -23,6 +23,15 @@
 //! out of public CI logs. A file path that contains a deny-list term is
 //! withheld too.
 //!
+//! Text published outside the tree, such as an issue body, an issue comment
+//! or a pull request description, gets the same check before it is posted:
+//! `PURVIEW_LINT_FILES` lists files in the platform's path-list form (`:`
+//! between paths on Unix, `;` on Windows), and
+//! `cargo test --test fixture_lint named_files` scans them with the same
+//! rules and deny-list. Each is reported as its position in that list, never
+//! by its path. A file that is missing, unreadable or not UTF-8 is a
+//! finding.
+//!
 //! Test inputs that must fail the lint are assembled at run time, so this
 //! file passes its own scan.
 
@@ -76,6 +85,7 @@ const RULE_DENY: &str = "term from PURVIEW_LINT_DENYLIST";
 const RULE_REVIEWS: &str = "review history is private and must stay outside the published tree";
 const RULE_UNREADABLE: &str = "file could not be read; the lint fails closed";
 const RULE_NOT_UTF8: &str = "file is not UTF-8 text; the lint cannot check it";
+const RULE_MISSING: &str = "named file does not exist; the lint fails closed";
 const RULE_PRIVATE_PATH: &str =
     "file path holds data the lint refuses (a deny-list term, GUID, address, URL or home path)";
 
@@ -112,6 +122,37 @@ fn public_files_hold_only_synthetic_data() {
     let denylist = load_denylist();
     let findings = lint_files(root, &files, &denylist);
     assert!(findings.is_empty(), "{}", render(&findings, &denylist));
+}
+
+/// The files named by `PURVIEW_LINT_FILES`, when it is set: text to be
+/// published outside the tree. Without the variable there is nothing to scan.
+#[test]
+fn named_files_hold_only_synthetic_data() {
+    let Some(value) = std::env::var_os("PURVIEW_LINT_FILES").filter(|value| !value.is_empty())
+    else {
+        return;
+    };
+    let paths: Vec<PathBuf> = std::env::split_paths(&value).collect();
+    let denylist = load_denylist();
+    let findings = lint_named_files(&paths, &denylist);
+    assert!(findings.is_empty(), "{}", render(&findings, &denylist));
+}
+
+/// Scans files outside the tree. Each is labelled by its 1-based position
+/// in the list: its path lies outside the repository and can itself be
+/// private, as a home directory is. A missing file is a finding, so a
+/// mistyped path cannot pass.
+fn lint_named_files(paths: &[PathBuf], denylist: &[DenyTerm]) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let label = format!("PURVIEW_LINT_FILES entry {}", index + 1);
+        match read_for_scan(path) {
+            Ok(Some(text)) => findings.extend(scan_text(&label, &text, denylist)),
+            Ok(None) => findings.push(file_finding(&label, RULE_MISSING)),
+            Err(rule) => findings.push(file_finding(&label, rule)),
+        }
+    }
+    findings
 }
 
 /// The production scan: the `docs/reviews/` check, then for each file its
@@ -1141,6 +1182,55 @@ fn unreadable_and_non_utf8_files_fail_closed() {
     let text = dir.path().join("text.md");
     std::fs::write(&text, "fine").unwrap();
     assert_eq!(read_for_scan(&text), Ok(Some("fine".into())));
+}
+
+#[test]
+fn named_files_are_reported_by_position_never_by_path() {
+    let term = join(&["private", "-name"]);
+    let address = join(&["alex", "@", "private-name.test"]);
+    let dir = tempfile::tempdir().unwrap();
+    let clean = dir.path().join("clean.md");
+    std::fs::write(&clean, "nothing private here\n").unwrap();
+    let draft = dir.path().join(join(&[&term, "-draft.md"]));
+    std::fs::write(&draft, join(&["intro\nwrite to ", &address, "\n"])).unwrap();
+    let denylist = parse_denylist(&term);
+
+    let findings = lint_named_files(&[clean.clone(), draft.clone()], &denylist);
+    let rules: BTreeSet<&str> = findings.iter().map(|f| f.rule).collect();
+    assert_eq!(rules, BTreeSet::from([RULE_EMAIL, RULE_DENY]));
+    assert!(findings
+        .iter()
+        .all(|f| f.file == "PURVIEW_LINT_FILES entry 2" && f.line == 2));
+
+    let report = render(&findings, &denylist);
+    let draft_path = draft.to_string_lossy().to_lowercase();
+    for secret in [term.as_str(), address.as_str(), draft_path.as_str()] {
+        assert!(!report.to_lowercase().contains(secret), "{report}");
+    }
+    assert!(report.contains("PURVIEW_LINT_FILES entry 2:2:"), "{report}");
+    assert!(lint_named_files(&[clean], &denylist).is_empty());
+}
+
+#[test]
+fn a_named_file_that_cannot_be_read_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("binary.md");
+    std::fs::write(&binary, [0xff, 0xfe, 0x00, 0x41]).unwrap();
+    let paths = [
+        dir.path().join("missing.md"),
+        dir.path().to_path_buf(),
+        binary,
+    ];
+    let findings = lint_named_files(&paths, &[]);
+    let found: Vec<(&str, &str)> = findings.iter().map(|f| (f.file.as_str(), f.rule)).collect();
+    assert_eq!(
+        found,
+        [
+            ("PURVIEW_LINT_FILES entry 1", RULE_MISSING),
+            ("PURVIEW_LINT_FILES entry 2", RULE_UNREADABLE),
+            ("PURVIEW_LINT_FILES entry 3", RULE_NOT_UTF8),
+        ]
+    );
 }
 
 #[test]

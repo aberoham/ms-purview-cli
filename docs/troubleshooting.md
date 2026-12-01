@@ -12,7 +12,7 @@ purview version
 ```
 
 `purview version` prints the version, the commit and the build target, for
-example `purview 0.5.4 <commit> aarch64-apple-darwin`. A release build reports
+example `purview 0.6.0 <commit> aarch64-apple-darwin`. A release build reports
 the commit it was built from. A build from source reports `unknown`, because
 only the release workflow records the commit.
 
@@ -242,11 +242,12 @@ These errors come from the write commands:
   than the mailbox, a source is on hold, or the list is missing or not of the
   tool's form. `purview search get <case> <search>` shows the sources; add a
   missing one with `purview search source add`, or create a new search.
-- **`SourceRefused`**: a `--person` or `--site` was refused before anything was
-  sent. The message names the flag and its position (`--person #2`), not the
-  value. A message naming `User.Read.All` means the app registration lacks the
-  directory permission: run `contrib/create-purview-app.sh` again, then
-  `purview auth login`.
+- **`SourceRefused`**: a `--person`, `--team` or `--site` was refused before
+  anything was sent. The message names the flag and its position
+  (`--person #2`), not the value. A message naming `User.Read.All` (for a
+  person) or `GroupMember.Read.All` (for a team) means the app registration
+  lacks the directory permission: run `contrib/create-purview-app.sh` again
+  with the registration's `CLIENT_ID`, then `purview auth login`.
 - **`WriteOutcomeUnknown`**: a write was sent but its outcome is not known,
   for example because the connection dropped; the command lists what to
   check before trying again, because writes are never retried

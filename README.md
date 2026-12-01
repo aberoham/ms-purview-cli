@@ -6,7 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/aberoham/ms-purview-cli/ci.yml?branch=main&label=CI)](https://github.com/aberoham/ms-purview-cli/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/github/license/aberoham/ms-purview-cli)](LICENSE)
 
-Status: `v0.5.4`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read`/`export attachment` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
+Status: `v0.6.0`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `search source add`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read`/`export attachment` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
 
 Sibling project of [ms-entra-cli](https://github.com/aberoham/ms-entra-cli), sharing output, configuration and credential-storage conventions.
 
@@ -121,9 +121,15 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 
 - Breaking: `report` and `export create` require exactly one of `--teams-context` (new) and `--no-teams-context` on every run, dry runs included. `defaults.teams_context` in `config.json` is ignored. When the search cannot match Teams messages, the plan says the choice is expected to add no Teams context and leaves out the growth estimate.
 
+**Changed in `v0.6.0` (2026-12-01):**
+
+- `search create --person`, `--with-onedrive`, `--site` and `--team` create a search over named people's mailboxes, their OneDrives, SharePoint sites and teams' group mailboxes instead of every mailbox; `search source add` adds one missing source. `estimate`, `report` and `export create` run on such a search only when its sources equal the list the tool wrote.
+- `--team` is how a search reaches posts in a team's standard channels: a search over every mailbox does not find them. The plans of `search create`, `estimate`, `report` and `export create` say so when the query can match Teams messages, and so do the `parse profile` and `export read` summaries.
+- To use the named sources with an existing read/write app registration, run `contrib/create-purview-app.sh --apply` once more with its `CLIENT_ID` set: it adds the delegated permissions `User.Read.All` and `GroupMember.Read.All`. Each user whose grant changed then signs in again ([docs/auth.md](docs/auth.md)). A `READ_ONLY=1` registration gets neither.
+
 **Planned roadmap (not yet built, no dates):**
 
-- **v0.6:** read-only inventory of old cases and holds.
+- **Next:** read-only inventory of old cases and holds.
 
 ## Safety
 

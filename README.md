@@ -6,7 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/aberoham/ms-purview-cli/ci.yml?branch=main&label=CI)](https://github.com/aberoham/ms-purview-cli/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/github/license/aberoham/ms-purview-cli)](LICENSE)
 
-Status: `v0.5.3`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read`/`export attachment` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
+Status: `v0.5.4`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read`/`export attachment` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
 
 Sibling project of [ms-entra-cli](https://github.com/aberoham/ms-entra-cli), sharing output, configuration and credential-storage conventions.
 
@@ -116,6 +116,10 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 - `--sender-domain DOMAIN` filters report rows by the sender's domain in `parse items`, `parse profile` and `export read --report`; `export read` still writes an item with no report row, as `joined: false`.
 - Guard refusals name `--agreed-term` and point at a term to change when the failing branch has one; an excluded sender is no longer told to become a participant.
 - `--plain` on the command line overrides `PURVIEW_JSON=true` (and `--json` overrides `PURVIEW_PLAIN=true`); the commands that write JSON Lines refuse `--plain` instead of ignoring it.
+
+**Changed in `v0.5.4` (2026-12-01):**
+
+- Breaking: `report` and `export create` require exactly one of `--teams-context` (new) and `--no-teams-context` on every run, dry runs included. `defaults.teams_context` in `config.json` is ignored.
 
 **Planned roadmap (not yet built, no dates):**
 

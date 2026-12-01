@@ -671,9 +671,10 @@ are recorded here.
 
 Status: **run in field use after v0.5.4**, from the same unpublished local build as PR 7.0
 (its `search add-source` sends one approved `POST …/searches/{search}/additionalSources`
-with a given body). It ran on new searches created for the check in an open test case, each
-holding the terms of the #80 test, and on the same team. Outputs and traces stayed outside
-the repository; only shapes and status codes are recorded here.
+with a given body). It ran on new searches created for the check in an open test case,
+each holding the terms of the #80 test or the thread root's whole token, and on the same
+team. Outputs and traces stayed outside the repository; only shapes and status codes are
+recorded here.
 
 - **A `userSource` naming the group mailbox is accepted.** A typed `userSource` with
   `email` set to the team's group mailbox address and `includedSources: "mailbox"`
@@ -683,18 +684,19 @@ the repository; only shapes and status codes are recorded here.
 - **A `unifiedGroupSource` is refused.** Typed `unifiedGroupSource` bodies with
   `includedSources: "mailbox"` and either `group: {"mail": …}` or a `group` binding
   (`@odata.bind`) set to the group's `/v1.0/groups/{id}` URL each answered **400**
-  `BadRequest: Invalid
-  @odata.type #microsoft.graph.security.unifiedGroupSource for the data source.`, and the
-  search's sources and last-modified time stayed unchanged. (Observed) The
-  `additionalSources` page documents only `email` and `site`; group sources are documented
-  for custodians. (Docs)
+  `BadRequest: Invalid @odata.type #microsoft.graph.security.unifiedGroupSource for the
+  data source.`, and the search's sources and last-modified time stayed unchanged.
+  (Observed) The `additionalSources` page documents only user sources (by `email`) and
+  site sources; group sources are documented for custodians. (Docs)
 - **Channel posts are then found.** With the group mailbox as the only source, an estimate
   found the reply that the tenant-wide search had missed, read back in an item report as
-  `Item class` `IPM.SkypeTeams.Message` with `Conversation type` `Channel`. With the thread
-  root's whole token as the query, the same source found the root, while a new tenant-wide
-  search on that token found nothing, and its Locations file did not list the group
-  mailbox. (Observed)
-- **Locations.** Every location of such an estimate is labelled with the group mailbox's
+  `Item class` `IPM.SkypeTeams.Message` with `Conversation type` `Channel`. (Observed) With
+  the thread root's whole token as the query, an estimate with the same source counted
+  hits in the group mailbox's locations, while a new tenant-wide search on that token
+  found nothing and its Locations file did not list the group mailbox. (Observed) No item
+  report ran on that search, so that the hits include the root is Derived from the token
+  being present only in that post.
+- **Locations.** Every location of those estimates was labelled with the group mailbox's
   address, with subtypes `PrimaryMailBox` and `SystemMailbox` and several distinct location
   ids, more than one per subtype. (Observed) The team had more members than there were
   locations, so the locations are not one per member (Derived). What each location holds
@@ -705,8 +707,8 @@ the repository; only shapes and status codes are recorded here.
   matched, is not known.
 - **Case hold and source lists read empty.** After each add, the case's `custodians`,
   `noncustodialDataSources` and `legalHolds` each read empty to the last page, and the
-  source read back `holdStatus: "0"`, whose meaning stays Derived as in PR 7.0.
-  (Observed)
+  source read back `holdStatus: "0"`. (Observed) Reading `"0"` as not on hold is Derived,
+  as in PR 7.0.
 - **So** a team's standard-channel posts can be searched by adding its group mailbox as a
   `userSource` by address, which, like any mailbox source, replaces the tenant-wide mailbox
   scope (PR 7.0). (Derived)

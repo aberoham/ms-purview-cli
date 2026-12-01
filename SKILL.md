@@ -1,6 +1,6 @@
 ---
 name: purview-cli
-description: Search mail and Teams messages across every mailbox in a Microsoft 365 tenant with the `purview` command-line interface (CLI), through Microsoft Purview eDiscovery (Premium) and Microsoft Graph. Use when a question needs other people's mail or Teams messages, such as who asked for a system or every conversation about a supplier, and for read-only questions about existing eDiscovery cases. Not for placing, changing or releasing holds, which the tool cannot do.
+description: Search mail and Teams chats across every mailbox in a Microsoft 365 tenant with the `purview` command-line interface (CLI), through Microsoft Purview eDiscovery (Premium) and Microsoft Graph. Use when a question needs other people's mail or Teams chats, such as who asked for a system or every conversation about a supplier, and for read-only questions about existing eDiscovery cases. Not for placing, changing or releasing holds, which the tool cannot do.
 ---
 
 # purview-cli
@@ -8,8 +8,16 @@ description: Search mail and Teams messages across every mailbox in a Microsoft 
 `purview` creates eDiscovery cases and tenant-wide mailbox searches, runs
 estimates, item reports and exports, downloads them, and reads the files on
 this computer. Every search covers all tenant mailboxes, with email and
-Teams chat and channel messages. That makes each search powerful and easy
-to misuse. Follow the rules below.
+Teams chats. That makes each search powerful and easy to misuse. Follow
+the rules below.
+
+A search does not find posts in standard Teams channels. They are stored
+in the team's group mailbox, and in field use a search over every mailbox
+missed known standard-channel posts (`docs/api-notes.md`). Private and
+shared channels have not been tested. When a finding rests on "nothing
+found", tell the requester: "The search found no matching mail or Teams
+chat message in the locations it searched. It does not search standard
+Teams channels, and private and shared channels are untested."
 
 For flags and output shapes, run `purview <command> <subcommand> --help`.
 `docs/safety.md` describes the plan and approval steps and the query guard.

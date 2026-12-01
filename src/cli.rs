@@ -1030,7 +1030,8 @@ Examples:
         about = "Create a search over every tenant mailbox in a case",
         long_about = "\
 Create a search in an active case, over every mailbox in the tenant \
-(email, and Teams chat and channel messages). The query is built from the \
+(email and Teams chats; posts in standard Teams channels are not found). \
+The query is built from the \
 query flags, or taken from --kql, and checked by the guard against generic \
 tenant-wide searches before sign-in, as 'purview kql' checks it: every \
 branch must be narrowed by a specific term or by participants: on a full \

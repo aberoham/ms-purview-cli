@@ -17,7 +17,7 @@ Sibling project of [ms-entra-cli](https://github.com/aberoham/ms-entra-cli), sha
 Scope from [docs/SPEC.md](docs/SPEC.md), all built except the last item:
 
 - list, inspect, create and close eDiscovery cases;
-- create searches over every mailbox in the tenant, covering email and Microsoft Teams chat and channel messages;
+- create searches over every mailbox in the tenant, covering email and Microsoft Teams chats. Posts in standard Teams channels are not found: they are stored in the team's group mailbox, and in field use a search over every mailbox missed known standard-channel posts. Private and shared channels have not been tested ([docs/api-notes.md](docs/api-notes.md));
 - run estimates, item reports and item exports, poll the resulting operations and download their files;
 - turn report zip archives into summaries (hit counts per location, failed locations and a profile of unique items);
 - join an item export to its report and stream message headers and body text from the zip archive;

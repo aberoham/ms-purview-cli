@@ -641,3 +641,27 @@ codes and ratios are recorded here.
 
   (Observed) Which permission the tool needs for these reads, expected to be
   `User.Read.All` (Docs), is still to be checked with its own token.
+
+### Field test of v0.5.4: Teams channel coverage (#80)
+
+Status: **run in field use of v0.5.4**. Outputs stayed outside the repository; only shapes
+are recorded here.
+
+- **Searched locations.** The Locations file of a tenant-wide estimate
+  (`dataSourceScopes: allTenantMailboxes`) held locations of the subtypes `PrimaryMailBox`,
+  `ArchiveMailBox` and `SystemMailbox` only. The group mailbox of the tested team, a team
+  whose channels are all standard, was not among them. (Observed)
+- **Known standard-channel posts were missed.** Terms present only in that team's
+  standard-channel posts, in a thread root and in a reply, were not found. Reading the channel through Microsoft Graph confirmed that the
+  posts still held the terms. Whether the posts were indexed was not checked
+  independently. (Observed)
+- **Where channel posts are stored.** Standard-channel messages are journaled to the group
+  mailbox of the team; shared-channel copies go to a system mailbox associated with the
+  parent team; for private channels the page names both a dedicated private-channel
+  mailbox and the members' mailboxes. One-to-one and group chat messages are stored in
+  every participant's mailbox. (Docs: "Finding content in Microsoft Teams in eDiscovery" on Microsoft Learn)
+- **So** a search over every mailbox does not find standard-channel posts. (Derived) One-to-
+  one and group chat messages were found by other searches in the same field use.
+  (Observed)
+- **Not checked:** private and shared channels; whether naming the team's group mailbox as
+  an additional source finds the posts (phase 7, PR 7.1).

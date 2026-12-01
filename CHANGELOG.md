@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Documentation and help: a search over every mailbox does not find posts in standard Teams channels, which are stored in the team's group mailbox; one-to-one and group chats are found. Private and shared channels are untested. The README, `SKILL.md`, the manual page, `search create --help`, `docs/SPEC.md` and `docs/safety.md` no longer say that channel messages are covered, and `docs/api-notes.md` records the field test.
+
 ## v0.5.4 - 2026-12-01
 
 - Breaking: `report` and `export create` require exactly one of `--teams-context` (new) and `--no-teams-context` on every run, dry runs included, checked before sign-in; no flag, or both, is an argument error. `defaults.teams_context` in `config.json` no longer decides and is ignored. To migrate, pass `--teams-context` where the old default applied and `--no-teams-context` where `defaults.teams_context: false` did. When the search cannot match Teams items, the plan says the choice is expected to add no Teams context and leaves out the growth estimate.

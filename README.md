@@ -124,8 +124,8 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 **Changed in `v0.6.0` (2026-12-01):**
 
 - `search create --person`, `--with-onedrive`, `--site` and `--team` create a search over named people's mailboxes, their OneDrives, SharePoint sites and teams' group mailboxes instead of every mailbox; `search source add` adds one missing source. `estimate`, `report` and `export create` run on such a search only when its sources equal the list the tool wrote.
-- `--team` is how a search reaches posts in a team's standard channels: a search over every mailbox does not find them, and every plan and the `parse profile` and `export read` summaries now say so.
-- An existing app registration needs `contrib/create-purview-app.sh --apply` once more, for the delegated permissions `User.Read.All` and `GroupMember.Read.All`, and each user then signs in again ([docs/auth.md](docs/auth.md)).
+- `--team` is how a search reaches posts in a team's standard channels: a search over every mailbox does not find them. The plans of `search create`, `estimate`, `report` and `export create` say so when the query can match Teams messages, and so do the `parse profile` and `export read` summaries.
+- To use the named sources with an existing read/write app registration, run `contrib/create-purview-app.sh --apply` once more with its `CLIENT_ID` set: it adds the delegated permissions `User.Read.All` and `GroupMember.Read.All`. Each user whose grant changed then signs in again ([docs/auth.md](docs/auth.md)). A `READ_ONLY=1` registration gets neither.
 
 **Planned roadmap (not yet built, no dates):**
 

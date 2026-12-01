@@ -662,7 +662,9 @@ are recorded here.
   parent team; for private channels the page names both a dedicated private-channel
   mailbox and the members' mailboxes. One-to-one and group chat messages are stored in
   every participant's mailbox. (Docs: "Finding content in Microsoft Teams in eDiscovery" on Microsoft Learn)
-- **So** a search over every mailbox does not find standard-channel posts. (Derived) One-to-
+- **So** the tenant-wide searches missed the tested team's standard-channel posts
+  (Observed), and a search over every mailbox is not expected to find any team's
+  standard-channel posts, since it does not list group mailboxes (Derived). One-to-
   one and group chat messages were found by other searches in the same field use.
   (Observed)
 - **Not checked:** private and shared channels.
@@ -694,8 +696,8 @@ recorded here.
   the thread root's whole token as the query, an estimate with the same source counted
   hits in the group mailbox's locations, while a new tenant-wide search on that token
   found nothing and its Locations file did not list the group mailbox. (Observed) No item
-  report ran on that search, so that the hits include the root is Derived from the token
-  being present only in that post.
+  report ran on the group-mailbox search for the whole token, so that its hits include
+  the root is Derived from the token being present only in that post.
 - **Locations.** Every location of those estimates was labelled with the group mailbox's
   address, with subtypes `PrimaryMailBox` and `SystemMailbox` and several distinct location
   ids, more than one per subtype. (Observed) The team had more members than there were

@@ -33,8 +33,9 @@ the notes and follows the same rule.
 (`/security/cases/ediscoveryCases`) from a terminal. It:
 
 - lists, inspects, creates and closes cases;
-- creates searches over every mailbox in the tenant, which covers mail and Teams chat and
-  channel messages;
+- creates searches over every mailbox in the tenant, which covers mail and Teams chats but
+  not channel posts, which are stored in the team's group mailbox (Observed for standard
+  channels: `docs/api-notes.md`, field test of v0.5.4);
 - runs estimates, item reports (`exportReport`) and item exports (`exportResult`), polls the
   resulting operations and downloads their files;
 - turns report zips into summaries: hit counts per location, failed locations, and a profile

@@ -641,3 +641,24 @@ codes and ratios are recorded here.
 
   (Observed) Which permission the tool needs for these reads, expected to be
   `User.Read.All` (Docs), is still to be checked with its own token.
+
+### Field test of v0.5.4: Teams channel coverage (#80)
+
+Status: **run in field use of v0.5.4** by an agent session, on a case the tool created.
+Outputs stayed outside the repository; only shapes are recorded here.
+
+- **Searched locations are user mailboxes.** The Locations file of a tenant-wide estimate
+  (`dataSourceScopes: allTenantMailboxes`) listed only locations of the subtypes
+  `PrimaryMailBox`, `ArchiveMailBox` and `SystemMailbox`, and no Microsoft 365 group
+  mailbox. The group mailbox of a team whose channels are all standard, read from the
+  directory, was not among them. (Observed)
+- **Standard-channel posts are not found.** Two terms, each present in exactly one post of
+  a standard channel of that team, one a thread root and one a reply, both posted three or
+  more days before the search, gave an estimate of zero items in every location and an item
+  report with no rows. Reading the channel through Microsoft Graph confirmed that both posts
+  still held the terms. (Observed)
+- **So** a search over every mailbox does not search standard-channel messages, which are
+  stored in the team's group mailbox (Derived). One-to-one and group chats were found in
+  the same session's other searches. (Observed)
+- **Not checked:** private and shared channels; whether naming the team's group mailbox as
+  an additional source finds the posts (phase 7, PR 7.1).

@@ -8,8 +8,14 @@ description: Search mail and Teams messages across every mailbox in a Microsoft 
 `purview` creates eDiscovery cases and tenant-wide mailbox searches, runs
 estimates, item reports and exports, downloads them, and reads the files on
 this computer. Every search covers all tenant mailboxes, with email and
-Teams chat and channel messages. That makes each search powerful and easy
-to misuse. Follow the rules below.
+Teams chats. That makes each search powerful and easy to misuse. Follow
+the rules below.
+
+A search does not cover posts in Teams channels. They are stored in the
+team's group mailbox, which a search over every mailbox leaves out
+(`docs/api-notes.md`). Tell the requester so whenever a finding rests on
+"nothing found": no chat or mail message is supported, nothing in Teams is
+not.
 
 For flags and output shapes, run `purview <command> <subcommand> --help`.
 `docs/safety.md` describes the plan and approval steps and the query guard.

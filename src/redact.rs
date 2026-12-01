@@ -427,7 +427,7 @@ pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
         .path_segments()
         .and_then(|mut segments| segments.nth(1));
     let groups = directory.is_some_and(|name| percent_decode(name).eq_ignore_ascii_case("groups"));
-    let users = directory == Some("users");
+    let users = directory.is_some_and(|name| percent_decode(name).eq_ignore_ascii_case("users"));
     if let Some(segments) = value.path_segments() {
         let segments: Vec<String> = segments
             .enumerate()
@@ -926,6 +926,26 @@ mod tests {
             .query_pairs_mut()
             .append_pair("$filter", "mail eq 'orders@contoso.example'");
         assert!(super::url(&collection, &redactor).ends_with("%24filter=REDACTED"));
+    }
+
+    #[test]
+    fn a_directory_read_withholds_the_person_in_any_case_of_the_path() {
+        // A bound paging link may spell the collection in another case.
+        let redactor = Redactor::new();
+        for collection in ["Users", "%75sers"] {
+            let by_mail = ::url::Url::parse(&format!(
+                "https://graph.microsoft.com/v1.0/{collection}?$filter=mail+eq+%27alex%40contoso.example%27"
+            ))
+            .unwrap();
+            let shown = super::url(&by_mail, &redactor);
+            assert!(!shown.contains("alex"), "{shown}");
+            let by_address = ::url::Url::parse(&format!(
+                "https://graph.microsoft.com/v1.0/{collection}/alex@contoso.example"
+            ))
+            .unwrap();
+            let shown = super::url(&by_address, &redactor);
+            assert!(!shown.contains("alex"), "{shown}");
+        }
     }
 
     #[test]

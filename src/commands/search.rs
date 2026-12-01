@@ -1382,8 +1382,15 @@ impl WriteCommand for SourceAdd {
             ),
             Ok(_) => format!(
                 "A complete read shows {} absent from search {search}; 'purview search source \
-                 add' may send it again, since Graph refused a duplicate user source (Observed).",
-                list.label(index)
+                 add' may send it again{}",
+                list.label(index),
+                match &list.sources()[index] {
+                    Intended::Mailbox { .. } | Intended::Team { .. } =>
+                        ", since Graph refused a duplicate user source (Observed).",
+                    Intended::OneDrive { .. } | Intended::Site { .. } =>
+                        ". What Graph does with a duplicate site source is not yet observed, so \
+                         read the search again first.",
+                }
             ),
             Err(error) => {
                 let (code, status) = error.metadata();

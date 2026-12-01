@@ -123,12 +123,18 @@ pub fn uncommon_warning_in(words: &[String], place: &str) -> Option<String> {
 /// text: it gives their number only, and the plan carries the words under
 /// `uncommonWords`, which `--wrap-untrusted` wraps.
 pub fn uncommon_count_warning(count: usize) -> Option<String> {
+    uncommon_count_warning_in(count, "every mailbox")
+}
+
+/// `uncommon_count_warning` for a search over `place`: `every mailbox`, or
+/// `the named sources` of a named search.
+pub fn uncommon_count_warning_in(count: usize, place: &str) -> Option<String> {
     (count > 0).then(|| {
         format!(
             "{count} word{} of the search's query narrow{} it only by not being common English \
              words (listed as uncommonWords in the preflight). Check that each is a name, not an \
-             ordinary word in another language: an ordinary word would be searched for in every \
-             mailbox",
+             ordinary word in another language: an ordinary word would be searched for in \
+             {place}",
             if count == 1 { "" } else { "s" },
             if count == 1 { "s" } else { "" }
         )

@@ -747,7 +747,14 @@ impl WriteCommand for Report {
         warnings.extend(crate::kql::guard::overridden_agreed_warning(
             &self.overridden_agreed,
         ));
-        warnings.extend(crate::kql::guard::uncommon_count_warning(uncommon.len()));
+        warnings.extend(crate::kql::guard::uncommon_count_warning_in(
+            uncommon.len(),
+            if checked.sources.is_some() {
+                "the named sources"
+            } else {
+                "every mailbox"
+            },
+        ));
         warnings.extend(super::action::copilot_warning(&query));
         warnings.extend(super::action::channel_warning(
             &query,

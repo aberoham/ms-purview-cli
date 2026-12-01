@@ -149,6 +149,11 @@ pub async fn find_person(
                 )
                 .await
                 .map_err(|error| read_failed(error, flag, "User.Read.All"))?;
+            if record["id"].as_str().and_then(object_id).as_deref() != Some(id.as_str()) {
+                return Err(refused(
+                    "names a user whose OneDrive read answered with another id",
+                ));
+            }
             match record["mySite"]
                 .as_str()
                 .filter(|site| !site.trim().is_empty())

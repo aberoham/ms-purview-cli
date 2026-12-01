@@ -652,8 +652,7 @@ are recorded here.
   `ArchiveMailBox` and `SystemMailbox` only. The group mailbox of the tested team, a team
   whose channels are all standard, was not among them. (Observed)
 - **Known standard-channel posts were missed.** Terms present only in that team's
-  standard-channel posts, in a thread root and in a reply, matched nothing, and the item
-  report listed no items. Reading the channel through Microsoft Graph confirmed that the
+  standard-channel posts, in a thread root and in a reply, were not found. Reading the channel through Microsoft Graph confirmed that the
   posts still held the terms. Whether the posts were indexed was not checked
   independently. (Observed)
 - **Where channel posts are stored.** Standard-channel messages are journaled to the group

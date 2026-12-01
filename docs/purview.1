@@ -2468,9 +2468,12 @@ RFC 3339 timestamps in UTC and ISO 8601 weeks starting Monday in UTC.
 .Sh CAVEATS
 .Bl -bullet -compact
 .It
-A search over every mailbox does not find posts in standard Teams
-channels, which are stored in the team's group mailbox; one-to-one and
-group chats are found.
+Standard Teams channel posts are stored in the team's group mailbox
+.Pq Docs ,
+and a search over every mailbox does not find them
+.Pq Derived from a field test .
+One-to-one and group chats are found
+.Pq Observed .
 Private and shared channels have not been tested.
 .It
 Case display names are not unique; use case GUIDs when scripting.

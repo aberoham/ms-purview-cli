@@ -1,6 +1,6 @@
 ---
 name: purview-cli
-description: Search mail and Teams chats across every mailbox in a Microsoft 365 tenant with the `purview` command-line interface (CLI), through Microsoft Purview eDiscovery (Premium) and Microsoft Graph. Use when a question needs other people's mail or Teams messages, such as who asked for a system or every conversation about a supplier, and for read-only questions about existing eDiscovery cases. Not for placing, changing or releasing holds, which the tool cannot do.
+description: Search mail and Teams chats across every mailbox in a Microsoft 365 tenant with the `purview` command-line interface (CLI), through Microsoft Purview eDiscovery (Premium) and Microsoft Graph. Use when a question needs other people's mail or Teams chats, such as who asked for a system or every conversation about a supplier, and for read-only questions about existing eDiscovery cases. Not for placing, changing or releasing holds, which the tool cannot do.
 ---
 
 # purview-cli

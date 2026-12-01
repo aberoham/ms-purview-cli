@@ -34,7 +34,8 @@ reviewed design.
 This is a public repository. Never log or commit access tokens, refresh
 tokens, device codes, tenant ids, application (client) ids, organisation
 names, domains, internal URLs, naming policies or real mailbox, case or
-search data, in code, fixtures, docs, commit messages or issues.
+search data, in code, fixtures, docs, commit messages, issues, issue
+comments or pull request descriptions.
 
 - Use placeholders such as `<tenant-id>` and `<application-client-id>` in
   documentation.
@@ -65,6 +66,27 @@ to `main`, including changes to Markdown and `docs/` alone.
 
 Test inputs that must fail the lint are joined from pieces at run time, so
 that the test files pass their own scan.
+
+Issues, issue comments and pull request descriptions are published as soon
+as they are posted, and the public-data CI job does not scan them. Write
+each one to a file first, check it with
+`PURVIEW_LINT_FILES=<file> cargo test --test fixture_lint -- --ignored`,
+and post it with `--body-file`. Separate several files with `:` (`;` on
+Windows), and quote paths that hold spaces; in PowerShell, set
+`$env:PURVIEW_LINT_FILES` first. The check fails when the variable is unset
+and on an empty entry. It catches what the rules above catch, and the
+terms in `PURVIEW_LINT_DENYLIST`. It does not catch bare domains,
+organisation names or tokens unless the deny-list holds them, nor the
+following, so leave them out by hand:
+
+- Counts at tenant scale: locations searched, mailboxes, cases, or item
+  totals of a real search. Write ratios or orders of magnitude, or leave
+  the number out.
+- A field test's date, search window, run sequence or durations, when
+  they tie it to one piece of work. Write "in field use" and the version.
+- Generated names that hold a time (`report <date> <time>Z`), and real
+  hostnames, chat topics and subjects, even when they hold no address.
+- What an investigation was about, or who was in it.
 
 ## Python is for development only
 

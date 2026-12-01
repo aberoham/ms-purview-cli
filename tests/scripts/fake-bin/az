@@ -162,6 +162,7 @@ QUERIES = {
     "[].[id, appRoleAssignmentRequired]": lambda o: [
         [x["id"], x.get("appRoleAssignmentRequired", False)] for x in o
     ],
+    # The harness supplies Graph directory permissions, including GroupMember.Read.All.
     "oauth2PermissionScopes[].[value, id]": lambda o: [list(s) for s in o.get("scopes", [])],
     "[].[id, signInAudience, isFallbackPublicClient, displayName]": lambda o: [
         [x["id"], x["signInAudience"], x.get("isFallbackPublicClient"), x["displayName"]] for x in o

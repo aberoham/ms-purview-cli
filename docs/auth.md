@@ -16,7 +16,7 @@ A sign-in gets two tokens from one refresh token:
 
 | Token | Resource | Delegated permission | Used for |
 |---|---|---|---|
-| Graph | Microsoft Graph | `eDiscovery.ReadWrite.All`, or `eDiscovery.Read.All` with `--read-only` | every case, search and operation request |
+| Graph | Microsoft Graph | `eDiscovery.ReadWrite.All`, or `eDiscovery.Read.All` with `--read-only`; `User.Read.All` for `--person` and `GroupMember.Read.All` for `--team` | every case, search and operation request, and the directory reads |
 | Download | Purview eDiscovery app (`b26e684c-5068-4120-a679-64a5d2c909d9`) | `eDiscovery.Download.Read`, requested as `.default` | downloading export and report files only |
 
 The Graph sign-in also asks for `offline_access`, `openid` and `profile`, for
@@ -38,21 +38,66 @@ also gets a random id that its refreshes keep: if you sign in again while
 another `purview` command runs, that command stops at its next refresh rather
 than write its older credential over the new one.
 
-Planned for phase 7 (`docs/SPEC.md` section 11): searches over named people
-resolve each person in the directory, and look up their OneDrive when asked,
-which needs the delegated permission `User.Read.All` as well (Docs; to be checked
-with the tool's own token). `contrib/create-purview-app.sh` will request it, and
-grant it per user (or once under `CONSENT=tenant`); it will also add
-`eDiscovery.Read.All` to each Graph grant, so that a `--read-only` sign-in needs
-no admin consent. Whether `auth login` asks for `User.Read.All` itself or relies
-on the consented grant, and what `READ_ONLY=1` does with it, are settled in
-PR 7.1. Because the identity platform grants every consented permission at
-refresh, and the tool refuses a refresh whose permission set changed, each
-assigned user is expected to sign in once after an administrator changes the
-grant (Derived; to be observed). Sign in again the way you signed in before:
-`purview auth login --read-only` for a read-only session, since `purview auth
-login` alone records a read-write one. The refresh error today names plain
-`purview auth login`; PR 7.1 makes it keep the session kind.
+### Directory permissions
+
+`search create --person` and `search source add` look each person up in the
+directory: by `mail`, then as a sign-in name, and with `--with-onedrive` (or
+`--onedrive`) the user's `mySite`, which is their OneDrive URL. These reads
+need the delegated permission `User.Read.All` (Docs), and worked with the
+tool's own token once the grant held it (Observed, 1 December 2026). Without
+it a directory read answers 403, and the command refuses with
+`SourceRefused`, naming the permission. No other command reads the
+directory.
+
+`search create --team` and `search source add --team` look each team up in
+the directory: `GET /groups/{id}` for an object id, or `/groups` filtered by
+`mail` for an address. They read five properties: `id`, `mail`,
+`displayName`, `groupTypes` and `resourceProvisioningOptions`. These reads
+use the delegated permission `GroupMember.Read.All`.
+
+- **What the permission allows.** Microsoft describes it as "Read group
+  memberships": the app may list groups, read basic group properties and
+  read the membership of every group the signed-in user has access to. It
+  needs administrator consent. (Docs) It is delegated, so it reaches only
+  what the signed-in account can already read.
+- **What the tool reads with it.** Only the five properties above, of the
+  groups named with `--team`. It never reads a member list, and no command
+  lists groups.
+- **It is wider than the lookup needs.** The lookup needs no membership
+  read. Microsoft's permission tables for reading a group list other
+  delegated permissions too, among them `Group.ReadBasic.All` (Docs).
+  Whether one of them is narrower in practice and still returns
+  `resourceProvisioningOptions`, which the tool needs to tell a team from
+  another Microsoft 365 group, has not been tried; if one does, the tool
+  can move to it.
+- **Observed.** Both group reads, the `mail eq` filter without a
+  `ConsistencyLevel` header and `Team` as a value of
+  `resourceProvisioningOptions` worked with the tool's own token once the
+  grant held the permission (`docs/api-notes.md`, "PR 7.1: `--team` with the
+  tool's own build"). A group that is not a team has not been tried.
+- When the sign-in holds no permission that allows the group read, Graph
+  answers 403, and the command refuses with `SourceRefused`, naming
+  `GroupMember.Read.All`. `--person` does not need it.
+
+- `contrib/create-purview-app.sh` requests `User.Read.All` and `GroupMember.Read.All` and adds both to each
+  Graph grant, per user or once under `CONSENT=tenant`. It also adds
+  `eDiscovery.Read.All`, so that `purview auth login --read-only` needs no
+  further consent. With `READ_ONLY=1` it omits both directory permissions and
+  `eDiscovery.ReadWrite.All`, because only write commands look people or teams up.
+- `auth login` asks for neither `User.Read.All` nor `GroupMember.Read.All`
+  (the same is Derived for the second). The token carries `User.Read.All` anyway
+  once the grant holds it, because the identity platform grants every
+  consented permission whatever the sign-in asked for (Observed: a sign-in
+  that asked only for `eDiscovery.ReadWrite.All` got `User.Read.All` too).
+  Asking for it would send a user whose grant lacks it to a consent prompt
+  they may not be able to answer.
+- After an administrator adds a permission to a grant, each assigned user
+  signs in once more. The tool refuses a refresh whose permission set changed
+  (Derived, from that rule and the observation above; the refusal itself is
+  not yet observed live). Sign in again the way you signed in before: the
+  refusal names `purview auth login --read-only` for a read-only session and
+  `purview auth login` otherwise, since `purview auth login` alone records a
+  read-write one.
 
 Permissions are not enough on their own. The person signing in also needs a
 Purview role: membership of the eDiscovery Manager or eDiscovery Administrator
@@ -185,7 +230,7 @@ saying to run the dry run again to see the grants as they are now. With
 | `APP_NAME` | Display name of a new registration: letters, digits, spaces and `( ) . _ -`, up to 120 characters. Default `Purview CLI (eDiscovery)` |
 | `ASSIGN_USERS` | Space-separated user principal names or object ids to assign. Give a guest whose name holds `#` by object id |
 | `GROUP_OBJECT_ID` | A group's object id to assign. Needs `CONSENT=tenant` |
-| `READ_ONLY=1` | Ask for `eDiscovery.Read.All` instead of `eDiscovery.ReadWrite.All` |
+| `READ_ONLY=1` | Ask for `eDiscovery.Read.All` only, instead of `eDiscovery.ReadWrite.All`, `eDiscovery.Read.All` and both directory permissions |
 | `CONSENT` | `principal` (default) or `tenant` |
 | `ALLOW_ALL_TENANT_USERS=1` | Let every user in the tenant sign in. Needs `CONSENT=tenant` and no assignment |
 
@@ -207,9 +252,10 @@ These are the steps the script automates (`docs/SPEC.md` section 5.2):
      (`isFallbackPublicClient: true`) (Observed).
    - No certificates or secrets (Observed).
    - API permissions, all delegated: Microsoft Graph `eDiscovery.ReadWrite.All`
-     (`acb8f680-0834-4146-b69e-4ab1b39745ad`) or `eDiscovery.Read.All`
-     (`99201db3-7652-4d5a-809a-bdb94f85fe3c`), with `offline_access`, `openid`
-     and `profile`; and, under "APIs my organization uses",
+     (`acb8f680-0834-4146-b69e-4ab1b39745ad`), `eDiscovery.Read.All`
+     (`99201db3-7652-4d5a-809a-bdb94f85fe3c`), `User.Read.All` and `GroupMember.Read.All`, or
+     `eDiscovery.Read.All` alone for a read-only registration, with
+     `offline_access`, `openid` and `profile`; and, under "APIs my organization uses",
      `MicrosoftPurviewEDiscovery` `eDiscovery.Download.Read`.
      `eDiscovery.ReadWrite.All` and the eDiscovery scope are Observed. The id
      of `eDiscovery.Read.All` is Observed, but its use here is an Assumption.
@@ -226,9 +272,10 @@ These are the steps the script automates (`docs/SPEC.md` section 5.2):
 
 - **Per user (`CONSENT=principal`, the default).** One `oauth2PermissionGrant`
   per resource for each assigned user, with `consentType: Principal`: Graph
-  with `eDiscovery.ReadWrite.All offline_access openid profile`, and the
-  eDiscovery app with `eDiscovery.Download.Read`. This is the observed setup;
-  sign-in then showed no consent prompt (Observed). A per-user grant names a
+  with `eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All GroupMember.Read.All
+  offline_access openid profile`, and the eDiscovery app with
+  `eDiscovery.Download.Read`. In the observed per-user setup, sign-in showed
+  no consent prompt (Observed). A per-user grant names a
   user, not a group (Docs), so this choice cannot be used with
   `GROUP_OBJECT_ID`.
 - **Tenant-wide (`CONSENT=tenant`).** One grant per resource with

@@ -35,7 +35,9 @@ Every write runs the same steps, in this order:
    - Otherwise nothing is sent, and the command exits 3 with
      `ConfirmationRequired`; a declined prompt exits 3 with `Declined`.
 6. **Send.** The approved request is sent once, exactly as planned. It is
-   never sent again automatically. If Graph refuses it (a 4xx), the command
+   never sent again automatically. A search with sources is the one plan
+   that holds several requests, sent in order under its one approval (see
+   `search create` below). If Graph refuses it (a 4xx), the command
    fails with Graph's error, and nothing changed. If the outcome is not clear
    (no answer, a timeout, HTTP 429 or a 5xx, or an answer that cannot be
    read), the command lists what the write may have created and fails with
@@ -58,10 +60,11 @@ error.
 |---|---|
 | `case create` | A new case, visible to eDiscovery administrators. No custodians, data sources or holds. |
 | `case close` | The case's status, to `closing` then `closed`. Changes no hold, custodian or data source, since a case with any is refused. The tool never reopens a case; reopening is done by hand in the Purview portal. |
-| `search create` | A search over every tenant mailbox in an active case. Nothing runs until an estimate, report or export is started. No custodians, data sources or holds. |
-| `estimate` | Runs a search over every tenant mailbox, adding an estimate operation and its report file to the case. Reads no item content and places no hold. |
-| `report` | Runs a search over every tenant mailbox, adding an item report operation and its zip to the case: one row of metadata (sender, recipients, subject, dates, location) per copy of each item found. Collects no message bodies or attachments and places no hold. |
-| `export create` | Runs a search over every tenant mailbox, adding an export operation to the case that collects a copy of every item found, with its body and attachments, as `.msg` files, and the item report beside them. The command downloads the report part into the data directory, then the items parts if the export is within the item limit its plan states. Changes no mailbox and places no hold. |
+| `search create` | A search over every tenant mailbox in an active case, or with `--person` or `--team` over named people's or teams' mailboxes, people's OneDrives with `--with-onedrive`, and `--site` sites, added as the search's additional sources. Nothing runs until an estimate, report or export is started. No custodians, non-custodial data sources or holds. |
+| `search source add` | One additional source of a search's intended list that is missing. Runs nothing and places no hold. |
+| `estimate` | Runs a search over every tenant mailbox, or over its named sources, adding an estimate operation and its report file to the case. Reads no item content and places no hold. |
+| `report` | Runs a search over every tenant mailbox, or over its named sources, adding an item report operation and its zip to the case: one row of metadata (sender, recipients, subject, dates, location) per copy of each item found. Collects no message bodies or attachments and places no hold. |
+| `export create` | Runs a search over every tenant mailbox, or over its named sources, adding an export operation to the case that collects a copy of every item found, with its body and attachments, as `.msg` files, and the item report beside them. The command downloads the report part into the data directory, then the items parts if the export is within the item limit its plan states. Changes no mailbox and places no hold. |
 
 ### `case create`
 
@@ -125,6 +128,63 @@ error.
   error. Check the search with `purview search get` before running an
   action on it.
 
+#### Named sources: `--person`, `--team`, `--with-onedrive` and `--site`
+
+A search cannot be created without a source, and sources cannot be sent with
+the create; each is added afterwards with one `POST …/additionalSources`
+(Observed). A mailbox source replaces the search of every mailbox, while a
+site source adds to it, and `dataSourceScopes` reads `allTenantMailboxes`
+either way (Observed). So:
+
+- A named search needs a person or a team. OneDrives require a person.
+- `--team` looks up a Microsoft 365 group by id or mail, requires the Team provisioning
+  option (Docs) and adds its group mailbox as a mailbox-only user source (Observed, #89).
+  Standard-channel posts are searched only for named teams, and chats only for named
+  people (Derived). Private and shared channels are untested.
+- Each `--person` is looked up in the directory by `mail`, then as a
+  sign-in name (`User.Read.All`, see `docs/auth.md`), and added by the
+  user's `mail` as a mailbox only (`includedSources: mailbox`). With
+  `--with-onedrive`, the user's OneDrive URL is read from the directory
+  (`mySite`) and added as a site; it is never typed. A person not found,
+  matching more than one user, without a OneDrive under
+  `--with-onedrive`, or the same user as another `--person`, and a site
+  that repeats another or is a looked-up OneDrive, are refused with
+  `SourceRefused` before anything is sent. The refusal names the flag and
+  its position (`--person #2`), never the address.
+- The intended list (each source's kind, the person's object id and mail,
+  or the URL) is written into the search's description between
+  `[[purview-sources v1:` and `]]`. A description that holds that marker
+  anywhere else is refused.
+- **One approval covers the series.** The plan lists the create and every
+  source request, in send order (people’s mailboxes, then teams, then OneDrives, then sites);
+  its digest covers them all, and JSON `plan.requests` lists them. The
+  source requests' path holds `{search}` until the create answers; only a
+  search id read from that answer can fill it. Each request is sent once.
+- **Stopping part way.** A create whose answer has no search id sends no
+  source. A source request that Graph refuses, that has an unclear outcome
+  or that cannot get a token stops the series. The command then reads the
+  search's sources back and exits 4: `sourceOutcomes` gives each intended
+  source as `sent`, `refused`, `unclear` or `not sent`, and `present`,
+  `absent` or `unread`. Until its first mailbox source lands the search
+  covers every mailbox, and the action preflight refuses it until its
+  sources equal the list.
+- A source cannot be removed from a search: Graph v1.0 documents listing and
+  adding a search's additional sources, and removing only custodian and
+  non-custodial sources (Docs). A wrong source means a new search.
+
+`search source add <case> <search>` adds one source of the list that a
+complete read shows missing, under its own approval: `--person` for the
+mailbox, `--team` for a team’s group mailbox, `--person --onedrive` for the OneDrive, or `--site`. A source not
+in the list, or present already, and a person whose mail address in the
+directory is no longer the one the list holds, are refused
+(`SourceRefused`); a search with no list, or a malformed one, is refused
+(`SourcesUnverified`). After approval the list and the source's absence
+are read again (`SearchChanged`). Graph's message about a refused source is
+not shown, because it can quote the address or URL. Graph
+refused a duplicate user source per source type (Observed), so sending a
+source the read shows absent is safe; a duplicate site source is not yet
+observed.
+
 ### Actions on a search: `estimate`, `report` and `export create`
 
 Every action runs these checks before its plan, on whatever search it is
@@ -135,9 +195,22 @@ given, whoever created it:
 - Its `dataSourceScopes` must be exactly `allTenantMailboxes`. Absent, the
   action is refused with `ScopeUnverified`; any other value with
   `ScopeNotAllowed`. There is no override.
-- Its custodian, non-custodial and additional source lists must each be
-  empty, read to the last page. An entry refuses with `SearchHasSources`;
-  a list that cannot be read refuses with `ScopeUnverified`.
+- Its custodian and non-custodial source lists must each be empty, read to
+  the last page. An entry refuses with `SearchHasSources`; a list that
+  cannot be read refuses with `ScopeUnverified`.
+- Its additional sources, read to the last page, decide which of two shapes
+  it has; anything else is refused:
+  - **Tenant-wide:** no additional sources and no intended list in the
+    description. Sources without a list refuse with `SearchHasSources`.
+  - **Named:** exactly one well-formed intended list naming at least one
+    mailbox, and additional sources equal to it: each mailbox a user source
+    with the listed object id and mail and `includedSources` exactly
+    `mailbox`, each OneDrive or site a site source with the listed URL, none
+    missing, none extra, and each with a `holdStatus` of `0` or `notApplied`
+    (a missing one fails). A description Graph did not return refuses too. A list with no sources (they never landed), a malformed
+    or site-only list, or any difference refuses with `SourcesUnverified`.
+    The plan names every source and says the action runs over them, not
+    over every mailbox.
 - Its current query goes through the guard below. A query outside the
   grammar is always refused; one that is not narrowed is refused unless
   `--allow-generic` gives a `--reason`, which the plan shows. A report
@@ -152,9 +225,9 @@ given, whoever created it:
 
 After approval, and before anything is sent, the search is read again
 with the same checks, and nothing is sent if it no longer passes them
-(with the check's own error, such as `ScopeNotAllowed` or
-`SearchHasSources`) or if its query or the guard's verdict differ from the
-plan (`SearchChanged`). Without
+(with the check's own error, such as `ScopeNotAllowed`,
+`SearchHasSources` or `SourcesUnverified`) or if its query, the guard's
+verdict or its named sources differ from the plan (`SearchChanged`). Without
 `--allow-concurrent`, the case's operations are listed again too, so an
 estimate (for `estimate`), or an item report or export (for `report`
 and `export create`),
@@ -296,7 +369,7 @@ a new case or search at once.
 
 ## The guard against generic tenant-wide searches
 
-Every search this tool creates covers every mailbox in the tenant. A search
+Without named sources, a search covers every mailbox in the tenant. A search
 on a common word reads a large amount of unrelated mail and Teams chat
 messages. It does not find posts in standard Teams channels (Derived from
 a field test, `docs/api-notes.md`); private and shared channels are
@@ -336,6 +409,17 @@ override never accepts a query outside the grammar. `estimate`, `report`
 and `export create` take the same override for the search's current query;
 `estimate` shows the reason in its plan, and `report` and `export create`
 also send it as the report's or export's description.
+
+**A search over named people.** A term that is generic across the tenant
+can be specific to a few named people: a surname alone, say. So the rule
+that every branch be narrowed does not apply to a search created with `--person` or `--team`,
+nor to an action on a search whose sources the preflight has shown to equal
+its intended list. Everything else still applies: a query outside the
+grammar, or holding a web address, is refused. The plan says the rule did
+not apply, and `--allow-generic` is not needed. When the search has OneDrive
+or site sources and its query uses `participants:`, `from:`, `to:`, `cc:` or
+`bcc:`, the plan warns that the restriction may leave out documents, which
+have authors, not participants (Assumption, not yet observed).
 
 ### Building a query from flags
 

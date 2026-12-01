@@ -7,17 +7,11 @@ description: Search mail and Teams chats across every mailbox in a Microsoft 365
 
 `purview` creates eDiscovery cases and tenant-wide mailbox searches, runs
 estimates, item reports and exports, downloads them, and reads the files on
-this computer. Every search covers all tenant mailboxes, with email and
-Teams chats. That makes each search powerful and easy to misuse. Follow
-the rules below.
-
-A search does not find posts in standard Teams channels. They are stored
-in the team's group mailbox, and in field use a search over every mailbox
-missed known standard-channel posts (`docs/api-notes.md`). Private and
-shared channels have not been tested. When a finding rests on "nothing
-found", tell the requester: "The search found no matching mail or Teams
-chat message in the locations it searched. It does not search standard
-Teams channels, and private and shared channels are untested."
+this computer. Without named sources, a search covers tenant mailboxes, including email and Teams chats.
+A tenant-wide search missed known standard-channel posts (Observed). Use `--team` for each
+team whose standard channels the requester wants searched. For Teams messages, a named search covers only
+those teams' standard channels and the named people's chats (Derived, #89). Private and
+shared channels are untested. When reporting no matches, state which locations were searched.
 
 For flags and output shapes, run `purview <command> <subcommand> --help`.
 `docs/safety.md` describes the plan and approval steps and the query guard.
@@ -47,7 +41,8 @@ Before `case create`, confirm with the requester:
 
 - the question to answer;
 - the exact terms, such as system, product or vendor names;
-- the people involved, as full addresses;
+- the people involved, as full addresses, and whether to search only their
+  mail (and their OneDrives, or named SharePoint sites) or the whole tenant;
 - the date range;
 - who asked for the research, for `--requester`.
 
@@ -81,6 +76,31 @@ Do not create a case from a guess.
 - Narrow further with `--since`, `--until`, `--kind email|teams` and
   `--exclude-from`.
 
+## Search named people and teams
+
+When the requester names the people, search only them:
+
+    purview search create <case> --name <name> --term <term> \
+        --person alex@contoso.example --person sam@contoso.example \
+        [--with-onedrive] [--site https://contoso.sharepoint.example/sites/x] --dry-run
+
+- Each `--person` is looked up in the directory; the search covers their
+  mailboxes only. `--with-onedrive` adds each person's OneDrive, looked up
+  too. `--site` adds a SharePoint site and needs a `--person` or `--team`.
+- Repeat `--team <group-id-or-mail>` for each team.
+- On such a search a generic word such as `retention`, or a surname, is
+  accepted: the guard's generic-term rule does not apply to named sources.
+- Read every address and URL in the plan before approving. A source cannot
+  be removed from a search; a wrong one means a new search.
+- If the command exits 4, `sourceOutcomes` says which sources landed. Add a
+  missing one with `purview search source add <case> <search> --person
+  <address>` (or add `--onedrive`, or select `--team <team>` or `--site <url>`), `--dry-run` first.
+  `estimate`, `report` and `export create` refuse the search
+  (`SourcesUnverified`) until its sources equal its intended list.
+- A refusal that names `User.Read.All` or `GroupMember.Read.All` means the app registration lacks the
+  directory permission: ask an administrator to run
+  `contrib/create-purview-app.sh` again, then sign in again.
+
 ## Never place holds
 
 The tool has no command to place, change or release a hold. Do not try
@@ -111,8 +131,9 @@ another way. A requester who needs a hold must ask a person to place it.
 
 ## Plan, show, then approve
 
-Every write (`case create`, `case close`, `search create`, `estimate`,
-`report`, `export create`) runs the same way:
+Every write (`case create`, `case close`, `search create`,
+`search source add`, `estimate`, `report`, `export create`) runs the same
+way:
 
 1. Run it with `--dry-run`. It runs the read-only checks, prints the plan
    and sends nothing.

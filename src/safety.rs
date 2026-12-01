@@ -9,6 +9,12 @@
 //! and only this module can make the `Approval` it needs, so the one
 //! request method that sends a POST, `GraphClient::send_write`, can only
 //! send a plan that was approved, exactly as it was shown.
+//!
+//! A search with sources is one plan holding an ordered series (`docs/SPEC.md`
+//! section 6.2): the create, then one `AddSource` per source, whose path
+//! holds `{search}` until the create answers. One approval covers the
+//! series; `ApprovedWrite::split_series` yields the create, and
+//! `PendingSources::bind_sources` the source requests, each sent once.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -25,7 +31,7 @@ use crate::kql::GuardConfig;
 use crate::naming::Naming;
 use crate::output::{sanitize, sanitize_multiline};
 use crate::redact::Redactor;
-use crate::routes::WriteRoute;
+use crate::routes::{CaseId, SearchId, WriteRoute};
 
 /// One write, as preflight planned it.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +50,17 @@ pub struct WritePlan {
     /// Text the person must type at the terminal to approve, instead of
     /// `y`: the case name for `case close`.
     typed: Option<String>,
+    /// The bodies of the `AddSource` requests that follow a search create,
+    /// in send order; empty for a single request.
+    sources: Vec<Vec<u8>>,
+}
+
+/// The path of a source request before the create answers: the case's
+/// search path with the literal `{search}` in the search-id segment.
+fn source_template(case: CaseId) -> String {
+    WriteRoute::AddSource(case, SearchId::NIL)
+        .template()
+        .replace("{case}", &case.to_string())
 }
 
 /// Why a plan may be shown but not sent. A dry run prints the plan; any
@@ -122,7 +139,48 @@ impl WritePlan {
             preflight: input.preflight,
             blocked: input.blocked,
             typed: None,
+            sources: Vec::new(),
         })
+    }
+
+    /// The plan of a search create followed by one `AddSource` per body,
+    /// in that order (`docs/SPEC.md` section 6.2). The digest then covers
+    /// every request: each request's method, path template and body, each
+    /// field prefixed by its length.
+    pub fn with_sources(mut self, bodies: Vec<Value>) -> Result<Self> {
+        let WriteRoute::CreateSearch(case) = self.route else {
+            return Err(PurviewError::message(
+                "only a search create can be followed by source requests",
+            ));
+        };
+        if bodies.is_empty() || !bodies.iter().all(Value::is_object) {
+            return Err(PurviewError::message(
+                "each source request needs a JSON object body",
+            ));
+        }
+        self.sources = bodies
+            .iter()
+            .map(serde_json::to_vec)
+            .collect::<std::result::Result<_, _>>()?;
+        self.digest = series_digest(&self.requests_raw(case));
+        Ok(self)
+    }
+
+    /// Every request in send order, as (method, path, body).
+    fn requests_raw(&self, case: CaseId) -> Vec<(&'static str, String, &[u8])> {
+        let mut requests = vec![(self.method(), self.path.clone(), self.body.as_slice())];
+        let template = source_template(case);
+        requests.extend(
+            self.sources
+                .iter()
+                .map(|body| ("POST", template.clone(), body.as_slice())),
+        );
+        requests
+    }
+
+    /// The number of source requests after the first.
+    pub fn source_count(&self) -> usize {
+        self.sources.len()
     }
 
     /// The plan, approved at a terminal only when the person types `text`
@@ -178,10 +236,11 @@ impl WritePlan {
     }
 
     /// The plan as JSON: `{"command", "account", "tenant", "method",
-    /// "path", "body", "digest", "effects", "warnings", "preflight"}`. The
-    /// body is read back from the bytes that will be sent.
+    /// "path", "body", "digest", "effects", "warnings", "preflight"}`, and
+    /// for a series `requests`, every request in send order. The body is
+    /// read back from the bytes that will be sent.
     pub fn to_value(&self) -> Value {
-        json!({
+        let mut value = json!({
             "command": self.command,
             "account": self.account,
             "tenant": self.tenant,
@@ -192,7 +251,22 @@ impl WritePlan {
             "effects": self.effects,
             "warnings": self.warnings,
             "preflight": self.preflight,
-        })
+        });
+        if let (WriteRoute::CreateSearch(case), false) = (self.route, self.sources.is_empty()) {
+            let requests: Vec<Value> = self
+                .requests_raw(case)
+                .into_iter()
+                .map(|(method, path, body)| {
+                    json!({
+                        "method": method,
+                        "path": path,
+                        "body": serde_json::from_slice::<Value>(body).unwrap_or(Value::Null),
+                    })
+                })
+                .collect();
+            value["requests"] = Value::Array(requests);
+        }
+        value
     }
 
     /// The plan for a person. It is built from the JSON form after the
@@ -211,6 +285,18 @@ impl WritePlan {
         writeln!(out, "  body:")?;
         for line in sanitize_multiline(&body).lines() {
             writeln!(out, "    {line}")?;
+        }
+        if let Some(requests) = shown["requests"].as_array() {
+            writeln!(out, "  then, under the same approval, in this order:")?;
+            for (index, request) in requests.iter().enumerate().skip(1) {
+                writeln!(
+                    out,
+                    "    {index}. {} {}",
+                    sanitize(request["method"].as_str().unwrap_or_default()),
+                    sanitize(request["path"].as_str().unwrap_or_default())
+                )?;
+                writeln!(out, "       {}", sanitize(&request["body"].to_string()))?;
+            }
         }
         writeln!(out, "  digest:  sha256:{}", text("digest"))?;
         writeln!(out, "  effects:")?;
@@ -259,6 +345,24 @@ pub fn digest(method: &str, path: &str, body: &[u8]) -> String {
         .collect()
 }
 
+/// SHA-256 over every request of a series in order: for each, its method,
+/// path template and body, each preceded by its length as eight bytes,
+/// big-endian, so that no two series share an encoding.
+pub fn series_digest(requests: &[(&str, String, &[u8])]) -> String {
+    let mut hasher = Sha256::new();
+    for (method, path, body) in requests {
+        for field in [method.as_bytes(), path.as_bytes(), body] {
+            hasher.update((field.len() as u64).to_be_bytes());
+            hasher.update(field);
+        }
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// Proof that a plan was approved: by `--yes`, or by the person at the
 /// terminal. Only this module can make one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,6 +381,9 @@ enum Approver {
 pub struct ApprovedWrite {
     plan: WritePlan,
     approval: Approval,
+    /// Whether its source requests have been handed out, so that a series
+    /// can be split once only.
+    split: bool,
 }
 
 impl ApprovedWrite {
@@ -304,12 +411,100 @@ impl ApprovedWrite {
     pub fn into_plan(self) -> WritePlan {
         self.plan
     }
+
+    /// The first request, carrying the whole plan, and for a series the
+    /// source requests still to be bound to the search the create makes.
+    pub fn split_series(mut self) -> (ApprovedWrite, Option<PendingSources>) {
+        let pending = match (self.plan.route, self.plan.sources.is_empty(), self.split) {
+            (WriteRoute::CreateSearch(case), false, false) => Some(PendingSources {
+                case,
+                bodies: self.plan.sources.clone(),
+                command: self.plan.command,
+                account: self.plan.account.clone(),
+                tenant: self.plan.tenant.clone(),
+                approval: self.approval,
+            }),
+            _ => None,
+        };
+        self.split = true;
+        (self, pending)
+    }
+}
+
+/// The source requests of an approved series, before the create has
+/// answered. Only `ApprovedWrite::split_series` makes one, and it is not
+/// `Clone`, so each request can be bound and sent once.
+#[derive(Debug, PartialEq)]
+pub struct PendingSources {
+    case: CaseId,
+    bodies: Vec<Vec<u8>>,
+    command: &'static str,
+    account: String,
+    tenant: String,
+    approval: Approval,
+}
+
+impl PendingSources {
+    /// How many source requests there are.
+    pub fn len(&self) -> usize {
+        self.bodies.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+
+    /// The source requests with `{search}` bound to the search the
+    /// create made, each an `ApprovedWrite` under the series' approval, in
+    /// send order, with that search's id. The id comes only from the
+    /// create's own answer, `response`, and must parse as a `SearchId`;
+    /// `None` when it does not, and then nothing can be sent.
+    pub(crate) fn bind_sources(
+        self,
+        response: &WriteResponse,
+    ) -> Option<(SearchId, Vec<ApprovedWrite>)> {
+        let search = response
+            .body
+            .as_ref()
+            .and_then(|body| body["id"].as_str())
+            .and_then(SearchId::parse)?;
+        let route = WriteRoute::AddSource(self.case, search);
+        let path = format!("/{}", route.segments().join("/"));
+        let requests = self
+            .bodies
+            .into_iter()
+            .map(|body| ApprovedWrite {
+                plan: WritePlan {
+                    command: self.command,
+                    account: self.account.clone(),
+                    tenant: self.tenant.clone(),
+                    route,
+                    digest: digest(route.method(), &path, &body),
+                    path: path.clone(),
+                    body,
+                    effects: Vec::new(),
+                    warnings: Vec::new(),
+                    preflight: Vec::new(),
+                    blocked: None,
+                    typed: None,
+                    sources: Vec::new(),
+                },
+                approval: self.approval,
+                split: true,
+            })
+            .collect();
+        Some((search, requests))
+    }
 }
 
 /// The only way to an `ApprovedWrite`, and only `decide` holds an
 /// `Approval` to give it.
 fn approve(plan: WritePlan, approval: Approval) -> ApprovedWrite {
-    ApprovedWrite { plan, approval }
+    ApprovedWrite {
+        plan,
+        approval,
+        split: false,
+    }
 }
 
 /// The flags and terminal state approval depends on.
@@ -481,6 +676,44 @@ pub struct Preflight<'a> {
 pub struct After<'a> {
     pub session: crate::commands::Session<'a>,
     pub download: Option<&'a crate::commands::download::Context>,
+    /// For a series, what happened to each source request.
+    pub series: Option<SeriesOutcome>,
+}
+
+/// What happened to the source requests of a series (`docs/SPEC.md`
+/// section 6.2), in send order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesOutcome {
+    /// The search the create made, when its answer named one. Without it
+    /// no source request was sent.
+    pub search: Option<SearchId>,
+    pub sends: Vec<SourceSend>,
+}
+
+/// One source request of a series.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceSend {
+    /// Graph accepted it.
+    Sent { status: u16 },
+    /// Graph refused it with a client error: Graph's code and the status.
+    Refused { code: String, status: u16 },
+    /// It may or may not have been applied.
+    Unclear,
+    /// It was not sent: an earlier request stopped the series, or no
+    /// token could be had for it.
+    NotSent,
+}
+
+impl SourceSend {
+    /// `sent`, `refused`, `unclear` or `not sent`.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Sent { .. } => "sent",
+            Self::Refused { .. } => "refused",
+            Self::Unclear => "unclear",
+            Self::NotSent => "not sent",
+        }
+    }
 }
 
 /// What the result of a write is.
@@ -674,6 +907,105 @@ mod tests {
         assert_eq!(
             digest("POST", "/p", b"{}"),
             "70afba2bdaa6e008e2c7c76079284057d04446716920855bb1c95f65a9b7fece"
+        );
+    }
+
+    fn series() -> WritePlan {
+        plan()
+            .with_sources(vec![
+                json!({"@odata.type": "microsoft.graph.security.userSource", "email": "a"}),
+                json!({"@odata.type": "microsoft.graph.security.siteSource"}),
+            ])
+            .unwrap()
+    }
+
+    #[test]
+    fn a_series_lists_every_request_and_digests_them_all() {
+        let plan = series();
+        let value = plan.to_value();
+        let requests = value["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0]["path"], value["path"]);
+        assert_eq!(
+            requests[1]["path"],
+            "/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000011/searches/\
+             {search}/additionalSources"
+        );
+        assert_eq!(
+            requests[2]["body"]["@odata.type"],
+            "microsoft.graph.security.siteSource"
+        );
+        assert_ne!(plan.digest(), self::plan().digest());
+        // Moving a byte from one body to the next changes the digest.
+        let one = series_digest(&[("POST", "/p".into(), b"ab"), ("POST", "/p".into(), b"c")]);
+        let two = series_digest(&[("POST", "/p".into(), b"a"), ("POST", "/p".into(), b"bc")]);
+        assert_ne!(one, two);
+        assert!(self::plan().to_value().get("requests").is_none());
+        let mut text = Vec::new();
+        plan.write_text(&mut text, &Redactor::new()).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains("    2. POST /security/cases/"), "{text}");
+        // Only a search create takes sources, and at least one.
+        let close = WritePlan::new(PlanInput {
+            command: "case close",
+            account: String::new(),
+            tenant: String::new(),
+            route: WriteRoute::CloseCase(CaseId::NIL),
+            body: Value::Null,
+            effects: Vec::new(),
+            warnings: Vec::new(),
+            preflight: Vec::new(),
+            blocked: None,
+        })
+        .unwrap();
+        assert!(close.with_sources(vec![json!({})]).is_err());
+        assert!(self::plan().with_sources(Vec::new()).is_err());
+    }
+
+    #[tokio::test]
+    async fn an_approved_series_binds_its_sources_to_the_new_search() {
+        let settings = ApprovalSettings {
+            yes: true,
+            ..Default::default()
+        };
+        let decision = decide(
+            series(),
+            settings,
+            &ScriptedInput::new(&[]),
+            &mut Vec::new(),
+            &Redactor::new(),
+        )
+        .await
+        .unwrap();
+        let Decision::Approved(write) = decision else {
+            panic!("{decision:?}")
+        };
+        let (first, pending) = write.split_series();
+        assert_eq!(first.route(), series().route());
+        // A second split hands out nothing.
+        let (first, again) = first.split_series();
+        assert!(again.is_none());
+        assert_eq!(first.route(), series().route());
+        let pending = pending.unwrap();
+        assert_eq!(pending.len(), 2);
+        let answer = |body: Option<Value>| WriteResponse {
+            status: 201,
+            location: None,
+            body,
+        };
+        let search = SearchId::parse("00000000-0000-4000-8000-000000000012").unwrap();
+        let (bound, sources) = pending
+            .bind_sources(&answer(Some(json!({"id": search.to_string()}))))
+            .unwrap();
+        assert_eq!(bound, search);
+        assert_eq!(sources.len(), 2);
+        for source in &sources {
+            assert!(matches!(source.route(), WriteRoute::AddSource(_, s) if s == search));
+            assert!(source.by_flag());
+        }
+        assert_eq!(
+            serde_json::from_slice::<Value>(sources[0].body()).unwrap()["email"],
+            "a"
         );
     }
 

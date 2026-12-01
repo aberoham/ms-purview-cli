@@ -12,14 +12,17 @@ implements one item of its section 11 and nothing from later items. Today
 the binary has `purview version`, `purview auth login` (device code, or
 `--browser`), `auth refresh`, `auth status`, `auth list` and `auth logout`,
 `case list`, `case get`, `case create`, `search list`, `search get`,
-`case close`, `search create`, `estimate`, `report`, `export create`, `export index`, `export read`,
+`case close`, `search create` (with `--person`, `--team`, `--with-onedrive` and
+`--site`), `search source add`, `estimate`, `report`, `export create`,
+`export index`, `export read`,
 `export attachment`,
 `operation list` and
 `operation get` (with
 `--wait` and `--check`), `download`, `parse locations`, `parse failures`,
 `parse summary`, `parse items`, `parse profile`, `kql`, and the global options `--verbose`, `--timeout`,
 `--trace` and `--wrap-untrusted`. `case create`, `case close`, `search create`,
-`estimate`, `report` and `export create` are the write commands so far; they
+`search source add`, `estimate`, `report` and `export create` are the write
+commands so far; they
 run through the safety
 framework (`src/safety.rs`) with `--yes`, `--dry-run` and `--no-write`. Do not add
 stubs for commands that a later pull request owns.
@@ -131,7 +134,21 @@ run with `python3`.
   `contentQuery` and `dataSourceScopes`). `search create` runs
   `kql::enforce` in `check`, and refuses a case that is not active
   (`CaseNotActive`). A `--description` or rendered description always
-  ends up holding `naming.marker`. A
+  ends up holding `naming.marker`. With named sources, `search create` checks
+  each address and `--site` before sign-in (`checked_persons`,
+  `checked_sites`), looks each person up through `commands/directory.rs`
+  (`find_person`: `GET /users?$filter=mail eq …`, then `GET
+  /users/{address}`, and with `--with-onedrive` the user's `mySite`; every
+  refusal is `SourceRefused` naming the flag's position, never the value),
+  looks up each validated `--team` by group id or mail with `find_team`
+  (`GroupMember.Read.All`, Docs), then
+  writes the intended list (`src/sources.rs`, `IntendedList::render`) into
+  the description, runs the guard with `Override::Named`, and plans the
+  series with `WritePlan::with_sources`; `applied` reads the search's
+  additional sources back and returns `sourceOutcomes`, exiting 4 for any
+  source not present. `search.rs` also holds `SourceAdd`, the
+  `WriteCommand` of `search source add`: one listed source that a complete
+  read shows missing. A
   `<case>` or `<search>` that is an id is used as given, with no read; a
   name is matched exactly against the whole list, which must reach its
   last page. A command returns `Produced { exit_code, document }`, and
@@ -141,9 +158,15 @@ run with `python3`.
 - `src/commands/action.rs` is the action preflight of `docs/SPEC.md`
   sections 6.4 and 6.7: `check_search` (the search by id or unique name,
   `dataSourceScopes` exactly `allTenantMailboxes` or `ScopeUnverified` /
-  `ScopeNotAllowed`, the three source lists empty to their last page or
-  `SearchHasSources` / `ScopeUnverified`, and the guard on its current
-  query), `active_operations` (operations of an action not yet finished,
+  `ScopeNotAllowed`, the custodian and non-custodial lists empty to their
+  last page or `SearchHasSources` / `ScopeUnverified`, the additional
+  sources either empty with no intended list (tenant-wide) or equal to the
+  intended list in the description (`named_sources`, through
+  `sources::find` and `sources::differences`; `Checked::sources`), else
+  `SearchHasSources` or `SourcesUnverified`, and the guard on its current
+  query, with `Override::Named` on a named search; `recheck` compares the
+  sources too), `location_warnings` (an estimate's Locations against the
+  intended list, warnings only), `active_operations` (operations of an action not yet finished,
   which may be duplicates: `$expand=search` is refused, Observed) and
   `started_since` (reconciliation by `createdBy` and creation time), each
   over a list of actions (`EXPORT_ACTIONS` for reports and exports), and
@@ -375,12 +398,23 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   downloads.
 - `src/redact.rs` defines the `Redactor`, `RedactingWriter` and
   `redact::url`, which keeps only the query values of `$top`, `$select`,
-  `$filter`, `$expand`, `$skiptoken` and `downloadType`.
+  `$filter`, `$expand`, `$skiptoken` and `downloadType`; on a directory
+  read (`/v1.0/users…`) it also withholds the `$filter` value and every
+  path segment after `users` that is not an object id, since they name a
+  person. Group reads withhold the filter and all group keys, including GUIDs.
+- `src/sources.rs` is a search's named sources: `SiteUrl` (the one form
+  a site or OneDrive URL is compared in), `Intended` and `IntendedList`
+  (people’s mailboxes, teams, OneDrives, then sites; at least one person or team, no repeats), the list as written
+  into a description (`render`, `find`, `Found`) and the comparison with
+  a search's `additionalSources` (`differences`, `is_present`), which
+  names sources by kind and position only.
 - `src/origin.rs` defines `Origin` (scheme, host, effective port; no
   origin for a URL with user information or a trailing-dot host) and
   `GRAPH_BASE`.
-- `src/routes.rs` defines the id types, `ReadRoute` (every Graph read,
-  each a `GET`), `WriteRoute` with `WriteRoute::ALL`, `Query` and
+- `src/routes.rs` defines the id types, `DirectoryKey` (a full address
+  or an object id, one segment below `/users`), `ReadRoute` (every Graph
+  read, each a `GET`, the directory reads `Groups`, `Group`, `Users` and `User` among them),
+  `WriteRoute` with `WriteRoute::ALL`, `Query` and
   `build_url`, which encodes each path segment on its own and refuses
   `.`, `..` and empty segments.
 - `src/graph.rs` is `GraphClient`, the only Graph transport: `get`,
@@ -465,7 +499,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   recording every request to the mock Graph and identity platform;
   `tests/creates.rs` runs `case create` and `search create` through
   `execute_with` the same way (flows 1, 2 and 7 of `docs/SPEC.md`
-  section 8.5); `tests/closes.rs` runs `case close` the same way (flow
+  section 8.5); `tests/sources.rs` runs `search create --person`, the
+  directory lookup and the series, `search source add`, and the action
+  preflight's named shape through `estimate`; `tests/closes.rs` runs `case close` the same way (flow
   8); `tests/actions.rs` runs `estimate` and `operation get
   --check` against the mock Graph and a mock download origin (flows 3, 4
   and 5); `tests/reports.rs` runs `report` the same way, and
@@ -628,17 +664,25 @@ These rules apply to Graph and to downloads. Do not weaken them.
 ## Write allow list
 
 Every Purview write is a `WriteRoute` variant, and `WriteRoute::ALL` is the
-six POSTs in `docs/SPEC.md` section 4.3: create case, close case, create
-search, estimate statistics, export report and export result. They are sent
+seven POSTs in `docs/SPEC.md` section 4.3: create case, close case, create
+search, estimate statistics, export report, export result and add source. They are sent
 only by `GraphClient::send_write`, which takes an `ApprovedWrite`;
 `case create`, `case close`, `search create`, `estimate`, `report` and
 `export create` send create case, close case, create search, estimate
-statistics, export report and export result. No
+statistics, export report and export result, and `search create --person`
+and `search source add` send add source. No
 `PATCH`, `PUT` or `DELETE` may exist in the crate, in code, strings or
 comments, and `tests/write_allow_list.rs` scans the source tree for them
 and for calls that would choose a method at run time. Adding a write needs a
 reviewed design, a change to that test and an update to `docs/safety.md`.
-No route may add custodians, data sources or holds.
+No route may add custodians, non-custodial data sources or holds;
+`AddSource` adds a search's additional sources (a mailbox or a site) only.
+A search with sources is the one plan that holds several requests: the
+create, then one `AddSource` per source (`WritePlan::with_sources`), under
+one approval. `ApprovedWrite::split_series` yields the create and a
+`PendingSources`, which `bind_sources` fills with the search id from the create's
+answer; the runner sends them from its one `send_write` call, and the first
+source that does not succeed stops the series.
 
 ## Credential compatibility
 

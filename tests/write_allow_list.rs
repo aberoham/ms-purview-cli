@@ -1,5 +1,5 @@
 //! The write allow list (`AGENTS.md`, `docs/SPEC.md` section 4.3): the
-//! only Graph writes are the six POSTs in `routes::WriteRoute::ALL`, and no
+//! only Graph writes are the seven POSTs in `routes::WriteRoute::ALL`, and no
 //! other HTTP write method exists anywhere in the crate. This test scans
 //! `src/` and `build.rs` for them. Adding a write needs a reviewed design,
 //! a change to this test and an update to `docs/safety.md`.
@@ -350,6 +350,12 @@ fn only_the_write_runner_decides_and_sends() {
         callers(root, &["send_wr", "ite"].concat()),
         std::slice::from_ref(&runner)
     );
+    // A series' source requests are bound to a search only by the runner,
+    // from the answer to the create it sent.
+    assert_eq!(
+        callers(root, &["bind_sour", "ces"].concat()),
+        std::slice::from_ref(&runner)
+    );
     let safety = ["src", "safety.rs"].join(std::path::MAIN_SEPARATOR_STR);
     assert!(callers(root, &["appr", "ove"].concat())
         .iter()
@@ -398,6 +404,7 @@ fn layout_problems(file: &str, text: &str) -> Vec<String> {
         ["dec", "ide"].concat(),
         ["send_wr", "ite"].concat(),
         ["appr", "ove"].concat(),
+        ["bind_sour", "ces"].concat(),
     ] {
         if code.contains(&format!("{name} as ")) {
             problems.push(format!("{file}: {name} is imported under another name"));

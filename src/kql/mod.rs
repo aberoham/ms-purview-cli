@@ -507,6 +507,19 @@ mod tests {
     }
 
     #[test]
+    fn a_named_search_skips_only_the_generic_term_rule() {
+        let config = GuardConfig::default();
+        let named = enforce("retention", &config, Override::Named).unwrap();
+        assert!(!named.narrowed);
+        assert!(matches!(
+            enforce("retention more", &config, Override::Named),
+            Err(PurviewError::KqlNotUnderstood { .. })
+        ));
+        let address = ["\"https", "://contoso.example/a\""].concat();
+        assert!(enforce(&address, &config, Override::Named).is_err());
+    }
+
+    #[test]
     fn the_override_needs_a_reason_and_never_covers_a_parse_error() {
         let config = GuardConfig::default();
         let allow = |reason| Override::AllowGeneric { reason };

@@ -1375,3 +1375,174 @@ async fn reuse_works_with_dry_run_results_only_and_wrap_untrusted() {
     assert!(document.get("untrustedNotice").is_some());
     assert!(writes(&harness).await.is_empty());
 }
+
+const TEAM_ID: &str = "00000000-0000-4000-8000-000000000073";
+const TEAM_MAIL: &str = "orders@contoso.example";
+
+#[tokio::test]
+async fn team_by_id_or_mail_plans_mailbox_sources_and_redacts_directory_urls() {
+    for key in [TEAM_ID, TEAM_MAIL] {
+        let harness = ready_for_search(created_search(QUERY)).await;
+        let team = graph_fixture("team.json", &harness.graph.uri());
+        let select = wiremock::matchers::query_param(
+            "$select",
+            "id,mail,displayName,groupTypes,resourceProvisioningOptions",
+        );
+        let (lookup, response) = if key == TEAM_MAIL {
+            (
+                Mock::given(path("/v1.0/groups")).and(wiremock::matchers::query_param(
+                    "$filter",
+                    format!("mail eq '{key}'"),
+                )),
+                page(vec![json!({"mail":"other@contoso.example"}), team]),
+            )
+        } else {
+            (Mock::given(path(format!("/v1.0/groups/{key}"))), team)
+        };
+        lookup
+            .and(method("GET"))
+            .and(select)
+            .respond_with(json_response(200, response))
+            .expect(1)
+            .mount(&harness.graph)
+            .await;
+        let person_id = "00000000-0000-4000-8000-000000000074";
+        let person = "sam@contoso.example";
+        let trace = harness.root.path().join("team-trace");
+        let mut args = search_create(&["--team", key, "--json", "--verbose", "--dry-run"]);
+        if key == TEAM_MAIL {
+            mount_get(
+                &harness,
+                "/v1.0/users",
+                page(vec![json!({"id":person_id,"mail":person})]),
+            )
+            .await;
+            args.extend(["--person", person]);
+        } else {
+            args.extend(["--site", "https://contoso.sharepoint.example/sites/orders"]);
+        }
+        args.extend(["--trace", trace.to_str().unwrap()]);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+        let plan = &run.json()["results"]["plan"];
+        let description = plan["body"]["description"].as_str().unwrap();
+        assert!(description.contains(&format!("team {TEAM_ID} {TEAM_MAIL}")));
+        let description_of_team =
+            format!("the group mailbox of team {TEAM_MAIL} (group {TEAM_ID})");
+        for field in ["effects", "preflight"] {
+            assert!(plan[field].to_string().contains(&description_of_team));
+        }
+        let team_index = if key == TEAM_MAIL {
+            assert!(description.contains(&format!("mailbox {person_id} {person}; team")));
+            assert!(plan["effects"]
+                .to_string()
+                .contains(&format!("the mailbox of {person}")));
+            2
+        } else {
+            1
+        };
+        let body = &plan["requests"][team_index]["body"];
+        assert_eq!(body["includedSources"], "mailbox");
+        assert_eq!(body["email"], TEAM_MAIL);
+        assert!(body["@odata.type"]
+            .as_str()
+            .unwrap()
+            .ends_with(".userSource"));
+        assert!(!run.stderr().contains(TEAM_ID) && !run.stderr().contains("orders@"));
+        let mut group_urls = Vec::new();
+        for file in std::fs::read_dir(trace).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            let record: Value = serde_json::from_slice(&bytes).unwrap();
+            let url = record["request"]["url"].as_str().unwrap();
+            assert!(!url.contains(TEAM_ID) && !url.contains("orders"));
+            if url.contains("/groups") {
+                group_urls.push(url.to_owned());
+            }
+        }
+        assert_eq!(group_urls.len(), 1);
+        assert!(group_urls[0].contains("REDACTED"));
+        assert!(writes(&harness).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn team_lookup_refuses_unverified_groups_by_position_only() {
+    for (status, field, value, why) in [
+        (200, "groupTypes", json!([]), "Microsoft 365 group"),
+        (200, "resourceProvisioningOptions", json!([]), "not a team"),
+        (200, "id", json!("bad"), "no valid id"),
+        (200, "mail", Value::Null, "no valid mail"),
+        (404, "", Value::Null, "matches no group"),
+        (403, "", Value::Null, "GroupMember.Read.All"),
+    ] {
+        let harness = ready_for_search(created_search(QUERY)).await;
+        let mut team = graph_fixture("team.json", &harness.graph.uri());
+        team[field] = value;
+        let body = if status == 200 {
+            team
+        } else {
+            json!({"error":{"code":TEAM_MAIL,"message":TEAM_ID}})
+        };
+        Mock::given(path(format!("/v1.0/groups/{TEAM_ID}")))
+            .respond_with(json_response(status, body))
+            .mount(&harness.graph)
+            .await;
+        let run = harness
+            .run(&search_create(&["--team", TEAM_ID, "--yes", "--json"]))
+            .await;
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "SourceRefused");
+        let msg = error["message"].as_str().unwrap();
+        assert!(msg.contains("--team #1") && msg.contains(why), "{msg}");
+        assert!(!msg.contains(TEAM_ID) && !msg.contains(TEAM_MAIL) && !msg.contains("Orders team"));
+        assert!(writes(&harness).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn team_address_must_match_one_row_and_two_keys_cannot_name_one_group() {
+    for (rows, repeat, why) in [
+        (0, false, "matches no group"),
+        (2, false, "more than one group"),
+        (1, true, "--team #1 name the same group"),
+    ] {
+        let harness = ready_for_search(created_search(QUERY)).await;
+        let team = graph_fixture("team.json", &harness.graph.uri());
+        mount_get(&harness, "/v1.0/groups", page(vec![team.clone(); rows])).await;
+        mount_get(&harness, &format!("/v1.0/groups/{TEAM_ID}"), team).await;
+        let mut args = search_create(&["--team", TEAM_MAIL, "--yes", "--json"]);
+        if repeat {
+            args.extend(["--team", TEAM_ID]);
+        }
+        let run = harness.run(&args).await;
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "SourceRefused");
+        assert!(error["message"].as_str().unwrap().contains(why));
+        assert!(!error.to_string().contains(TEAM_MAIL) && !error.to_string().contains(TEAM_ID));
+        assert!(writes(&harness).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_refused_create_cannot_repeat_the_team_list_in_its_diagnostic() {
+    let harness = ready_for_search(json_response(
+        400,
+        json!({"error":{
+            "code":"BadRequest","message":format!("description contains team {TEAM_ID} {TEAM_MAIL}")
+        }}),
+    ))
+    .await;
+    mount_get(
+        &harness,
+        &format!("/v1.0/groups/{TEAM_ID}"),
+        graph_fixture("team.json", &harness.graph.uri()),
+    )
+    .await;
+    let run = harness
+        .run(&search_create(&["--team", TEAM_ID, "--yes", "--json"]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert_eq!(run.json()["error"]["code"], "BadRequest");
+    assert!(!run.stdout().contains(TEAM_ID) && !run.stdout().contains(TEAM_MAIL));
+    assert_eq!(writes(&harness).await.len(), 1);
+}

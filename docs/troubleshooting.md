@@ -236,6 +236,17 @@ These errors come from the write commands:
 
 - **`ScopeUnverified`**: an action on an existing search was refused because
   the search's read did not show that it covers every tenant mailbox.
+- **`SourcesUnverified`**: an action, or `search source add`, was refused
+  because a search's additional sources do not equal the intended list in its
+  description: a source is missing or extra, a mailbox source includes more
+  than the mailbox, a source is on hold, or the list is missing or not of the
+  tool's form. `purview search get <case> <search>` shows the sources; add a
+  missing one with `purview search source add`, or create a new search.
+- **`SourceRefused`**: a `--person` or `--site` was refused before anything was
+  sent. The message names the flag and its position (`--person #2`), not the
+  value. A message naming `User.Read.All` means the app registration lacks the
+  directory permission: run `contrib/create-purview-app.sh` again, then
+  `purview auth login`.
 - **`WriteOutcomeUnknown`**: a write was sent but its outcome is not known,
   for example because the connection dropped; the command lists what to
   check before trying again, because writes are never retried

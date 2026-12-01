@@ -642,6 +642,50 @@ codes and ratios are recorded here.
   (Observed) Which permission the tool needs for these reads, expected to be
   `User.Read.All` (Docs), is still to be checked with its own token.
 
+### PR 7.0: directory reads with the tool's own token (1 December 2026)
+
+Status: **run on 1 December 2026** from the same unpublished local build, with a hidden
+read added that sends one `GET` below `/v1.0/users`, against the same tenant and
+registration. An administrator first added `User.Read.All` to the per-user Graph grants of
+the registration's assigned users, and each grant read back with it. Only shapes and
+status codes are recorded here.
+
+- **The token carries every consented scope.** `auth login --browser` asked for
+  `eDiscovery.ReadWrite.All offline_access openid profile`, and the returned Graph scope
+  listed `eDiscovery.Read.All`, `eDiscovery.ReadWrite.All` and `User.Read.All`.
+  (Observed) The tool therefore does not need to ask for `User.Read.All` at sign-in.
+- **One user by object id or sign-in name.**
+  `GET /users/{object id}?$select=id,userPrincipalName,mySite` and the same by the user's
+  sign-in name each answered **200** with the same record, `mySite` holding the OneDrive URL
+  with a trailing slash (`https://contoso-my.sharepoint.example/personal/<name>/`).
+  (Observed)
+- **A primary address that is not the sign-in name.** `GET /users/{address}` answered
+  **404** `ResourceNotFound` ("User not found"). `GET /users?$filter=mail eq
+  '<address>'&$select=id,userPrincipalName,mail` answered **200** with one match, with no
+  `ConsistencyLevel` header. (Observed) The tool looks a person up by `mail` first, then as
+  a sign-in name.
+- **A user with no OneDrive.** An administrative account read `mySite: null`. (Observed)
+- **Not observed:** what a stored sign-in does at its next refresh after its grant gained a
+  scope (the maintainer signed in afresh); an alias lookup through `proxyAddresses` with the
+  tool's token.
+
+### Documentation reads for named sources (1 December 2026)
+
+- `holdStatus` on a data source is documented as one of `notApplied`, `applied`,
+  `applying`, `removing` and `partial`, with no numeric values; `"0"` appears only in the
+  documentation's own example answers to `POST …/additionalSources`. (Docs) Reading `"0"` as
+  not on hold is Derived. The action preflight refuses a source whose `holdStatus` is
+  anything but `0` or `notApplied`.
+- The `ediscoverySearch` methods list and add additional sources; remove methods exist for
+  custodian and non-custodial sources only. (Docs) No documented call removes an additional
+  source, and the tool sends no `DELETE`.
+- `userSource.includedSources` takes `mailbox` and `site`; the documented example of adding
+  a user by `email` shows `mailbox,site` and a `siteWebUrl`, where the tenant gave `mailbox`
+  alone (Observed, above).
+- `POST …/additionalSources` is documented as 201 Created; 200 was observed.
+- No limit is documented on the number of sources on a search or on the length of its
+  description. (Docs)
+
 ### Field test of v0.5.4: Teams channel coverage (#80)
 
 Status: **run in field use of v0.5.4**. Outputs stayed outside the repository; only shapes
@@ -714,5 +758,41 @@ recorded here.
 - **So** a team's standard-channel posts can be searched by adding its group mailbox as a
   `userSource` by address, which, like any mailbox source, replaces the tenant-wide mailbox
   scope (PR 7.0). (Derived)
-- **Not checked:** private and shared channels; whether a search with both people and a
-  group mailbox as sources lists both in its Locations file.
+- **Not checked:** private and shared channels.
+
+### PR 7.1: `--team` with the tool's own build
+
+Status: **run in field use** from a local build of the `named-sources` branch, after the
+registration and each assigned user's Graph grant gained `GroupMember.Read.All` through
+`contrib/create-purview-app.sh --apply` and the maintainer signed in again. It ran on new
+searches in the same test case and on the same team. Only shapes and status codes are
+recorded here.
+
+- **The grant.** After the script ran, a second dry run planned no change, and the next
+  `auth login --browser`, which asks only for `eDiscovery.ReadWrite.All`, returned a Graph
+  scope that also listed `GroupMember.Read.All`. (Observed)
+- **Group reads.** With that token, `GET /groups/{id}` and `GET /groups?$filter=mail eq
+  '<address>'` (no `ConsistencyLevel` header), each selecting
+  `id,mail,displayName,groupTypes,resourceProvisioningOptions`, found the team, with
+  `Unified` in `groupTypes` and `Team` in `resourceProvisioningOptions`. (Observed)
+- **A team-only search.** `search create --team` created the search and added the group
+  mailbox under one approval; the add answered **200** and the source read back present.
+  The action preflight accepted the search, and the estimate found the known
+  standard-channel post and completed. (Observed)
+- **A person and a team.** `search create --person --team` added both under one approval,
+  each **200** and read back present. The estimate's Locations file listed locations
+  labelled with the person's address and locations labelled with the group mailbox's
+  address, each with subtypes `PrimaryMailBox` and `SystemMailbox`; the person's
+  locations had no hits and were still listed. (Observed) So a named mailbox with no hits
+  appears in the Locations file.
+- **A person, their OneDrive and a site.** `search create --person --with-onedrive --site`
+  read the OneDrive URL from the directory and added the mailbox, the OneDrive and the
+  site under one approval, each **200** and read back present. The action preflight
+  accepted the search, and the estimate completed with locations of subtypes
+  `PrimaryMailBox`, `SystemMailbox`, `OneDriveSite` and `Site`; the comparison with the
+  intended list raised no warning. (Observed)
+- **No hold.** Afterwards the case's `custodians`, `noncustodialDataSources` and
+  `legalHolds` each read empty to the last page. (Observed)
+- **Not checked:** a search with a dozen people; a duplicate site source; private and
+  shared channels; another permission for the group read,
+  such as `Group.ReadBasic.All`; a group that is not a team.

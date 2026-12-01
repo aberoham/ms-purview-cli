@@ -1,6 +1,7 @@
 //! Request bodies (`docs/SPEC.md` section 7.5). Each write's body is one of
 //! these types, so that what a command can send is fixed by the type: a
-//! search's data source scope can only be every tenant mailbox.
+//! search's data source scope can only be every tenant mailbox, and an
+//! added source only a mailbox or a site.
 
 use serde::{Serialize, Serializer};
 
@@ -31,6 +32,38 @@ pub struct CreateSearch<'a> {
     pub description: &'a str,
     pub content_query: &'a str,
     pub data_source_scopes: AllTenantMailboxes,
+}
+
+/// `POST …/searches/{search}/additionalSources` (`docs/SPEC.md` section
+/// 7.5): one person's mailbox, or one site by its URL. These two are the
+/// only source types in the crate; a person's OneDrive is a site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdditionalSource<'a> {
+    /// `{"@odata.type": "microsoft.graph.security.userSource", "email",
+    /// "includedSources": "mailbox"}`: the mailbox only (Observed, PR 7.0).
+    Mailbox { email: &'a str },
+    /// `{"@odata.type": "microsoft.graph.security.siteSource", "site":
+    /// {"webUrl"}}` (Observed, PR 7.0).
+    Site { web_url: &'a str },
+}
+
+impl Serialize for AdditionalSource<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        match self {
+            Self::Mailbox { email } => {
+                map.serialize_entry("@odata.type", "microsoft.graph.security.userSource")?;
+                map.serialize_entry("email", email)?;
+                map.serialize_entry("includedSources", "mailbox")?;
+            }
+            Self::Site { web_url } => {
+                map.serialize_entry("@odata.type", "microsoft.graph.security.siteSource")?;
+                map.serialize_entry("site", &serde_json::json!({ "webUrl": web_url }))?;
+            }
+        }
+        map.end()
+    }
 }
 
 /// `POST …/searches/{search}/estimateStatistics`.
@@ -144,6 +177,33 @@ impl Serialize for MsgFormat {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_source_serialises_as_one_of_two_shapes() {
+        let mailbox = serde_json::to_value(super::AdditionalSource::Mailbox {
+            email: "alex@contoso.example",
+        })
+        .unwrap();
+        assert_eq!(
+            mailbox,
+            serde_json::json!({
+                "@odata.type": "microsoft.graph.security.userSource",
+                "email": "alex@contoso.example",
+                "includedSources": "mailbox"
+            })
+        );
+        let site = serde_json::to_value(super::AdditionalSource::Site {
+            web_url: "https://contoso.sharepoint.example/sites/a",
+        })
+        .unwrap();
+        assert_eq!(
+            site,
+            serde_json::json!({
+                "@odata.type": "microsoft.graph.security.siteSource",
+                "site": {"webUrl": "https://contoso.sharepoint.example/sites/a"}
+            })
+        );
+    }
+
     use super::*;
     use serde_json::json;
 

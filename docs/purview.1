@@ -68,7 +68,18 @@
 .Op Fl -kql Ar KQL
 .Op Fl -description Ar TEXT
 .Op Fl -allow-generic Fl -reason Ar TEXT
+.Op Fl -team Ar TEAM
+.No ...
+.Op Fl -person Ar ADDRESS
+.No ...
+.Op Fl -with-onedrive
+.Op Fl -site Ar URL
+.No ...
 .Ar CASE
+.Nm
+.Cm search source add
+.Fl -person Ar ADDRESS Oo Fl -onedrive Oc | Fl -team Ar TEAM | Fl -site Ar URL
+.Ar CASE Ar SEARCH
 .Nm
 .Cm estimate
 .Op Fl -allow-generic Fl -reason Ar TEXT
@@ -554,7 +565,11 @@ Accepts no subcommand-specific flags.
 .It Cm search create Ar CASE
 Create a search over every tenant mailbox
 .Pq Li dataSourceScopes: allTenantMailboxes
-in an active case, with no custodians, data sources, or holds.
+in an active case, with no custodians, data sources, or holds; or, with
+.Fl -person
+or
+.Fl -team ,
+a search over named people, teams and sites.
 Creating a search runs nothing until
 .Cm estimate , report ,
 or
@@ -590,20 +605,116 @@ Non-blank justification, recorded in the search description only when the
 guard found the query not narrowed and the override was used.
 Requires
 .Fl -allow-generic .
+.It Fl -person Ar ADDRESS
+Repeatable.
+Search this person's mailbox
+.Pq a Li userSource No with Li includedSources: mailbox
+instead of every mailbox.
+Each address is looked up in the directory by
+.Li mail ,
+then as a sign-in name, which needs the delegated permission
+.Li User.Read.All ;
+an alias is not looked up, and a person who has left
+.Pq a deleted user, or an inactive mailbox
+is not found.
+The search is created, then each source is added with one
+.Li POST .../additionalSources ,
+mailboxes first, under one approval, and the intended list of sources is
+written into the search's description between
+.Li [[purview-sources v1:\&
+and
+.Li ]] .
+On such a search the guard's generic-term rule does not apply.
+A person not found, matching more than one user, or repeated, is refused as
+.Li SourceRefused ,
+naming
+.Fl -person No # Ns Ar N ,
+never the address.
+.It Fl -team Ar TEAM
+Repeatable.
+Give a group object id or full mail address.
+The directory lookup requires
+.Li GroupMember.Read.All
+.Pq Docs .
+The group must be a Microsoft 365 group provisioned as a team.
+Its group mailbox is sent as a mailbox-only user source
+.Pq Observed .
+.It Fl -with-onedrive
+Also search each
+.Fl -person Ns 's
+OneDrive, as a
+.Li siteSource
+whose URL is read from the user's
+.Li mySite ;
+a person without one is refused.
+.It Fl -site Ar URL
+Repeatable.
+Also search this SharePoint site, an
+.Li https
+URL with no user information, port, query, or fragment.
+Needs at least one
+.Fl -person
+or
+.Fl -team ,
+because a site source adds to the search of every mailbox and only a mailbox
+source narrows it.
+.El
+.Pp
+A source cannot be removed from a search through Graph v1.0; a wrong source
+means a new search.
+When a source request fails or has an unclear outcome, nothing more is sent,
+the sources are read back, and the command exits 4 with one
+.Li sourceOutcomes
+entry per intended source.
+.It Cm search source add Ar CASE Ar SEARCH
+Add one source of a search's intended list that a complete read shows
+missing: the mailbox of
+.Fl -person Ar ADDRESS ,
+with
+.Fl -onedrive
+that person's OneDrive, the mailbox of
+.Fl -team Ar TEAM ,
+or
+.Fl -site Ar URL .
+A source not in the list, or already present, is refused
+.Pq Li SourceRefused ;
+a search without a list is refused
+.Pq Li SourcesUnverified .
+This is a write command; see
+.Sx WRITE SAFETY .
+Accepts:
+.Bl -tag -width Ds -compact
+.It Fl -person Ar ADDRESS
+The person whose mailbox, or OneDrive, to add.
+.It Fl -team Ar TEAM
+Add the listed group mailbox after checking its group id and mail again.
+.It Fl -onedrive
+Add the person's OneDrive, looked up in the directory, instead of their
+mailbox.
+Requires
+.Fl -person .
+.It Fl -site Ar URL
+The site to add.
 .El
 .It Cm estimate Ar CASE Ar SEARCH
 Run an estimate
 .Pq Li estimateStatistics
 of
 .Ar SEARCH
-across all tenant mailboxes to obtain hit counts per location without
-collecting item content.
+across all tenant mailboxes, or across the named sources of a search made with
+.Fl -person
+or
+.Fl -team ,
+to obtain hit counts per location without collecting item content.
 Preflight verifies that
 .Li dataSourceScopes
 is exactly
 .Li allTenantMailboxes ,
-all three source lists are empty, the saved query passes the guard, and no
-unfinished estimate in the case is a possible duplicate.
+the custodian and non-custodial source lists are empty, the additional sources
+are either none or exactly the intended list in the search's description
+.Pq otherwise Li SourcesUnverified ,
+the saved query passes the guard, and no unfinished estimate in the case is a
+possible duplicate.
 Rechecks after approval, sends one POST, polls to completion, downloads the
 report zip, parses
 .Pa Locations-*.csv
@@ -1785,18 +1896,23 @@ and
 .Fl -exclude-from .
 .El
 .Sh WRITE SAFETY
-Six commands modify Microsoft Purview:
+Seven commands modify Microsoft Purview:
 .Cm case create ,
 .Cm case close ,
 .Cm search create ,
+.Cm search source add ,
 .Cm estimate ,
 .Cm report ,
 and
 .Cm export create .
 .Nm
-never places, changes, or releases a legal hold, never adds custodians or data
-sources, and never deletes or reopens a case; no HTTP PATCH, PUT, or DELETE
-request exists in the binary.
+never places, changes, or releases a legal hold, never adds custodians or
+non-custodial data sources, and never deletes or reopens a case; it adds a
+search's additional sources only through
+.Cm search create Fl -person
+and
+.Cm search source add .
+No HTTP PATCH, PUT, or DELETE request exists in the binary.
 .Pp
 Every write runs through one safety pipeline:
 .Bl -enum
@@ -1854,6 +1970,11 @@ fail with the check's error or
 .It
 One-POST rule: an approved plan is sent as a single HTTP POST with the exact
 planned bytes and is never retried automatically.
+A search with sources is one plan holding an ordered series: the create, then
+one POST per source, whose path holds
+.Li {search}
+until the create answers; one approval covers the series, each request is
+sent once, and the first that does not succeed stops it.
 A 4xx response other than 408 or 429 is a clean refusal.
 Any unclear outcome
 .Pq no answer, timeout, HTTP 408, 429, 5xx, redirect, or unreadable 2xx
@@ -1864,7 +1985,12 @@ exits 1 with
 .Sh THE GUARD
 Every search created or run by
 .Nm
-covers all tenant mailboxes.
+covers all tenant mailboxes, unless it was made with
+.Fl -person
+or
+.Fl -team ,
+when it covers only its named sources and the generic-term rule does not
+apply.
 The guard refuses queries that are not narrowed before any Purview write is
 sent.
 A query given on the command line is checked before sign-in; the saved query
@@ -2472,7 +2598,11 @@ Standard Teams channel posts are stored in the team's group mailbox
 .Pq Docs ,
 and a search over every mailbox does not find them
 .Pq Derived from a field test .
-One-to-one and group chats are found
+A named search includes standard channels only for teams selected with
+.Fl -team
+and chats only for named people
+.Pq Derived .
+In tenant-wide searches, one-to-one and group chats are found
 .Pq Observed .
 Private and shared channels have not been tested.
 .It

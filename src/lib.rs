@@ -23,6 +23,7 @@ pub mod report;
 pub mod routes;
 pub mod safety;
 pub mod secrets;
+pub mod sources;
 pub mod token;
 pub mod trace;
 pub mod zipread;

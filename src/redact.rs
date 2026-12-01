@@ -403,8 +403,11 @@ pub const REDACTED_QUERY_VALUE: &str = "REDACTED";
 /// The parts that are kept are checked against `redactor` decoded, before
 /// they are encoded again: a registered secret holding `+` or `/` would
 /// otherwise pass as `%2B` or `%2F`. A path segment, kept query value or
-/// fragment that holds a secret becomes `REDACTED`. The result still goes
-/// through the Redactor at its sink.
+/// fragment that holds a secret becomes `REDACTED`. On a directory read
+/// (`/v1.0/users…`) every path segment after `users` that is not an object
+/// id, and the `$filter` value, become `REDACTED` too, because they name a
+/// person. Group directory reads withhold all keys, including ids, and the filter.
+/// The result still goes through the Redactor at its sink.
 pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
     let mut clean = value.clone();
     // Both fail only for URLs that cannot hold credentials, which then
@@ -419,11 +422,20 @@ pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
     if !keep_fragment {
         clean.set_fragment(None);
     }
+    // User ids can be shown. Group keys, including ids, are private.
+    let directory = value
+        .path_segments()
+        .and_then(|mut segments| segments.nth(1));
+    let groups = directory.is_some_and(|name| percent_decode(name).eq_ignore_ascii_case("groups"));
+    let users = directory.is_some_and(|name| percent_decode(name).eq_ignore_ascii_case("users"));
     if let Some(segments) = value.path_segments() {
         let segments: Vec<String> = segments
-            .map(|segment| {
+            .enumerate()
+            .map(|(index, segment)| {
                 let decoded = percent_decode(segment);
-                if redactor.recognises(&decoded) || redactor.recognises(segment) {
+                let private_key =
+                    index >= 2 && (groups || (users && uuid::Uuid::parse_str(&decoded).is_err()));
+                if private_key || redactor.recognises(&decoded) || redactor.recognises(segment) {
                     REDACTED_QUERY_VALUE.to_owned()
                 } else {
                     decoded
@@ -460,6 +472,7 @@ pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
                 // A kept value that holds another URL is not an OData
                 // option but text run together with one.
                 if KEPT_QUERY_KEYS.contains(&key.as_str())
+                    && !((users || groups) && key == "$filter")
                     && !secret_key
                     && !holds_secret(raw_item, &item)
                     && !item.contains("://")
@@ -890,6 +903,82 @@ mod tests {
         redactor.register("canary-access-0002");
         writeln!(writer, "canary-access-0002").unwrap();
         assert_eq!(sink.text(), "[redacted]\n");
+    }
+
+    #[test]
+    fn a_group_directory_read_withholds_every_key_and_the_mail_filter() {
+        let redactor = Redactor::new();
+        let base = ::url::Url::parse("https://graph.microsoft.com/v1.0/groups/").unwrap();
+        for key in [
+            "00000000-0000-4000-8000-000000000001",
+            "orders@contoso.example",
+        ] {
+            let shown = super::url(&base.join(key).unwrap(), &redactor);
+            assert!(shown.ends_with("/groups/REDACTED"));
+        }
+        // Bound directory paging accepts the same collection in another case.
+        let mixed = base
+            .join("../Groups/?$filter=orders%40contoso.example")
+            .unwrap();
+        assert!(super::url(&mixed, &redactor).ends_with("%24filter=REDACTED"));
+        let mut collection = base;
+        collection
+            .query_pairs_mut()
+            .append_pair("$filter", "mail eq 'orders@contoso.example'");
+        assert!(super::url(&collection, &redactor).ends_with("%24filter=REDACTED"));
+    }
+
+    #[test]
+    fn a_directory_read_withholds_the_person_in_any_case_of_the_path() {
+        // A bound paging link may spell the collection in another case.
+        let redactor = Redactor::new();
+        for collection in ["Users", "%75sers"] {
+            let by_mail = ::url::Url::parse(&format!(
+                "https://graph.microsoft.com/v1.0/{collection}?$filter=mail+eq+%27alex%40contoso.example%27"
+            ))
+            .unwrap();
+            let shown = super::url(&by_mail, &redactor);
+            assert!(!shown.contains("alex"), "{shown}");
+            let by_address = ::url::Url::parse(&format!(
+                "https://graph.microsoft.com/v1.0/{collection}/alex@contoso.example"
+            ))
+            .unwrap();
+            let shown = super::url(&by_address, &redactor);
+            assert!(!shown.contains("alex"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_directory_read_withholds_the_person() {
+        let redactor = Redactor::new();
+        let by_address = ::url::Url::parse(
+            "https://graph.microsoft.com/v1.0/users/alex@contoso.example?$select=id,mySite",
+        )
+        .unwrap();
+        let shown = super::url(&by_address, &redactor);
+        assert!(!shown.contains("alex"), "{shown}");
+        assert!(shown.contains("/v1.0/users/REDACTED"), "{shown}");
+        assert!(shown.contains("select=id%2CmySite"), "{shown}");
+        let by_mail = ::url::Url::parse(
+            "https://graph.microsoft.com/v1.0/users?$filter=mail+eq+%27alex%40contoso.example%27",
+        )
+        .unwrap();
+        let shown = super::url(&by_mail, &redactor);
+        assert!(!shown.contains("alex"), "{shown}");
+        assert!(shown.contains("filter=REDACTED"), "{shown}");
+        let by_id = ::url::Url::parse(
+            "https://graph.microsoft.com/v1.0/users/00000000-0000-4000-8000-000000000001",
+        )
+        .unwrap();
+        assert!(
+            super::url(&by_id, &redactor).ends_with("/users/00000000-0000-4000-8000-000000000001")
+        );
+        // A case read keeps its filter.
+        let case = ::url::Url::parse(
+            "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases?$filter=x",
+        )
+        .unwrap();
+        assert!(super::url(&case, &redactor).contains("filter=x"));
     }
 
     #[test]

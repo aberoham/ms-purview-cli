@@ -230,12 +230,14 @@ Examples:
     #[command(
         about = "Run a search's estimate: hit counts per location, without collecting items",
         long_about = "\
-Run an estimate of a search over every tenant mailbox: the counts of items \
-and locations with hits, without collecting any item. Before anything is \
-sent, the search must cover all tenant mailboxes and nothing else, with no \
-custodian, non-custodial or additional sources, and its query must pass the \
-guard against generic tenant-wide searches (--allow-generic with --reason \
-overrides a query that is not narrowed). An estimate of the case not yet \
+Run an estimate of a search: the counts of items and locations with hits, \
+without collecting any item. Before anything is sent, the search must cover \
+all tenant mailboxes with no custodian, non-custodial or additional sources, \
+or be a search over named sources whose additional sources equal the intended \
+list in its description ('search create' with --person or --team); and its query must pass \
+the guard against generic tenant-wide searches (--allow-generic with --reason \
+overrides a query that is not narrowed; on a named search the generic-term \
+rule does not apply). An estimate of the case not yet \
 finished may be a duplicate, and needs --allow-concurrent.
 
 After approval, the estimate is polled to its end, then its report zip is \
@@ -254,12 +256,12 @@ Examples:
     #[command(
         about = "Run a search's item report: one row of metadata per item copy, no content",
         long_about = "\
-Run an item report of a search over every tenant mailbox: a zip with one \
-row of metadata (sender, recipients, subject, dates, location) per copy of \
-each item found, and no message bodies or attachments. The search gets the \
-same checks as for estimate: every tenant mailbox and nothing else, no \
-sources, and a query that passes the guard (--allow-generic with --reason \
-overrides a query that is not narrowed).
+Run an item report of a search: a zip with one row of metadata (sender, \
+recipients, subject, dates, location) per copy of each item found, and no \
+message bodies or attachments. The search gets the same checks as for \
+estimate: every tenant mailbox with no sources, or named sources equal to \
+its intended list, and a query that passes the guard (--allow-generic with \
+--reason overrides a query that is not narrowed).
 
 The size of the search's latest estimate must be within \
 volume.max_export_size in config.json (default 10GiB). A larger estimate, \
@@ -1027,11 +1029,11 @@ Examples:
         search: String,
     },
     #[command(
-        about = "Create a search over every tenant mailbox in a case",
+        about = "Create a search over every tenant mailbox, or named people, teams and sites, in a case",
         long_about = "\
 Create a search in an active case, over every mailbox in the tenant \
-(email and Teams chats; posts in standard Teams channels are not found). \
-The query is built from the \
+(email and Teams chats; posts in standard Teams channels are not found), \
+or with --person or --team over the named sources only. The query is built from the \
 query flags, or taken from --kql, and checked by the guard against generic \
 tenant-wide searches before sign-in, as 'purview kql' checks it: every \
 branch must be narrowed by a specific term or by participants: on a full \
@@ -1044,15 +1046,30 @@ unless --description is given, and always ends with naming.marker.
 Creating a search runs nothing: an estimate, report or export does. The \
 search gets no custodians, data sources or holds. This command changes \
 Purview: it shows a plan and sends it only when approved, by --yes or by \
-answering y at a terminal. --dry-run shows the plan and sends nothing.",
+answering y at a terminal. --dry-run shows the plan and sends nothing.
+
+With --person (repeatable), each address is looked up in the directory \
+(which needs User.Read.All) to search that person's \
+mailbox. --team (repeatable) selects a team's group mailbox by id or mail \
+(GroupMember.Read.All) for standard-channel posts. --with-onedrive adds each \
+person's OneDrive and --site adds a SharePoint site. The \
+search is created, then each source is added with one request, under one \
+approval; the intended list is written into the description. On a search \
+over named sources the guard's generic-term rule does not apply. A source \
+cannot be removed from a search through Graph.",
         after_help = "\
 Examples:
   purview search create <case> --name orders-api-mail --term orders-api \\
     --participant alex@contoso.example --since 2025-01-01 --dry-run
   purview search create <case> --name orders-api-mail \\
-    --kql '\"orders-api\" AND participants:alex@contoso.example' --yes"
+    --kql '\"orders-api\" AND participants:alex@contoso.example' --yes
+  purview search create <case> --name alex-sam-orders --term orders \\
+    --person alex@contoso.example --person sam@contoso.example --with-onedrive \\
+    --site https://contoso.sharepoint.example/sites/orders --dry-run"
     )]
     Create(SearchCreateArgs),
+    #[command(about = "Add a missing source to a search over named sources")]
+    Source(SourceArgs),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1088,6 +1105,86 @@ needs --reason"
         help = "Why a query that is not narrowed is needed; recorded in the description"
     )]
     reason: Option<String>,
+    #[arg(
+        long = "person",
+        value_name = "ADDRESS",
+        help = "Search this person's mailbox instead of every mailbox (repeatable); looked up \
+in the directory by mail, then by sign-in name; a person who has left is not found"
+    )]
+    persons: Vec<String>,
+    #[arg(
+        long = "team",
+        value_name = "TEAM",
+        help = "Search this team’s group mailbox by object id or mail address (repeatable)"
+    )]
+    teams: Vec<String>,
+    #[arg(
+        long,
+        help = "Also search each --person's OneDrive, its URL looked up in the directory"
+    )]
+    with_onedrive: bool,
+    #[arg(
+        long = "site",
+        value_name = "URL",
+        help = "Also search this SharePoint site (repeatable); needs at least one --person or --team"
+    )]
+    sites: Vec<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+struct SourceArgs {
+    #[command(subcommand)]
+    command: SourceCommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+enum SourceCommand {
+    #[command(
+        about = "Add one missing source of a search's intended list",
+        long_about = "\
+Add one source to a search that 'search create' made with --person or --team, when a \
+complete read shows it missing: a person's mailbox, with --onedrive their \
+OneDrive (looked up in the directory), a team's group mailbox, or a site. The source must be in the \
+intended list in the search's description, and must not be present already. \
+This command changes Purview: it shows a plan and sends it only when \
+approved, by --yes or by answering y at a terminal. --dry-run shows the plan \
+and sends nothing. A source cannot be removed from a search through Graph.",
+        after_help = "\
+Examples:
+  purview search source add <case> <search> --person alex@contoso.example --dry-run
+  purview search source add <case> <search> --person alex@contoso.example --onedrive --yes
+  purview search source add <case> <search> --site https://contoso.sharepoint.example/sites/orders --yes"
+    )]
+    Add(SourceAddArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+#[command(group(clap::ArgGroup::new("source").required(true).args(["person", "team", "site"])))]
+struct SourceAddArgs {
+    #[arg(value_name = "CASE", help = CASE_HELP)]
+    case: String,
+    #[arg(value_name = "SEARCH", help = SEARCH_HELP)]
+    search: String,
+    #[arg(
+        long,
+        value_name = "ADDRESS",
+        help = "The person whose mailbox, or with --onedrive whose OneDrive, to add"
+    )]
+    person: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "onedrive",
+        help = "The team whose group mailbox to add, by object id or mail address"
+    )]
+    team: Option<String>,
+    #[arg(
+        long,
+        requires = "person",
+        help = "Add the person's OneDrive, looked up in the directory, instead of their mailbox"
+    )]
+    onedrive: bool,
+    #[arg(long, value_name = "URL", help = "The SharePoint site to add")]
+    site: Option<String>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1395,11 +1492,12 @@ enum ExportCommand {
     #[command(
         about = "Export a search's items as .msg files, with their item report",
         long_about = "\
-Run an export of a search over every tenant mailbox: a copy of every item \
-found, with its message body and attachments, as .msg files in one or more \
-Items.*.zip parts, and the item report in a Reports-…zip part. The search \
-gets the same checks as for report: every tenant mailbox and nothing else, \
-no sources, a query that passes the guard (--allow-generic with --reason \
+Run an export of a search: a copy of every item found, with its message \
+body and attachments, as .msg files in one or more Items.*.zip parts \
+(documents in their own format), and the item report in a Reports-…zip \
+part. The search gets the same checks as for report: every tenant mailbox \
+with no sources, or named sources equal to its intended list, a query that \
+passes the guard (--allow-generic with --reason \
 overrides a query that is not narrowed), and a latest estimate within \
 volume.max_export_size in config.json (default 10GiB), else --allow-large \
 with --reason. An export holds more than the estimate counts, and its \
@@ -2370,8 +2468,28 @@ async fn run(
                     } else {
                         None
                     },
+                    persons: args.persons,
+                    teams: args.teams,
+                    with_onedrive: args.with_onedrive,
+                    sites: args.sites,
                 },
                 env.clock.now(),
+            )?;
+            write_command(env, output, globals, &mut command).await
+        }
+        Command::Search(SearchArgs {
+            command:
+                SearchCommand::Source(SourceArgs {
+                    command: SourceCommand::Add(args),
+                }),
+        }) => {
+            let mut command = commands::search::SourceAdd::new(
+                CaseKey::parse(&args.case)?,
+                SearchKey::parse(&args.search)?,
+                args.person.as_deref(),
+                args.team.as_deref(),
+                args.onedrive,
+                args.site.as_deref(),
             )?;
             write_command(env, output, globals, &mut command).await
         }
@@ -3027,7 +3145,7 @@ impl ReadCommand {
             SearchCommand::Get { case, search } => {
                 Self::SearchGet(CaseKey::parse(&case)?, SearchKey::parse(&search)?)
             }
-            SearchCommand::Create(_) => {
+            SearchCommand::Create(_) | SearchCommand::Source(_) => {
                 return Err(PurviewError::message("search create is a write command"))
             }
         })
@@ -3458,41 +3576,72 @@ async fn run_write(
                     clock: clock.as_ref(),
                 })
                 .await?;
-            let (plan, response) = match graph.send_write(write, &mut env.stderr).await {
-                Ok(sent) => sent,
-                Err(PurviewError::WriteOutcomeUnknown { reason, .. }) => {
-                    let found = command
-                        .reconcile(&mut Preflight {
-                            graph,
-                            account,
-                            log: &mut env.stderr,
-                            verbose: globals.verbose,
-                            clock: clock.as_ref(),
-                        })
-                        .await;
-                    // The error's code and status only: its message can
-                    // hold text Graph quoted back.
-                    let found = found.unwrap_or_else(|error| {
-                        let (code, status) = error.metadata();
-                        safety::Reconciled {
-                            candidates: Vec::new(),
-                            notes: vec![format!(
-                                "The check for what it may have created failed ({code}{})",
-                                if status == 0 {
-                                    String::new()
-                                } else {
-                                    format!(", HTTP {status}")
-                                }
-                            )],
+            // A series sends its create, then each source request bound to
+            // the search the create made, once each, from this one call
+            // site; the first source that does not succeed stops it.
+            let source_request = matches!(write.route(), crate::routes::WriteRoute::AddSource(..));
+            let (first, mut pending) = write.split_series();
+            let mut queue = std::collections::VecDeque::from([first]);
+            let mut created: Option<(safety::WritePlan, crate::graph::WriteResponse)> = None;
+            let mut series = pending.as_ref().map(|pending| safety::SeriesOutcome {
+                search: None,
+                sends: vec![safety::SourceSend::NotSent; pending.len()],
+            });
+            let mut next_source = 0;
+            while let Some(request) = queue.pop_front() {
+                let sent = graph.send_write(request, &mut env.stderr).await;
+                if created.is_none() {
+                    created = Some(match sent {
+                        Ok(sent) => sent,
+                        Err(error) => {
+                            // A named create can echo the list in its description.
+                            let error = if source_request || pending.is_some() {
+                                without_graph_text(error)
+                            } else {
+                                error
+                            };
+                            return Err(unclear_write(
+                                error, command, graph, account, env, globals,
+                            )
+                            .await);
                         }
                     });
-                    return Err(PurviewError::WriteOutcomeUnknown {
-                        reason,
-                        candidates: found.candidates,
-                        notes: found.notes,
-                    });
+                    let bound = match (pending.take(), &created) {
+                        (Some(pending), Some((_, response))) => pending.bind_sources(response),
+                        _ => None,
+                    };
+                    if let (Some((search, requests)), Some(series)) = (bound, series.as_mut()) {
+                        series.search = Some(search);
+                        queue.extend(requests);
+                    }
+                    continue;
                 }
-                Err(error) => return Err(error),
+                let Some(series) = series.as_mut() else {
+                    break;
+                };
+                series.sends[next_source] = match sent {
+                    Ok((_, response)) => safety::SourceSend::Sent {
+                        status: response.status,
+                    },
+                    Err(PurviewError::WriteOutcomeUnknown { .. }) => safety::SourceSend::Unclear,
+                    // Only Graph's own 4xx is a refusal; anything else
+                    // failed before the request reached Graph.
+                    Err(error @ PurviewError::Graph(_)) => {
+                        let (code, status) = error.metadata();
+                        safety::SourceSend::Refused {
+                            code: code.to_owned(),
+                            status,
+                        }
+                    }
+                    Err(_) => safety::SourceSend::NotSent,
+                };
+                if !matches!(series.sends[next_source], safety::SourceSend::Sent { .. }) {
+                    queue.clear();
+                }
+                next_source += 1;
+            }
+            let Some((plan, response)) = created else {
+                return Err(PurviewError::message("the write runner sent nothing"));
             };
             let applied = command
                 .applied(
@@ -3505,6 +3654,7 @@ async fn run_write(
                             verbose: globals.verbose,
                         },
                         download,
+                        series,
                     },
                     response,
                 )
@@ -3521,53 +3671,138 @@ async fn run_write(
                     })
                 }
             };
-            let exit_code = if reasons.is_empty() { 0 } else { 4 };
-            if json {
-                // Exit 4 prints the whole envelope, whatever --results-only
-                // says, so that the outcome has somewhere to go.
-                let options = OutputOptions {
-                    results_only: output.results_only && reasons.is_empty(),
-                    ..output.clone()
-                };
-                let mut value = options.untrusted_json_value(
-                    safety::results_value(&plan, true, Some(result)),
-                    1,
-                    &redactor,
-                )?;
-                if let (false, Value::Object(object)) = (reasons.is_empty(), &mut value) {
-                    // A reason can quote Graph's message, which can hold a
-                    // signed URL: redacted as the rest of the document is.
-                    let outcome = serde_json::json!({"code": "Incomplete", "reasons": reasons});
-                    object.insert(
-                        "outcome".into(),
-                        redactor.redact_value(&crate::trace::redact_urls(&outcome, &redactor)),
-                    );
-                }
-                return Ok(Outcome {
-                    exit_code,
-                    stdout_value: Some(value),
-                });
-            }
-            writeln!(env.stdout, "Applied: purview {}", plan.command())?;
-            let shown = redactor.redact_value(&crate::trace::redact_urls(&result, &redactor));
-            let text = serde_json::to_string_pretty(&shown)?;
-            writeln!(env.stdout, "{}", sanitize_multiline(&text))?;
-            for reason in &reasons {
-                writeln!(
-                    env.stderr,
-                    "incomplete: {}",
-                    sanitize(&crate::redact::shown(
-                        reason["message"].as_str().unwrap_or_default(),
-                        &redactor
-                    ))
-                )?;
-            }
-            Ok(Outcome {
-                exit_code,
-                stdout_value: None,
-            })
+            print_applied(env, output, &redactor, &plan, result, reasons)
         }
     }
+}
+
+/// The error of a source request with Graph's own text removed: Graph's
+/// message about a source can quote the address or URL sent
+/// (`docs/SPEC.md` section 3.5), so only its code and status are kept.
+fn without_graph_text(error: PurviewError) -> PurviewError {
+    match error {
+        PurviewError::Graph(mut details) => {
+            details.message = "Graph's message about a source is not shown, because it can \
+                               quote the address or URL sent"
+                .to_owned();
+            PurviewError::Graph(details)
+        }
+        PurviewError::WriteOutcomeUnknown {
+            candidates, notes, ..
+        } => PurviewError::WriteOutcomeUnknown {
+            reason: "the request was sent, but whether Graph applied it is not known \
+                     (Graph's message is not shown, because it can quote the address or URL \
+                     sent)"
+                .to_owned(),
+            candidates,
+            notes,
+        },
+        other => other,
+    }
+}
+
+/// The error of a write whose one request failed. After an unclear
+/// outcome, reconciliation names what the write may have created.
+async fn unclear_write(
+    error: PurviewError,
+    command: &mut dyn WriteCommand,
+    graph: &Arc<GraphClient>,
+    account: &AccountRecord,
+    env: &mut Env,
+    globals: &Globals,
+) -> PurviewError {
+    let clock = env.clock.clone();
+    let PurviewError::WriteOutcomeUnknown { reason, .. } = error else {
+        return error;
+    };
+    let found = command
+        .reconcile(&mut Preflight {
+            graph,
+            account,
+            log: &mut env.stderr,
+            verbose: globals.verbose,
+            clock: clock.as_ref(),
+        })
+        .await;
+    // The error's code and status only: its message can hold text Graph
+    // quoted back.
+    let found = found.unwrap_or_else(|error| {
+        let (code, status) = error.metadata();
+        safety::Reconciled {
+            candidates: Vec::new(),
+            notes: vec![format!(
+                "The check for what it may have created failed ({code}{})",
+                if status == 0 {
+                    String::new()
+                } else {
+                    format!(", HTTP {status}")
+                }
+            )],
+        }
+    });
+    PurviewError::WriteOutcomeUnknown {
+        reason,
+        candidates: found.candidates,
+        notes: found.notes,
+    }
+}
+
+/// Prints the result of a write that ran: exit 0, or exit 4 with the
+/// reasons as the envelope's `outcome`.
+fn print_applied(
+    env: &mut Env,
+    output: &OutputOptions,
+    redactor: &crate::redact::Redactor,
+    plan: &safety::WritePlan,
+    result: Value,
+    reasons: Vec<Value>,
+) -> Result<Outcome> {
+    let json = matches!(output.format, OutputFormat::Json);
+    let exit_code = if reasons.is_empty() { 0 } else { 4 };
+    if json {
+        // Exit 4 prints the whole envelope, whatever --results-only says,
+        // so that the outcome has somewhere to go.
+        let options = OutputOptions {
+            results_only: output.results_only && reasons.is_empty(),
+            ..output.clone()
+        };
+        let mut value = options.untrusted_json_value(
+            safety::results_value(plan, true, Some(result)),
+            1,
+            redactor,
+        )?;
+        if let (false, Value::Object(object)) = (reasons.is_empty(), &mut value) {
+            // A reason can quote Graph's message, which can hold a signed
+            // URL: redacted as the rest of the document is.
+            let outcome = serde_json::json!({"code": "Incomplete", "reasons": reasons});
+            object.insert(
+                "outcome".into(),
+                redactor.redact_value(&crate::trace::redact_urls(&outcome, redactor)),
+            );
+        }
+        return Ok(Outcome {
+            exit_code,
+            stdout_value: Some(value),
+        });
+    }
+    writeln!(env.stdout, "Applied: purview {}", plan.command())?;
+    let shown = redactor.redact_value(&crate::trace::redact_urls(&result, redactor));
+    let text = serde_json::to_string_pretty(&shown)?;
+    writeln!(env.stdout, "{}", sanitize_multiline(&text))?;
+    for reason in &reasons {
+        writeln!(
+            env.stderr,
+            "incomplete: {}",
+            sanitize(&crate::redact::shown(
+                reason["message"].as_str().unwrap_or_default(),
+                redactor
+            ))
+        )?;
+    }
+    Ok(Outcome {
+        exit_code,
+        stdout_value: None,
+    })
 }
 
 /// `value` unchanged, or the blank-value error `explicit` gives.

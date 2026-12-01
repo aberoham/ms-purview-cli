@@ -486,8 +486,8 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   /users/{id}?$select=id,mySite` read; the OneDrive URL is always looked up, never typed.
   These reads need `User.Read.All` (Docs; Observed with the tool's own token). A read the
   directory denies (403) refuses with a message naming that permission.
-  For `--team`, read `GET /groups/{id}` (Docs) or page through `GET /groups?$filter=mail
-  eq …` (Assumption: the filter is not documented and has not been observed), selecting
+  For `--team`, read `GET /groups/{id}` or page through `GET /groups?$filter=mail eq …`
+  (Docs; neither has been observed), selecting
   `id,mail,displayName,groupTypes,resourceProvisioningOptions`.
   Require one matching group with a valid id and mail, `Unified` in `groupTypes` and
   `Team` in `resourceProvisioningOptions` (Docs). A 403 names `GroupMember.Read.All`.
@@ -2231,7 +2231,8 @@ For read/write registrations the script includes delegated `User.Read.All` and
 commands resolve named sources. A read-only registration omits both directory permissions.
 `GroupMember.Read.All` also allows reading group memberships, which the tool never does;
 `docs/auth.md`, "Directory permissions", says what it allows, what the tool reads with it,
-and that the narrower `Group.ReadBasic.All` is still to be tried (Docs).
+and that other permissions Microsoft lists for the read, such as `Group.ReadBasic.All`,
+are still to be tried (Docs).
 
 Each item below carries its own label. The notes record steps 1 to 4 as carried out once by
 hand in the observed tenant. They do not record a Purview role assignment step, or the

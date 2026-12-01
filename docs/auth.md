@@ -63,18 +63,19 @@ use the delegated permission `GroupMember.Read.All`.
 - **What the tool reads with it.** Only the five properties above, of the
   groups named with `--team`. It never reads a member list, and no command
   lists groups.
-- **It is wider than the lookup needs.** Microsoft's permission tables for
-  reading a group also list `Group.ReadBasic.All`, which grants no
-  membership read. (Docs) Whether that permission returns
+- **It is wider than the lookup needs.** The lookup needs no membership
+  read. Microsoft's permission tables for reading a group list other
+  delegated permissions too, among them `Group.ReadBasic.All` (Docs).
+  Whether one of them is narrower in practice and still returns
   `resourceProvisioningOptions`, which the tool needs to tell a team from
-  another Microsoft 365 group, has not been tried; if it does, the tool can
-  move to it.
-- **Not yet observed.** The group reads have run only against mocks. The
-  filter on `mail` without the `ConsistencyLevel` header is an Assumption,
-  and `Team` as the value of `resourceProvisioningOptions` comes from a
-  sample answer in the documentation (Docs).
-- Without the permission a group read answers 403, and the command refuses
-  with `SourceRefused`, naming it. `--person` does not need it.
+  another Microsoft 365 group, has not been tried; if one does, the tool
+  can move to it.
+- **Not yet observed.** The group reads have run only against mocks.
+  Microsoft documents the `mail eq` filter on groups as supported by
+  default, and `Team` as a value of `resourceProvisioningOptions` (Docs).
+- When the sign-in holds no permission that allows the group read, Graph
+  answers 403, and the command refuses with `SourceRefused`, naming
+  `GroupMember.Read.All`. `--person` does not need it.
 
 - `contrib/create-purview-app.sh` requests `User.Read.All` and `GroupMember.Read.All` and adds both to each
   Graph grant, per user or once under `CONSENT=tenant`. It also adds

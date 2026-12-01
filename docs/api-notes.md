@@ -653,9 +653,10 @@ are recorded here.
   whose channels are all standard, was not among them. (Observed)
 - **Known standard-channel posts were missed.** Terms present only in that team's
   standard-channel posts, in a thread root and in a reply, were not found. Reading the channel through Microsoft Graph confirmed that the
-  posts still held the terms. (Observed) The thread root's term later proved to be only the
-  start of a longer token in the post, so that miss alone showed nothing; the follow-up
-  below repeated it with the whole token. (Observed)
+  posts still held the terms. (Observed) The thread root's term was only the start of a
+  longer token in the post (Observed), so that miss alone could not show whether the root
+  was searched (Derived). The follow-up below repeated it with the whole token, and a
+  tenant-wide search missed the root too. (Observed)
 - **Where channel posts are stored.** Standard-channel messages are journaled to the group
   mailbox of the team; shared-channel copies go to a system mailbox associated with the
   parent team; for private channels the page names both a dedicated private-channel
@@ -695,14 +696,17 @@ the repository; only shapes and status codes are recorded here.
   mailbox. (Observed)
 - **Locations.** Every location of such an estimate is labelled with the group mailbox's
   address, with subtypes `PrimaryMailBox` and `SystemMailbox` and several distinct location
-  ids, more than one per subtype. The team had more members than there were locations, so
-  they are not the members' mailboxes. (Observed) What each location holds is not known.
-- **A second kind of hit.** Besides the channel message, each estimate counted one item in a
-  `SystemMailbox` location; the item report showed it as `Item class`
-  `IPM.File.UIOMessaging`, filed under the same thread as the found reply, with no
-  `Conversation type`. (Observed) What it is, and which term it matched, is not known.
-- **No hold.** After each add, the case's `custodians`, `noncustodialDataSources` and
-  `legalHolds` each read empty to the last page. (Observed)
+  ids, more than one per subtype. (Observed) The team had more members than there were
+  locations, so the locations are not one per member (Derived). What each location holds
+  is not known.
+- **A second kind of hit.** The item report also held an item in a `SystemMailbox`
+  location with `Item class` `IPM.File.UIOMessaging` and no `Conversation type`, filed
+  under the same thread as the found reply. (Observed) What it is, and which term it
+  matched, is not known.
+- **Case hold and source lists read empty.** After each add, the case's `custodians`,
+  `noncustodialDataSources` and `legalHolds` each read empty to the last page, and the
+  source read back `holdStatus: "0"`, whose meaning stays Derived as in PR 7.0.
+  (Observed)
 - **So** a team's standard-channel posts can be searched by adding its group mailbox as a
   `userSource` by address, which, like any mailbox source, replaces the tenant-wide mailbox
   scope (PR 7.0). (Derived)

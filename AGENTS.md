@@ -728,8 +728,10 @@ checks separately, and update `docs/api-notes.md` with what they observed.
 
 A live check that adds a source does so only to a new search created for the
 check, never to an existing one. A mailbox source replaces the tenant-wide
-mailbox scope, no call removes an additional source, and an existing search
-may be the baseline the check is compared with. Show every write to the
+mailbox scope (Derived, `docs/api-notes.md` PR 7.0), the Graph v1.0
+documentation lists no call that removes an additional source and the tool
+sends no `DELETE`, and an existing search may be the baseline the check is
+compared with. Show every write to the
 maintainer as a dry-run plan, and send it only after approval.
 
 Before finishing, inspect `git diff --check` and the whole diff, and make

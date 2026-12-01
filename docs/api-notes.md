@@ -785,7 +785,14 @@ recorded here.
   address, each with subtypes `PrimaryMailBox` and `SystemMailbox`; the person's
   locations had no hits and were still listed. (Observed) So a named mailbox with no hits
   appears in the Locations file.
+- **A person, their OneDrive and a site.** `search create --person --with-onedrive --site`
+  read the OneDrive URL from the directory and added the mailbox, the OneDrive and the
+  site under one approval, each **200** and read back present. The action preflight
+  accepted the search, and the estimate completed with locations of subtypes
+  `PrimaryMailBox`, `SystemMailbox`, `OneDriveSite` and `Site`; the comparison with the
+  intended list raised no warning. (Observed)
 - **No hold.** Afterwards the case's `custodians`, `noncustodialDataSources` and
   `legalHolds` each read empty to the last page. (Observed)
-- **Not checked:** private and shared channels; another permission for the group read,
+- **Not checked:** a search with a dozen people; a duplicate site source; private and
+  shared channels; another permission for the group read,
   such as `Group.ReadBasic.All`; a group that is not a team.

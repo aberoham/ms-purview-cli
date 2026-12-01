@@ -1097,6 +1097,12 @@ async fn copilot_conversations_are_left_out_unless_asked_for() {
         "{}",
         run.stderr()
     );
+    assert!(
+        run.stderr()
+            .contains("note: a search over every mailbox does not search posts in standard Teams"),
+        "{}",
+        run.stderr()
+    );
 
     let run = harness
         .run(&[

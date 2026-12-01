@@ -352,6 +352,12 @@ async fn the_profile_counts_unique_items_by_class_sender_domain_conversation_and
         "{}",
         run.stderr
     );
+    assert!(
+        run.stderr
+            .contains("note: a search over every mailbox does not search posts in standard Teams"),
+        "{}",
+        run.stderr
+    );
 }
 
 #[tokio::test]

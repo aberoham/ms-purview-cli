@@ -313,6 +313,10 @@ async fn a_report_posts_the_observed_body_waits_downloads_and_checks_locations()
         warnings.contains("Microsoft 365 Copilot conversations"),
         "{warnings}"
     );
+    assert!(
+        warnings.contains("does not search posts in standard Teams channels"),
+        "{warnings}"
+    );
     let preflight = plan["preflight"].to_string();
     assert!(
         preflight.contains("within volume.max_export_size"),

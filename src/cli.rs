@@ -233,8 +233,8 @@ Examples:
 Run an estimate of a search: the counts of items and locations with hits, \
 without collecting any item. Before anything is sent, the search must cover \
 all tenant mailboxes with no custodian, non-custodial or additional sources, \
-or be a search over named people whose additional sources equal the intended \
-list in its description ('search create --person'); and its query must pass \
+or be a search over named sources whose additional sources equal the intended \
+list in its description ('search create' with --person or --team); and its query must pass \
 the guard against generic tenant-wide searches (--allow-generic with --reason \
 overrides a query that is not narrowed; on a named search the generic-term \
 rule does not apply). An estimate of the case not yet \
@@ -1029,11 +1029,11 @@ Examples:
         search: String,
     },
     #[command(
-        about = "Create a search over every tenant mailbox, or named people and sites, in a case",
+        about = "Create a search over every tenant mailbox, or named people, teams and sites, in a case",
         long_about = "\
 Create a search in an active case, over every mailbox in the tenant \
 (email and Teams chats; posts in standard Teams channels are not found), \
-or with --person over named people only. The query is built from the \
+or with --person or --team over the named sources only. The query is built from the \
 query flags, or taken from --kql, and checked by the guard against generic \
 tenant-wide searches before sign-in, as 'purview kql' checks it: every \
 branch must be narrowed by a specific term or by participants: on a full \
@@ -1049,11 +1049,13 @@ Purview: it shows a plan and sends it only when approved, by --yes or by \
 answering y at a terminal. --dry-run shows the plan and sends nothing.
 
 With --person (repeatable), each address is looked up in the directory \
-(which needs User.Read.All) and the search covers only those people's \
-mailboxes, with --with-onedrive their OneDrives too, and each --site. The \
+(which needs User.Read.All) to search that person's \
+mailbox. --team (repeatable) selects a team's group mailbox by id or mail \
+(GroupMember.Read.All) for standard-channel posts. --with-onedrive adds each \
+person's OneDrive and --site adds a SharePoint site. The \
 search is created, then each source is added with one request, under one \
 approval; the intended list is written into the description. On a search \
-over named people the guard's generic-term rule does not apply. A source \
+over named sources the guard's generic-term rule does not apply. A source \
 cannot be removed from a search through Graph.",
         after_help = "\
 Examples:
@@ -1066,7 +1068,7 @@ Examples:
     --site https://contoso.sharepoint.example/sites/orders --dry-run"
     )]
     Create(SearchCreateArgs),
-    #[command(about = "Add a missing source to a search over named people")]
+    #[command(about = "Add a missing source to a search over named sources")]
     Source(SourceArgs),
 }
 
@@ -1111,6 +1113,12 @@ in the directory by mail, then by sign-in name; a person who has left is not fou
     )]
     persons: Vec<String>,
     #[arg(
+        long = "team",
+        value_name = "TEAM",
+        help = "Search this team’s group mailbox by object id or mail address (repeatable)"
+    )]
+    teams: Vec<String>,
+    #[arg(
         long,
         help = "Also search each --person's OneDrive, its URL looked up in the directory"
     )]
@@ -1118,7 +1126,7 @@ in the directory by mail, then by sign-in name; a person who has left is not fou
     #[arg(
         long = "site",
         value_name = "URL",
-        help = "Also search this SharePoint site (repeatable); needs at least one --person"
+        help = "Also search this SharePoint site (repeatable); needs at least one --person or --team"
     )]
     sites: Vec<String>,
 }
@@ -1134,9 +1142,9 @@ enum SourceCommand {
     #[command(
         about = "Add one missing source of a search's intended list",
         long_about = "\
-Add one source to a search that 'search create --person' made, when a \
+Add one source to a search that 'search create' made with --person or --team, when a \
 complete read shows it missing: a person's mailbox, with --onedrive their \
-OneDrive (looked up in the directory), or a site. The source must be in the \
+OneDrive (looked up in the directory), a team's group mailbox, or a site. The source must be in the \
 intended list in the search's description, and must not be present already. \
 This command changes Purview: it shows a plan and sends it only when \
 approved, by --yes or by answering y at a terminal. --dry-run shows the plan \
@@ -1151,7 +1159,7 @@ Examples:
 }
 
 #[derive(Debug, Clone, Args)]
-#[command(group(clap::ArgGroup::new("source").required(true).args(["person", "site"])))]
+#[command(group(clap::ArgGroup::new("source").required(true).args(["person", "team", "site"])))]
 struct SourceAddArgs {
     #[arg(value_name = "CASE", help = CASE_HELP)]
     case: String,
@@ -1163,6 +1171,12 @@ struct SourceAddArgs {
         help = "The person whose mailbox, or with --onedrive whose OneDrive, to add"
     )]
     person: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "onedrive",
+        help = "The team whose group mailbox to add, by object id or mail address"
+    )]
+    team: Option<String>,
     #[arg(
         long,
         requires = "person",
@@ -2455,6 +2469,7 @@ async fn run(
                         None
                     },
                     persons: args.persons,
+                    teams: args.teams,
                     with_onedrive: args.with_onedrive,
                     sites: args.sites,
                 },
@@ -2472,6 +2487,7 @@ async fn run(
                 CaseKey::parse(&args.case)?,
                 SearchKey::parse(&args.search)?,
                 args.person.as_deref(),
+                args.team.as_deref(),
                 args.onedrive,
                 args.site.as_deref(),
             )?;
@@ -3578,7 +3594,8 @@ async fn run_write(
                     created = Some(match sent {
                         Ok(sent) => sent,
                         Err(error) => {
-                            let error = if source_request {
+                            // A named create can echo the list in its description.
+                            let error = if source_request || pending.is_some() {
                                 without_graph_text(error)
                             } else {
                                 error
@@ -3673,7 +3690,7 @@ fn without_graph_text(error: PurviewError) -> PurviewError {
         PurviewError::WriteOutcomeUnknown {
             candidates, notes, ..
         } => PurviewError::WriteOutcomeUnknown {
-            reason: "the source request was sent, but whether Graph applied it is not known \
+            reason: "the request was sent, but whether Graph applied it is not known \
                      (Graph's message is not shown, because it can quote the address or URL \
                      sent)"
                 .to_owned(),

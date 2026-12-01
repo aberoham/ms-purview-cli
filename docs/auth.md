@@ -16,7 +16,7 @@ A sign-in gets two tokens from one refresh token:
 
 | Token | Resource | Delegated permission | Used for |
 |---|---|---|---|
-| Graph | Microsoft Graph | `eDiscovery.ReadWrite.All`, or `eDiscovery.Read.All` with `--read-only`; `User.Read.All` for the directory lookup of `--person` | every case, search and operation request, and the directory reads |
+| Graph | Microsoft Graph | `eDiscovery.ReadWrite.All`, or `eDiscovery.Read.All` with `--read-only`; `User.Read.All` for `--person` and `GroupMember.Read.All` for `--team` | every case, search and operation request, and the directory reads |
 | Download | Purview eDiscovery app (`b26e684c-5068-4120-a679-64a5d2c909d9`) | `eDiscovery.Download.Read`, requested as `.default` | downloading export and report files only |
 
 The Graph sign-in also asks for `offline_access`, `openid` and `profile`, for
@@ -38,7 +38,7 @@ also gets a random id that its refreshes keep: if you sign in again while
 another `purview` command runs, that command stops at its next refresh rather
 than write its older credential over the new one.
 
-### The directory permission, `User.Read.All`
+### Directory permissions
 
 `search create --person` and `search source add` look each person up in the
 directory: by `mail`, then as a sign-in name, and with `--with-onedrive` (or
@@ -49,10 +49,37 @@ it a directory read answers 403, and the command refuses with
 `SourceRefused`, naming the permission. No other command reads the
 directory.
 
-- `contrib/create-purview-app.sh` requests `User.Read.All` and adds it to each
+`search create --team` and `search source add --team` look each team up in
+the directory: `GET /groups/{id}` for an object id, or `/groups` filtered by
+`mail` for an address. They read five properties: `id`, `mail`,
+`displayName`, `groupTypes` and `resourceProvisioningOptions`. These reads
+use the delegated permission `GroupMember.Read.All`.
+
+- **What the permission allows.** Microsoft describes it as "Read group
+  memberships": the app may list groups, read basic group properties and
+  read the membership of every group the signed-in user has access to. It
+  needs administrator consent. (Docs) It is delegated, so it reaches only
+  what the signed-in account can already read.
+- **What the tool reads with it.** Only the five properties above, of the
+  groups named with `--team`. It never reads a member list, and no command
+  lists groups.
+- **It is wider than the lookup needs.** Microsoft's permission tables for
+  reading a group also list `Group.ReadBasic.All`, which grants no
+  membership read. (Docs) Whether that permission returns
+  `resourceProvisioningOptions`, which the tool needs to tell a team from
+  another Microsoft 365 group, has not been tried; if it does, the tool can
+  move to it.
+- **Not yet observed.** The group reads have run only against mocks. The
+  filter on `mail` without the `ConsistencyLevel` header is an Assumption,
+  and `Team` as the value of `resourceProvisioningOptions` comes from a
+  sample answer in the documentation (Docs).
+- Without the permission a group read answers 403, and the command refuses
+  with `SourceRefused`, naming it. `--person` does not need it.
+
+- `contrib/create-purview-app.sh` requests `User.Read.All` and `GroupMember.Read.All` and adds both to each
   Graph grant, per user or once under `CONSENT=tenant`. It also adds
   `eDiscovery.Read.All`, so that `purview auth login --read-only` needs no
-  further consent. With `READ_ONLY=1` it requests neither `User.Read.All` nor
+  further consent. With `READ_ONLY=1` it omits both directory permissions and
   `eDiscovery.ReadWrite.All`, because only write commands look people up.
 - `auth login` does not ask for `User.Read.All`. The token carries it anyway
   once the grant holds it, because the identity platform grants every
@@ -199,7 +226,7 @@ saying to run the dry run again to see the grants as they are now. With
 | `APP_NAME` | Display name of a new registration: letters, digits, spaces and `( ) . _ -`, up to 120 characters. Default `Purview CLI (eDiscovery)` |
 | `ASSIGN_USERS` | Space-separated user principal names or object ids to assign. Give a guest whose name holds `#` by object id |
 | `GROUP_OBJECT_ID` | A group's object id to assign. Needs `CONSENT=tenant` |
-| `READ_ONLY=1` | Ask for `eDiscovery.Read.All` only, instead of `eDiscovery.ReadWrite.All`, `eDiscovery.Read.All` and `User.Read.All` |
+| `READ_ONLY=1` | Ask for `eDiscovery.Read.All` only, instead of `eDiscovery.ReadWrite.All`, `eDiscovery.Read.All` and both directory permissions |
 | `CONSENT` | `principal` (default) or `tenant` |
 | `ALLOW_ALL_TENANT_USERS=1` | Let every user in the tenant sign in. Needs `CONSENT=tenant` and no assignment |
 
@@ -222,7 +249,7 @@ These are the steps the script automates (`docs/SPEC.md` section 5.2):
    - No certificates or secrets (Observed).
    - API permissions, all delegated: Microsoft Graph `eDiscovery.ReadWrite.All`
      (`acb8f680-0834-4146-b69e-4ab1b39745ad`), `eDiscovery.Read.All`
-     (`99201db3-7652-4d5a-809a-bdb94f85fe3c`) and `User.Read.All`, or
+     (`99201db3-7652-4d5a-809a-bdb94f85fe3c`), `User.Read.All` and `GroupMember.Read.All`, or
      `eDiscovery.Read.All` alone for a read-only registration, with
      `offline_access`, `openid` and `profile`; and, under "APIs my organization uses",
      `MicrosoftPurviewEDiscovery` `eDiscovery.Download.Read`.
@@ -241,9 +268,9 @@ These are the steps the script automates (`docs/SPEC.md` section 5.2):
 
 - **Per user (`CONSENT=principal`, the default).** One `oauth2PermissionGrant`
   per resource for each assigned user, with `consentType: Principal`: Graph
-  with `eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All
+  with `eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All GroupMember.Read.All
   offline_access openid profile`, and the eDiscovery app with
-  `eDiscovery.Download.Read`. This is the observed setup; sign-in then showed
+  `eDiscovery.Download.Read`. In the observed per-user setup, sign-in showed
   no consent prompt (Observed). A per-user grant names a
   user, not a group (Docs), so this choice cannot be used with
   `GROUP_OBJECT_ID`.

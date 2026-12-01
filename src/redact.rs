@@ -406,7 +406,8 @@ pub const REDACTED_QUERY_VALUE: &str = "REDACTED";
 /// fragment that holds a secret becomes `REDACTED`. On a directory read
 /// (`/v1.0/users…`) every path segment after `users` that is not an object
 /// id, and the `$filter` value, become `REDACTED` too, because they name a
-/// person. The result still goes through the Redactor at its sink.
+/// person. Group directory reads withhold all keys, including ids, and the filter.
+/// The result still goes through the Redactor at its sink.
 pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
     let mut clean = value.clone();
     // Both fail only for URLs that cannot hold credentials, which then
@@ -421,18 +422,20 @@ pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
     if !keep_fragment {
         clean.set_fragment(None);
     }
-    // A directory read (`/v1.0/users…`) names a person by address in its
-    // path or its `$filter`: both are withheld, apart from object ids.
+    // User ids can be shown. Group keys, including ids, are private.
     let directory = value
         .path_segments()
-        .is_some_and(|mut segments| segments.nth(1) == Some("users"));
+        .and_then(|mut segments| segments.nth(1));
+    let groups = directory.is_some_and(|name| percent_decode(name).eq_ignore_ascii_case("groups"));
+    let users = directory == Some("users");
     if let Some(segments) = value.path_segments() {
         let segments: Vec<String> = segments
             .enumerate()
             .map(|(index, segment)| {
                 let decoded = percent_decode(segment);
-                let person = directory && index >= 2 && uuid::Uuid::parse_str(&decoded).is_err();
-                if person || redactor.recognises(&decoded) || redactor.recognises(segment) {
+                let private_key =
+                    index >= 2 && (groups || (users && uuid::Uuid::parse_str(&decoded).is_err()));
+                if private_key || redactor.recognises(&decoded) || redactor.recognises(segment) {
                     REDACTED_QUERY_VALUE.to_owned()
                 } else {
                     decoded
@@ -469,7 +472,7 @@ pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
                 // A kept value that holds another URL is not an OData
                 // option but text run together with one.
                 if KEPT_QUERY_KEYS.contains(&key.as_str())
-                    && !(directory && key == "$filter")
+                    && !((users || groups) && key == "$filter")
                     && !secret_key
                     && !holds_secret(raw_item, &item)
                     && !item.contains("://")
@@ -900,6 +903,29 @@ mod tests {
         redactor.register("canary-access-0002");
         writeln!(writer, "canary-access-0002").unwrap();
         assert_eq!(sink.text(), "[redacted]\n");
+    }
+
+    #[test]
+    fn a_group_directory_read_withholds_every_key_and_the_mail_filter() {
+        let redactor = Redactor::new();
+        let base = ::url::Url::parse("https://graph.microsoft.com/v1.0/groups/").unwrap();
+        for key in [
+            "00000000-0000-4000-8000-000000000001",
+            "orders@contoso.example",
+        ] {
+            let shown = super::url(&base.join(key).unwrap(), &redactor);
+            assert!(shown.ends_with("/groups/REDACTED"));
+        }
+        // Bound directory paging accepts the same collection in another case.
+        let mixed = base
+            .join("../Groups/?$filter=orders%40contoso.example")
+            .unwrap();
+        assert!(super::url(&mixed, &redactor).ends_with("%24filter=REDACTED"));
+        let mut collection = base;
+        collection
+            .query_pairs_mut()
+            .append_pair("$filter", "mail eq 'orders@contoso.example'");
+        assert!(super::url(&collection, &redactor).ends_with("%24filter=REDACTED"));
     }
 
     #[test]

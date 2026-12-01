@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use super::directory::find_person;
+use super::directory::{find_person, find_team};
 use crate::safety::{SeriesOutcome, SourceSend};
 use crate::sources::{Intended, IntendedList, SiteUrl};
 
@@ -264,6 +264,7 @@ pub struct SearchCreate {
     planned_case: Option<CaseId>,
     /// `--person`, each a full address, none repeated.
     persons: Vec<String>,
+    teams: Vec<String>,
     /// `--with-onedrive`.
     with_onedrive: bool,
     /// `--site`, each in the one form compared, none repeated.
@@ -285,6 +286,7 @@ pub struct SearchCreateFlags {
     pub agreed_terms: Vec<String>,
     /// `--person ADDRESS`, as given.
     pub persons: Vec<String>,
+    pub teams: Vec<String>,
     /// `--with-onedrive`.
     pub with_onedrive: bool,
     /// `--site URL`, as given.
@@ -294,24 +296,40 @@ pub struct SearchCreateFlags {
 /// The `--person` values checked before sign-in: each a full address
 /// (`--person #N`), none repeating another, ignoring case.
 pub fn checked_persons(persons: &[String]) -> Result<Vec<String>> {
+    checked_directory_values(
+        persons,
+        "--person",
+        "a full address (name@domain)",
+        crate::sources::mail_address,
+    )
+}
+
+fn team_key(value: &str) -> Option<String> {
+    crate::sources::object_id(value).or_else(|| crate::sources::mail_address(value))
+}
+
+fn checked_directory_values(
+    values: &[String],
+    name: &str,
+    expected: &str,
+    validate: fn(&str) -> Option<String>,
+) -> Result<Vec<String>> {
     let mut checked: Vec<String> = Vec::new();
-    for (index, person) in persons.iter().enumerate() {
-        let flag = format!("--person #{}", index + 1);
-        let address = crate::sources::mail_address(person).ok_or_else(|| {
-            PurviewError::SourceRefused(format!(
-                "{flag} is not a full address (name@domain); nothing was sent"
-            ))
+    for (index, value) in values.iter().enumerate() {
+        let flag = format!("{name} #{}", index + 1);
+        let key = validate(value).ok_or_else(|| {
+            PurviewError::SourceRefused(format!("{flag} is not {expected}; nothing was sent"))
         })?;
         if let Some(first) = checked
             .iter()
-            .position(|seen| seen.eq_ignore_ascii_case(&address))
+            .position(|seen| seen.eq_ignore_ascii_case(&key))
         {
             return Err(PurviewError::SourceRefused(format!(
-                "{flag} repeats --person #{}; nothing was sent",
+                "{flag} repeats {name} #{}; nothing was sent",
                 first + 1
             )));
         }
-        checked.push(address);
+        checked.push(key);
     }
     Ok(checked)
 }
@@ -346,16 +364,28 @@ impl SearchCreate {
     /// refused. `now` gives the date variables of the naming templates.
     pub fn new(flags: SearchCreateFlags, now: DateTime<Utc>) -> Result<Self> {
         let persons = checked_persons(&flags.persons)?;
+        let teams = checked_directory_values(
+            &flags.teams,
+            "--team",
+            "a group object id or full address",
+            team_key,
+        )?;
         let sites = checked_sites(&flags.sites)?;
-        if persons.is_empty() && (flags.with_onedrive || !sites.is_empty()) {
+        if persons.is_empty() && flags.with_onedrive {
             return Err(PurviewError::SourceRefused(
-                "--with-onedrive and --site need at least one --person: a site source adds to the \
+                "--with-onedrive needs at least one --person; nothing was sent".into(),
+            ));
+        }
+        if persons.is_empty() && teams.is_empty() && !sites.is_empty() {
+            return Err(PurviewError::SourceRefused(
+                "--site needs at least one --person or --team: a site source adds to the \
                  search of every mailbox, and only a mailbox source narrows it; nothing was sent"
                     .to_owned(),
             ));
         }
         Ok(Self {
             persons,
+            teams,
             with_onedrive: flags.with_onedrive,
             sites,
             list: None,
@@ -496,6 +526,22 @@ impl SearchCreate {
                 sources.push(Intended::OneDrive { id: person.id, url });
             }
         }
+        let mut groups = Vec::new();
+        for (index, key) in self.teams.iter().enumerate() {
+            let flag = format!("--team #{}", index + 1);
+            let team = find_team(preflight.graph, key, &flag, preflight.log).await?;
+            if let Some(first) = groups.iter().position(|id| *id == team.id) {
+                return Err(PurviewError::SourceRefused(format!(
+                    "{flag} and --team #{} name the same group; nothing was sent",
+                    first + 1
+                )));
+            }
+            groups.push(team.id.clone());
+            sources.push(Intended::Team {
+                id: team.id,
+                mail: team.mail,
+            });
+        }
         for (index, url) in self.sites.iter().enumerate() {
             let onedrive = sources.iter().any(
                 |source| matches!(source, Intended::OneDrive { url: found, .. } if found.same(url)),
@@ -633,7 +679,10 @@ impl WriteCommand for SearchCreate {
     fn check(&mut self, settings: &WriteSettings) -> Result<()> {
         // A search over named people skips the generic-term rule
         // (`docs/SPEC.md` section 6.3); --allow-generic is then not needed.
-        let allow = match (&self.override_reason, self.persons.is_empty()) {
+        let allow = match (
+            &self.override_reason,
+            self.persons.is_empty() && self.teams.is_empty(),
+        ) {
             (_, false) => Override::Named,
             (Some(reason), true) => Override::AllowGeneric { reason },
             (None, true) => Override::None,
@@ -655,7 +704,7 @@ impl WriteCommand for SearchCreate {
                 "search create ran without its checks",
             ));
         };
-        let named = !self.persons.is_empty();
+        let named = !self.persons.is_empty() || !self.teams.is_empty();
         let overridden = !narrowed && !named;
         // The description is checked before any read, so that a marker in
         // it is refused before the directory is asked.
@@ -729,7 +778,7 @@ impl WriteCommand for SearchCreate {
             },
         ));
         warnings.extend(super::action::copilot_warning(&self.kql));
-        warnings.extend(super::action::channel_warning(&self.kql));
+        warnings.extend(super::action::channel_warning(&self.kql, list.as_ref()));
         if !crate::kql::parser::parse(&self.kql)
             .is_ok_and(|node| crate::kql::parser::has_end_date(&node))
         {
@@ -774,7 +823,7 @@ impl WriteCommand for SearchCreate {
         });
         let guard_line = match (narrowed, named) {
             (true, _) => "guard: the query is narrowed".to_owned(),
-            (false, true) => "guard: a search over named people, so the generic-term rule does \
+            (false, true) => "guard: a search over named mailboxes, so the generic-term rule does \
                               not apply; parse errors and web addresses are still refused"
                 .to_owned(),
             (false, false) => {
@@ -789,14 +838,26 @@ impl WriteCommand for SearchCreate {
             Value::String(guard_line),
         ];
         if let Some(list) = &list {
-            preflight_lines.push(Value::String(format!(
-                "directory: each --person found as one user{}",
-                if self.with_onedrive {
-                    ", each with a OneDrive"
-                } else {
-                    ""
-                }
-            )));
+            if !self.persons.is_empty() {
+                preflight_lines.push(Value::String(format!(
+                    "directory: each --person found as one user{}",
+                    if self.with_onedrive {
+                        ", each with a OneDrive"
+                    } else {
+                        ""
+                    }
+                )));
+            }
+            for source in list
+                .sources()
+                .iter()
+                .filter(|s| matches!(s, Intended::Team { .. }))
+            {
+                preflight_lines.push(Value::String(format!(
+                    "directory: found {}",
+                    source.describe()
+                )));
+            }
             preflight_lines.push(Value::String(format!("sources: {}", list.summary())));
         }
         let plan = WritePlan::new(PlanInput {
@@ -946,61 +1007,85 @@ impl WriteCommand for SearchCreate {
 pub struct SourceAdd {
     case: CaseKey,
     search: SearchKey,
-    person: Option<String>,
-    onedrive: bool,
-    site: Option<SiteUrl>,
+    source: RepairSource,
     /// The case, search, list and the listed source the plan adds.
     planned: Option<(CaseId, SearchId, IntendedList, usize)>,
 }
 
+enum RepairSource {
+    Person { address: String, onedrive: bool },
+    Team(String),
+    Site(SiteUrl),
+}
+
 impl SourceAdd {
-    /// Checks the flags before sign-in: exactly one of `--person` and
-    /// `--site`, a full address or a site URL of the allowed form.
+    /// Checks the single source selector before sign-in.
     pub fn new(
         case: CaseKey,
         search: SearchKey,
         person: Option<&str>,
+        team: Option<&str>,
         onedrive: bool,
         site: Option<&str>,
     ) -> Result<Self> {
         let refused = |what: &str| PurviewError::SourceRefused(format!("{what}; nothing was sent"));
-        let person = person
-            .map(|person| {
-                crate::sources::mail_address(person)
-                    .ok_or_else(|| refused("--person is not a full address (name@domain)"))
-            })
-            .transpose()?;
-        let site = site
-            .map(|site| {
-                SiteUrl::parse(site.trim()).ok_or_else(|| {
-                    refused(
-                        "--site is not a site URL of the allowed form (https, no user \
-                         information, port, query, fragment, white space, ';', '[' or ']')",
-                    )
-                })
-            })
-            .transpose()?;
-        if person.is_some() == site.is_some() || (onedrive && person.is_none()) {
-            return Err(refused(
-                "give exactly one of --person (with --onedrive for their OneDrive) and --site",
-            ));
-        }
+        let source = match (person, team, site, onedrive) {
+            (Some(value), None, None, _) => RepairSource::Person {
+                address: crate::sources::mail_address(value)
+                    .ok_or_else(|| refused("--person is not a full address (name@domain)"))?,
+                onedrive,
+            },
+            (None, Some(value), None, false) => RepairSource::Team(team_key(value)
+                .ok_or_else(|| refused("--team #1 is not a group object id or full address"))?),
+            (None, None, Some(value), false) => RepairSource::Site(SiteUrl::parse(value.trim())
+                .ok_or_else(|| refused("--site is not a site URL of the allowed form (https, no user information, port, query, fragment, white space, ';', '[' or ']')"))?),
+            _ => return Err(refused("give exactly one of --person (with --onedrive for their OneDrive), --team and --site")),
+        };
         Ok(Self {
             case,
             search,
-            person,
-            onedrive,
-            site,
+            source,
             planned: None,
+        })
+    }
+
+    async fn wanted(&self, preflight: &mut Preflight<'_>) -> Result<Intended> {
+        Ok(match &self.source {
+            RepairSource::Person { address, onedrive } => {
+                let person = find_person(
+                    preflight.graph,
+                    address,
+                    "--person",
+                    *onedrive,
+                    preflight.log,
+                )
+                .await?;
+                match person.onedrive {
+                    Some(url) => Intended::OneDrive { id: person.id, url },
+                    None => Intended::Mailbox {
+                        id: person.id,
+                        mail: person.mail,
+                    },
+                }
+            }
+            RepairSource::Team(key) => {
+                let team = find_team(preflight.graph, key, "--team #1", preflight.log).await?;
+                Intended::Team {
+                    id: team.id,
+                    mail: team.mail,
+                }
+            }
+            RepairSource::Site(url) => Intended::Site { url: url.clone() },
         })
     }
 
     /// The flag the source came from, for messages.
     fn flag(&self) -> &'static str {
-        match (&self.person, self.onedrive) {
-            (Some(_), true) => "--person with --onedrive",
-            (Some(_), false) => "--person",
-            (None, _) => "--site",
+        match &self.source {
+            RepairSource::Person { onedrive: true, .. } => "--person with --onedrive",
+            RepairSource::Person { .. } => "--person",
+            RepairSource::Team(_) => "--team #1",
+            RepairSource::Site(_) => "--site",
         }
     }
 }
@@ -1033,7 +1118,7 @@ async fn sources_to_add_to(
 /// shape on the search: Graph refuses a second user source for the same
 /// mailbox (Observed), and the existing one does not match the list.
 fn conflicting_user_source(list: &IntendedList, index: usize, items: &[Value]) -> Result<()> {
-    if let Intended::Mailbox { id, .. } = &list.sources()[index] {
+    if let Intended::Mailbox { id, .. } | Intended::Team { id, .. } = &list.sources()[index] {
         if crate::sources::user_source_present(id, items) {
             return Err(PurviewError::SourceRefused(format!(
                 "{} has a user source on the search already, but not one that matches the \
@@ -1082,7 +1167,7 @@ impl WriteCommand for SourceAdd {
                 return Err(PurviewError::SourcesUnverified(format!(
                     "search {} has no intended list of sources in its description, so this \
                      command cannot tell which sources it should have; nothing was sent. Create \
-                     a search with --person instead",
+                     a search with --person or --team instead",
                     search.id
                 )))
             }
@@ -1094,27 +1179,7 @@ impl WriteCommand for SourceAdd {
                 )))
             }
         };
-        let wanted = match (&self.person, &self.site) {
-            (Some(address), _) => {
-                let person = find_person(
-                    preflight.graph,
-                    address,
-                    "--person",
-                    self.onedrive,
-                    preflight.log,
-                )
-                .await?;
-                match person.onedrive {
-                    Some(url) => Intended::OneDrive { id: person.id, url },
-                    None => Intended::Mailbox {
-                        id: person.id,
-                        mail: person.mail,
-                    },
-                }
-            }
-            (None, Some(url)) => Intended::Site { url: url.clone() },
-            (None, None) => return Err(PurviewError::message("source add ran without a source")),
-        };
+        let wanted = self.wanted(preflight).await?;
         let listed = list.sources().iter().position(|source| {
             source.kind() == wanted.kind()
                 && source.same(&wanted)
@@ -1134,14 +1199,16 @@ impl WriteCommand for SourceAdd {
         // The list's address is what is sent. If the directory now gives
         // the user another one, the listed address may belong to someone
         // else by now, so nothing is sent.
-        if let (Intended::Mailbox { mail: listed, .. }, Intended::Mailbox { mail: now, .. }) =
+        if let (Intended::Mailbox { mail: listed, .. }, Intended::Mailbox { mail: now, .. })
+        | (Intended::Team { mail: listed, .. }, Intended::Team { mail: now, .. }) =
             (&list.sources()[index], &wanted)
         {
             if !listed.eq_ignore_ascii_case(now) {
                 return Err(PurviewError::SourceRefused(format!(
-                    "--person names the user of {} of search {}, whose mail address in the \
+                    "{} names the source of {} of search {}, whose mail address in the \
                      directory is no longer the one in the intended list; nothing was sent. \
                      Create a new search",
+                    self.flag(),
                     list.label(index),
                     search.id
                 )));
@@ -1229,23 +1296,31 @@ impl WriteCommand for SourceAdd {
         conflicting_user_source(&list, index, &items)?;
         // The person again: the directory must still give the listed user
         // the listed address (or OneDrive) just before it is sent.
-        if let Some(address) = &self.person {
-            let person = find_person(
-                preflight.graph,
-                address,
-                "--person",
-                self.onedrive,
-                preflight.log,
-            )
-            .await?;
-            let same = match &list.sources()[index] {
-                Intended::Mailbox { id, mail } => {
-                    person.id == *id && person.mail.eq_ignore_ascii_case(mail)
-                }
-                Intended::OneDrive { id, url } => {
-                    person.id == *id && person.onedrive.as_ref().is_some_and(|now| now.same(url))
-                }
-                Intended::Site { .. } => false,
+        if !matches!(self.source, RepairSource::Site(_)) {
+            let now = self.wanted(preflight).await?;
+            let same = match (&list.sources()[index], &now) {
+                (
+                    Intended::Mailbox { id, mail },
+                    Intended::Mailbox {
+                        id: other,
+                        mail: address,
+                    },
+                )
+                | (
+                    Intended::Team { id, mail },
+                    Intended::Team {
+                        id: other,
+                        mail: address,
+                    },
+                ) => id == other && mail.eq_ignore_ascii_case(address),
+                (
+                    Intended::OneDrive { id, url },
+                    Intended::OneDrive {
+                        id: other,
+                        url: site,
+                    },
+                ) => id == other && url.same(site),
+                _ => false,
             };
             if !same {
                 return Err(changed(&format!(

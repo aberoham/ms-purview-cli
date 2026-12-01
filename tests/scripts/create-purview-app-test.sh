@@ -37,19 +37,20 @@ OPENID=37f7f235-527c-4136-accd-4a02d197296e
 PROFILE=14dad69e-099b-42c9-810b-d002981feec1
 DOWNLOAD=c78f9c7e-bb5c-4125-b69a-5594d2f4ffc2
 USERS=00000000-0000-4000-8000-000000000070
+GROUP_MEMBERS=00000000-0000-4000-8000-000000000073
 NEW1=00000000-0000-4000-8000-000000000061
 NEW2=00000000-0000-4000-8000-000000000062
 NEW3=00000000-0000-4000-8000-000000000063
 NEW4=00000000-0000-4000-8000-000000000064
-GRAPH_SCOPE="eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All offline_access openid profile"
+GRAPH_SCOPE="eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All GroupMember.Read.All offline_access openid profile"
 G=https://graph.microsoft.com/v1.0
 
 GRAPH_SP_JSON="{\"id\":\"$GRAPH_SP\",\"appId\":\"$GRAPH_APP\",\"scopes\":[
   [\"eDiscovery.ReadWrite.All\",\"$RW\"],[\"eDiscovery.Read.All\",\"$RO\"],
-  [\"User.Read.All\",\"$USERS\"],
+  [\"User.Read.All\",\"$USERS\"],[\"GroupMember.Read.All\",\"$GROUP_MEMBERS\"],
   [\"offline_access\",\"$OFFLINE\"],[\"openid\",\"$OPENID\"],[\"profile\",\"$PROFILE\"]]}"
 EDISC_SP_JSON="{\"id\":\"$EDISC_SP\",\"appId\":\"$EDISC_APP\",\"scopes\":[[\"eDiscovery.Download.Read\",\"$DOWNLOAD\"]]}"
-RRA="[{\"resourceAppId\":\"$GRAPH_APP\",\"resourceAccess\":[{\"id\":\"$RW\",\"type\":\"Scope\"},{\"id\":\"$RO\",\"type\":\"Scope\"},{\"id\":\"$USERS\",\"type\":\"Scope\"},{\"id\":\"$OFFLINE\",\"type\":\"Scope\"},{\"id\":\"$OPENID\",\"type\":\"Scope\"},{\"id\":\"$PROFILE\",\"type\":\"Scope\"}]},{\"resourceAppId\":\"$EDISC_APP\",\"resourceAccess\":[{\"id\":\"$DOWNLOAD\",\"type\":\"Scope\"}]}]"
+RRA="[{\"resourceAppId\":\"$GRAPH_APP\",\"resourceAccess\":[{\"id\":\"$RW\",\"type\":\"Scope\"},{\"id\":\"$RO\",\"type\":\"Scope\"},{\"id\":\"$USERS\",\"type\":\"Scope\"},{\"id\":\"$GROUP_MEMBERS\",\"type\":\"Scope\"},{\"id\":\"$OFFLINE\",\"type\":\"Scope\"},{\"id\":\"$OPENID\",\"type\":\"Scope\"},{\"id\":\"$PROFILE\",\"type\":\"Scope\"}]},{\"resourceAppId\":\"$EDISC_APP\",\"resourceAccess\":[{\"id\":\"$DOWNLOAD\",\"type\":\"Scope\"}]}]"
 # A complete registration from an earlier run, restricted to alex with
 # per-user consent.
 DONE_APP="{\"id\":\"$APP_OBJ\",\"appId\":\"$APP_ID\",\"displayName\":\"Purview CLI (eDiscovery)\",
@@ -306,6 +307,7 @@ test_read_only_plan_uses_read_scope() {
   run "${restricted_vars[@]}" READ_ONLY=1
   expect_status 0
   expect_out "eDiscovery.Read.All        $RO Scope"
+  reject_out "GroupMember.Read.All"
   reject_out "eDiscovery.ReadWrite.All"
   end_case
 }
@@ -419,7 +421,7 @@ test_update_changes_only_what_differs() {
   expect_mutations <<EOF
 PATCH /applications/$APP_OBJ {"requiredResourceAccess":$RRA,"publicClient":{"redirectUris":["http://localhost:8400","http://localhost/callback"]}}
 PATCH /servicePrincipals/$APP_SP {"appRoleAssignmentRequired":true}
-PATCH /oauth2PermissionGrants/g1 {"scope":"openid User.Read eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All offline_access profile"}
+PATCH /oauth2PermissionGrants/g1 {"scope":"openid User.Read eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All GroupMember.Read.All offline_access profile"}
 EOF
   end_case
 }
@@ -727,7 +729,7 @@ test_large_scope_list_is_read_whole() {
   done
   GRAPH_SP_STATE="{\"id\":\"$GRAPH_SP\",\"appId\":\"$GRAPH_APP\",\"scopes\":[
     [\"eDiscovery.ReadWrite.All\",\"$RW\"],[\"eDiscovery.Read.All\",\"$RO\"],
-    [\"User.Read.All\",\"$USERS\"],[\"offline_access\",\"$OFFLINE\"],[\"openid\",\"$OPENID\"],[\"profile\",\"$PROFILE\"]$fillers]}"
+    [\"User.Read.All\",\"$USERS\"],[\"GroupMember.Read.All\",\"$GROUP_MEMBERS\"],[\"offline_access\",\"$OFFLINE\"],[\"openid\",\"$OPENID\"],[\"profile\",\"$PROFILE\"]$fillers]}"
   write_state
   run "${restricted_vars[@]}"
   expect_status 0
@@ -790,7 +792,7 @@ test_tenant_wide_write_grant_is_shown_under_per_user_read_only() {
   run "${vars[@]}"
   expect_status 0
   expect_out "Microsoft Graph, all users (AllPrincipals), grant gAll: $GRAPH_SCOPE"
-  expect_out "WARNING: this grant gives more than the plan asks for: it covers every user in the tenant, but the plan asks for per-user consent; it also holds eDiscovery.ReadWrite.All User.Read.All, which the plan does not ask for."
+  expect_out "WARNING: this grant gives more than the plan asks for: it covers every user in the tenant, but the plan asks for per-user consent; it also holds eDiscovery.ReadWrite.All User.Read.All GroupMember.Read.All, which the plan does not ask for."
   expect_out "az rest --method DELETE --url $G/oauth2PermissionGrants/gAll"
   expect_out "Purview eDiscovery, all users (AllPrincipals), grant gAllDl: eDiscovery.Download.Read"
   expect_err "2 existing consent grant(s) give more than this plan asks for"
@@ -966,7 +968,7 @@ test_grant_scope_is_rebuilt_from_single_words() {
   run "TENANT_ID=$T" "CLIENT_ID=$APP_ID" ASSIGN_USERS=alex@contoso.example --apply
   expect_status 0
   expect_mutations <<EOF
-PATCH /oauth2PermissionGrants/g1 {"scope":"openid profile eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All offline_access"}
+PATCH /oauth2PermissionGrants/g1 {"scope":"openid profile eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All GroupMember.Read.All offline_access"}
 EOF
   end_case
 }
@@ -1259,7 +1261,7 @@ test_apply_gives_no_grant_advice() {
   write_state
   run "TENANT_ID=$T" "CLIENT_ID=$APP_ID" ASSIGN_USERS=alex@contoso.example --apply
   expect_status 0
-  expect_out "(will be extended to: openid User.Read eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All offline_access profile)"
+  expect_out "(will be extended to: openid User.Read eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All GroupMember.Read.All offline_access profile)"
   expect_out "this grant's existing scopes are kept."
   reject_out "stays as it is"
   reject_out "az rest"
@@ -1267,14 +1269,14 @@ test_apply_gives_no_grant_advice() {
   expect_out "2 consent grant(s) gave more than the plan asks for when this run started; see WARNING above."
   expect_out "Run the dry run again to see them as they are now, with removal commands where they apply."
   expect_mutations <<EOF
-PATCH /oauth2PermissionGrants/g1 {"scope":"openid User.Read eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All offline_access profile"}
+PATCH /oauth2PermissionGrants/g1 {"scope":"openid User.Read eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All GroupMember.Read.All offline_access profile"}
 EOF
   end_case
   # The dry run afterwards describes the extended grant as it is now and
   # still offers no command that rewrites its scopes.
   new_case dry_run_after_apply_describes_the_new_state
   done_state
-  GRANTS="$(grant_json g1 Principal "\"$ALEX\"" "$GRAPH_SP" "openid User.Read eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All offline_access profile"),$(grant_json g2 Principal "\"$ALEX\"" "$EDISC_SP" eDiscovery.Download.Read)"
+  GRANTS="$(grant_json g1 Principal "\"$ALEX\"" "$GRAPH_SP" "openid User.Read eDiscovery.ReadWrite.All eDiscovery.Read.All User.Read.All GroupMember.Read.All offline_access profile"),$(grant_json g2 Principal "\"$ALEX\"" "$EDISC_SP" eDiscovery.Download.Read)"
   GRANTS="$GRANTS,$(grant_json gAll AllPrincipals null "$GRAPH_SP" openid)"
   write_state
   run "TENANT_ID=$T" "CLIENT_ID=$APP_ID" ASSIGN_USERS=alex@contoso.example

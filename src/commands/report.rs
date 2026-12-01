@@ -749,7 +749,10 @@ impl WriteCommand for Report {
         ));
         warnings.extend(crate::kql::guard::uncommon_count_warning(uncommon.len()));
         warnings.extend(super::action::copilot_warning(&query));
-        warnings.extend(super::action::channel_warning(&query));
+        warnings.extend(super::action::channel_warning(
+            &query,
+            checked.sources.as_ref(),
+        ));
         let collect = self.flags.collect;
         if excludes_teams {
             warnings.push(

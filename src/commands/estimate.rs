@@ -155,7 +155,10 @@ impl WriteCommand for Estimate {
         warnings.extend(crate::kql::guard::uncommon_count_warning(uncommon.len()));
         warnings.extend(super::action::copilot_warning(&query));
         warnings.extend(checked.sources_warnings());
-        warnings.extend(super::action::channel_warning(&query));
+        warnings.extend(super::action::channel_warning(
+            &query,
+            checked.sources.as_ref(),
+        ));
         let blocked = (!active.is_empty() && !self.flags.allow_concurrent).then(|| {
             Blocked::Concurrent(format!(
                 "case {case} has {} estimate{} not yet finished that may be a duplicate ({}); \

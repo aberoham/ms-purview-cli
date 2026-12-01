@@ -75,7 +75,7 @@ pub fn documents_warning(list: &IntendedList, query: &str) -> Option<String> {
     let documents = list
         .sources()
         .iter()
-        .any(|source| !matches!(source, Intended::Mailbox { .. }));
+        .any(|source| matches!(source, Intended::Site { .. } | Intended::OneDrive { .. }));
     let restricted = crate::kql::parser::parse(query)
         .is_ok_and(|node| crate::kql::parser::has_address_restriction(&node));
     (documents && restricted).then(|| {
@@ -125,7 +125,7 @@ pub fn location_warnings(
         }
     }
     let mailboxes = distinct(&|sub: &str| sub.to_ascii_lowercase().contains("mailbox"));
-    if mailboxes == 0 && intended("mailbox") > 0 {
+    if mailboxes == 0 && intended("mailbox") + intended("team") > 0 {
         warnings.push(
             "the estimate's Locations list no mailbox location, where the intended list has a \
              mailbox (whether a mailbox with no hits is listed is not yet observed)"
@@ -146,18 +146,37 @@ pub const CHANNEL_GAP: &str = "a search over every mailbox does not search posts
      Teams channels, which are kept in each team's group mailbox (private and shared channels \
      are untested)";
 
-/// The plan warning for a query that can match Teams messages: one-to-one
-/// and group chats are searched, standard channel posts are not
-/// (`CHANNEL_GAP`). `None` for a query that excludes Teams, or one that
+/// The plan warning for a query that can match Teams messages. A search
+/// over every mailbox does not search standard-channel posts
+/// (`CHANNEL_GAP`); a named search searches them only in the group
+/// mailboxes of the teams it names (Observed for one team, Derived in
+/// general, #89). `None` for a query that excludes Teams, or one that
 /// cannot be parsed (the guard refuses those).
-pub fn channel_warning(query: &str) -> Option<String> {
+pub fn channel_warning(query: &str, list: Option<&IntendedList>) -> Option<String> {
     let node = crate::kql::parser::parse(query).ok()?;
-    (!crate::kql::parser::excludes_teams(&node)).then(|| {
-        format!(
-            "this query can match Teams messages: one-to-one and group chats are searched, \
-             but {CHANNEL_GAP}"
-        )
-    })
+    if crate::kql::parser::excludes_teams(&node) {
+        return None;
+    }
+    let coverage = match list {
+        None => format!("one-to-one and group chats are searched, but {CHANNEL_GAP}"),
+        Some(list)
+            if list
+                .sources()
+                .iter()
+                .any(|s| matches!(s, Intended::Team { .. })) =>
+        {
+            "posts in standard channels are searched only in the teams named with --team, and \
+             one-to-one and group chats only in the named people's mailboxes (private and shared \
+             channels are untested)"
+                .into()
+        }
+        Some(_) => {
+            "this search names no team, so no posts in standard Teams channels are searched; \
+                    one-to-one and group chats are searched only in the named people's mailboxes"
+                .into()
+        }
+    };
+    Some(format!("this query can match Teams messages: {coverage}"))
 }
 
 /// A search that passed the action preflight.
@@ -270,7 +289,7 @@ fn named_sources(search: &SearchRef, additional: &[Value]) -> Result<Option<Inte
             "search {} has {} additional source{} and no intended list of sources in its \
              description, so what it covers cannot be checked; an action runs only on a search \
              over every tenant mailbox with no sources, or on one whose sources equal the list \
-             'search create --person' wrote; nothing was sent",
+             'search create' wrote; nothing was sent",
             search.id,
             additional.len(),
             if additional.len() == 1 { "" } else { "s" }

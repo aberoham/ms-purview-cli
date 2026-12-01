@@ -188,6 +188,9 @@ pub enum ReadRoute {
     /// `/users/{key}`: one user by sign-in name or object id (Observed,
     /// PR 7.0); needs `User.Read.All`.
     User(DirectoryKey),
+    /// A directory group collection or single group (Docs).
+    Groups,
+    Group(DirectoryKey),
 }
 
 impl ReadRoute {
@@ -195,6 +198,8 @@ impl ReadRoute {
     /// the URL is built.
     pub fn segments(&self) -> Vec<String> {
         match self {
+            Self::Groups => return vec!["groups".to_owned()],
+            Self::Group(key) => return vec!["groups".to_owned(), key.to_string()],
             Self::Users => return vec!["users".to_owned()],
             Self::User(key) => return vec!["users".to_owned(), key.to_string()],
             _ => {}
@@ -236,7 +241,7 @@ impl ReadRoute {
                 &hold.to_string(),
                 sources.segment(),
             ]),
-            Self::Users | Self::User(_) => {}
+            Self::Users | Self::User(_) | Self::Groups | Self::Group(_) => {}
         }
         segments
     }
@@ -602,6 +607,25 @@ mod tests {
         );
         for bad in ["", ".", ".."] {
             assert!(build_url(&base(), &[bad.to_owned()], &Query::new()).is_err());
+        }
+    }
+
+    #[test]
+    fn group_directory_routes_lie_below_groups() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        for (route, path) in [
+            (ReadRoute::Groups, "/v1.0/groups".to_owned()),
+            (
+                ReadRoute::Group(DirectoryKey::parse(id).unwrap()),
+                format!("/v1.0/groups/{id}"),
+            ),
+        ] {
+            assert_eq!(
+                build_url(&base(), &route.segments(), &Query::new())
+                    .unwrap()
+                    .path(),
+                path
+            );
         }
     }
 

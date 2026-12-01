@@ -38,7 +38,9 @@ the notes and follows the same rule.
   every mailbox missed known standard-channel posts (Observed), so such a search does not
   find them (Derived; `docs/api-notes.md`). Private and shared channels are untested. The
   plans of `search create`, `estimate`, `report` and `export create` say so when the query
-  can match Teams items, and so do the summaries of `parse profile` and `export read`;
+  can match Teams items. Named-search plans identify the named teams whose standard channels
+  are searched and the named people whose chats are searched (Derived, #89). The summaries
+  of `parse profile` and `export read` describe tenant-wide coverage;
 - runs estimates, item reports (`exportReport`) and item exports (`exportResult`), polls the
   resulting operations and downloads their files;
 - turns report zips into summaries: hit counts per location, failed locations, and a profile
@@ -455,7 +457,7 @@ Settled in PR 2.2:
   or a missing search id is a warning on stderr; it never repeats the query.
   `result` is Graph's record as it came.
 
-Searches over named people and sites (phase 7, PR 7.1).
+Searches over named people, teams and sites (phase 7, PR 7.1).
 
 - **Flags.** `--person ADDRESS` (repeatable) adds that person's mailbox as a
   `userSource` with `includedSources: "mailbox"`, sent by the user's `mail`. `--with-onedrive`
@@ -463,11 +465,13 @@ Searches over named people and sites (phase 7, PR 7.1).
   SharePoint site: an `https` URL with no user information, port, query or fragment, and no
   white space, `;`, `[` or `]`, compared in one form (`sources::SiteUrl`: lower-case host,
   the path as `url` encodes it, a trailing slash removed, compared without regard to case,
-  Assumption). A search with any source must have at least one `--person`, because a site
+  Assumption). A search with any source must have at least one `--person` or `--team`, because a site
   source adds to the tenant-wide mailbox scope and only a mailbox source replaces it
   (`docs/api-notes.md`, PR 7.0). Each address must be a full address and none may repeat
   another, ignoring case; each URL must be of the allowed form and none may repeat another.
-  These checks, and `--site` or `--with-onedrive` without `--person`, run before sign-in.
+  These checks run before sign-in. Repeatable `--team TEAM` accepts a group object id or
+  full mail address, with case-insensitive duplicates refused. A team suffices for
+  `--site`. Only a person qualifies for `--with-onedrive`.
 - **Directory lookup, in preflight** (`commands/directory.rs`). Each `--person` is resolved
   to one user: `GET /users?$filter=mail eq '<address>'&$select=id,userPrincipalName,mail`,
   with a single quote in the address doubled as OData requires; on no match, `GET
@@ -482,6 +486,12 @@ Searches over named people and sites (phase 7, PR 7.1).
   /users/{id}?$select=id,mySite` read; the OneDrive URL is always looked up, never typed.
   These reads need `User.Read.All` (Docs; Observed with the tool's own token). A read the
   directory denies (403) refuses with a message naming that permission.
+  For `--team`, read `GET /groups/{id}` (Docs) or page through `GET /groups?$filter=mail
+  eq …` (Assumption: the filter is not documented and has not been observed), selecting
+  `id,mail,displayName,groupTypes,resourceProvisioningOptions`.
+  Require one matching group with a valid id and mail, `Unified` in `groupTypes` and
+  `Team` in `resourceProvisioningOptions` (Docs). A 403 names `GroupMember.Read.All`.
+  Refusals identify teams by flag position, including two keys resolving to the same group.
 - **Refusals before anything is sent** (`SourceRefused`). A person not found, matching more
   than one user, without a `mail`, or (with `--with-onedrive`) without a `mySite` or with
   one not of the allowed form; two `--person` values that resolve to one user; a `--site`
@@ -492,14 +502,15 @@ Searches over named people and sites (phase 7, PR 7.1).
   the HTTP status and Graph's error code; a `search source add` that Graph refuses keeps
   Graph's code and status and replaces its message. On a directory read, `redact::url`
   withholds the `$filter` value and every path segment after `users` that is not an object
-  id, in `--verbose` lines and in the trace's URLs. A `--trace` file still records Graph's
+  id. For groups it withholds the filter and every group key, including object ids,
+  in `--verbose` lines and in the trace's URLs. A `--trace` file still records Graph's
   answers in full, as it does for every request (section 4.9). The mail lookup reads its
   paging links only on `/users` and keeps only a row whose `mail` is the address.
 - **The writes.** The search is created as today, with `allTenantMailboxes`, then each
   source is added with one `POST …/searches/{search}/additionalSources`, mailbox sources
-  first, then OneDrives, then sites, under one approval (section 6.2). The intended list is
+  for people first, then teams, then OneDrives, then sites, under one approval (section 6.2). The intended list is
   written into the search's description between `[[purview-sources v1:` and `]]`: each
-  entry `mailbox <object id> <mail>`, `onedrive <object id> <url>` or `site <url>`,
+  entry `mailbox <object id> <mail>`, `team <group id> <mail>`, `onedrive <object id> <url>` or `site <url>`,
   separated by `; `, in send order (`sources::IntendedList::render`). A description, from
   `--description`, `naming.search_description` or `naming.marker`, that holds
   `[[purview-sources` anywhere else is refused before anything is sent. How long a
@@ -508,14 +519,15 @@ Searches over named people and sites (phase 7, PR 7.1).
 - **The plan** names every source, with its kind and position, and says that until the
   first mailbox source is added the search covers every mailbox. It warns that a source
   cannot be removed. "Places no hold" stays.
-- **The guard** on `search create --person` follows section 6.3's named rule.
+- **The guard** on `search create --person` or `--team` follows section 6.3's named rule.
 - **The result** is Graph's search record with `sourceOutcomes`: one entry per intended
   source, `{"source": "mailbox #1", "sent", "status"?, "code"?, "readBack"}`. Exit 4 when any
   source is not present, with an `outcome` reason for each.
-- **`search source add <case> <search> (--person ADDRESS [--onedrive] | --site URL)`**
+- **`search source add <case> <search> (--person ADDRESS [--onedrive] | --team TEAM | --site URL)`**
   adds one missing source to a search whose description holds an intended list that
   contains it, under its own approval: the mailbox, or with `--onedrive` that person's
-  OneDrive looked up in the directory, or a site. The body is the list's own entry. It
+  OneDrive looked up in the directory, a team group mailbox or a site. A team lookup must
+  match both the listed id and mail, including on the read after approval. The body is the list's own entry. It
   refuses a source not in the list, one a complete read shows already present, and a
   person whose `mail` in the directory is no longer the address the list holds, since that
   address may now be someone else's (`SourceRefused`); and a search with no list or a
@@ -1488,7 +1500,9 @@ one at a time through `url::Url`.
 directory reads lie below `/v1.0/users`, outside the case routes: `ReadRoute::Users`
 (filtered by `mail`) and `ReadRoute::User(DirectoryKey)` (one user by sign-in name or
 object id; `DirectoryKey` is a full address or a GUID, one path segment). They need the
-delegated permission `User.Read.All` (Docs; Observed). No custodian, non-custodial or hold
+delegated permission `User.Read.All` (Docs; Observed). `ReadRoute::Groups` and
+`ReadRoute::Group` read the groups collection by mail and a single group by id with
+`GroupMember.Read.All` (Docs). No custodian, non-custodial or hold
 route exists, and no `PATCH`, `PUT` or `DELETE`.
 
 `ReadRoute`: list and get cases, searches and operations; the search's `custodianSources`,
@@ -2212,6 +2226,13 @@ itself is checked in PR 1.5).
 
 ### 5.2 App registration (`docs/auth.md`)
 
+For read/write registrations the script includes delegated `User.Read.All` and
+`GroupMember.Read.All` in required resource access and every Graph grant. Only write
+commands resolve named sources. A read-only registration omits both directory permissions.
+`GroupMember.Read.All` also allows reading group memberships, which the tool never does;
+`docs/auth.md`, "Directory permissions", says what it allows, what the tool reads with it,
+and that the narrower `Group.ReadBasic.All` is still to be tried (Docs).
+
 Each item below carries its own label. The notes record steps 1 to 4 as carried out once by
 hand in the observed tenant. They do not record a Purview role assignment step, or the
 OpenID Connect scopes as separate entries in `requiredResourceAccess`.
@@ -2515,7 +2536,8 @@ shape.
 one plan that holds several requests, decided with the design on 30 November 2026.
 
 - **Plan.** `WritePlan::with_sources` turns a search create into an ordered list: the
-  create POST, then one `AddSource` POST per source. JSON `plan` gains `requests`, a list of
+  create POST, then one `AddSource` POST per source in order of people's mailboxes, team
+  mailboxes, OneDrives and sites. JSON `plan` gains `requests`, a list of
   `{"method", "path", "body"}` in send order, where a source request's `path` holds the
   literal placeholder `{search}` in the search-id segment; `method`, `path` and `body` keep
   describing the first request. The human plan lists every request after the first's body.
@@ -2735,7 +2757,7 @@ people (a surname alone), so the generic-term rule depends on where the query ru
 (`kql::Override::Named`).
 
 - **A tenant-wide search** (no sources): unchanged.
-- **`search create` with at least one `--person`:** the generic-term rule is not applied;
+- **`search create` with at least one `--person` or `--team`:** the generic-term rule is not applied;
   the check still runs before sign-in, and parse errors and web addresses are still
   refused. The plan's uncommon-word warning does not say "every mailbox" for such a
   search.
@@ -2792,7 +2814,8 @@ Anything other than these two shapes is refused:
   exactly `mailbox` (and, when the read-back carries `email`, that address), each
   `siteSource` with the listed URL, none missing, none extra, none with a `holdStatus` other
   than the string `0` or `notApplied` (a missing one included; section 6.5), and at least
-  one mailbox. A source's `@odata.type` must be exactly `userSource` or `siteSource` of
+  one mailbox (person or team). For a team the id is the group object id and the address
+  is the group mailbox (Observed, #89). A source's `@odata.type` must be exactly `userSource` or `siteSource` of
   `microsoft.graph.security`. A search whose `description` is absent from Graph's answer,
   or not a string or `null`, refuses with `SourcesUnverified`, because only the list tells
   a search whose sources never landed from a tenant-wide one. Duplicate or malformed
@@ -3176,6 +3199,10 @@ The trace showed `exportFormat: "pst"` on `exportReport` operations (Observed (t
 action therefore comes only from `action` on the single GET, which the notes support.
 
 ### 7.5 Request bodies
+
+For a team the existing mailbox body sends a `userSource` with the group’s mail address
+and `includedSources: "mailbox"`. Graph accepted this body and returned the group object
+id, mailbox inclusion and `holdStatus: "0"` (Observed, #89).
 
 ```rust
 /// Serialises only as "allTenantMailboxes".
@@ -3975,13 +4002,13 @@ approved on 30 November 2026 after the live check of PR 7.0. PR 7.1 built it; se
 - Scope: `WriteRoute::AddSource` and the `AdditionalSource` body; the directory reads and
   what the transport needs for them (a path outside the case routes, possibly a
   `ConsistencyLevel` header and a kept `$count`); `search create --person`,
-  `--with-onedrive` and `--site`; `search source add`; the ordered-series approval of
+  `--team`, `--with-onedrive` and `--site`; `search source add`; the ordered-series approval of
   section 6.2; the named shape of the action preflight, the plan snapshot and `recheck`
   (section 6.4), and the location comparison after an estimate; the guard change of
   section 6.3; plans and effects that name sources; `docs/safety.md`, `docs/auth.md`,
   `SKILL.md`, the manual page and `AGENTS.md`. The refresh error that asks for a new sign-in
   names `--read-only` when the stored session is read-only.
-- `contrib/create-purview-app.sh` and its fake `az` request `User.Read.All` and grant it,
+- `contrib/create-purview-app.sh` and its fake `az` request `User.Read.All` and `GroupMember.Read.All` for read/write registrations,
   and add `eDiscovery.Read.All` to each Graph grant, so a `--read-only` sign-in needs no
   admin consent (a field test of v0.5.3 needed one). How `CONSENT=tenant`, `READ_ONLY=1`
   and `auth login`'s own scope request treat `User.Read.All` is settled here.

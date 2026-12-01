@@ -60,7 +60,7 @@ error.
 |---|---|
 | `case create` | A new case, visible to eDiscovery administrators. No custodians, data sources or holds. |
 | `case close` | The case's status, to `closing` then `closed`. Changes no hold, custodian or data source, since a case with any is refused. The tool never reopens a case; reopening is done by hand in the Purview portal. |
-| `search create` | A search over every tenant mailbox in an active case, or with `--person` over named people's mailboxes, their OneDrives with `--with-onedrive`, and `--site` sites, added as the search's additional sources. Nothing runs until an estimate, report or export is started. No custodians, non-custodial data sources or holds. |
+| `search create` | A search over every tenant mailbox in an active case, or with `--person` or `--team` over named people's or teams' mailboxes, people's OneDrives with `--with-onedrive`, and `--site` sites, added as the search's additional sources. Nothing runs until an estimate, report or export is started. No custodians, non-custodial data sources or holds. |
 | `search source add` | One additional source of a search's intended list that is missing. Runs nothing and places no hold. |
 | `estimate` | Runs a search over every tenant mailbox, or over its named sources, adding an estimate operation and its report file to the case. Reads no item content and places no hold. |
 | `report` | Runs a search over every tenant mailbox, or over its named sources, adding an item report operation and its zip to the case: one row of metadata (sender, recipients, subject, dates, location) per copy of each item found. Collects no message bodies or attachments and places no hold. |
@@ -128,7 +128,7 @@ error.
   error. Check the search with `purview search get` before running an
   action on it.
 
-#### Named sources: `--person`, `--with-onedrive` and `--site`
+#### Named sources: `--person`, `--team`, `--with-onedrive` and `--site`
 
 A search cannot be created without a source, and sources cannot be sent with
 the create; each is added afterwards with one `POST …/additionalSources`
@@ -136,8 +136,11 @@ the create; each is added afterwards with one `POST …/additionalSources`
 site source adds to it, and `dataSourceScopes` reads `allTenantMailboxes`
 either way (Observed). So:
 
-- At least one `--person` is needed for any source; `--site` or
-  `--with-onedrive` alone is refused before sign-in.
+- A named search needs a person or a team. OneDrives require a person.
+- `--team` looks up a Microsoft 365 group by id or mail, requires the Team provisioning
+  option (Docs) and adds its group mailbox as a mailbox-only user source (Observed, #89).
+  Standard-channel posts are searched only for named teams, and chats only for named
+  people (Derived). Private and shared channels are untested.
 - Each `--person` is looked up in the directory by `mail`, then as a
   sign-in name (`User.Read.All`, see `docs/auth.md`), and added by the
   user's `mail` as a mailbox only (`includedSources: mailbox`). With
@@ -153,7 +156,7 @@ either way (Observed). So:
   `[[purview-sources v1:` and `]]`. A description that holds that marker
   anywhere else is refused.
 - **One approval covers the series.** The plan lists the create and every
-  source request, in send order (mailboxes, then OneDrives, then sites);
+  source request, in send order (people’s mailboxes, then teams, then OneDrives, then sites);
   its digest covers them all, and JSON `plan.requests` lists them. The
   source requests' path holds `{search}` until the create answers; only a
   search id read from that answer can fill it. Each request is sent once.
@@ -171,7 +174,7 @@ either way (Observed). So:
 
 `search source add <case> <search>` adds one source of the list that a
 complete read shows missing, under its own approval: `--person` for the
-mailbox, `--person --onedrive` for the OneDrive, or `--site`. A source not
+mailbox, `--team` for a team’s group mailbox, `--person --onedrive` for the OneDrive, or `--site`. A source not
 in the list, or present already, and a person whose mail address in the
 directory is no longer the one the list holds, are refused
 (`SourceRefused`); a search with no list, or a malformed one, is refused
@@ -366,7 +369,7 @@ a new case or search at once.
 
 ## The guard against generic tenant-wide searches
 
-Every search this tool creates covers every mailbox in the tenant. A search
+Without named sources, a search covers every mailbox in the tenant. A search
 on a common word reads a large amount of unrelated mail and Teams chat
 messages. It does not find posts in standard Teams channels (Derived from
 a field test, `docs/api-notes.md`); private and shared channels are
@@ -409,7 +412,7 @@ also send it as the report's or export's description.
 
 **A search over named people.** A term that is generic across the tenant
 can be specific to a few named people: a surname alone, say. So the rule
-that every branch be narrowed does not apply to `search create --person`,
+that every branch be narrowed does not apply to a search created with `--person` or `--team`,
 nor to an action on a search whose sources the preflight has shown to equal
 its intended list. Everything else still applies: a query outside the
 grammar, or holding a web address, is refused. The plan says the rule did

@@ -528,9 +528,18 @@ async fn sources_without_a_person_and_bad_values_are_refused_before_sign_in() {
     for (args, expected) in [
         (
             vec!["--site", SITE],
-            "--with-onedrive and --site need at least one --person",
+            "--site needs at least one --person or --team",
         ),
-        (vec!["--with-onedrive"], "need at least one --person"),
+        (vec!["--with-onedrive"], "needs at least one --person"),
+        (
+            vec!["--team", SAM_ID, "--with-onedrive"],
+            "needs at least one --person",
+        ),
+        (vec!["--team", "invalid"], "--team #1 is not"),
+        (
+            vec!["--team", SAM, "--team", "Sam@contoso.example"],
+            "--team #2 repeats --team #1",
+        ),
         (
             vec!["--person", "not-an-address"],
             "--person #1 is not a full address",
@@ -662,6 +671,9 @@ async fn an_action_runs_on_a_named_search_whose_sources_equal_its_list() {
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     let plan = &run.json()["results"]["plan"];
     let preflight = plan["preflight"].to_string();
+    assert!(plan["warnings"]
+        .to_string()
+        .contains("this search names no team"));
     assert!(preflight.contains("equal the intended list"), "{preflight}");
     assert!(
         preflight.contains("mailbox #1: the mailbox of"),
@@ -1212,5 +1224,108 @@ async fn source_add_rereads_the_person_after_approval() {
     let run = harness.run(&add_alex()).await;
     assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
     assert_eq!(run.json()["error"]["code"], "SearchChanged");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_team_mailbox_passes_action_preflight_and_scopes_the_channel_warning() {
+    let harness = signed_in().await;
+    let list = list(&format!("team {SAM_ID} {SAM}"));
+    action_preflight(&harness, Some(&list), vec![user_source(SAM_ID, SAM)]).await;
+    for command in [&["estimate"][..], &["report"], &["export", "create"]] {
+        let mut args = command.to_vec();
+        args.extend([CASE, SEARCH, "--dry-run", "--json"]);
+        if command != ["estimate"] {
+            args.push("--no-teams-context");
+        }
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+        let plan = &run.json()["results"]["plan"];
+        assert!(plan["warnings"].as_array().unwrap().iter().any(|warning| warning ==
+            "this query can match Teams messages: posts in standard channels are searched only in the teams named with --team, and one-to-one and group chats only in the named people's mailboxes (private and shared channels are untested)"));
+        assert!(plan["preflight"]
+            .to_string()
+            .contains("team #1: the group mailbox"));
+    }
+}
+
+#[tokio::test]
+async fn repair_a_team_mailbox_only_if_the_verified_group_still_matches() {
+    for change in ["none", "mail", "id"] {
+        let harness = signed_in().await;
+        let team = graph_fixture("team.json", &harness.graph.uri());
+        let id = team["id"].as_str().unwrap();
+        let mail = team["mail"].as_str().unwrap();
+        ready_for_add(
+            &harness,
+            Some(&list(&format!("team {id} {mail}"))),
+            vec![],
+            vec![user_source(id, mail)],
+        )
+        .await;
+        let mut later = team.clone();
+        match change {
+            "mail" => later["mail"] = json!(SAM),
+            "id" => later["id"] = json!(SAM_ID),
+            _ => {}
+        }
+        get_then(
+            &harness,
+            "/v1.0/groups",
+            page(vec![team.clone()]),
+            page(vec![later]),
+        )
+        .await;
+        let run = harness
+            .run(&[
+                "search", "source", "add", CASE, SEARCH, "--team", mail, "--json", "--yes",
+            ])
+            .await;
+        let sent = writes(&harness).await;
+        if change == "none" {
+            assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+            assert_eq!(sent.len(), 1);
+            assert_eq!(run.json()["results"]["result"]["readBack"], "present");
+            let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
+            assert_eq!(body["email"], mail);
+            assert_eq!(body["includedSources"], "mailbox");
+        } else {
+            assert_eq!(run.outcome.exit_code, 1);
+            assert!(sent.is_empty());
+            assert!(!run.json()["error"].to_string().contains(mail));
+        }
+    }
+}
+
+#[tokio::test]
+async fn team_repair_refuses_a_changed_mailbox_and_conflicting_selectors() {
+    let harness = signed_in().await;
+    let team = graph_fixture("team.json", &harness.graph.uri());
+    let id = team["id"].as_str().unwrap();
+    ready_for_add(
+        &harness,
+        Some(&list(&format!("team {id} {SAM}"))),
+        vec![],
+        vec![],
+    )
+    .await;
+    get(&harness, &format!("/v1.0/groups/{id}"), team.clone()).await;
+    let args = [
+        "search", "source", "add", CASE, SEARCH, "--team", id, "--json", "--yes",
+    ];
+    for flags in [&["--person", SAM][..], &["--onedrive"], &["--site", SITE]] {
+        let mut argv = args.to_vec();
+        argv.extend_from_slice(flags);
+        let run = harness.run(&argv).await;
+        assert_eq!(run.outcome.exit_code, 1);
+        assert_eq!(run.json()["error"]["code"], "CommandFailed");
+        assert!(!run.stdout().contains(id));
+    }
+    assert!(graph_requests(&harness).await.is_empty());
+    let run = harness.run(&args).await;
+    assert_eq!(run.json()["error"]["code"], "SourceRefused");
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("--team #1") && message.contains("no longer"));
+    assert!(!message.contains(id) && !message.contains("contoso"));
     assert!(writes(&harness).await.is_empty());
 }

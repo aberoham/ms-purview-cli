@@ -37,16 +37,25 @@ fn mail_filter(address: &str) -> String {
 
 /// A directory read that failed, as a refusal naming `flag` only. A broken
 /// sign-in stays itself, so the runner can tell it apart.
-fn read_failed(error: PurviewError, flag: &str) -> PurviewError {
+fn read_failed(error: PurviewError, flag: &str, permission: &str) -> PurviewError {
     if error.is_token_unavailable() {
         return error;
     }
     let (code, status) = error.metadata();
-    let hint = if status == 403 {
-        ": the sign-in needs the delegated permission User.Read.All; once the app registration \
-         is granted it, run 'purview auth login' again"
+    // Graph's code is shown only when it is a plain identifier, such as
+    // `Authorization_RequestDenied`: any other text could hold an address.
+    let code = if code.len() <= 64 && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        code
     } else {
-        ""
+        "GraphError"
+    };
+    let hint = if status == 403 {
+        format!(
+            ": the sign-in needs the delegated permission {permission}; once the app registration \
+         is granted it, run 'purview auth login' again"
+        )
+    } else {
+        String::new()
     };
     PurviewError::SourceRefused(format!(
         "the directory read for {flag} failed ({code}{}){hint}; nothing was sent",
@@ -82,7 +91,7 @@ pub async fn find_person(
         )
         .await
         .and_then(|listing| listing.complete())
-        .map_err(|error| read_failed(error, flag))?
+        .map_err(|error| read_failed(error, flag, "User.Read.All"))?
         .into_iter()
         .filter(|user| {
             user["mail"]
@@ -110,7 +119,7 @@ pub async fn find_person(
                          not looked up)",
                     ))
                 }
-                Err(error) => return Err(read_failed(error, flag)),
+                Err(error) => return Err(read_failed(error, flag, "User.Read.All")),
             }
         }
         many => {
@@ -139,7 +148,7 @@ pub async fn find_person(
                     log,
                 )
                 .await
-                .map_err(|error| read_failed(error, flag))?;
+                .map_err(|error| read_failed(error, flag, "User.Read.All"))?;
             match record["mySite"]
                 .as_str()
                 .filter(|site| !site.trim().is_empty())
@@ -156,6 +165,94 @@ pub async fn find_person(
             None
         };
     Ok(Person { id, mail, onedrive })
+}
+
+/// A team and its group mailbox from the directory.
+#[derive(Debug, Clone)]
+pub struct Team {
+    pub id: String,
+    pub mail: String,
+    pub display_name: Option<String>,
+}
+
+/// Groups support a mail equality filter and identify a team with the
+/// Team provisioning option (Docs).
+pub async fn find_team(
+    graph: &GraphClient,
+    value: &str,
+    flag: &str,
+    log: &mut (dyn Write + Send),
+) -> Result<Team> {
+    let refused =
+        |why: &str| PurviewError::SourceRefused(format!("{flag} {why}; nothing was sent"));
+    let failed = |error: PurviewError| {
+        if error.graph_status() == Some(404) {
+            refused("matches no group in the directory")
+        } else {
+            read_failed(error, flag, "GroupMember.Read.All")
+        }
+    };
+    let query = Query::new().with(
+        QueryKey::Select,
+        "id,mail,displayName,groupTypes,resourceProvisioningOptions",
+    );
+    let key_id = object_id(value);
+    let group = if let Some(id) = &key_id {
+        let key = DirectoryKey::parse(id).ok_or_else(|| refused("is not a group id"))?;
+        graph
+            .get(&ReadRoute::Group(key), &query, log)
+            .await
+            .map_err(failed)?
+    } else {
+        let rows = graph
+            .list_bound(
+                &ReadRoute::Groups,
+                &query.with(QueryKey::Filter, mail_filter(value)),
+                log,
+            )
+            .await
+            .and_then(|listing| listing.complete())
+            .map_err(failed)?;
+        let mut matches = rows.into_iter().filter(|row| {
+            row["mail"]
+                .as_str()
+                .is_some_and(|mail| mail.eq_ignore_ascii_case(value))
+        });
+        let group = matches
+            .next()
+            .ok_or_else(|| refused("matches no group in the directory"))?;
+        if matches.next().is_some() {
+            return Err(refused("matches more than one group in the directory"));
+        }
+        group
+    };
+    let id = group["id"]
+        .as_str()
+        .and_then(object_id)
+        .ok_or_else(|| refused("names a group with no valid id"))?;
+    if key_id.is_some_and(|wanted| wanted != id) {
+        return Err(refused("does not match the returned group id"));
+    }
+    let mail = group["mail"]
+        .as_str()
+        .and_then(mail_address)
+        .ok_or_else(|| refused("names a group with no valid mail address"))?;
+    let contains = |field: &str, value: &str| {
+        group[field]
+            .as_array()
+            .is_some_and(|values| values.iter().any(|item| item.as_str() == Some(value)))
+    };
+    if !contains("groupTypes", "Unified") {
+        return Err(refused("does not name a Microsoft 365 group"));
+    }
+    if !contains("resourceProvisioningOptions", "Team") {
+        return Err(refused("names a Microsoft 365 group that is not a team"));
+    }
+    Ok(Team {
+        id,
+        mail,
+        display_name: group["displayName"].as_str().map(str::to_owned),
+    })
 }
 
 #[cfg(test)]

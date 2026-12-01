@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add repeatable `--team TEAM` to `search create` and `--team TEAM` to `search source add`. Give a team’s group id or mail address. A search of the group mailbox found standard-channel posts (Observed, #89). Plans describe channel and chat coverage for the selected sources.
+
 - Add `search create --person ADDRESS` (repeatable), `--with-onedrive` and `--site URL` (repeatable): a search over named people's mailboxes, their OneDrives and SharePoint sites instead of every mailbox. Each person is looked up in the directory (by `mail`, then as a sign-in name), and each OneDrive URL is read from the directory, never typed. The search is created, then each source is added with one request, under one approval whose plan lists every request; the intended list is written into the search's description. A source that fails stops the rest, and the command exits 4 with `sourceOutcomes`. On such a search the guard's generic-term rule does not apply. A source cannot be removed from a search.
 - Add `search source add <case> <search> (--person ADDRESS [--onedrive] | --site URL)`, which adds one missing source of a search's intended list.
 - `estimate`, `report` and `export create` run on a search over named sources when its additional sources equal its intended list, and refuse any other search with sources (`SourcesUnverified`); the plan names every source. After an estimate of such a search, a difference between its Locations and the intended list is a warning.

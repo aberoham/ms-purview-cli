@@ -12,7 +12,7 @@ implements one item of its section 11 and nothing from later items. Today
 the binary has `purview version`, `purview auth login` (device code, or
 `--browser`), `auth refresh`, `auth status`, `auth list` and `auth logout`,
 `case list`, `case get`, `case create`, `search list`, `search get`,
-`case close`, `search create` (with `--person`, `--with-onedrive` and
+`case close`, `search create` (with `--person`, `--team`, `--with-onedrive` and
 `--site`), `search source add`, `estimate`, `report`, `export create`,
 `export index`, `export read`,
 `export attachment`,
@@ -134,12 +134,14 @@ run with `python3`.
   `contentQuery` and `dataSourceScopes`). `search create` runs
   `kql::enforce` in `check`, and refuses a case that is not active
   (`CaseNotActive`). A `--description` or rendered description always
-  ends up holding `naming.marker`. With `--person`, `search create` checks
+  ends up holding `naming.marker`. With named sources, `search create` checks
   each address and `--site` before sign-in (`checked_persons`,
   `checked_sites`), looks each person up through `commands/directory.rs`
   (`find_person`: `GET /users?$filter=mail eq …`, then `GET
   /users/{address}`, and with `--with-onedrive` the user's `mySite`; every
   refusal is `SourceRefused` naming the flag's position, never the value),
+  looks up each validated `--team` by group id or mail with `find_team`
+  (`GroupMember.Read.All`, Docs), then
   writes the intended list (`src/sources.rs`, `IntendedList::render`) into
   the description, runs the guard with `Override::Named`, and plans the
   series with `WritePlan::with_sources`; `applied` reads the search's
@@ -399,10 +401,10 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `$filter`, `$expand`, `$skiptoken` and `downloadType`; on a directory
   read (`/v1.0/users…`) it also withholds the `$filter` value and every
   path segment after `users` that is not an object id, since they name a
-  person.
+  person. Group reads withhold the filter and all group keys, including GUIDs.
 - `src/sources.rs` is a search's named sources: `SiteUrl` (the one form
   a site or OneDrive URL is compared in), `Intended` and `IntendedList`
-  (send order, at least one mailbox, no repeats), the list as written
+  (people’s mailboxes, teams, OneDrives, then sites; at least one person or team, no repeats), the list as written
   into a description (`render`, `find`, `Found`) and the comparison with
   a search's `additionalSources` (`differences`, `is_present`), which
   names sources by kind and position only.
@@ -411,7 +413,7 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `GRAPH_BASE`.
 - `src/routes.rs` defines the id types, `DirectoryKey` (a full address
   or an object id, one segment below `/users`), `ReadRoute` (every Graph
-  read, each a `GET`, the directory reads `Users` and `User` among them),
+  read, each a `GET`, the directory reads `Groups`, `Group`, `Users` and `User` among them),
   `WriteRoute` with `WriteRoute::ALL`, `Query` and
   `build_url`, which encodes each path segment on its own and refuses
   `.`, `..` and empty segments.

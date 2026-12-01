@@ -96,6 +96,8 @@ impl SiteUrl {
 pub enum Intended {
     /// A person's mailbox: their directory object id and their `mail`.
     Mailbox { id: String, mail: String },
+    /// The group mailbox of a team.
+    Team { id: String, mail: String },
     /// A person's OneDrive, looked up in the directory: their object id
     /// and its URL.
     OneDrive { id: String, url: SiteUrl },
@@ -108,6 +110,7 @@ impl Intended {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Mailbox { .. } => "mailbox",
+            Self::Team { .. } => "team",
             Self::OneDrive { .. } => "onedrive",
             Self::Site { .. } => "site",
         }
@@ -116,7 +119,9 @@ impl Intended {
     /// The body that adds it.
     pub fn body(&self) -> AdditionalSource<'_> {
         match self {
-            Self::Mailbox { mail, .. } => AdditionalSource::Mailbox { email: mail },
+            Self::Mailbox { mail, .. } | Self::Team { mail, .. } => {
+                AdditionalSource::Mailbox { email: mail }
+            }
             Self::OneDrive { url, .. } | Self::Site { url } => AdditionalSource::Site {
                 web_url: url.as_str(),
             },
@@ -126,7 +131,9 @@ impl Intended {
     /// The entry as the list writes it.
     fn encode(&self) -> String {
         match self {
-            Self::Mailbox { id, mail } => format!("mailbox {id} {mail}"),
+            Self::Mailbox { id, mail } | Self::Team { id, mail } => {
+                format!("{} {id} {mail}", self.kind())
+            }
             Self::OneDrive { id, url } => format!("onedrive {id} {}", url.as_str()),
             Self::Site { url } => format!("site {}", url.as_str()),
         }
@@ -135,6 +142,7 @@ impl Intended {
     /// The entry for a person: `mailbox of alex@… (user <id>)`.
     pub fn describe(&self) -> String {
         match self {
+            Self::Team { id, mail } => format!("the group mailbox of team {mail} (group {id})"),
             Self::Mailbox { id, mail } => format!("the mailbox of {mail} (user {id})"),
             Self::OneDrive { id, url } => {
                 format!("the OneDrive of user {id}, {}", url.as_str())
@@ -146,6 +154,10 @@ impl Intended {
     fn decode(entry: &str) -> Option<Self> {
         let parts: Vec<&str> = entry.split(' ').collect();
         match parts.as_slice() {
+            ["team", id, mail] => Some(Self::Team {
+                id: object_id(id)?,
+                mail: mail_address(mail)?,
+            }),
             ["mailbox", id, mail] => Some(Self::Mailbox {
                 id: object_id(id)?,
                 mail: mail_address(mail)?,
@@ -165,7 +177,8 @@ impl Intended {
     /// person's mailbox, or the same site URL.
     pub fn same(&self, other: &Intended) -> bool {
         match (self, other) {
-            (Self::Mailbox { id: a, .. }, Self::Mailbox { id: b, .. }) => a == b,
+            (Self::Mailbox { id: a, .. }, Self::Mailbox { id: b, .. })
+            | (Self::Team { id: a, .. }, Self::Team { id: b, .. }) => a == b,
             (Self::Mailbox { .. }, _) | (_, Self::Mailbox { .. }) => false,
             _ => self.url().zip(other.url()).is_some_and(|(a, b)| a.same(b)),
         }
@@ -174,7 +187,7 @@ impl Intended {
     fn url(&self) -> Option<&SiteUrl> {
         match self {
             Self::OneDrive { url, .. } | Self::Site { url } => Some(url),
-            Self::Mailbox { .. } => None,
+            Self::Mailbox { .. } | Self::Team { .. } => None,
         }
     }
 }
@@ -195,7 +208,7 @@ pub fn mail_address(text: &str) -> Option<String> {
 }
 
 /// The sources a search is meant to have, in the order they are sent:
-/// mailboxes, then OneDrives, then sites.
+/// people’s mailboxes, then teams, then OneDrives, then sites.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntendedList(Vec<Intended>);
 
@@ -206,13 +219,14 @@ impl IntendedList {
     pub fn new(mut sources: Vec<Intended>) -> Option<Self> {
         let rank = |source: &Intended| match source {
             Intended::Mailbox { .. } => 0,
-            Intended::OneDrive { .. } => 1,
-            Intended::Site { .. } => 2,
+            Intended::Team { .. } => 1,
+            Intended::OneDrive { .. } => 2,
+            Intended::Site { .. } => 3,
         };
         sources.sort_by_key(rank);
         let has_mailbox = sources
             .iter()
-            .any(|source| matches!(source, Intended::Mailbox { .. }));
+            .any(|source| matches!(source, Intended::Mailbox { .. } | Intended::Team { .. }));
         let repeated = sources
             .iter()
             .enumerate()
@@ -236,8 +250,14 @@ impl IntendedList {
         let (mailboxes, onedrives, sites) = (count("mailbox"), count("onedrive"), count("site"));
         let plural =
             |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let teams = count("team");
+        let teams = if teams == 0 {
+            String::new()
+        } else {
+            format!("{}, ", plural(teams, "team", "teams"))
+        };
         format!(
-            "{}, {} and {}",
+            "{}, {teams}{} and {}",
             plural(mailboxes, "mailbox", "mailboxes"),
             plural(onedrives, "OneDrive", "OneDrives"),
             plural(sites, "site", "sites")
@@ -356,7 +376,7 @@ fn not_on_hold(hold: Option<&str>) -> bool {
 fn matches(intended: &Intended, found: &Present) -> bool {
     match (intended, found) {
         (
-            Intended::Mailbox { id, mail },
+            Intended::Mailbox { id, mail } | Intended::Team { id, mail },
             Present::User {
                 id: Some(found_id),
                 email,
@@ -525,6 +545,45 @@ mod tests {
         assert_eq!(find(Some(&description)), Found::One(list.clone()));
         assert_eq!(list.summary(), "1 mailbox, 1 OneDrive and 1 site");
         assert_eq!(list.label(2), "site #1");
+    }
+
+    #[test]
+    fn team_entries_round_trip_in_order_and_match_mailbox_only_user_sources() {
+        let mail = "orders@contoso.example";
+        let team = Intended::Team {
+            id: SAM.into(),
+            mail: mail.into(),
+        };
+        let mut entries = vec![team.clone()];
+        entries.extend_from_slice(list().sources());
+        let mixed = IntendedList::new(entries).unwrap();
+        assert_eq!(
+            mixed
+                .sources()
+                .iter()
+                .map(Intended::kind)
+                .collect::<Vec<_>>(),
+            ["mailbox", "team", "onedrive", "site"]
+        );
+        assert_eq!(mixed.label(1), "team #1");
+        assert!(mixed.render().contains(&format!("; team {SAM} {mail}; ")));
+        assert_eq!(find(Some(&mixed.render())), Found::One(mixed.clone()));
+        let mut row = user(SAM, mail, "mailbox");
+        assert!(is_present(&team, std::slice::from_ref(&row)));
+        assert!(!is_present(&mixed.sources()[0], std::slice::from_ref(&row)));
+        row.as_object_mut().unwrap().remove("email");
+        assert!(is_present(&team, std::slice::from_ref(&row)));
+        assert!(!is_present(&team, &[user(SAM, mail, "mailbox,site")]));
+        assert!(!is_present(
+            &team,
+            &[user(SAM, "other@contoso.example", "mailbox")]
+        ));
+        assert!(!team.same(&Intended::Mailbox {
+            id: SAM.into(),
+            mail: mail.into()
+        }));
+        assert!(IntendedList::new(vec![team.clone()]).is_some());
+        assert!(IntendedList::new(vec![team.clone(), team]).is_none());
     }
 
     #[test]

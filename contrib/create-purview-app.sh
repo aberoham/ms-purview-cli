@@ -50,11 +50,11 @@ set -f
 #                    CONSENT=tenant, because a per-user grant takes a user,
 #                    not a group.
 #   READ_ONLY=1      request eDiscovery.Read.All instead of
-#                    eDiscovery.ReadWrite.All, and not User.Read.All.
+#                    eDiscovery.ReadWrite.All, without User.Read.All or GroupMember.Read.All.
 #
 # Without READ_ONLY the Graph permissions are eDiscovery.ReadWrite.All,
 # eDiscovery.Read.All (so that `purview auth login --read-only` needs no
-# further consent) and User.Read.All (the directory lookup behind
+# further consent), GroupMember.Read.All (team lookup) and User.Read.All (the directory lookup behind
 # `search create --person`), with offline_access, openid and profile. Each
 # grant gets the same words; existing words are kept.
 #   CONSENT          principal (default): one grant per assigned user.
@@ -256,7 +256,7 @@ if [ "$READ_ONLY" = 1 ]; then
   graph_extra_scopes=""
 else
   graph_main_scope=eDiscovery.ReadWrite.All
-  graph_extra_scopes="eDiscovery.Read.All User.Read.All"
+  graph_extra_scopes="eDiscovery.Read.All User.Read.All GroupMember.Read.All"
 fi
 graph_grant_scope="$graph_main_scope${graph_extra_scopes:+ $graph_extra_scopes} offline_access openid profile"
 edisc_grant_scope=eDiscovery.Download.Read
@@ -371,9 +371,11 @@ resolve_graph_scope() {
 graph_main_id=$(resolve_graph_scope "$graph_main_scope")
 read_all_id=""
 user_read_all_id=""
+group_member_read_all_id=""
 if [ -n "$graph_extra_scopes" ]; then
   read_all_id=$(resolve_graph_scope eDiscovery.Read.All)
   user_read_all_id=$(resolve_graph_scope User.Read.All)
+  group_member_read_all_id=$(resolve_graph_scope GroupMember.Read.All)
 fi
 offline_access_id=$(resolve_graph_scope offline_access)
 openid_id=$(resolve_graph_scope openid)
@@ -473,7 +475,7 @@ create_app=false
 
 # The intended requiredResourceAccess as "resourceAppId id type" lines, in
 # plan order and sorted for comparison, and as the JSON value sent to Graph.
-graph_ids="$graph_main_id${read_all_id:+ $read_all_id}${user_read_all_id:+ $user_read_all_id}"
+graph_ids="$graph_main_id${read_all_id:+ $read_all_id}${user_read_all_id:+ $user_read_all_id}${group_member_read_all_id:+ $group_member_read_all_id}"
 graph_ids="$graph_ids $offline_access_id $openid_id $profile_id"
 intended_rra_plan=$(
   for id in $graph_ids; do
@@ -770,6 +772,7 @@ scope_name() {
   case "$1" in
     "$graph_main_id") echo "$graph_main_scope" ;;
     "$read_all_id") echo eDiscovery.Read.All ;;
+    "$group_member_read_all_id") echo GroupMember.Read.All ;;
     "$user_read_all_id") echo User.Read.All ;;
     "$offline_access_id") echo offline_access ;;
     "$openid_id") echo openid ;;

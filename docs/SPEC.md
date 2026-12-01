@@ -470,7 +470,9 @@ Searches over named people and sites (phase 7, PR 7.1).
   /users/{address}?$select=…`, which reads a sign-in name (Observed, 1 December 2026: a
   primary address that is not the sign-in name answers 404 there, and the `mail` filter
   finds it). Neither needs `ConsistencyLevel` (Observed). An alias (`proxyAddresses`) is not
-  looked up: such a person is reported as not found. The user's object id is its identity;
+  looked up: such a person is reported as not found. Neither is a person who has left: a
+  deleted user, or one whose mailbox is kept only as an inactive mailbox, is not in the
+  directory and is refused as not found (issue #78). The user's object id is its identity;
   the address sent as `email` is the user's `mail`, which a read-back is compared with. Only
   with `--with-onedrive` (or `search source add --onedrive`) is `GET
   /users/{id}?$select=id,mySite` read; the OneDrive URL is always looked up, never typed.

@@ -607,7 +607,9 @@ Each address is looked up in the directory by
 .Li mail ,
 then as a sign-in name, which needs the delegated permission
 .Li User.Read.All ;
-an alias is not looked up.
+an alias is not looked up, and a person who has left
+.Pq a deleted user, or an inactive mailbox
+is not found.
 The search is created, then each source is added with one
 .Li POST .../additionalSources ,
 mailboxes first, under one approval, and the intended list of sources is

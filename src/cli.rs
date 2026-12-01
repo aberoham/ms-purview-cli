@@ -1107,7 +1107,7 @@ needs --reason"
         long = "person",
         value_name = "ADDRESS",
         help = "Search this person's mailbox instead of every mailbox (repeatable); looked up \
-in the directory by mail, then by sign-in name"
+in the directory by mail, then by sign-in name; a person who has left is not found"
     )]
     persons: Vec<String>,
     #[arg(

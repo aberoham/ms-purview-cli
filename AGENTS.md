@@ -68,12 +68,16 @@ Test inputs that must fail the lint are joined from pieces at run time, so
 that the test files pass their own scan.
 
 Issues, issue comments and pull request descriptions are published as soon
-as they are posted, and CI never sees them. Write each one to a file first,
-check it with
-`PURVIEW_LINT_FILES=<file> cargo test --test fixture_lint named_files`
-(several files separated by `:`, or `;` on Windows), and post it with
-`--body-file`. The lint catches identifiers. It cannot catch the following,
-so leave them out by hand:
+as they are posted, and the public-data CI job does not scan them. Write
+each one to a file first, check it with
+`PURVIEW_LINT_FILES=<file> cargo test --test fixture_lint -- --ignored`,
+and post it with `--body-file`. Separate several files with `:` (`;` on
+Windows), and quote paths that hold spaces; in PowerShell, set
+`$env:PURVIEW_LINT_FILES` first. The check fails when the variable is unset
+and on an empty entry. It catches what the rules above catch, and the
+terms in `PURVIEW_LINT_DENYLIST`. It does not catch bare domains,
+organisation names or tokens unless the deny-list holds them, nor the
+following, so leave them out by hand:
 
 - Counts at tenant scale: locations searched, mailboxes, cases, or item
   totals of a real search. Write ratios or orders of magnitude, or leave

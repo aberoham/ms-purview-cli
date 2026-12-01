@@ -3965,8 +3965,8 @@ a file.
 
 **PR 6.3: `inventory holds`.** `WriteRoute::ALL` is unchanged.
 
-**Release v0.6.0.** Smoke test adds `inventory --help`. The inventory itself has no offline
-mode.
+**Release:** the minor version after v0.6.0, which phase 7 took by shipping first. Smoke
+test adds `inventory --help`. The inventory itself has no offline mode.
 
 Any later hold-release command needs its own design and review. It is not in this plan.
 
@@ -3976,7 +3976,8 @@ Most searches for data subject access requests name the people and places to sea
 (issues #15 and #59). The design (searches over named mailboxes, OneDrives looked up in
 the directory, and sites, with one plan covering the create and every source request) was
 approved on 30 November 2026 after the live check of PR 7.0. PR 7.1 built it; sections 1,
-3.5, 4.3, 6.2, 6.3, 6.4, 6.5 and 7.5 describe it as built.
+3.5, 4.3, 6.2, 6.3, 6.4, 6.5 and 7.5 describe it as built. It was released as v0.6.0, ahead of
+phase 6.
 
 **PR 7.0: Observation: named sources.**
 - Done on 30 November 2026 (`docs/api-notes.md`, PR 7.0): a search cannot be created

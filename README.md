@@ -119,7 +119,7 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 
 **Changed in `v0.5.4` (2026-12-01):**
 
-- Breaking: `report` and `export create` require exactly one of `--teams-context` (new) and `--no-teams-context` on every run, dry runs included. `defaults.teams_context` in `config.json` is ignored.
+- Breaking: `report` and `export create` require exactly one of `--teams-context` (new) and `--no-teams-context` on every run, dry runs included. `defaults.teams_context` in `config.json` is ignored. When the search cannot match Teams messages, the plan says the choice is expected to add no Teams context and leaves out the growth estimate.
 
 **Planned roadmap (not yet built, no dates):**
 

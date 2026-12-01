@@ -1116,6 +1116,12 @@ async fn copilot_conversations_are_left_out_unless_asked_for() {
         .await;
     assert_eq!(lines(&run).len(), 3, "{}", run.stdout());
     assert!(!run.stderr().contains("Copilot"), "{}", run.stderr());
+    assert!(
+        run.stderr()
+            .contains("note: a search over every mailbox does not search posts in standard Teams"),
+        "{}",
+        run.stderr()
+    );
 
     // Without a report, the class is the item's own: only item 3 is one.
     let run = harness.run(&["export", "read", &zip]).await;

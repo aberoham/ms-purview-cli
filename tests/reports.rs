@@ -1913,6 +1913,12 @@ async fn profile_adds_the_report_s_profile_to_the_result_with_the_identity_setti
         "{}",
         run.stderr()
     );
+    assert!(
+        run.stderr()
+            .contains("note: a search over every mailbox does not search posts in standard Teams"),
+        "{}",
+        run.stderr()
+    );
     // Without --profile, the result has none and the settings are unread.
     set_config(&setup.harness, "identity", json!([]));
     let run = setup.run(&["--json", "--yes"]).await;

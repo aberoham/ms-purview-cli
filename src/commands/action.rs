@@ -68,8 +68,10 @@ pub fn copilot_warning(query: &str) -> Option<String> {
 }
 
 /// What a search over every mailbox leaves out of Teams: posts in standard
-/// channels are kept in the team's group mailbox, which such a search does
-/// not include (Observed, #80); private and shared channels are untested.
+/// channels are kept in the team's group mailbox (Docs), which was not among
+/// such a search's locations and whose known posts it missed (Observed,
+/// #80), so such a search does not find them (Derived); private and shared
+/// channels are untested.
 /// The plan warnings and the summaries of `parse profile` and `export read`
 /// say it.
 pub const CHANNEL_GAP: &str = "a search over every mailbox does not search posts in standard \

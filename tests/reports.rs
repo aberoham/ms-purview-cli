@@ -313,6 +313,10 @@ async fn a_report_posts_the_observed_body_waits_downloads_and_checks_locations()
         warnings.contains("Microsoft 365 Copilot conversations"),
         "{warnings}"
     );
+    assert!(
+        warnings.contains("does not search posts in standard Teams channels"),
+        "{warnings}"
+    );
     let preflight = plan["preflight"].to_string();
     assert!(
         preflight.contains("within volume.max_export_size"),
@@ -711,6 +715,11 @@ async fn the_plan_says_when_the_search_excludes_teams() {
         );
         assert_eq!(
             warnings.contains("10 to 37"),
+            !excludes,
+            "{query}: {warnings}"
+        );
+        assert_eq!(
+            warnings.contains("does not search posts in standard Teams channels"),
             !excludes,
             "{query}: {warnings}"
         );
@@ -1906,6 +1915,12 @@ async fn profile_adds_the_report_s_profile_to_the_result_with_the_identity_setti
     assert!(
         run.stderr()
             .contains("profile: 1 row read from 1 Items file"),
+        "{}",
+        run.stderr()
+    );
+    assert!(
+        run.stderr()
+            .contains("note: a search over every mailbox does not search posts in standard Teams"),
         "{}",
         run.stderr()
     );

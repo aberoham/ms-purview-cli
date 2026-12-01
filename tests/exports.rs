@@ -340,6 +340,10 @@ async fn an_export_posts_the_observed_body_downloads_every_part_and_checks_the_r
     assert!(warnings.contains("counted 120 items"), "{warnings}");
     assert!(warnings.contains("the download is large"), "{warnings}");
     assert!(!warnings.contains("rows per estimated item"), "{warnings}");
+    assert!(
+        warnings.contains("does not search posts in standard Teams channels"),
+        "{warnings}"
+    );
     let effects = plan["effects"].to_string();
     assert!(effects.contains(".msg files"), "{effects}");
     let preflight = plan["preflight"].to_string();
@@ -501,6 +505,10 @@ async fn an_email_only_export_plan_expects_no_teams_context() {
     );
     assert!(!warnings.contains("4 and 52"), "{warnings}");
     assert!(!warnings.contains("without Teams context"), "{warnings}");
+    assert!(
+        !warnings.contains("does not search posts in standard Teams channels"),
+        "{warnings}"
+    );
 }
 
 #[tokio::test]

@@ -367,8 +367,10 @@ a new case or search at once.
 ## The guard against generic tenant-wide searches
 
 Every search this tool creates covers every mailbox in the tenant. A search
-on a common word reads a large amount of unrelated mail and Teams
-messages. The guard refuses such a query before anything is sent:
+on a common word reads a large amount of unrelated mail and Teams chat
+messages. It does not find posts in standard Teams channels (Derived from
+a field test, `docs/api-notes.md`); private and shared channels are
+untested. The guard refuses such a query before anything is sent:
 
 > Every branch of the query that can match a message must be narrowed. A
 > branch is narrowed by a positive specific term, or by a positive

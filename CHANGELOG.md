@@ -7,6 +7,11 @@
 - `estimate`, `report` and `export create` run on a search over named sources when its additional sources equal its intended list, and refuse any other search with sources (`SourcesUnverified`); the plan names every source. After an estimate of such a search, a difference between its Locations and the intended list is a warning.
 - New error codes `SourceRefused` and `SourcesUnverified`.
 - The directory reads need the delegated permission `User.Read.All`. `contrib/create-purview-app.sh` now requests it and adds it, with `eDiscovery.Read.All`, to each Graph grant (not with `READ_ONLY=1`); each user signs in once more afterwards. The refresh error that asks for that names `purview auth login --read-only` for a read-only session.
+- The plans of `search create`, `estimate`, `report` and `export create` warn, when the query can match Teams items, that a search over every mailbox does not search posts in standard Teams channels. The stderr summaries of `parse profile` (and `report --profile`) and `export read` carry the same note.
+- Documentation and help: a search over every mailbox does not find posts in standard Teams channels, which are stored in the team's group mailbox; one-to-one and group chats are found. Private and shared channels are untested. The README, `SKILL.md`, the manual page, `search create --help`, `docs/SPEC.md` and `docs/safety.md` no longer say that channel messages are covered, and `docs/api-notes.md` records the field test.
+
+## v0.5.4 - 2026-12-01
+
 - Breaking: `report` and `export create` require exactly one of `--teams-context` (new) and `--no-teams-context` on every run, dry runs included, checked before sign-in; no flag, or both, is an argument error. `defaults.teams_context` in `config.json` no longer decides and is ignored. To migrate, pass `--teams-context` where the old default applied and `--no-teams-context` where `defaults.teams_context: false` did. When the search cannot match Teams items, the plan says the choice is expected to add no Teams context and leaves out the growth estimate.
 
 ## v0.5.3 - 2026-11-30

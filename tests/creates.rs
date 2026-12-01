@@ -684,6 +684,25 @@ async fn a_search_that_can_match_teams_warns_of_copilot_conversations() {
     assert!(!copilot(&run), "{}", run.stdout());
 }
 
+/// A search that can match Teams messages warns that standard channel posts
+/// are not searched; one restricted to email does not.
+#[tokio::test]
+async fn a_search_that_can_match_teams_warns_of_unsearched_channel_posts() {
+    let channels = |run: &Run| {
+        run.json()["plan"]["warnings"]
+            .to_string()
+            .contains("does not search posts in standard Teams channels")
+    };
+    let harness = ready_for_search(created_search("x")).await;
+    let run = harness.run(&search_create(&["--json"])).await;
+    assert!(channels(&run), "{}", run.stdout());
+    let harness = ready_for_search(created_search("x")).await;
+    let run = harness
+        .run(&search_create(&["--json", "--kind", "email"]))
+        .await;
+    assert!(!channels(&run), "{}", run.stdout());
+}
+
 /// A term that narrows only by not being a common English word is named in
 /// the plan; an agreed term is shown and recorded in the description.
 #[tokio::test]

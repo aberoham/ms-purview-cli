@@ -1406,6 +1406,7 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
             "  Copilot conversations left out: {copilot} (--include-copilot writes them)"
         );
     }
+    let _ = writeln!(log, "  note: {}", crate::commands::action::CHANNEL_GAP);
     if walked.unselected > 0 || walked.unmatched > 0 {
         let _ = writeln!(
             log,

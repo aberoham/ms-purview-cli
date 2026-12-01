@@ -433,9 +433,12 @@ async fn an_estimate_not_yet_finished_needs_allow_concurrent() {
         .unwrap()
         .contains("may be a duplicate"));
     // The fixture's query can match Teams messages.
-    assert!(run.json()["results"]["plan"]["warnings"]
-        .to_string()
-        .contains("Microsoft 365 Copilot conversations"));
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(warnings.contains("Microsoft 365 Copilot conversations"));
+    assert!(
+        warnings.contains("does not search posts in standard Teams channels"),
+        "{warnings}"
+    );
 
     let run = setup.run(&["--json", "--yes", "--allow-concurrent"]).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());

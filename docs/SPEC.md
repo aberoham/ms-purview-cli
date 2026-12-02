@@ -514,8 +514,8 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   separated by `; `, in send order (`sources::IntendedList::render`). A description, from
   `--description`, `naming.search_description` or `naming.marker`, that holds
   `[[purview-sources` anywhere else is refused before anything is sent. How long a
-  description Graph accepts is not documented (Docs) and not yet observed with a dozen
-  sources.
+  description Graph accepts is not documented (Docs); one of about 2,600 characters,
+  holding a list of 25 sources, was accepted (Observed, `docs/api-notes.md`).
 - **The plan** names every source, with its kind and position, and says that until the
   first mailbox source is added the search covers every mailbox. It warns that a source
   cannot be removed. "Places no hold" stays.
@@ -2231,8 +2231,8 @@ For read/write registrations the script includes delegated `User.Read.All` and
 commands resolve named sources. A read-only registration omits both directory permissions.
 `GroupMember.Read.All` also allows reading group memberships, which the tool never does;
 `docs/auth.md`, "Directory permissions", says what it allows, what the tool reads with it,
-and that other permissions Microsoft lists for the read, such as `Group.ReadBasic.All`,
-are still to be tried (Docs).
+and that `Group.ReadBasic.All` alone was tried and returns an empty
+`resourceProvisioningOptions`, so it cannot replace it (Observed).
 
 Each item below carries its own label. The notes record steps 1 to 4 as carried out once by
 hand in the observed tenant. They do not record a Purview role assignment step, or the
@@ -2567,7 +2567,8 @@ one plan that holds several requests, decided with the design on 30 November 202
   read shows that the list does not hold, or that are on hold, are reasons too.
 - **Finishing.** `search source add` (section 3.5) sends a source again only when a
   complete read shows it absent. Graph refused a duplicate `userSource` per source type
-  (`docs/api-notes.md`, PR 7.0); a duplicate `siteSource` is not yet observed.
+  (`docs/api-notes.md`, PR 7.0), and a duplicate `siteSource`, with or without a trailing
+  slash, with 400 (`docs/api-notes.md`, "PR 7.1: acceptance leftovers").
 - Until every intended source is present the search is incomplete, and with no mailbox
   source yet it still searches every mailbox. The action preflight refuses it either way
   (section 6.4).
@@ -3989,15 +3990,17 @@ phase 6.
   name, and `mySite`, with the tool's own token under `User.Read.All`; the token carries
   every consented scope whatever the sign-in asked for. From the documentation:
   `holdStatus` values, and no remove method for additional sources.
-- Still to read live, in PR 7.1's acceptance run:
+- Read live after PR 7.1 (`docs/api-notes.md`, "PR 7.1: acceptance leftovers"): a
+  duplicate `siteSource` is refused with 400, with and without a trailing slash; a search
+  with a dozen people, their OneDrives and a site was created under one approval, its
+  description was accepted and its estimate listed every source; a named mailbox with no
+  hits appears in the Locations file.
+- Still to read live:
   - an alias lookup, which the tool does not make;
   - what a stored credential's refresh does once its grant gains `User.Read.All`. The
     provider refuses a refresh whose permission set changes (section 4.5), so each
     assigned user is expected to sign in once after the grant changes;
-  - what a duplicate `siteSource` does, with and without a trailing slash;
-  - which Locations columns identify a named mailbox, a OneDrive and a site, and whether a
-    named mailbox with no hits appears;
-  - how long a search description may be, with a dozen or more sources in its list;
+  - which Locations columns identify a named mailbox, a OneDrive and a site;
   - the portal's Hold policies tab on a case with sources.
 
 **PR 7.1: Sources, preflight and guard.**

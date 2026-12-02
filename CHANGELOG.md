@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The note after an unclear site or OneDrive add in `search source add` now says that Graph refuses a duplicate site source (Observed), so the add may be sent again.
+- `docs/auth.md` records that `Group.ReadBasic.All` alone returns an empty `resourceProvisioningOptions`, so the team lookup keeps `GroupMember.Read.All`; `docs/api-notes.md` records that check and the acceptance run of a search over a dozen people, their OneDrives and a site.
+
 ## v0.6.0 - 2026-12-01
 
 - Add repeatable `--team TEAM` to `search create` and `--team TEAM` to `search source add`. Give a team’s group id or mail address. A search of the group mailbox found standard-channel posts (Observed, #89). Plans describe channel and chat coverage for the selected sources. For the team lookup, `contrib/create-purview-app.sh` now requests the delegated permission `GroupMember.Read.All` and adds it to each Graph grant (not with `READ_ONLY=1`); run it again on an existing registration, and each user signs in once more. `docs/auth.md` says what the permission allows and what the tool reads with it.

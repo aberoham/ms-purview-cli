@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `export read` without `--report` now says in its stderr summary that `date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` are null in every record, and that `sent` and `received` are each message's own times. `export read --help` and the manual page say the same. No record changes (#57).
 - `contrib/install.sh` records the checkout's commit in the build, so `purview version` prints it instead of `unknown`, with `-dirty` appended when the working tree has changes. A `PURVIEW_BUILD_COMMIT` already set is kept. Nothing is recorded when git cannot identify the checkout (#84).
 - `auth status` says when a read-only session's token carries the write permission: under the Graph scope it adds `Session: read-only. The token also carries eDiscovery.ReadWrite.All because the app is consented for it; purview refuses every write in this session.` Under `--json` its result has a new `access` field, `read-write`, `read-only` or `null`, as the stored credential records it (#73).
 - The note after an unclear site add in `search source add` now says that Graph refused a duplicate site source (Observed), so the add may be sent again. The refusal was observed with and without a trailing slash; a duplicate OneDrive source is still not observed.

@@ -146,6 +146,13 @@ way:
 2. Show the plan to the requester: the effects, the warnings and the
    preflight results.
 3. After the requester approves, run the same command with `--yes`.
+   For `report` and `export create`, also add `--expect-digest` with the
+   plan's `digest`, and `--name` with its `body.displayName` unless the dry
+   run already had `--name`: their default name holds the time, and with
+   both the run sends the request that was approved or exits 3
+   (`DigestMismatch`) without sending. Under `--wrap-untrusted`, give the
+   name without the `[UNTRUSTED:…]` markers around it. A dry run with a
+   digest that differs exits 0 and says so in the plan's `warnings`.
 
 Never add `--yes` to a command whose plan the requester has not seen. A
 write is sent once and never retried. If it fails with
@@ -206,6 +213,12 @@ Pass `--strict` so that `incomplete` or `unchecked` exits 4. Run
 `purview parse failures <zip>` on the estimate or report zip to list the
 failed locations. Tell the requester that a count from an incomplete
 collection is a lower bound.
+
+These failures can be transient. After a second estimate of the same search,
+`purview parse coverage <zip> --also <zip-of-the-rerun>` says which failed
+locations another run searched in full (`searchedInFull`) and which no run
+did (`failed`); add `--mailbox <address>` for each mailbox that matters, and
+treat `notEstablished` as not searched.
 
 Exit 5 means the wait ended before the operation finished; the service
 carries on. Resume with `purview operation get <case> <op> --wait --check`.

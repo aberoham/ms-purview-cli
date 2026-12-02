@@ -38,7 +38,7 @@ use crate::report::volume::{grouped, size_text, size_texts, VolumeLimits, Volume
 use crate::report::{EvidenceOf, ReportLimits};
 use crate::routes::{CaseId, OperationId, Query, ReadRoute, SearchId, WriteRoute};
 use crate::safety::{
-    After, Applied, Blocked, PlanInput, Planned, Preflight, ProfileSettings, Reconciled,
+    After, Applied, Blocked, PlanInput, Planned, Preflight, ProfileSettings, Reconciled, ReuseName,
     WriteCommand, WritePlan, WriteSettings,
 };
 use crate::sources::IntendedList;
@@ -101,6 +101,8 @@ pub struct ReportFlags {
     /// `--agreed-term`, checked; recorded in the description with the
     /// reason.
     pub agreed_terms: Vec<String>,
+    /// `--expect-digest`, checked: the digest the plan must have.
+    pub expect_digest: Option<String>,
     pub allow_concurrent: bool,
     pub no_wait: bool,
     pub no_download: bool,
@@ -884,7 +886,7 @@ impl WriteCommand for Report {
             display_name: display_name.clone(),
             teams_context,
         });
-        Ok(Planned::Write(WritePlan::new(PlanInput {
+        let plan = WritePlan::new(PlanInput {
             command: collect.command(),
             account: preflight.account.email.clone(),
             tenant: preflight.account.tenant_id.clone(),
@@ -921,7 +923,21 @@ impl WriteCommand for Report {
                 .collect(),
             // The size comes first: --allow-concurrent does not cover it.
             blocked: size_block.or(concurrent),
-        })?))
+        })?;
+        // A run held to a digest already has its name and digest.
+        Ok(Planned::Write(if self.flags.expect_digest.is_none() {
+            plan.with_reuse_hint(if self.flags.name.is_some() {
+                ReuseName::Given
+            } else {
+                ReuseName::Rendered
+            })
+        } else {
+            plan
+        }))
+    }
+
+    fn expected_digest(&self) -> Option<&str> {
+        self.flags.expect_digest.as_deref()
     }
 
     /// The search again, by its id, as in preflight, and its latest

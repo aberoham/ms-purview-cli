@@ -929,3 +929,19 @@ are a small sample.
   through a team it is only shared into; whether a new private-channel post is copied
   to a member's mailbox later; the dedicated
   private-channel mailbox that the eDiscovery page also names.
+
+### #63: `parse coverage` on estimates from field use
+
+`parse coverage` of the branch that adds it, on estimate zips kept from field use of
+v0.5 and v0.6. Local reads only; nothing was sent.
+
+- **Statuses.** Every row of every estimate's Locations file had the status `Succeeded`
+  or `Failed`, and every `Failed` row had `ErrorWarning` text. (Observed) No other status
+  was seen, so `parse coverage` counts a location as searched in full only on
+  `Succeeded`; what another status would mean is not known.
+- **Two estimates of one query.** Most of the locations that failed in either run were
+  searched in full by the other, and one failed in both. (Observed) This agrees with the
+  intermittent failures that #63 describes.
+- **Estimates of different queries** were refused, as designed. (Observed)
+- **Not checked:** a Locations file with a status other than those two; estimates of a
+  search over named sources; whether Graph can estimate only some locations of a search.

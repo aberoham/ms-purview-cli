@@ -18,7 +18,7 @@ the binary has `purview version`, `purview auth login` (device code, or
 `export attachment`,
 `operation list` and
 `operation get` (with
-`--wait` and `--check`), `download`, `parse locations`, `parse failures`,
+`--wait` and `--check`), `download`, `parse locations`, `parse failures`, `parse coverage`,
 `parse summary`, `parse items`, `parse profile`, `kql`, and the global options `--verbose`, `--timeout`,
 `--trace` and `--wrap-untrusted`. `case create`, `case close`, `search create`,
 `search source add`, `estimate`, `report` and `export create` are the write
@@ -211,8 +211,11 @@ run with `python3`.
   file is `export create` (`Collect::Export`): the `ExportResultRequest`
   body (`exportFormat: msg`), the plan's export warnings, and every part
   downloaded, with only the `Reports-` part read.
-  `commands/parse.rs` is `parse locations|failures|
-  summary|items|profile`, local; each takes a zip or folder path, or a
+  `commands/parse.rs` is `parse locations|failures|coverage|
+  summary|items|profile`, local (`coverage` reads several estimates of one
+  query through `report::estimate::coverage`, where only a row with the status `Succeeded`, in a run whose collection
+  could be checked and that records no failure for it, shows a location
+  searched in full); each takes a zip or folder path, or a
   case id and an operation id (`downloaded`: the operation's report in
   the data directory, found through `manifest.json` by the evidence rule,
   else `ReportNotDownloaded`; `cli`'s `report_path`); `parse items` writes JSON Lines through
@@ -448,7 +451,12 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   method, path and body, effects, warnings, preflight), `decide` (dry run,
   `--yes`, the `Apply? [y/N]` prompt, or the typed name a plan asks for,
   through `Env`'s `Input`, exit 3 as
-  `ConfirmationRequired` or `Declined`), `ApprovedWrite`, which only
+  `ConfirmationRequired` or `Declined`), `expected_digest` (the check of an
+  `--expect-digest` value; a command returns it from
+  `WriteCommand::expected_digest`, and `cli`'s runner exits 3 with
+  `DigestMismatch` instead of calling `decide` when the plan's digest
+  differs; a dry run prints the plan with a warning and exits 0),
+  `ApprovedWrite`, which only
   `approve` builds from an `Approval` only this module makes, and the
   `WriteCommand` trait (`check`, `plan`, `applied`, `reconcile`, which
   returns `Reconciled`: candidates by id, and notes). `check`

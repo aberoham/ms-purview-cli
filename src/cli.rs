@@ -432,6 +432,47 @@ Examples:
         op: Option<String>,
     },
     #[command(
+        about = "Compare the failed locations of several estimates of one query",
+        long_about = "\
+Read several estimates of one query and list each location that failed in at \
+least one of them, with whether another run searched it in full. A location \
+is searched in full only where a run has a row for it with the status \
+Succeeded and no Statistics error; being absent from a run's failures shows \
+nothing. COVERAGE is searchedInFull, failed (a run records a failure and none \
+shows it searched in full), or notEstablished. The zips must be estimates whose Locations files repeat the \
+same query (a run that gives none is read with a warning); a zip does not say which search it is of.",
+        after_help = "\
+Examples:
+  purview parse coverage <zip> --also <zip-of-the-rerun>
+  purview parse coverage <zip> --also <zip> --mailbox alex@contoso.example --json"
+    )]
+    Coverage {
+        #[arg(value_name = "ZIP", help = "An estimate zip, or a folder of its files")]
+        zip: PathBuf,
+        #[arg(
+            value_name = "OP",
+            help = "With a case id in place of ZIP: the operation whose downloaded report to read"
+        )]
+        op: Option<String>,
+        #[arg(
+            long,
+            value_name = "ZIP",
+            help = "Another estimate of the same query, as a zip or a folder of its files; repeatable"
+        )]
+        also: Vec<PathBuf>,
+        #[arg(
+            long,
+            value_name = "ADDRESS",
+            help = "Show this mailbox whatever the runs found, as notEstablished when none lists it; repeatable"
+        )]
+        mailbox: Vec<String>,
+        #[arg(
+            long,
+            help = "List every location, not only those that failed in a run"
+        )]
+        all: bool,
+    },
+    #[command(
         about = "Show the summary and settings",
         after_help = "\
 Examples:
@@ -1498,6 +1539,12 @@ compared with it; needs --reason"
         help = "Why the override is needed; shown in the plan and sent as the report's description"
     )]
     reason: Option<String>,
+    #[arg(
+        long,
+        value_name = "SHA256",
+        help = "Send only if the plan's digest is this one, from an earlier plan; otherwise exit 3 (a dry run warns)"
+    )]
+    expect_digest: Option<String>,
     #[command(flatten)]
     agreed: AgreedArgs,
     #[arg(
@@ -1917,6 +1964,12 @@ compared with it; needs --reason"
         help = "Why the override is needed; shown in the plan and sent as the export's description"
     )]
     reason: Option<String>,
+    #[arg(
+        long,
+        value_name = "SHA256",
+        help = "Send only if the plan's digest is this one, from an earlier plan; otherwise exit 3 (a dry run warns)"
+    )]
+    expect_digest: Option<String>,
     #[command(flatten)]
     agreed: AgreedArgs,
     #[arg(
@@ -2662,6 +2715,10 @@ async fn run(
                 allow_large: args.allow_large,
                 reason,
                 agreed_terms: args.agreed.checked()?,
+                expect_digest: args
+                    .expect_digest
+                    .map(|digest| safety::expected_digest("--expect-digest", &digest))
+                    .transpose()?,
                 allow_concurrent: args.allow_concurrent,
                 no_wait: args.no_wait,
                 no_download: args.no_download,
@@ -2703,6 +2760,10 @@ async fn run(
                 allow_large: args.allow_large,
                 reason,
                 agreed_terms: args.agreed.checked()?,
+                expect_digest: args
+                    .expect_digest
+                    .map(|digest| safety::expected_digest("--expect-digest", &digest))
+                    .transpose()?,
                 allow_concurrent: args.allow_concurrent,
                 no_wait: args.no_wait,
                 no_download: args.no_download,
@@ -2760,6 +2821,13 @@ fn parse_zip(env: &mut Env, output: &OutputOptions, command: ParseCommand) -> Re
     let (zip, op, what) = match command {
         ParseCommand::Items(args) => return parse_items(env, output, args),
         ParseCommand::Profile(args) => return parse_profile(env, output, args),
+        ParseCommand::Coverage {
+            zip,
+            op,
+            also,
+            mailbox,
+            all,
+        } => return parse_coverage(env, output, zip, op, also, mailbox, all),
         ParseCommand::Locations {
             zip,
             op,
@@ -2791,6 +2859,45 @@ fn parse_zip(env: &mut Env, output: &OutputOptions, command: ParseCommand) -> Re
     let limits = crate::report::ReportLimits::from_config(&stored.extra)?;
     let zip = report_path(env, zip, op, &stored.extra, limits)?;
     let produced = commands::parse::run(env, output, &zip, limits, what)?;
+    Ok(Outcome {
+        exit_code: produced.exit_code,
+        stdout_value: produced.document,
+    })
+}
+
+/// `purview parse coverage`: local. The paths, the addresses and
+/// `--select` are checked before anything is read.
+fn parse_coverage(
+    env: &mut Env,
+    output: &OutputOptions,
+    zip: PathBuf,
+    op: Option<String>,
+    also: Vec<PathBuf>,
+    mailbox: Vec<String>,
+    all: bool,
+) -> Result<Outcome> {
+    if zip.as_os_str().is_empty() {
+        return Err(PurviewError::message("<ZIP> was given an empty value"));
+    }
+    if also.iter().any(|path| path.as_os_str().is_empty()) {
+        return Err(PurviewError::message("--also was given an empty value"));
+    }
+    let mailboxes = mailbox
+        .into_iter()
+        .map(|address| not_blank("--mailbox", address).map(|address| address.trim().to_owned()))
+        .collect::<Result<Vec<String>>>()?;
+    crate::output::selected_indices(&output.select, commands::parse::COVERAGE_COLUMNS)?;
+    let dir = configuration_dir(env)?;
+    let stored = load_config(env, &dir)?;
+    let limits = crate::report::ReportLimits::from_config(&stored.extra)?;
+    let mut paths = vec![report_path(env, zip, op, &stored.extra, limits)?];
+    paths.extend(also);
+    let request = commands::parse::CoverageRequest {
+        paths,
+        mailboxes,
+        all,
+    };
+    let produced = commands::parse::coverage(env, output, &request, limits)?;
     Ok(Outcome {
         exit_code: produced.exit_code,
         stdout_value: produced.document,
@@ -3643,8 +3750,25 @@ async fn run_write(
     if let (Some(blocked), false) = (plan.blocked(), settings.dry_run) {
         return Err(blocked.error());
     }
-    let decision =
-        safety::decide(plan, settings, input.as_ref(), &mut env.stderr, &redactor).await?;
+    // A plan that is not the one --expect-digest names is never sent, and
+    // no one is asked. A dry run shows it, as it shows a blocked plan, with
+    // a warning.
+    let mismatch = command
+        .expected_digest()
+        .is_some_and(|expected| expected != plan.digest());
+    let decision = match (mismatch, settings.dry_run) {
+        (true, false) => Decision::NotApplied(plan, NotApplied::DigestMismatch),
+        (true, true) => Decision::DryRun(
+            plan.with_warning(
+                "the digest of this plan is not the one given with --expect-digest: a run would \
+                 send nothing"
+                    .into(),
+            ),
+        ),
+        (false, _) => {
+            safety::decide(plan, settings, input.as_ref(), &mut env.stderr, &redactor).await?
+        }
+    };
     match decision {
         Decision::DryRun(plan) => {
             if json {
@@ -3685,7 +3809,7 @@ async fn run_write(
                 });
             }
             // A declined plan was shown with the question.
-            if reason == NotApplied::ConfirmationRequired {
+            if reason != NotApplied::Declined {
                 plan.write_text(&mut env.stderr, &redactor)?;
             }
             writeln!(env.stderr, "{}", reason.message())?;

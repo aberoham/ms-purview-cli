@@ -324,6 +324,7 @@ async fn also_reads_several_reports_as_one_set() {
     assert_eq!(m1["copies"], alone_m1["copies"].as_u64().unwrap() + 1);
     assert_eq!(m1["locations"], alone_m1["locations"].as_u64().unwrap() + 1);
     assert_eq!(by_key("IMM3")["copies"], 3);
+    assert_eq!(by_key("IMM3")["locations"], 2);
     assert_eq!(by_key("<m9@contoso.example>")["copies"], 1);
     // The records keep their shape.
     assert_eq!(
@@ -388,6 +389,13 @@ async fn also_reads_several_reports_as_one_set() {
     assert!(document["results"]
         .to_string()
         .contains("sam@contoso.example"));
+    assert!(
+        profile
+            .stderr
+            .contains("unique items by key: 3 by Internet message ID, 1 by Immutable ID, 1 by"),
+        "{}",
+        profile.stderr
+    );
     assert!(
         profile.stderr.contains("5 unique items") && profile.stderr.contains("2 reports read"),
         "{}",
@@ -457,7 +465,40 @@ async fn also_reads_several_reports_as_one_set() {
         "{}",
         wrong.stderr
     );
+    // A file that is no zip keeps its code and says which --also it was.
+    let text = dir.path().join("notes.zip");
+    std::fs::write(&text, b"not a zip").unwrap();
+    let hostile = run(
+        dir.path(),
+        &[
+            "--json",
+            "parse",
+            "items",
+            first,
+            "--also",
+            text.to_str().unwrap(),
+        ],
+    )
+    .await;
+    assert_eq!(hostile.code, 1);
+    let error = &hostile.document.as_ref().unwrap()["error"];
+    assert_eq!(error["code"], "HostileZip");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("--also number 1: "),
+        "{error}"
+    );
     let second = second_report(dir.path());
+    // A folder of a report's files is read by --also as its zip is.
+    let folder = unzipped(&second);
+    let by_folder = run(
+        dir.path(),
+        &["parse", "items", first, "--also", folder.to_str().unwrap()],
+    )
+    .await;
+    assert_eq!(by_folder.stdout, pooled.stdout);
     let second = second.to_str().unwrap();
     // --max-unique counts the set: each report alone is within 4.
     let over = run(

@@ -687,12 +687,10 @@ fn of_also(index: usize, error: PurviewError) -> PurviewError {
         return error;
     }
     match error {
-        PurviewError::NotAReportZip(why) => {
-            PurviewError::NotAReportZip(format!("--also number {index}: {why}"))
-        }
-        PurviewError::ReportFolderRefused(why) => {
-            PurviewError::ReportFolderRefused(format!("--also number {index}: {why}"))
-        }
+        PurviewError::NotAReportZip(_)
+        | PurviewError::ReportFolderRefused(_)
+        | PurviewError::HostileZip(_)
+        | PurviewError::RecordTooLarge { .. } => error.context(format!("--also number {index}")),
         other => other,
     }
 }

@@ -256,22 +256,12 @@ impl Classified<'_> {
                     ..Branch::default()
                 }),
             },
-            Node::Not { inner, .. } => {
-                let mut inner = &**inner;
-                while let Node::Group { inner: grouped, .. } = inner {
-                    inner = grouped;
-                }
-                one(Branch {
-                    no_teams: matches!(
-                        inner,
-                        Node::Leaf(leaf) if matches!(
-                            leaf.kind,
-                            LeafKind::Restriction(Restriction::Kind(KindValue::MicrosoftTeams))
-                        )
-                    ),
-                    ..Branch::default()
-                })
-            }
+            // The parser's rule decides whether a negation leaves Teams
+            // out, a negated group included.
+            Node::Not { .. } => one(Branch {
+                no_teams: super::parser::excludes_teams(node),
+                ..Branch::default()
+            }),
             Node::Group { inner, .. } => self.branches(inner),
             Node::Or(children) => {
                 let mut all = Vec::new();
@@ -538,7 +528,8 @@ pub fn participants_warning(kql: &str, config: &GuardConfig) -> Option<String> {
 /// conjunction of leaves requires.
 #[derive(Debug, Clone, Default)]
 struct Branch {
-    /// The addresses of its positive `participants:` restrictions.
+    /// The addresses of its positive `participants:` restrictions, at
+    /// most two of them.
     participants: Vec<String>,
     /// It has a positive `from:` or specific text.
     held: bool,
@@ -551,7 +542,8 @@ impl Branch {
     fn and(&self, other: &Branch) -> Branch {
         let mut participants = self.participants.clone();
         for address in &other.participants {
-            if !participants.contains(address) {
+            // Two different addresses are all the warning needs.
+            if participants.len() < 2 && !participants.contains(address) {
                 participants.push(address.clone());
             }
         }

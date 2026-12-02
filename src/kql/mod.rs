@@ -333,6 +333,10 @@ mod tests {
             // No Teams messages can match.
             (format!("{a} AND {b} AND kind:email"), false),
             (format!("{a} AND {b} AND NOT kind:microsoftteams"), false),
+            (
+                format!("{a} AND {b} AND NOT (kind:microsoftteams OR subject:meeting)"),
+                false,
+            ),
         ] {
             assert_eq!(
                 guard::participants_warning(&kql, &config).is_some(),

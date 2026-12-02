@@ -606,7 +606,8 @@ pub fn parse_date(text: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()
 }
 
-/// Every token of `query`, or the first construct the grammar refuses.
+/// Every token of `query`, or one error for every construct the lexer
+/// refuses (`KqlError::others`).
 pub fn tokens(query: &str) -> Result<Vec<Token>, KqlError> {
     if let Some(index) = web_url_at(query) {
         return Err(KqlError::new(

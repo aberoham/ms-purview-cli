@@ -178,7 +178,8 @@ fn deeper(depth: usize, column: usize) -> Result<usize, KqlError> {
     Ok(depth + 1)
 }
 
-/// Parses `query`, or names the first construct the grammar refuses.
+/// Parses `query`, or names every construct the lexer refuses; an error
+/// of structure is found only when there is none, and one at a time.
 pub fn parse(query: &str) -> Result<Node, KqlError> {
     let tokens = tokens(query)?;
     let end = query.chars().count() + 1;

@@ -104,6 +104,9 @@ pub struct ReportFlags {
     /// `--expect-digest`, checked: the digest the plan must have.
     pub expect_digest: Option<String>,
     pub allow_concurrent: bool,
+    /// `--after-running`: wait for the case's unfinished item reports and
+    /// exports first.
+    pub after_running: bool,
     pub no_wait: bool,
     pub no_download: bool,
     pub strict: bool,
@@ -632,8 +635,8 @@ fn export_warnings(basis: &Basis, teams_context: bool, growth: bool) -> Vec<Stri
 fn concurrent_message(case: CaseId, active: &[Active]) -> String {
     format!(
         "case {case} has {} item report{} or export{} not yet finished that may be a duplicate \
-         ({}); nothing was sent. Wait for {} with 'purview operation get {case} <op> --wait', or \
-         pass --allow-concurrent to start another",
+         ({}); nothing was sent. Wait for {} with 'purview operation get {case} <op> --wait' or \
+         run the command with --after-running, or pass --allow-concurrent to start another",
         active.len(),
         if active.len() == 1 { "" } else { "s" },
         if active.len() == 1 { "" } else { "s" },
@@ -690,15 +693,66 @@ impl WriteCommand for Report {
             .allow_generic
             .then_some(self.flags.reason.as_deref())
             .flatten();
-        let checked = check_search(
-            preflight.graph,
-            &self.flags.case,
-            &self.flags.search,
-            &guard,
-            generic_reason,
-            preflight.log,
-        )
-        .await?;
+        // With --after-running the case's unfinished item reports and
+        // exports are waited for first, and the search is then read again,
+        // so that the plan shows the search as it is after the wait.
+        let wait_started = preflight.clock.elapsed();
+        let deadline = wait_started + self.flags.timing.timeout;
+        // The case's operations as the wait last read them, and the case
+        // waited in: after a wait, the search is read again under the same
+        // deadline and Ctrl-C.
+        let mut listed: Option<Vec<super::action::Active>> = None;
+        let mut waited_in: Option<crate::routes::CaseId> = None;
+        let checked = loop {
+            let (interrupt, clock) = (preflight.interrupt, preflight.clock);
+            let email = preflight.account.email.clone();
+            let read = check_search(
+                preflight.graph,
+                &self.flags.case,
+                &self.flags.search,
+                &guard,
+                generic_reason,
+                preflight.log,
+            );
+            let checked = match waited_in {
+                None => read.await?,
+                Some(case) => {
+                    match super::action::bounded(interrupt, clock, deadline, read).await {
+                        Ok(checked) => checked?,
+                        Err(interrupted) => {
+                            return Ok(super::action::stopped_wait(
+                                &email,
+                                case,
+                                "item report or export",
+                                interrupted,
+                                clock.elapsed().saturating_sub(wait_started),
+                                &[],
+                            ))
+                        }
+                    }
+                }
+            };
+            if self.flags.after_running && !preflight.dry_run {
+                match super::action::wait_for_active(
+                    preflight,
+                    checked.case,
+                    &EXPORT_ACTIONS,
+                    "item report or export",
+                    self.flags.timing,
+                    wait_started,
+                )
+                .await?
+                {
+                    super::action::Waited::Stopped(stopped) => return Ok(*stopped),
+                    super::action::Waited::Finished => {
+                        waited_in = Some(checked.case);
+                        continue;
+                    }
+                    super::action::Waited::Clear(active) => listed = Some(active),
+                }
+            }
+            break checked;
+        };
         let Checked {
             case,
             search,
@@ -707,8 +761,13 @@ impl WriteCommand for Report {
             uncommon,
             ..
         } = checked.clone();
-        let active =
-            active_operations(preflight.graph, case, &EXPORT_ACTIONS, preflight.log).await?;
+        // With --after-running, the list the wait read last.
+        let active = match listed {
+            Some(active) => active,
+            None => {
+                active_operations(preflight.graph, case, &EXPORT_ACTIONS, preflight.log).await?
+            }
+        };
         let basis = latest_estimate(preflight.graph, case, &search, preflight.log).await?;
         let limit = self.volume.unwrap_or_default().max_export_size;
         let (size_block, size_warning, size_line) =

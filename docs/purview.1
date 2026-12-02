@@ -85,7 +85,7 @@
 .Op Fl -allow-generic Fl -reason Ar TEXT
 .Op Fl -agreed-term Ar TEXT
 .No ...
-.Op Fl -allow-concurrent
+.Op Fl -allow-concurrent | Fl -after-running
 .Op Fl -no-wait
 .Op Fl -no-download
 .Op Fl -strict
@@ -103,7 +103,7 @@
 .Op Fl -agreed-term Ar TEXT
 .No ...
 .Op Fl -expect-digest Ar SHA256
-.Op Fl -allow-concurrent
+.Op Fl -allow-concurrent | Fl -after-running
 .Op Fl -no-wait
 .Op Fl -no-download
 .Op Fl -strict
@@ -122,7 +122,7 @@
 .Op Fl -agreed-term Ar TEXT
 .No ...
 .Op Fl -expect-digest Ar SHA256
-.Op Fl -allow-concurrent
+.Op Fl -allow-concurrent | Fl -after-running
 .Op Fl -no-wait
 .Op Fl -no-download
 .Op Fl -strict
@@ -207,6 +207,14 @@
 .Ar ZIP | CASE OP
 .Nm
 .Cm parse failures
+.Ar ZIP | CASE OP
+.Nm
+.Cm parse coverage
+.Op Fl -also Ar ZIP
+.No ...
+.Op Fl -mailbox Ar ADDRESS
+.No ...
+.Op Fl -all
 .Ar ZIP | CASE OP
 .Nm
 .Cm parse summary
@@ -768,8 +776,32 @@ see
 .Sx THE GUARD .
 .It Fl -allow-concurrent
 Proceed even if an unfinished estimate in the case may be a duplicate.
+.It Fl -after-running
+Wait until the case has no unfinished estimate, then read the search again, show
+the plan and ask for approval as usual; a
+.Fl -yes
+given with it approves the plan made after the wait.
+The wait lists the case's operations at the interval of
+.Fl -poll-interval
+for at most
+.Fl -wait-timeout ,
+which also bound the wait for the command's own operation afterwards.
+At the deadline the command exits 5
+.Pq Li WaitTimeout ,
+and on Ctrl-C 130, with nothing sent.
+A dry run does not wait.
+An unfinished entry of the operation list that cannot be read, or whose
+status the tool does not know, is not waited for: the command is then refused
+as without the flag.
+Progress lines go to a terminal only.
+Conflicts with
+.Fl -allow-concurrent
+and
+.Fl -no-wait .
 .It Fl -no-wait
 Submit the estimate and stop, printing the resume commands.
+The command waits by default and takes no
+.Fl -wait .
 .It Fl -no-download
 Wait for completion without downloading or checking the report zip.
 .It Fl -strict
@@ -899,8 +931,32 @@ which the command checks itself before it sends.
 .It Fl -allow-concurrent
 Proceed even if an unfinished item report or export in the case may be a
 duplicate.
+.It Fl -after-running
+Wait until the case has no unfinished item report or export, then read the
+search again, show the plan and ask for approval as usual; a
+.Fl -yes
+given with it approves the plan made after the wait.
+The wait lists the case's operations at the interval of
+.Fl -poll-interval
+for at most
+.Fl -wait-timeout ,
+which also bound the wait for the command's own operation afterwards.
+At the deadline the command exits 5
+.Pq Li WaitTimeout ,
+and on Ctrl-C 130, with nothing sent.
+A dry run does not wait.
+An unfinished entry of the operation list that cannot be read, or whose
+status the tool does not know, is not waited for: the command is then refused
+as without the flag.
+Progress lines go to a terminal only.
+Conflicts with
+.Fl -allow-concurrent
+and
+.Fl -no-wait .
 .It Fl -no-wait
 Submit the report and stop, printing the resume command.
+The command waits by default and takes no
+.Fl -wait .
 .It Fl -no-download
 Wait for completion without downloading or reading the report zip.
 .It Fl -strict
@@ -1039,8 +1095,32 @@ which the command checks itself before it sends.
 .It Fl -allow-concurrent
 Proceed even if an unfinished item report or export in the case may be a
 duplicate.
+.It Fl -after-running
+Wait until the case has no unfinished item report or export, then read the
+search again, show the plan and ask for approval as usual; a
+.Fl -yes
+given with it approves the plan made after the wait.
+The wait lists the case's operations at the interval of
+.Fl -poll-interval
+for at most
+.Fl -wait-timeout ,
+which also bound the wait for the command's own operation afterwards.
+At the deadline the command exits 5
+.Pq Li WaitTimeout ,
+and on Ctrl-C 130, with nothing sent.
+A dry run does not wait.
+An unfinished entry of the operation list that cannot be read, or whose
+status the tool does not know, is not waited for: the command is then refused
+as without the flag.
+Progress lines go to a terminal only.
+Conflicts with
+.Fl -allow-concurrent
+and
+.Fl -no-wait .
 .It Fl -no-wait
 Submit the export and stop, printing the resume command.
+The command waits by default and takes no
+.Fl -wait .
 .It Fl -no-download
 Wait for completion without downloading any files.
 .It Fl -strict
@@ -1604,6 +1684,72 @@ joined by location and subtype.
 Table columns:
 .Li LOCATION , SUBTYPE , SOURCES , MESSAGE .
 Accepts no subcommand-specific flags.
+.It Cm parse coverage Ar ZIP | CASE OP
+Local command.
+Read several estimates of one query, the first given as
+.Ar ZIP
+and each other with
+.Fl -also ,
+and list each location that failed in at least one of them, with whether
+another run searched it in full.
+A run shows a location searched in full only when its
+.Pa Locations-*.csv
+has a row for it with the status
+.Li Succeeded ,
+its
+.Pa Statistics-*.csv
+has no error for it, and both files could be read in full; a location that is
+absent from a run's failures is not thereby shown to be searched.
+.Li COVERAGE
+is
+.Li searchedInFull
+when at least one run shows it so,
+.Li failed
+when a run records a failure and no run shows it searched in full, and
+.Li notEstablished
+when no run records a failure and none shows it searched in full.
+Rows are sorted
+.Li failed ,
+.Li notEstablished ,
+.Li searchedInFull ,
+then by location and subtype.
+Locations and subtypes are joined without regard to case, and a failure that
+names no subtype counts against every subtype of its location in that run.
+Every path must be an estimate, and the
+.Li Query
+that each Locations file repeats must be the same in every row of every run,
+or the command fails,
+while a run that gives no query is read with a warning; a zip
+does not say which search it is of, so two searches with the same query are
+not told apart.
+Table columns:
+.Li LOCATION , SUBTYPE , COVERAGE , FULL , FAILED , RUNS , MESSAGE ,
+where
+.Li FULL
+and
+.Li FAILED
+count runs.
+JSON entries have
+.Li location , subType , coverage , runsSearchedInFull , runsFailed , runs
+and
+.Li failureMessage .
+Without
+.Fl -json ,
+a last line on standard error counts the locations that failed in
+at least one run, and those that no run shows searched in full.
+Exits 0 whatever is found.
+.Bl -tag -width Ds
+.It Fl -also Ar ZIP
+Repeatable.
+Another estimate of the same query, as a zip or a folder of its files.
+.It Fl -mailbox Ar ADDRESS
+Repeatable.
+Show the locations with this address whatever the runs found, compared without
+regard to case; an address that no run lists is shown once as
+.Li notEstablished .
+.It Fl -all
+List every location, not only those that failed in a run.
+.El
 .It Cm parse summary Ar ZIP | CASE OP
 Local command.
 Display parsed
@@ -1856,6 +2002,7 @@ every format:
 .Cm download ,
 .Cm parse locations ,
 .Cm parse failures ,
+.Cm parse coverage ,
 .Cm parse summary ,
 .Cm parse profile ,
 .Cm kql ,
@@ -2161,9 +2308,9 @@ restriction on a full address.
 is narrowed if any child is narrowed;
 .Li OR
 is narrowed only if every child is narrowed;
-.Li NOT , from\&: , to\&: , cc\&: , bcc\&: , kind\&: ,
+.Li NOT , from\&: , to\&: , cc\&: , bcc\&: , kind\&: , sent
 and
-.Li sent
+.Li date
 do not narrow.
 .Pp
 The parser accepts only a small KQL subset: upper-case
@@ -2175,12 +2322,18 @@ nested at most 64 deep together; address properties
 with full addresses;
 .Li subject\&:
 with a phrase or word;
-.Li kind:email
+.Li kind:email ,
+.Li kind:microsoftteams
 or
-.Li kind:microsoftteams ;
+.Li kind:im ;
 .Li sent>=YYYY-MM-DD
 or
-.Li sent<=YYYY-MM-DD ;
+.Li sent<=YYYY-MM-DD ,
+and the same with
+.Li date ,
+which is kept as written;
+a full address in quotes after an address property, read as the unquoted
+address;
 non-empty quoted phrases without wildcards; and words with an optional single
 trailing
 .Li * .
@@ -2201,6 +2354,8 @@ or
 web addresses, and control or invisible characters fail with
 .Li KqlNotUnderstood ,
 except tabs and line breaks outside quotes, which separate tokens.
+When several constructs are refused, the one error message numbers each with
+its column, up to 10 of them.
 .Pp
 To classify a phrase, word, or
 .Li subject\&:
@@ -2615,7 +2770,10 @@ reached
 on
 .Cm operation get Fl -wait , Cm case close Fl -wait , Cm estimate , report ,
 or
-.Cm export create .
+.Cm export create ,
+including the wait of
+.Fl -after-running ,
+which ends before anything is sent.
 The service continues running the operation; prints resume commands naming the
 same account.
 .It 130
@@ -2662,6 +2820,39 @@ purview estimate 00000000-0000-4000-8000-000000000001 \e
 purview estimate 00000000-0000-4000-8000-000000000001 \e
   orders-api-mail --yes --strict
 .Ed
+.Pp
+A script runs the estimate, checks
+.Li collection ,
+and then runs the report or export.
+Under
+.Fl -strict ,
+an exit 4 from
+.Cm estimate
+is not always a failure.
+Under
+.Fl -json ,
+when the document's
+.Li results.result.operationStatus
+is
+.Li succeeded
+and every
+.Li code
+in
+.Li outcome.reasons
+is
+.Li FailedLocations
+or
+.Li EvidenceMissing ,
+the estimate exists, and a report or export may go on with the caveat that a
+location was not searched in full or that the collection could not be
+checked.
+Treat any other exit 4 as a failure.
+The report or export still checks the size and age of the search's latest
+estimate itself.
+After the search changes, run
+.Cm estimate
+again before a report or export, which by default refuse an estimate older
+than the search's last change.
 .Pp
 Collect a metadata-only item report with a profile:
 .Bd -literal -offset indent

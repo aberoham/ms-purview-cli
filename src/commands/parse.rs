@@ -1,4 +1,4 @@
-//! `purview parse locations|failures|summary|items|profile <zip>` (`docs/SPEC.md`
+//! `purview parse locations|failures|coverage|summary|items|profile <zip>` (`docs/SPEC.md`
 //! section 3.5): local, no sign-in. The zip is read through the limits of
 //! `report::ReportLimits`, which `cli` takes from `config.json`.
 
@@ -11,14 +11,19 @@ use super::Produced;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
 use crate::output::{sanitize, write_rows, OutputFormat, OutputOptions};
-use crate::report::estimate::{by_hits, FailedLocation, LocationRow};
+use crate::report::estimate::{
+    self, by_hits, Coverage, FailedLocation, LocationCoverage, LocationRow, RunEvidence,
+};
 use crate::report::items::{self, Dedup, Filters, Tally};
 use crate::report::profile::{self, Identity, Options};
-use crate::report::{ReportFiles, ReportLimits};
+use crate::report::{EvidenceOf, Kind, ReportFiles, ReportLimits};
 
 pub const LOCATION_COLUMNS: &[&str] = &["LOCATION", "SUBTYPE", "COUNT", "SIZE", "STATUS"];
 pub const FAILURE_COLUMNS: &[&str] = &["LOCATION", "SUBTYPE", "SOURCES", "MESSAGE"];
 pub const SUMMARY_COLUMNS: &[&str] = &["FILE", "KEY", "VALUE"];
+pub const COVERAGE_COLUMNS: &[&str] = &[
+    "LOCATION", "SUBTYPE", "COVERAGE", "FULL", "FAILED", "RUNS", "MESSAGE",
+];
 pub const PROFILE_COLUMNS: &[&str] = &["SECTION", "NAME", "COUNT"];
 /// The width `NAME` is cut to in the table; JSON keeps the whole name.
 const PROFILE_NAME_WIDTH: usize = 80;
@@ -216,6 +221,187 @@ pub fn run(
         What::Failures => failures(env, output, &files, noun),
         What::Summary => summary(env, output, &files, noun),
     }
+}
+
+/// `parse coverage`.
+#[derive(Debug, Clone)]
+pub struct CoverageRequest {
+    /// The estimates of one query: the first path, then each `--also`.
+    pub paths: Vec<PathBuf>,
+    /// `--mailbox`: locations to show whatever the runs found.
+    pub mailboxes: Vec<String>,
+    /// `--all`: every location, not only those with a failure.
+    pub all: bool,
+}
+
+/// Reads several estimates of one query and prints, for each location
+/// that failed in at least one of them, whether another run searched it
+/// in full, or `failed` when none did (`docs/SPEC.md` section 3.5). Each `--mailbox` is shown
+/// whatever was found, as `notEstablished` when no run lists it. Exit 0
+/// whatever is found. The paths are the user's own arguments and are not
+/// repeated: a run is named by its position.
+pub fn coverage(
+    env: &mut Env,
+    output: &OutputOptions,
+    request: &CoverageRequest,
+    limits: ReportLimits,
+) -> Result<Produced> {
+    // Warnings wait until every run is read and checked, so that a failure
+    // under --json leaves standard error empty.
+    let mut warnings: Vec<u8> = Vec::new();
+    let mut runs = Vec::new();
+    for (index, path) in request.paths.iter().enumerate() {
+        let number = index + 1;
+        let noun = crate::report::source::noun(path);
+        let files = ReportFiles::read_any(path, limits)
+            .map_err(|error| unreadable(error, noun).context(format!("reading run {number}")))?;
+        if files.kind != Kind::Estimate {
+            return Err(PurviewError::NotAReportZip(format!(
+                "run {number} has no Statistics-*.csv, so it is not an estimate {noun}; \
+                 coverage compares estimates"
+            )));
+        }
+        let mut own: Vec<u8> = Vec::new();
+        warn_missing_columns_of(&mut own, &files, noun);
+        for line in String::from_utf8_lossy(&own).lines() {
+            let line = line.strip_prefix("warning: ").unwrap_or(line);
+            let _ = writeln!(warnings, "warning: run {number}: {line}");
+        }
+        runs.push(files);
+    }
+    // A zip does not say which search it is of. The query its Locations
+    // file repeats is the one check that the runs belong together; two
+    // searches can share a query.
+    let mut first: Option<(usize, &str)> = None;
+    for (index, files) in runs.iter().enumerate() {
+        let number = index + 1;
+        if files.locations.as_ref().is_some_and(|l| l.mixed_queries) {
+            return Err(PurviewError::message(format!(
+                "run {number} holds rows of more than one query, so its locations cannot be \
+                 compared with another run's"
+            )));
+        }
+        match (
+            files.locations.as_ref().and_then(|l| l.query.as_deref()),
+            first,
+        ) {
+            (None, _) => {
+                let _ = writeln!(
+                    warnings,
+                    "warning: run {number} does not give its query, so it could not be checked \
+                     to be an estimate of the same query as the others"
+                );
+            }
+            (Some(query), None) => first = Some((number, query)),
+            (Some(query), Some((earlier, expected))) => {
+                if query != expected {
+                    return Err(PurviewError::message(format!(
+                        "run {earlier} and run {number} are estimates of different queries, so \
+                         their locations cannot be compared"
+                    )));
+                }
+            }
+        }
+    }
+    let evidence: Vec<RunEvidence<'_>> = runs
+        .iter()
+        .enumerate()
+        .map(|(index, files)| {
+            let checked = files.collection(EvidenceOf::Estimate)
+                != crate::report::estimate::Collection::Unchecked;
+            if !checked {
+                let _ = writeln!(
+                    warnings,
+                    "warning: run {} cannot show a location searched in full: its Locations or \
+                     Statistics file is missing, lacks a column or has a row that cannot be \
+                     read; only its failures are counted",
+                    index + 1
+                );
+            }
+            RunEvidence {
+                locations: files.locations.as_ref(),
+                errors: files
+                    .statistics_errors
+                    .as_ref()
+                    .map(|read| read.errors.as_slice()),
+                checked,
+            }
+        })
+        .collect();
+    let _ = env.stderr.write_all(&warnings);
+    let all = estimate::coverage(&evidence);
+    let named = |location: &LocationCoverage| {
+        request
+            .mailboxes
+            .iter()
+            .any(|mailbox| mailbox.eq_ignore_ascii_case(&location.location))
+    };
+    let failed_once = all.iter().filter(|l| l.runs_failed > 0).count();
+    let failed_always = all
+        .iter()
+        .filter(|l| l.coverage == Coverage::Failed)
+        .count();
+    let mut shown: Vec<LocationCoverage> = all
+        .iter()
+        .filter(|location| request.all || location.runs_failed > 0 || named(location))
+        .cloned()
+        .collect();
+    // A named mailbox no run lists: its coverage cannot be established.
+    let mut absent: Vec<&String> = Vec::new();
+    for mailbox in &request.mailboxes {
+        let listed = all
+            .iter()
+            .any(|location| mailbox.eq_ignore_ascii_case(&location.location));
+        let repeated = absent
+            .iter()
+            .any(|earlier| earlier.eq_ignore_ascii_case(mailbox));
+        if !listed && !repeated {
+            absent.push(mailbox);
+        }
+    }
+    for mailbox in absent {
+        shown.push(LocationCoverage {
+            location: mailbox.clone(),
+            sub_type: None,
+            coverage: Coverage::NotEstablished,
+            runs_searched_in_full: 0,
+            runs_failed: 0,
+            runs: runs.len(),
+            message: None,
+        });
+    }
+    estimate::sort_coverage(&mut shown);
+    if output.format == OutputFormat::Json {
+        let count = shown.len();
+        return Ok(Produced::success(Some(output.untrusted_json_value(
+            serde_json::to_value(&shown)?,
+            count,
+            &env.redactor,
+        )?)));
+    }
+    let text = |text: &str| crate::redact::shown(text, &env.redactor);
+    let table: Vec<Vec<String>> = shown
+        .iter()
+        .map(|location| {
+            vec![
+                text(&location.location),
+                text(location.sub_type.as_deref().unwrap_or_default()),
+                location.coverage.as_str().to_owned(),
+                location.runs_searched_in_full.to_string(),
+                location.runs_failed.to_string(),
+                location.runs.to_string(),
+                text(location.message.as_deref().unwrap_or_default()),
+            ]
+        })
+        .collect();
+    write_rows(&mut env.stdout, output, COVERAGE_COLUMNS, &table)?;
+    let _ = writeln!(
+        env.stderr,
+        "{} runs of one query: {failed_once} locations failed in at least one, and \
+         {failed_always} of them have no run that shows them searched in full",
+        runs.len()
+    );
+    Ok(Produced::success(None))
 }
 
 /// An I/O error as a message that names the kind of path given (`noun`:

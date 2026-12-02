@@ -163,7 +163,7 @@ nothing else on stdout, whatever the exit code; their summary and any reasons go
 | 1 | Failure, including argument errors, guard refusals and `WriteRefused` | `{"error": {"code", "status", "message"}}` |
 | 3 | Write not applied: no `--yes` in a non-interactive run, the user declined, or the plan's digest is not the one given with `--expect-digest` | `{"plan": {…}, "applied": false, "error": {"code": "ConfirmationRequired", "Declined" or "DigestMismatch", "status": 0, "message"}}` |
 | 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, or items that failed to parse or join | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, with `resultInfo` in the message. The envelope is printed whole even under `--results-only` |
-| 5 | Wait deadline reached | Operation waits: `{"caseId", "operationId", "status", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`. Case-close waits: `{"caseId", "caseStatus", "elapsedSeconds", "resume": ["purview case get <case>"], "error": {"code": "WaitTimeout", …}}` |
+| 5 | Wait deadline reached | The wait of `--after-running`: `{"caseId", "waitingFor", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`, with nothing sent. Operation waits: `{"caseId", "operationId", "status", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`. Case-close waits: `{"caseId", "caseStatus", "elapsedSeconds", "resume": ["purview case get <case>"], "error": {"code": "WaitTimeout", …}}` |
 | 130 | Interrupted (Ctrl-C) while waiting or downloading (`download`, `operation get --check`, and the download of `estimate`, `report` and `export create`) | As exit 5, with code `Interrupted`. `download` alone prints `results` and `count` for the files already published, with `error` beside them, whole even under `--results-only` (section 3.5) |
 
 `resume` names the account the command ran as (`purview --account=<email> …`, attached so that a name beginning with `-` stays a value), so that it
@@ -460,7 +460,7 @@ Settled in PR 2.2:
 - `{query_summary}` turns a line break or tab between the query's tokens into a space and
   drops white space at either end; the query sent is the one the guard checked, unchanged.
 - The plan warns when the query has no end date (`kql::parser::has_end_date`: every branch
-  of an OR needs a `sent<=`, or a negated `sent>=`), because a later estimate, report or
+  of an OR needs a `sent<=` or `date<=`, or a negated `sent>=` or `date>=`), because a later estimate, report or
   export also finds items sent after today.
 - The description is `--description`, or `naming.search_description`; with
   `--allow-generic`, `Guard overridden with --allow-generic: <reason>` follows it; then
@@ -937,6 +937,26 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
 - `parse locations <zip> [--top N] [--with-hits] [--subtype primary|archive|system]`: sorted
   by `Count` descending, ties broken by `Location` ascending, then `LocationSubType`.
 - `parse failures <zip>`
+- `parse coverage <zip> [--also ZIP]… [--mailbox ADDRESS]… [--all]` (#63): several estimates
+  of one query, read together. Each location, keyed by location and subtype, gets
+  `coverage`: `searchedInFull` when at least one run has a row for it with the status
+  `Succeeded` (the only status seen beside `Failed`, Observed), no Statistics error for it, and a collection check that could be made (not
+  `unchecked`); else `failed` when a run records a failure for it; else `notEstablished`.
+  Absence from a run's failures is not evidence. Locations and subtypes are joined ignoring
+  case, and a failure that names no subtype counts against every subtype of its location in
+  that run. The order of the runs does not matter,
+  except for which `failureMessage` and which spelling of a location and subtype are kept. Shown: the locations with a failure in at least
+  one run, each `--mailbox` (compared ignoring case; one `notEstablished` entry with a null
+  `subType` when no run lists it), or every location with `--all`; sorted `failed`,
+  `notEstablished`, `searchedInFull`, then by location and subtype. Entries are
+  `{"location", "subType", "coverage", "runsSearchedInFull", "runsFailed", "runs",
+  "failureMessage"}`. Every path must be an estimate (`NotAReportZip` otherwise), and the
+  `Query` of every row of every run must be equal or the command fails; a run without one is
+  a warning. Warnings are written only once every run has been read and checked.
+  A zip does not say which search it is of, so the query is the only check that the runs
+  belong together. Errors and warnings name a run by its position, never its path. Exit 0
+  whatever is found. A `<case> <search>` form, and naming in `estimate`'s result the
+  locations that also failed before, are not built.
 - `parse summary <zip>`
 - `parse items <zip> [filters] [--include-copilot] [--jsonl | --json [--force-buffer]]
   [--all-rows] [--max-unique N]`. The default is `--jsonl`: one line per unique item, written after the
@@ -2718,10 +2738,10 @@ or_expr    = and_expr { "OR" and_expr }
 and_expr   = unary { "AND" unary }
 unary      = "NOT" unary | primary
 primary    = "(" or_expr ")" | restriction | phrase | word
-restriction= addr_prop ":" address
+restriction= addr_prop ":" ( address | '"' address '"' )
            | "subject" ":" ( phrase | word )
-           | "kind" ":" ( "email" | "microsoftteams" )
-           | "sent" ( ">=" | "<=" ) date
+           | "kind" ":" ( "email" | "microsoftteams" | "im" )
+           | ( "sent" | "date" ) ( ">=" | "<=" ) date
 addr_prop  = "participants" | "from" | "to" | "cc" | "bcc"
 phrase     = '"' { any char except '"' } '"'      (non-empty, no wildcard)
 word       = letter-or-digit start, then letters, digits, - _ . / @ ; optional single trailing *
@@ -2738,6 +2758,25 @@ date       = YYYY-MM-DD
   properties not listed above, `=`, `<`, `>`, wildcards inside a word, and `*` in an address.
 - Property names are case-insensitive. Values keep their case. `kind:` values are compared
   ignoring case.
+- The forms the Purview portal writes are read (Observed in portal queries, #72): `date>=`
+  and `date<=`, `kind:im`, and a full address in quotes after an address property. `date`
+  is its own restriction and is never rewritten as `sent`, because `date` also applies to
+  files (Docs); the end-date warning counts `date<=` as it counts `sent<=` (Assumption:
+  whether the two give the same hits on mail is not checked). `kind:im` is a filter like
+  the other kinds and never shows that Teams messages are left out. A quoted address reads
+  as the unquoted one: the text between the quotes must pass the address check whole, so a
+  display name, a space or a `*` there is refused. A `*` inside a phrase stays refused,
+  with a hint to write the words unquoted and joined with `AND` (what Purview matches for
+  a wildcard inside a phrase is not checked).
+- Every refused construct of the lexer is reported in one error, not only the first: after
+  one, reading goes on after that construct's end, the next space or parenthesis outside
+  quotes. One refused construct gives the message it always gave, `the query is not
+  understood at column N: …`; several give `the query is not understood in K places: (1)
+  column N: …; (2) column M: …`, on one line, under the same code and the same rule on
+  what a reason may quote. At most 10 are listed, and the count says when there are more.
+  A quote left open ends the list, because nothing after it can be read; a web address or
+  a hidden character anywhere in the query is reported alone, before anything else is read. Errors of structure (a missing operator, unbalanced parentheses)
+  are found only in a query with no refused construct, and still one at a time.
 - An address that fails the address check below is refused as a value (`KqlNotUnderstood`),
   for every address property, so every `participants:` leaf that parses is a full address.
 - A control character other than tab, line feed and carriage return, or a default-ignorable
@@ -2775,7 +2814,8 @@ date       = YYYY-MM-DD
   restriction reads `participants://…`);
 - it has no `*`;
 - the part before `@` is not empty;
-- it is not quoted.
+- with the query flags it is not quoted; in `--kql`, quotes around the whole address are
+  allowed and it is checked without them.
 
 A bare domain is refused as a value.
 
@@ -2849,7 +2889,7 @@ must also match a narrowing leaf:
 |---|---|
 | specific phrase or word, `subject:` with a specific value | true |
 | `participants:` with a valid address | true |
-| generic phrase or word, `from:`/`to:`/`cc:`/`bcc:`, `kind:`, `sent` | false |
+| generic phrase or word, `from:`/`to:`/`cc:`/`bcc:`, `kind:`, `sent`, `date` | false |
 | `NOT x` | false |
 | `a AND b AND …` | true if any child is narrowed |
 | `a OR b OR …` | true only if every child is narrowed |
@@ -3029,6 +3069,25 @@ looks for any `notStarted` or `running` operation that might be a duplicate:
 
 The plan names each one with id and creation time, as "may be a duplicate". Approval then
 also needs `--allow-concurrent`; `--yes` alone is not enough.
+
+**`--after-running`** (#48) on `estimate`, `report` and `export create`, in conflict with
+`--allow-concurrent`: before the plan, the command lists the case's operations until none of
+its kind is unfinished (`action::wait_for_active`), at the interval and for at most the
+timeout of `--poll-interval` and `--wait-timeout`, which bound the wait for the command's
+own operation separately afterwards. It then reads the search again and plans, so the plan
+and the approval are of the case after the wait; a `--yes` given up front approves that
+plan. The recheck after approval lists the operations once more, and an operation started
+in between is refused as before. At the deadline the command exits 5, and on Ctrl-C 130,
+with `{"caseId", "waitingFor": [ids], "elapsedSeconds", "resume": [ … ], "error"}` and no
+POST (`Planned::Stopped`); `resume` names the account, as for an operation wait. One
+deadline covers the whole wait, the search reads between two waits included; a list read
+is abandoned at the deadline or on Ctrl-C, and one that ends after the deadline does not
+count, whatever it says, a failed one included; the read of the search after a wait is
+under the same deadline and Ctrl-C. A dry run does not wait. An unfinished entry that
+cannot be read, or whose status the tool does not know, is not waited for, and the plan is
+made from that same list, so it is blocked as without the flag. A read that fails while waiting ends the command with that error.
+Progress lines follow the rule of an operation wait (a terminal, without `--verbose`). The
+flag conflicts with `--no-wait`, whose runs take no timing flags.
 
 PR 1.4 checks whether `GET …/operations/{id}?$expand=search` (Docs: estimate and export
 operations have a `search` relationship) returns the search. If it does, the preflight

@@ -18,7 +18,7 @@ the binary has `purview version`, `purview auth login` (device code, or
 `export attachment`,
 `operation list` and
 `operation get` (with
-`--wait` and `--check`), `download`, `parse locations`, `parse failures`,
+`--wait` and `--check`), `download`, `parse locations`, `parse failures`, `parse coverage`,
 `parse summary`, `parse items`, `parse profile`, `kql`, and the global options `--verbose`, `--timeout`,
 `--trace` and `--wrap-untrusted`. `case create`, `case close`, `search create`,
 `search source add`, `estimate`, `report` and `export create` are the write
@@ -191,7 +191,9 @@ run with `python3`.
   `zipread::Bounded`.
   `commands/estimate.rs` is `estimate`: a plan that a duplicate blocks
   without `--allow-concurrent` (`safety::Blocked::Concurrent`,
-  `ConcurrentOperation`), then `after_send` and the volume warning (`report::volume`, the `volume`
+  `ConcurrentOperation`), or that `--after-running` waits out before the
+  plan (`action::wait_for_active`, through `Preflight`'s `interrupt`; the
+  deadline and Ctrl-C are `Planned::Stopped`, exit 5 or 130, nothing sent), then `after_send` and the volume warning (`report::volume`, the `volume`
   limits of `config.json`, read only as far as a command's `volume_use()`
   is true); `--strict` adds `FailedLocations` or `EvidenceMissing`, never
   a volume reason. `commands/report.rs` is `report`: the same preflight
@@ -211,8 +213,11 @@ run with `python3`.
   file is `export create` (`Collect::Export`): the `ExportResultRequest`
   body (`exportFormat: msg`), the plan's export warnings, and every part
   downloaded, with only the `Reports-` part read.
-  `commands/parse.rs` is `parse locations|failures|
-  summary|items|profile`, local; each takes a zip or folder path, or a
+  `commands/parse.rs` is `parse locations|failures|coverage|
+  summary|items|profile`, local (`coverage` reads several estimates of one
+  query through `report::estimate::coverage`, where only a row with the status `Succeeded`, in a run whose collection
+  could be checked and that records no failure for it, shows a location
+  searched in full); each takes a zip or folder path, or a
   case id and an operation id (`downloaded`: the operation's report in
   the data directory, found through `manifest.json` by the evidence rule,
   else `ReportNotDownloaded`; `cli`'s `report_path`); `parse items` writes JSON Lines through
@@ -305,8 +310,9 @@ run with `python3`.
   `mod.rs`
   (`ReportFiles`, the zip's `Kind`, `ReportLimits` from `limits`).
 - `src/kql/` is the guard of `docs/SPEC.md` section 6.3. `lexer.rs` lexes
-  each restriction (`participants:…`, `subject:…`, `kind:…`, `sent>=…`)
-  as one token with its value checked; `parser.rs` is the
+  each restriction (`participants:…`, `subject:…`, `kind:…`, `sent>=…`,
+  `date>=…`) as one token with its value checked, and reports every
+  refused construct in one `KqlError` (`others`, at most `MAX_PROBLEMS`); `parser.rs` is the
   recursive-descent parser, with nesting bounded at 64; `classify.rs` holds
   the eight classification rules (rule 7 looks words up in the bundled
   `common-words.txt`, from SCOWL by `tests/scripts/common-words.py`; its

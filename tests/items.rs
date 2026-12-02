@@ -382,6 +382,12 @@ async fn also_reads_several_reports_as_one_set() {
     )
     .await;
     assert_eq!(profile.code, 0, "{}", profile.stderr);
+    let document = profile.document.clone().unwrap();
+    let alone_profile = run(dir.path(), &["--json", "parse", "profile", first]).await;
+    assert_ne!(document, alone_profile.document.unwrap());
+    assert!(document["results"]
+        .to_string()
+        .contains("sam@contoso.example"));
     assert!(
         profile.stderr.contains("5 unique items") && profile.stderr.contains("2 reports read"),
         "{}",
@@ -414,6 +420,72 @@ async fn also_reads_several_reports_as_one_set() {
         run_missing.stderr
     );
     assert!(!run_missing.stderr.contains("missing.zip"));
+    // Under --all-rows the rows of the reports read before it stay.
+    let partial = run(
+        dir.path(),
+        &[
+            "parse",
+            "items",
+            first,
+            "--also",
+            missing.to_str().unwrap(),
+            "--all-rows",
+        ],
+    )
+    .await;
+    assert_eq!(partial.code, 1);
+    assert_eq!(partial.lines().len(), 7);
+    // A report that is not an item report says which --also it was.
+    let estimate = zip_of(
+        &dir.path().join("second"),
+        &[("Locations-2026-07-10.csv", LOCATIONS.to_owned())],
+    );
+    let wrong = run(
+        dir.path(),
+        &[
+            "parse",
+            "items",
+            first,
+            "--also",
+            estimate.to_str().unwrap(),
+        ],
+    )
+    .await;
+    assert_eq!(wrong.code, 1);
+    assert!(
+        wrong.stderr.starts_with("Error: --also number 1: "),
+        "{}",
+        wrong.stderr
+    );
+    let second = second_report(dir.path());
+    let second = second.to_str().unwrap();
+    // --max-unique counts the set: each report alone is within 4.
+    let over = run(
+        dir.path(),
+        &[
+            "parse",
+            "items",
+            first,
+            "--also",
+            second,
+            "--max-unique",
+            "4",
+        ],
+    )
+    .await;
+    assert_eq!(over.code, 1);
+    assert!(over.stdout.is_empty());
+    assert!(over.stderr.contains("--max-unique"), "{}", over.stderr);
+    // The same report twice doubles the copies and adds no item.
+    let twice = run(dir.path(), &["parse", "items", first, "--also", first]).await;
+    assert_eq!(twice.lines().len(), 4);
+    let m1 = twice
+        .lines()
+        .into_iter()
+        .find(|line| line["key"] == "<m1@contoso.example>")
+        .unwrap();
+    assert_eq!(m1["copies"], 6);
+    assert_eq!(m1["locations"], 2);
     let blank = run(dir.path(), &["parse", "items", first, "--also", ""]).await;
     assert_eq!(blank.code, 1);
     assert!(blank.stderr.contains("a value is required"));

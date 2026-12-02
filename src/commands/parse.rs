@@ -527,7 +527,7 @@ pub fn items(
         PurviewError::Io(_) if !env.stdout.has_failed() => {
             unreadable(error, &given(index, &request.zip, &request.also))
         }
-        other => other,
+        other => of_also(index, other),
     })?;
     let by_kind = dedup.by_kind();
     let unique = (dedup.len(), dedup.hash_keys());
@@ -626,7 +626,12 @@ pub fn profile(
         request.options,
     )
     // The path is the user's own argument and is not repeated.
-    .map_err(|(index, error)| unreadable(error, &given(index, &request.zip, &request.also)))?;
+    .map_err(|(index, error)| {
+        of_also(
+            index,
+            unreadable(error, &given(index, &request.zip, &request.also)),
+        )
+    })?;
     items_summary(
         &mut env.stderr,
         "parse profile",
@@ -672,6 +677,23 @@ fn given(index: usize, zip: &Path, also: &[PathBuf]) -> String {
             "{} of --also number {index}",
             crate::report::source::noun(path)
         ),
+    }
+}
+
+/// `error` from the report at `index` of the set: one about what the
+/// report holds says which `--also` it came from, under the same code.
+fn of_also(index: usize, error: PurviewError) -> PurviewError {
+    if index == 0 {
+        return error;
+    }
+    match error {
+        PurviewError::NotAReportZip(why) => {
+            PurviewError::NotAReportZip(format!("--also number {index}: {why}"))
+        }
+        PurviewError::ReportFolderRefused(why) => {
+            PurviewError::ReportFolderRefused(format!("--also number {index}: {why}"))
+        }
+        other => other,
     }
 }
 

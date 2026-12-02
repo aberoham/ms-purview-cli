@@ -264,7 +264,8 @@ pub fn coverage(
         let mut own: Vec<u8> = Vec::new();
         warn_missing_columns_of(&mut own, &files, noun);
         for line in String::from_utf8_lossy(&own).lines() {
-            let _ = writeln!(warnings, "run {number}: {line}");
+            let line = line.strip_prefix("warning: ").unwrap_or(line);
+            let _ = writeln!(warnings, "warning: run {number}: {line}");
         }
         runs.push(files);
     }

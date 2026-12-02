@@ -234,8 +234,8 @@ pub fn failed_locations(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Coverage {
-    /// It failed in every run that lists it, and no run shows it searched
-    /// in full.
+    /// A run records a failure for it, and no run shows it searched in
+    /// full.
     Failed,
     /// No run records a failure for it and none shows it searched in
     /// full: it is in no run, or only in runs whose files cannot show a

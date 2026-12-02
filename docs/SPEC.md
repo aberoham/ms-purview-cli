@@ -945,7 +945,7 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
   Absence from a run's failures is not evidence. Locations and subtypes are joined ignoring
   case, and a failure that names no subtype counts against every subtype of its location in
   that run. The order of the runs does not matter,
-  except for which `failureMessage` is kept. Shown: the locations with a failure in at least
+  except for which `failureMessage` and which spelling of a location and subtype are kept. Shown: the locations with a failure in at least
   one run, each `--mailbox` (compared ignoring case; one `notEstablished` entry with a null
   `subType` when no run lists it), or every location with `--all`; sorted `failed`,
   `notEstablished`, `searchedInFull`, then by location and subtype. Entries are

@@ -213,8 +213,8 @@ run with `python3`.
   downloaded, with only the `Reports-` part read.
   `commands/parse.rs` is `parse locations|failures|coverage|
   summary|items|profile`, local (`coverage` reads several estimates of one
-  query through `report::estimate::coverage`, where only a row that did not
-  fail in a run whose collection could be checked shows a location
+  query through `report::estimate::coverage`, where only a row with the status `Succeeded`, in a run whose collection
+  could be checked and that records no failure for it, shows a location
   searched in full); each takes a zip or folder path, or a
   case id and an operation id (`downloaded`: the operation's report in
   the data directory, found through `manifest.json` by the evidence rule,

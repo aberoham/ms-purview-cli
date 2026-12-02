@@ -430,7 +430,7 @@ async fn a_run_of_two_queries_is_refused_and_a_failure_leaves_stderr_empty() {
     assert!(
         found
             .stderr
-            .contains("run 1: warning: 1 Locations or Statistics rows"),
+            .contains("warning: run 1: 1 Locations or Statistics rows"),
         "{}",
         found.stderr
     );

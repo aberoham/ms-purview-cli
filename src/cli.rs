@@ -419,7 +419,7 @@ is searched in full only where a run has a row for it with the status \
 Succeeded and no Statistics error; being absent from a run's failures shows \
 nothing. COVERAGE is searchedInFull, failed (a run records a failure and none \
 shows it searched in full), or notEstablished. The zips must be estimates whose Locations files repeat the \
-same query; a zip does not say which search it is of.",
+same query (a run that gives none is read with a warning); a zip does not say which search it is of.",
         after_help = "\
 Examples:
   purview parse coverage <zip> --also <zip-of-the-rerun>

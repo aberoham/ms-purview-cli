@@ -1643,7 +1643,7 @@ mod or_terms_tests {
         }
         let text = or_terms_text(2);
         assert!(text.starts_with("the query ORs 2 terms or groups of terms:"));
-        // One term, an OR of restrictions alone, and an OR inside a NOT
+        // One term, an OR of restrictions that hold no text, and an OR inside a NOT
         // are not several terms whose hits add up.
         for query in [
             "orders-api AND participants:alex@contoso.example",

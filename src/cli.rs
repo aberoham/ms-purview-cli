@@ -5217,10 +5217,8 @@ mod tests {
                 text.starts_with("Error: an argument that this command does not take"),
                 "{args:?} {text}"
             );
-            assert!(
-                !text.contains("now") && !text.contains("waits by"),
-                "{text}"
-            );
+            let word = args.last().copied().unwrap();
+            assert!(!text.contains(word) && !text.contains("waits by"), "{text}");
         }
     }
 

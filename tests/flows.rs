@@ -225,8 +225,8 @@ async fn read_only_login_asks_for_the_read_scope() {
     )));
 }
 
-/// The identity platform grants every consented permission, so a read-only
-/// session's token lists the write permission too; `auth status` says that
+/// A read-only sign-in was given the write permission too (Observed,
+/// `docs/api-notes.md`), as the mock gives it here; `auth status` says that
 /// the session is read-only all the same.
 #[tokio::test]
 async fn status_says_a_read_only_session_is_one_when_its_token_carries_the_write_scope() {
@@ -276,6 +276,60 @@ async fn status_says_a_read_only_session_is_one_when_its_token_carries_the_write
     assert_eq!(json.json()["results"]["access"], "read-only");
     assert_eq!(json.json()["results"]["graphScope"], GRAPH_SCOPE);
     harness.assert_no_canaries(&run);
+}
+
+/// The line is only for a read-only session whose Graph scope lists the
+/// write permission: not for one with the read permission alone, nor for
+/// the same permission name on another resource. A credential that
+/// records no kind of session has `access: null`.
+#[tokio::test]
+async fn status_adds_no_session_line_without_the_graph_write_scope() {
+    for (access, scope, expected) in [
+        (
+            Some("read-only"),
+            "https://graph.microsoft.com/eDiscovery.Read.All openid profile",
+            serde_json::json!("read-only"),
+        ),
+        (
+            Some("read-only"),
+            "https://graph.microsoft.com/eDiscovery.Read.All \
+             https://other.example/eDiscovery.ReadWrite.All",
+            serde_json::json!("read-only"),
+        ),
+        (None, GRAPH_SCOPE, Value::Null),
+    ] {
+        let harness = Harness::new().await;
+        sign_in_alex(&harness).await;
+        let key = format!("purview:token:{ALEX}");
+        let mut stored = harness.stored(ALEX).unwrap();
+        stored["graph"]["scope"] = serde_json::json!(scope);
+        match access {
+            Some(access) => stored["access"] = serde_json::json!(access),
+            None => {
+                stored.as_object_mut().unwrap().remove("access");
+            }
+        }
+        ms_purview_cli::secrets::store_value(harness.store.as_ref(), &key, &stored.to_string())
+            .unwrap();
+        mount_probe(
+            &harness,
+            "canary-graph-access-0001",
+            json_response(
+                200,
+                graph_fixture("cases-list-top1.json", &harness.graph.uri()),
+            ),
+        )
+        .await;
+        let run = harness.run(&["auth", "status"]).await;
+        assert_eq!(run.outcome.exit_code, 0, "{scope}: {}", run.stderr());
+        assert!(!run.stdout().contains("Session:"), "{}", run.stdout());
+        let json = harness.run(&["--json", "auth", "status"]).await;
+        assert_eq!(
+            json.json()["results"].get("access"),
+            Some(&expected),
+            "{scope}"
+        );
+    }
 }
 
 /// A session that may write gets no such line.

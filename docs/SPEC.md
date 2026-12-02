@@ -232,8 +232,8 @@ also has `access`, the kind of session the stored credential records (`read-writ
 write commands go by. When the session is read-only and the Graph scope still lists
 `eDiscovery.ReadWrite.All`, the text form adds one line under the scope: `Session:
 read-only. The token also carries eDiscovery.ReadWrite.All because the app is consented for
-it; purview refuses every write in this session.` The identity platform grants every
-consented permission whatever the sign-in asked for (Observed), and a field tester stopped
+it; purview refuses every write in this session.` A read-only sign-in was given both
+Graph eDiscovery permissions (Observed, `docs/api-notes.md`), and a field tester stopped
 to ask whether the read-only sign-in had worked (Observed, #73). A 403
 means `denied`; any other failure of the read means `unknown`; each exits 0. A Graph token
 that cannot be had (the identity platform refuses the refresh, or the refreshed credential

@@ -409,7 +409,8 @@ or
 when it records none.
 When a read-only session's Graph scope still lists
 .Li eDiscovery.ReadWrite.All ,
-because the identity platform grants every permission consented for the app,
+which a read-only sign-in was given when the app was consented for it
+.Pq Observed ,
 the text form adds a
 .Li Session: read-only
 line under the scope; every write is refused in such a session.

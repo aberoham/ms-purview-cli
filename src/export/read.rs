@@ -17,7 +17,7 @@
 //! written, however slow one of them is, and the output is the same for
 //! every `--jobs`.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
@@ -140,8 +140,11 @@ struct Tally {
     read: usize,
     failed: usize,
     by_class: BTreeMap<&'static str, (usize, usize)>,
-    /// Records dropped by `--thread-dedup`.
+    /// Records dropped by `--thread-dedup`; without the flag, the records
+    /// written that it would have dropped.
     repeats: usize,
+    /// Whether `--thread-dedup` was given.
+    dedup: bool,
     /// Copilot conversations known only from the `.msg`, dropped unwritten.
     copilot: usize,
     /// The items with an error, for the summary.
@@ -336,19 +339,11 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     }
     let joining = inputs.join.is_some();
     let jobs = request.jobs.clamp(1, MAX_JOBS);
-    let window = 2 * jobs;
     let redactor = env.redactor.clone();
     let probe = env.export_read_probe.clone();
-    // The permits are tokens in a channel of `window`: the reader takes
-    // one before each item and the output thread puts it back.
-    let (permit_tx, permit_rx) = bounded::<()>(window);
-    for _ in 0..window {
-        permit_tx.send(()).expect("the channel holds the window");
-    }
-    let (job_tx, job_rx) = bounded::<Job>(window);
-    let (event_tx, event_rx) = unbounded::<Event>();
     let mut tally = Tally {
         marking: request.matcher.is_some(),
+        dedup: request.thread_dedup,
         ..Tally::default()
     };
     // Parts are numbered in the order the zips were given, whatever the
@@ -358,62 +353,50 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         .iter()
         .map(|(_, name)| name.to_string())
         .collect();
-    let mut buffered: Vec<Value> = Vec::new();
-    // Set once the output has stopped, so that the reader opens no more
-    // zips and walks no more entries for nothing.
-    let stopped = AtomicBool::new(false);
-    let written = std::thread::scope(|scope| {
-        // A thread the system refuses is the command's error. Returning
-        // drops the permits and the receiver, so the threads already
-        // started end.
-        let refused = |_: std::io::Error| {
-            PurviewError::message("export read could not start its threads; try a lower --jobs")
-        };
-        let mut started = {
-            let (event_tx, probe, stopped) = (event_tx.clone(), probe.clone(), &stopped);
-            let (parts, join) = (inputs.parts, inputs.join);
-            std::thread::Builder::new()
-                .spawn_scoped(scope, move || {
-                    let channels = (&permit_rx, &job_tx, &event_tx);
-                    read_zips(request, limits, parts, join, &probe, stopped, channels)
-                })
-                .map(drop)
-                .map_err(refused)
-        };
-        for _ in 0..jobs {
-            if started.is_err() {
-                break;
-            }
-            let (job_rx, event_tx) = (job_rx.clone(), event_tx.clone());
-            let (redactor, probe) = (&redactor, &probe);
-            started = std::thread::Builder::new()
-                .spawn_scoped(scope, move || {
-                    parse_jobs(request, redactor, probe, &job_rx, &event_tx)
-                })
-                .map(drop)
-                .map_err(refused);
+    // Under `--thread-dedup` every item is read twice: a kept record says
+    // how many copies it stands for, and the later copies are known only
+    // once they are read. The first pass counts and writes nothing; it
+    // reads the same open files and its own copy of the report's rows,
+    // and runs no test hook.
+    let copies = if request.thread_dedup {
+        let mut parts = Vec::with_capacity(inputs.parts.len());
+        for (file, part) in &inputs.parts {
+            parts.push((file.try_clone().map_err(unreadable_zip)?, part.clone()));
         }
-        drop((job_rx, event_tx));
-        if let Err(error) = started {
-            stopped.store(true, Ordering::Relaxed);
-            drop((permit_tx, event_rx));
-            return Err(error);
-        }
-        // Returning drops the receiver and the permits, which ends every
-        // thread: a worker's send fails, and the reader's next permit.
-        let written = write_in_order(
-            env,
+        let source = (limits, parts, inputs.join.clone());
+        let quiet = ReadProbe::default();
+        pipeline(
             request,
-            marker.as_deref(),
-            &probe,
-            event_rx,
-            permit_tx,
-            &mut tally,
-            &mut buffered,
-        );
-        stopped.store(true, Ordering::Relaxed);
-        written
-    });
+            source,
+            &redactor,
+            &quiet,
+            jobs,
+            |events, permits| Ok(count_copies(request, events, permits)),
+        )?
+    } else {
+        Copies::default()
+    };
+    let mut buffered: Vec<Value> = Vec::new();
+    let source = (limits, inputs.parts, inputs.join);
+    let written = pipeline(
+        request,
+        source,
+        &redactor,
+        &probe,
+        jobs,
+        |events, permits| {
+            let sink = (marker.as_deref(), &probe, &copies);
+            write_in_order(
+                env,
+                request,
+                sink,
+                events,
+                permits,
+                &mut tally,
+                &mut buffered,
+            )
+        },
+    );
     written?;
     let reasons = reasons(&tally);
     let exit_code = if reasons.is_empty() { 0 } else { 4 };
@@ -447,6 +430,142 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         exit_code,
         document: None,
     })
+}
+
+/// What a pass reads: the zip limits, each items zip's open file and part
+/// name, and the report's rows.
+type Source = (ZipLimits, Vec<(File, Arc<str>)>, Option<Join>);
+
+/// One pass over the items: the reader thread and `jobs` workers, with
+/// `consume` on the calling thread taking the events and returning each
+/// permit. The window is `2 × jobs` items.
+fn pipeline<T>(
+    request: &ReadRequest,
+    (limits, parts, join): Source,
+    redactor: &Redactor,
+    probe: &ReadProbe,
+    jobs: usize,
+    consume: impl FnOnce(Receiver<Event>, Sender<()>) -> Result<T>,
+) -> Result<T> {
+    let window = 2 * jobs;
+    // The permits are tokens in a channel of `window`: the reader takes
+    // one before each item and the output thread puts it back.
+    let (permit_tx, permit_rx) = bounded::<()>(window);
+    for _ in 0..window {
+        permit_tx.send(()).expect("the channel holds the window");
+    }
+    let (job_tx, job_rx) = bounded::<Job>(window);
+    let (event_tx, event_rx) = unbounded::<Event>();
+    // Set once the output has stopped, so that the reader opens no more
+    // zips and walks no more entries for nothing.
+    let stopped = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // A thread the system refuses is the command's error. Returning
+        // drops the permits and the receiver, so the threads already
+        // started end.
+        let refused = |_: std::io::Error| {
+            PurviewError::message("export read could not start its threads; try a lower --jobs")
+        };
+        let mut started = {
+            let (event_tx, stopped) = (event_tx.clone(), &stopped);
+            std::thread::Builder::new()
+                .spawn_scoped(scope, move || {
+                    let channels = (&permit_rx, &job_tx, &event_tx);
+                    read_zips(request, limits, parts, join, probe, stopped, channels)
+                })
+                .map(drop)
+                .map_err(refused)
+        };
+        for _ in 0..jobs {
+            if started.is_err() {
+                break;
+            }
+            let (job_rx, event_tx) = (job_rx.clone(), event_tx.clone());
+            started = std::thread::Builder::new()
+                .spawn_scoped(scope, move || {
+                    parse_jobs(request, redactor, probe, &job_rx, &event_tx)
+                })
+                .map(drop)
+                .map_err(refused);
+        }
+        drop((job_rx, event_tx));
+        if let Err(error) = started {
+            stopped.store(true, Ordering::Relaxed);
+            drop((permit_tx, event_rx));
+            return Err(error);
+        }
+        // Returning drops the receiver and the permits, which ends every
+        // thread: a worker's send fails, and the reader's next permit.
+        let consumed = consume(event_rx, permit_tx);
+        stopped.store(true, Ordering::Relaxed);
+        consumed
+    })
+}
+
+/// How many records each kept record stands for under `--thread-dedup`:
+/// the records dropped as repeats, by the Internet message ID or the
+/// thread key they repeat.
+#[derive(Default)]
+struct Copies {
+    ids: HashMap<[u8; 32], u64>,
+    keys: HashMap<[u8; 32], u64>,
+}
+
+impl Copies {
+    fn note(&mut self, seen: &Seen) {
+        let slot = match seen.dropped {
+            Some(Repeats::Id(id)) => self.ids.entry(id),
+            Some(Repeats::Key(key)) => self.keys.entry(key),
+            None => return,
+        };
+        let count = slot.or_default();
+        *count = count.saturating_add(1);
+    }
+
+    /// The record itself, and each record dropped as a repeat of the ID
+    /// or the key that it was the first to bring.
+    fn of(&self, seen: &Seen) -> u64 {
+        let count = |counts: &HashMap<[u8; 32], u64>, slot: &Option<[u8; 32]>| {
+            slot.as_ref().and_then(|slot| counts.get(slot)).copied()
+        };
+        1u64.saturating_add(count(&self.ids, &seen.first.0).unwrap_or(0))
+            .saturating_add(count(&self.keys, &seen.first.1).unwrap_or(0))
+    }
+}
+
+/// The first pass of `--thread-dedup`: the records in zip order, as the
+/// second pass will see them, with the repeats counted and nothing
+/// written. It stops at a zip that cannot be read; the second pass
+/// reports that.
+fn count_copies(request: &ReadRequest, events: Receiver<Event>, permits: Sender<()>) -> Copies {
+    let mut copies = Copies::default();
+    let mut next = 0;
+    let mut waiting: BTreeMap<usize, Option<Value>> = BTreeMap::new();
+    let mut threads = Threads::default();
+    for event in events.iter() {
+        match event {
+            Event::Walked(_) => {}
+            Event::Record(index, record, _) => {
+                waiting.insert(index, Some(record));
+            }
+            Event::Failed(index, _) => {
+                waiting.insert(index, None);
+            }
+        }
+        while let Some(record) = waiting.remove(&next) {
+            let Some(record) = record else {
+                return copies;
+            };
+            let copilot = !request.filters.include_copilot
+                && record["class"].as_str().is_some_and(is_copilot_class);
+            if !copilot {
+                copies.note(&threads.see(&record));
+            }
+            let _ = permits.send(());
+            next += 1;
+        }
+    }
+    copies
 }
 
 fn too_many() -> PurviewError {
@@ -661,12 +780,10 @@ fn parse_jobs(
 /// The calling thread: records put back in zip order, repeats dropped
 /// under `--thread-dedup`, the rest written, each permit returned once its
 /// item is done with.
-#[allow(clippy::too_many_arguments)]
 fn write_in_order(
     env: &mut Env,
     request: &ReadRequest,
-    marker: Option<&str>,
-    probe: &ReadProbe,
+    (marker, probe, copies): (Option<&str>, &ReadProbe, &Copies),
     events: Receiver<Event>,
     permits: Sender<()>,
     tally: &mut Tally,
@@ -728,9 +845,17 @@ fn write_in_order(
             let counts = tally.by_class.entry(class).or_default();
             counts.0 += 1;
             tally.read += 1;
-            let repeat = request.thread_dedup && threads.repeat(&record);
-            if repeat {
+            let seen = threads.see(&record);
+            if seen.dropped.is_some() {
                 tally.repeats += 1;
+            }
+            let repeat = request.thread_dedup && seen.dropped.is_some();
+            // A record with an error keeps its few fields and has no count.
+            if request.thread_dedup && !repeat && record["error"].is_null() {
+                record["copies"] = json!(copies.of(&seen));
+            }
+            if repeat {
+                // Counted above.
             } else if request.json {
                 if !request.force_buffer && buffered.len() == JSON_MAX_ITEMS {
                     return Err(too_many());
@@ -774,33 +899,55 @@ struct Threads {
     keys: HashSet<[u8; 32]>,
 }
 
+/// What `Threads` made of one record.
+#[derive(Default)]
+struct Seen {
+    /// What the record repeats, when `--thread-dedup` drops it.
+    dropped: Option<Repeats>,
+    /// The Internet message ID and the thread key, each when this record
+    /// is the first kept with it.
+    first: (Option<[u8; 32]>, Option<[u8; 32]>),
+}
+
+/// What a dropped record repeats.
+enum Repeats {
+    Id([u8; 32]),
+    Key([u8; 32]),
+}
+
 impl Threads {
     /// Whether `record` repeats one kept before; if not, it is noted. A
     /// record with an Internet message ID repeats only a record kept with
     /// the same ID, so that two messages are never taken for one whatever
     /// their order; one without an ID repeats any record kept with its
     /// thread key. A record with an error, or with no row in the report
-    /// given, is never a repeat: it is what the exit code is about.
-    fn repeat(&mut self, record: &Value) -> bool {
+    /// given, is never dropped: it is what the exit code is about.
+    fn see(&mut self, record: &Value) -> Seen {
         // An unjoined copy is kept whatever it repeats, and noted, so that a
         // later copy is a repeat of it. A copy with an error is kept and not
         // noted, so that a later readable copy is not lost.
         if !record["error"].is_null() {
-            return false;
+            return Seen::default();
         }
         let kept = record["joined"] == Value::Bool(false);
         let key = thread_key(record);
         let id = text(&record["internetMessageId"]).map(|id| digest(id.trim()));
-        let repeat = match (&id, &key) {
-            (Some(id), _) => self.ids.contains(id),
-            (None, Some(key)) => self.keys.contains(key),
-            (None, None) => false,
+        let repeats = match (id, key) {
+            (Some(id), _) => self.ids.contains(&id).then_some(Repeats::Id(id)),
+            (None, Some(key)) => self.keys.contains(&key).then_some(Repeats::Key(key)),
+            (None, None) => None,
         };
-        if kept || !repeat {
-            self.ids.extend(id);
-            self.keys.extend(key);
+        let mut first = (None, None);
+        if kept || repeats.is_none() {
+            first = (
+                id.filter(|id| self.ids.insert(*id)),
+                key.filter(|key| self.keys.insert(*key)),
+            );
         }
-        repeat && !kept
+        Seen {
+            dropped: repeats.filter(|_| !kept),
+            first,
+        }
     }
 }
 
@@ -1442,10 +1589,17 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
             unchecked(Unchecked::Query),
         );
     }
-    if tally.repeats > 0 {
+    if tally.repeats > 0 && tally.dedup {
         let _ = writeln!(
             log,
             "  repeats dropped by --thread-dedup: {}",
+            tally.repeats
+        );
+    } else if tally.repeats > 0 {
+        let _ = writeln!(
+            log,
+            "  records that repeat an earlier one: {}; --thread-dedup drops them and gives \
+             each kept record its copies",
             tally.repeats
         );
     }

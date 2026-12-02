@@ -261,7 +261,11 @@ run with `python3`.
   `cfbInvalid`), and the command's own thread puts records back in zip
   order, drops `--thread-dedup` repeats (`thread_key`), writes them and
   returns each permit after its item is written. The output must stay
-  byte for byte the same for every `--jobs`. `msg::parse_msg_with` takes
+  byte for byte the same for every `--jobs`. Under `--thread-dedup` the
+  pipeline (`pipeline`) runs twice: `count_copies` counts the repeats and
+  writes nothing, then `write_in_order` gives each kept record its
+  `copies`; without the flag the summary says how many records it would
+  drop. `msg::parse_msg_with` takes
   `ParseOptions`: the body wanted (`--body`), the transport headers, and
   `match_text`, which also reads the text body (`MsgItem::match_body`)
   and the HTML's link targets for matching.

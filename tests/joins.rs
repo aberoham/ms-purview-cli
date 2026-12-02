@@ -560,6 +560,44 @@ async fn thread_dedup_drops_a_repeat_of_conversation_date_and_sender() {
         "{}",
         run.stderr()
     );
+    // The kept record stands for itself and the copy dropped; a record
+    // with an error has no count.
+    let records = lines(&run);
+    assert_eq!(copies(&records), [Some(2), Some(1), Some(1), None, None]);
+    assert!(records[3].get("copies").is_none());
+    // Without the flag every record is written as before, with no count,
+    // and the summary names the flag.
+    let run = harness.run(&["export", "read", &zip]).await;
+    let records = lines(&run);
+    assert_eq!(records.len(), 6);
+    assert!(records.iter().all(|record| record.get("copies").is_none()));
+    assert!(
+        run.stderr()
+            .contains("records that repeat an earlier one: 1; --thread-dedup drops them"),
+        "{}",
+        run.stderr()
+    );
+    assert!(
+        !run.stderr().contains("repeats dropped"),
+        "{}",
+        run.stderr()
+    );
+    // The same line under --json.
+    let run = harness.run(&["--json", "export", "read", &zip]).await;
+    assert!(
+        run.stderr()
+            .contains("records that repeat an earlier one: 1;"),
+        "{}",
+        run.stderr()
+    );
+}
+
+/// Each record's `copies`, in order.
+fn copies(records: &[Value]) -> Vec<Option<u64>> {
+    records
+        .iter()
+        .map(|record| record["copies"].as_u64())
+        .collect()
 }
 
 /// A copy with no report row is never dropped: it is what exit 4 is about.
@@ -585,6 +623,9 @@ async fn thread_dedup_keeps_an_unjoined_copy_and_counts_it_as_seen() {
         .map(|record| record["entry"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(entries, [entry(1), entry(2)]);
+    // The dropped copy is counted on the first record kept with its ID;
+    // the unjoined copy, kept in its own right, stands for itself.
+    assert_eq!(copies(&lines(&run)), [Some(2), Some(1)]);
     // With the unjoined copy first, the joined copy after it is a repeat.
     let third = report(&harness, &[row(3, PART, "IPM.Note")]);
     let zip = items(
@@ -610,6 +651,7 @@ async fn thread_dedup_keeps_an_unjoined_copy_and_counts_it_as_seen() {
     let records = lines(&run);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["joined"], false);
+    assert_eq!(records[0]["copies"], 2);
     // Without the report, copies after the first are repeats.
     let run = harness
         .run(&["export", "read", &zip, "--thread-dedup"])
@@ -640,6 +682,7 @@ async fn thread_dedup_keeps_an_unjoined_copy_and_counts_it_as_seen() {
     let records = lines(&run);
     assert_eq!(records.len(), 2);
     assert_eq!(records[1]["body"], "Text");
+    assert_eq!(copies(&records), [None, Some(1)]);
 }
 
 /// Two records with Internet message IDs repeat only when the IDs do; a
@@ -695,6 +738,18 @@ async fn thread_dedup_compares_message_ids_first() {
         entries,
         [entry(1), entry(2), entry(7), entry(8), entry(5), entry(6)]
     );
+    // Receipt 1 stands for itself, its copy by ID and the ID-less copy
+    // with its key; every count together is every record read.
+    let counts = copies(&lines(&run));
+    assert_eq!(
+        counts,
+        [Some(3), Some(1), Some(1), Some(1), Some(1), Some(1)]
+    );
+    assert_eq!(counts.iter().flatten().sum::<u64>(), 8);
+    // A run with nothing to drop says nothing about repeats.
+    let zip = items(&harness, &[(1, note("One", "Text").build())]);
+    let run = harness.run(&["export", "read", &zip]).await;
+    assert!(!run.stderr().contains("repeat"), "{}", run.stderr());
 }
 
 /// `docs/SPEC.md` section 8.7: `--cut-quoted` and `--thread-dedup` give the

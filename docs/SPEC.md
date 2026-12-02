@@ -1104,7 +1104,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--body text\|html\|none` | default `text` |
 | `--max-body-chars N` | default 200,000; longer bodies are cut and `bodyTruncated` set |
 | `--cut-quoted` | cut at the first quoted-reply marker |
-| `--thread-dedup` | drop an item with the same Internet message ID as an earlier kept item, or, for an item without one, the same conversation (the report's, else the normalised subject), date (the report's, else the sent time) and sender; an item with no Internet message ID and missing any of the three is kept. An item with an error, or one that did not join a row of `--report`, is always kept, and an item with an error is not remembered, so a later readable copy is kept too; applied after reordering |
+| `--thread-dedup` | drop an item with the same Internet message ID as an earlier kept item, or, for an item without one, the same conversation (the report's, else the normalised subject), date (the report's, else the sent time) and sender; an item with no Internet message ID and missing any of the three is kept. An item with an error, or one that did not join a row of `--report`, is always kept, and an item with an error is not remembered, so a later readable copy is kept too; applied after reordering. Each kept record has `copies`, and the items are read twice to count them |
 | `--headers` | include transport headers when present |
 | `--max-entry-bytes SIZE` | default 64 MiB per `.msg` |
 | `--jobs N` | parse threads, 1 to 16, default 4 |
@@ -1279,7 +1279,17 @@ Settled in PR 5.2b (the join, the selection and the thread options):
   `joined: false`, and one without an ID or a whole key, are never dropped: the first two
   are what exit 4 is about. An unjoined record's ID and key still count as seen; a record
   with an error's do not, so that a later readable copy is kept. Dropped records are counted in the
-  summary as repeats. On the private export it kept 10 of 31 items, one for each distinct
+  summary as repeats. A kept record has `copies` (issue #56): itself, plus each record
+  dropped as a repeat of the ID or of the key that it was the first kept record to carry,
+  so that the counts of a run add up to its records without an error. An unjoined copy
+  kept after the first stands for itself; a record with an error has no `copies`. A kept
+  record is written before its later copies are read, so the items are read twice (Abe's
+  decision, 2 December 2026): a first pass with the same options, the same open files and
+  its own copy of the report's rows counts the repeats by the digest of the ID or key and
+  writes nothing, then the second pass writes. Memory stays bounded by the window and the
+  digests; the run takes about twice as long. Without `--thread-dedup` there is one pass
+  and no `copies`, stdout is unchanged, and the summary says how many records the flag
+  would drop and names it. On the private export it kept 10 of 31 items, one for each distinct
   Internet message ID (Observed); with `--body html` every body there kept its markup to the
   closing `</html>` (Observed).
 - `--json` past 10,000 items is refused before anything is read when no selection, filter
@@ -1999,7 +2009,8 @@ Every sink (stdout, stderr, trace, manifest) writes through the `Redactor` (sect
 6. Results go to an output thread (the command's own thread) with a reorder buffer, which
    writes in zip order. The buffer holds at most `W` entries.
 7. `--thread-dedup` runs on the output thread after reordering, so output is the same for
-   every `--jobs` value.
+   every `--jobs` value. Under it the pipeline runs twice: the first pass writes nothing and
+   counts the repeats, and the second writes each kept record with its `copies`.
 
 **Peak memory** is about `W × (max-entry-bytes + parsed item)` for the window, plus the CSV
 join map. The join map is roughly 1 KB per report row (Assumption), held for the whole run.

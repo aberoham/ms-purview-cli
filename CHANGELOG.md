@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `export read --thread-dedup` gives each record it keeps `copies`, the number of records it stands for: itself and every record dropped as a repeat of it. To count them it reads the items twice, so a run with the flag takes about twice as long; memory use stays bounded. A record with an error has no `copies` (#56).
+- `export read` without `--thread-dedup` now says in its stderr summary how many records repeat an earlier one, and names the flag. Its records are unchanged (#56).
 - `export read` without `--report` now says in its stderr summary that `date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` are null in every record, and that `sent` and `received` are each message's own times. `export read --help` and the manual page say the same. No record changes (#57).
 - `contrib/install.sh` records the checkout's commit in the build, so `purview version` prints it instead of `unknown`, with `-dirty` appended when the working tree has changes. A `PURVIEW_BUILD_COMMIT` already set is kept. Nothing is recorded when git cannot identify the checkout (#84).
 - A run that opened a trace directory (`--trace DIR`, on a command that signs in) now ends with one line on stderr, `trace: N exchanges recorded in DIR, one file each`, whatever the run's outcome, so the operator knows what to remove afterwards; it also counts any exchange whose file could not be written, and the tool tries to remove such a file (#65).

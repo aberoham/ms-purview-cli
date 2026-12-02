@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- The note after an unclear site or OneDrive add in `search source add` now says that Graph refuses a duplicate site source (Observed), so the add may be sent again.
-- `docs/auth.md` records that `Group.ReadBasic.All` alone returns an empty `resourceProvisioningOptions`, so the team lookup keeps `GroupMember.Read.All`; `docs/api-notes.md` records that check and the acceptance run of a search over a dozen people, their OneDrives and a site.
+- The note after an unclear site add in `search source add` now says that Graph refused a duplicate site source, with and without a trailing slash (Observed), so the add may be sent again. A duplicate OneDrive source is still not observed.
+- `docs/auth.md` records that, with `Group.ReadBasic.All` alone, the two group reads returned an empty `resourceProvisioningOptions` for a known team (Observed), so that permission cannot support the team check and the lookup keeps `GroupMember.Read.All` (Derived); `docs/api-notes.md` records that check and the acceptance run of a search over a dozen people, their OneDrives and a site.
 
 ## v0.6.0 - 2026-12-01
 

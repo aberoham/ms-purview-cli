@@ -77,8 +77,9 @@ use the delegated permission `GroupMember.Read.All`.
   `ConsistencyLevel` header and `Team` as a value of
   `resourceProvisioningOptions` worked with the tool's own token once the
   grant held the permission (`docs/api-notes.md`, "PR 7.1: `--team` with the
-  tool's own build"). A Microsoft 365 group that is not a team is refused with
-  `SourceRefused` before anything is sent (Observed).
+  tool's own build"). For a Microsoft 365 group that is not a team, the directory
+  lookup completed and a dry run returned `SourceRefused` before any Purview write
+  (Observed).
 - When the sign-in holds no permission that allows the group read, Graph
   answers 403, and the command refuses with `SourceRefused`, naming
   `GroupMember.Read.All`. `--person` does not need it.

@@ -793,9 +793,10 @@ recorded here.
   intended list raised no warning. (Observed)
 - **No hold.** Afterwards the case's `custodians`, `noncustodialDataSources` and
   `legalHolds` each read empty to the last page. (Observed)
-- **Not checked:** a search with a dozen people; a duplicate site source; private and
-  shared channels; another permission for the group read,
-  such as `Group.ReadBasic.All`; a group that is not a team.
+- **Not checked in this run:** a search with a dozen people, a duplicate site source,
+  another permission for the group read, such as `Group.ReadBasic.All`, and a group that
+  is not a team (see "PR 7.1: acceptance leftovers" and "`Group.ReadBasic.All` for the
+  team lookup" below); private and shared channels.
 
 ### PR 7.1: acceptance leftovers
 
@@ -820,13 +821,15 @@ test case. Only shapes and status codes are recorded here.
   added to the URL. The search's sources read back unchanged. (Observed, sent from the
   unpublished local build of PR 7.0, since `search source add` never sends a source that
   a read shows present) So a site add whose outcome was unclear can be sent again
-  without adding a second copy. (Derived) A OneDrive, which is also a `siteSource`, was
-  not tried.
+  without adding a second copy. (Derived) A duplicate OneDrive, which is also a
+  `siteSource`, was not tried.
 - **A group that is not a team.** `search create --team` with the id of a Microsoft 365
-  group that is not a team was refused with `SourceRefused`, naming the flag's position
-  and saying that the group is not a team; nothing was sent. (Observed, as a dry run)
+  group that is not a team: the directory lookup completed, and a dry run returned
+  `SourceRefused`, naming the flag's position and saying that the group is not a team,
+  before any Purview write. (Observed)
 - **Not checked:** what a sign-in stored before a grant change does at its next refresh;
-  the portal's Hold policies tab on a case with sources; an alias lookup.
+  the portal's Hold policies tab on a case with sources; an alias lookup with the tool's
+  own token; a duplicate OneDrive source.
 
 ### `Group.ReadBasic.All` for the team lookup
 

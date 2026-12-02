@@ -2231,8 +2231,9 @@ For read/write registrations the script includes delegated `User.Read.All` and
 commands resolve named sources. A read-only registration omits both directory permissions.
 `GroupMember.Read.All` also allows reading group memberships, which the tool never does;
 `docs/auth.md`, "Directory permissions", says what it allows, what the tool reads with it,
-and that `Group.ReadBasic.All` alone was tried and returns an empty
-`resourceProvisioningOptions`, so it cannot replace it (Observed).
+and that with `Group.ReadBasic.All` alone the two reads returned an empty
+`resourceProvisioningOptions` for a known team (Observed), so that permission cannot
+support the team check (Derived).
 
 Each item below carries its own label. The notes record steps 1 to 4 as carried out once by
 hand in the observed tenant. They do not record a Purview role assignment step, or the
@@ -2567,8 +2568,9 @@ one plan that holds several requests, decided with the design on 30 November 202
   read shows that the list does not hold, or that are on hold, are reasons too.
 - **Finishing.** `search source add` (section 3.5) sends a source again only when a
   complete read shows it absent. Graph refused a duplicate `userSource` per source type
-  (`docs/api-notes.md`, PR 7.0), and a duplicate `siteSource`, with or without a trailing
-  slash, with 400 (`docs/api-notes.md`, "PR 7.1: acceptance leftovers").
+  (`docs/api-notes.md`, PR 7.0), and a duplicate `siteSource` for a SharePoint site, with
+  or without a trailing slash, with 400 (Observed; `docs/api-notes.md`, "PR 7.1: acceptance
+  leftovers"). A duplicate OneDrive source is not yet observed.
 - Until every intended source is present the search is incomplete, and with no mailbox
   source yet it still searches every mailbox. The action preflight refuses it either way
   (section 6.4).
@@ -2838,7 +2840,8 @@ After an estimate on a named search, the command compares the Locations file wit
 intended sources (`action::location_warnings`), because Graph once refused a source as
 present that its list did not show (`docs/api-notes.md`, PR 7.0). Which Locations column
 identifies a mailbox and a site, how a person's primary, archive and system mailbox rows
-map to one source, and whether a mailbox with no hits appears at all are not yet observed,
+map to one source are not yet observed (one named mailbox with no hits was listed,
+Observed, `docs/api-notes.md`),
 so the comparison is by subtype, as warnings only: the number of distinct `Site` and
 `OneDriveSite` locations against the sites and OneDrives listed, and no mailbox location at
 all when the list has a mailbox.
@@ -3993,8 +3996,9 @@ phase 6.
 - Read live after PR 7.1 (`docs/api-notes.md`, "PR 7.1: acceptance leftovers"): a
   duplicate `siteSource` is refused with 400, with and without a trailing slash; a search
   with a dozen people, their OneDrives and a site was created under one approval, its
-  description was accepted and its estimate listed every source; a named mailbox with no
-  hits appears in the Locations file.
+  description was accepted and its estimate listed every source. Earlier, in "PR 7.1:
+  `--team` with the tool's own build", one named mailbox with no hits was listed in the
+  Locations file (Observed).
 - Still to read live:
   - an alias lookup, which the tool does not make;
   - what a stored credential's refresh does once its grant gains `User.Read.All`. The

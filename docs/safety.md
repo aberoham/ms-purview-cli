@@ -182,8 +182,9 @@ directory is no longer the one the list holds, are refused
 are read again (`SearchChanged`). Graph's message about a refused source is
 not shown, because it can quote the address or URL. Graph
 refused a duplicate user source per source type (Observed), so sending a
-source the read shows absent is safe; a duplicate site source is not yet
-observed.
+source the read shows absent is safe. Graph also refused a duplicate site
+source, with and without a trailing slash (Observed, `docs/api-notes.md`);
+a duplicate OneDrive source is not yet observed.
 
 ### Actions on a search: `estimate`, `report` and `export create`
 

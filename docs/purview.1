@@ -2631,11 +2631,12 @@ the estimate exists, and a report or export may go on with the caveat that a
 location was not searched in full or that the collection could not be
 checked.
 Treat any other exit 4 as a failure.
-The report or export still checks that estimate's size and age itself.
+The report or export still checks the size and age of the search's latest
+estimate itself.
 After the search changes, run
 .Cm estimate
-again before a report or export, which refuse an estimate older than the
-search's last change.
+again before a report or export, which by default refuse an estimate older
+than the search's last change.
 .Pp
 Collect a metadata-only item report with a profile:
 .Bd -literal -offset indent

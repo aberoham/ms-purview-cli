@@ -257,9 +257,10 @@ every code in outcome.reasons is FailedLocations or EvidenceMissing, the \
 estimate exists and a report or export may go on, with the caveat that a \
 location was not searched in full or that the collection could not be \
 checked. Treat any other exit 4 as a failure. The report or export still \
-checks that estimate's size and age itself. The order is: estimate, check collection, then report or \
+checks the size and age of the search's latest estimate itself. The order is: estimate, check collection, then report or \
 export. After the search changes, run estimate again first, because a \
-report or export refuses an estimate older than the search's last change.
+report or export refuses, unless --allow-large with --reason, an estimate \
+older than the search's last change.
 
 This command changes Purview: it shows a plan and sends it only \
 when approved, by --yes or by answering y at a terminal.",

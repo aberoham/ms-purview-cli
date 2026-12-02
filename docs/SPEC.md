@@ -1861,8 +1861,9 @@ only), read after the first in the order given, and all are de-duplicated togeth
 the key above (#75). An item in more than one report is one unique item, whose `copies`
 and `locations` count across the set; the records keep their shape. `--max-unique` and the
 filters apply to the set, and the report limits to each report. `--all-rows` writes every
-row of each report as it is read, so when a later report fails, the rows of the earlier
-ones are already written and the exit is 1. The stderr summary says how many reports were
+row of each report as it is read, so when a later report fails in JSON Lines mode, the
+rows of the earlier ones are already written and the exit is 1; under `--json` nothing
+but the error document is written. The stderr summary says how many reports were
 read, when more than one, and, except under `--all-rows`, gives the unique items by key
 kind (`unique items by key: N by Internet
 message ID, N by Immutable ID, N by a hash of their fields`), so that a reader sees how

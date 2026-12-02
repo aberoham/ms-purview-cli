@@ -72,15 +72,20 @@ impl What {
 /// (`docs/SPEC.md` section 4.8). Local: the directory is the one
 /// `download` and the actions write to, `<root>/cases/<case>/<op>/`, so
 /// both values are ids. Its `manifest.json` names the files; the report
-/// is the one file that may be the action's evidence, by the rule of
-/// `action::evidence_files`: an export's `Reports-` file, else a file that
-/// is not an items part. Nothing is created, no link is followed, and a
-/// file whose size is not the manifest's is refused.
-pub fn downloaded(root: &Path, case: &Path, op: &str) -> Result<PathBuf> {
+/// is the file that may be the action's evidence, by the rule of
+/// `action::evidence_files`: an export's `Reports-` file, else an
+/// estimate's or item report's file that is not an items part. Of several
+/// such files, the first that reads as a report zip with the action's
+/// evidence is the report, as `operation get --check` chooses it. Nothing
+/// is created, no link below the data root is followed, and a file whose
+/// size is not the manifest's is refused. No message names a path.
+pub fn downloaded(root: &Path, case: &Path, op: &str, limits: ReportLimits) -> Result<PathBuf> {
     use crate::download::manifest::Manifest;
+    use crate::report::EvidenceOf;
     use crate::routes::{CaseId, OperationId};
+    let refused = |what: &str| PurviewError::ReportNotDownloaded(what.to_owned());
     let missing = |what: &str| {
-        PurviewError::ReportNotDownloaded(format!(
+        refused(&format!(
             "{what}; download it with 'purview operation get <case> <op> --check', or give \
              the path of the zip"
         ))
@@ -88,39 +93,61 @@ pub fn downloaded(root: &Path, case: &Path, op: &str) -> Result<PathBuf> {
     let case = case.to_str().and_then(CaseId::parse).ok_or_else(|| {
         PurviewError::message(
             "with <OP>, the first value is a case id: the report is found in the data \
-                 directory without signing in, so a case name or a path cannot be used",
+             directory without signing in, so a case name or a path cannot be used",
         )
     })?;
     let op = OperationId::parse(op)
         .ok_or_else(|| PurviewError::message("<OP> is not an operation id"))?;
+    // The data root is used as it is given, as `download` uses it; below
+    // it, a link or a file where a directory belongs is refused.
     let mut dir = std::path::absolute(crate::config::normalise(root))?;
-    for part in ["cases".to_owned(), case.to_string(), op.to_string()] {
-        if crate::config::check_dir_kind(&dir)?.is_none() {
-            return Err(missing(
-                "no download of this operation is in the data directory",
-            ));
+    let mut parts = vec!["cases".to_owned(), case.to_string(), op.to_string()].into_iter();
+    loop {
+        match std::fs::symlink_metadata(&dir) {
+            Ok(metadata) if crate::config::is_link_like(&metadata) || !metadata.is_dir() => {
+                return Err(refused(
+                    "the download directory of this operation, or one above it in the data \
+                     directory, is a link or is not a directory",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(missing(
+                    "no download of this operation is in the data directory",
+                ));
+            }
+            Err(error) => return Err(error.into()),
         }
-        dir.push(part);
+        match parts.next() {
+            Some(part) => dir.push(part),
+            None => break,
+        }
     }
-    if crate::config::check_dir_kind(&dir)?.is_none() {
-        return Err(missing(
-            "no download of this operation is in the data directory",
-        ));
-    }
-    let manifest = Manifest::load(&dir)?;
+    // The manifest's own refusals name its path, which holds both ids.
+    let manifest = Manifest::load(&dir).map_err(|error| match error {
+        PurviewError::Io(_) => error,
+        _ => refused(
+            "the manifest.json of this operation's download directory cannot be used: it is \
+             a link, too large, not a manifest, or of a version this release does not read",
+        ),
+    })?;
     let (case, op) = (case.to_string(), op.to_string());
-    let mut found: Vec<PathBuf> = Vec::new();
+    let mut found: Vec<(PathBuf, EvidenceOf)> = Vec::new();
     for entry in &manifest.files {
         if !entry.case_id.eq_ignore_ascii_case(&case)
             || !entry.operation_id.eq_ignore_ascii_case(&op)
         {
             continue;
         }
-        let keep = match entry.action.as_str() {
-            "export" => super::download::Keep::Reports,
-            _ => super::download::Keep::NoItems,
+        // Only the actions whose evidence a report is; `download` may
+        // record another by Graph's own name.
+        let (keep, evidence_of) = match entry.action.as_str() {
+            "export" => (super::download::Keep::Reports, EvidenceOf::Report),
+            "report" => (super::download::Keep::NoItems, EvidenceOf::Report),
+            "estimate" => (super::download::Keep::NoItems, EvidenceOf::Estimate),
+            _ => continue,
         };
-        if !keep.allows(&entry.server_file_name) {
+        if entry.server_file_name.is_empty() || !keep.allows(&entry.server_file_name) {
             continue;
         }
         // A manifest names files of its own directory only.
@@ -138,24 +165,31 @@ pub fn downloaded(root: &Path, case: &Path, op: &str) -> Result<PathBuf> {
             continue;
         }
         if metadata.len() != entry.size {
-            return Err(PurviewError::ReportNotDownloaded(
-                "the downloaded report is not the size its manifest records; download it \
-                 again with 'purview download <case> <op> --overwrite'"
-                    .into(),
+            return Err(refused(
+                "the downloaded report is not the size its manifest records; move it aside \
+                 and download it again with 'purview operation get <case> <op> --check'",
             ));
         }
-        if !found.contains(&path) {
-            found.push(path);
+        if !found.iter().any(|(known, _)| *known == path) {
+            found.push((path, evidence_of));
         }
     }
     match found.len() {
         0 => Err(missing("no report of this operation is downloaded")),
-        1 => Ok(found.remove(0)),
-        _ => Err(PurviewError::ReportNotDownloaded(
-            "more than one downloaded file could be this operation's report; give the path \
-             of the one to read"
-                .into(),
-        )),
+        1 => Ok(found.remove(0).0),
+        _ => found
+            .into_iter()
+            .find(|(path, evidence_of)| {
+                ReportFiles::read_for(path, limits, *evidence_of)
+                    .is_ok_and(|files| files.has_evidence_for(*evidence_of))
+            })
+            .map(|(path, _)| path)
+            .ok_or_else(|| {
+                refused(
+                    "more than one downloaded file could be this operation's report and \
+                     none reads as one; give the path of the one to read",
+                )
+            }),
     }
 }
 

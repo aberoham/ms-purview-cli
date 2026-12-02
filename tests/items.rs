@@ -1225,6 +1225,43 @@ async fn a_case_and_operation_find_the_downloaded_report() {
         assert_eq!(by_ids.code, by_path.code, "{command}: {}", by_ids.stdout);
         assert_eq!(by_ids.stdout, by_path.stdout, "{command}");
     }
+    // An entry of another operation in the same manifest is not this
+    // operation's report, and the data directory may come from config.json.
+    let other = dir.path().join("other.zip");
+    std::fs::write(&other, b"another operation's file").unwrap();
+    let op_dir = download_of(dir.path(), &other, "estimate", "Other.zip", "Other.zip");
+    let manifest = std::fs::read_to_string(op_dir.join("manifest.json")).unwrap();
+    let theirs = manifest.replacen(OP, "bbbbbbbbbbbbbbbbbbbbbbbbbbbb0002", 2);
+    let last = theirs.rfind("bbbbbbbbbbbbbbbbbbbbbbbbbbbb0002").unwrap();
+    let first = theirs.find("bbbbbbbbbbbbbbbbbbbbbbbbbbbb0002").unwrap();
+    // Only the second entry is given the other id.
+    let mut mixed = theirs.clone();
+    mixed.replace_range(first..first + 32, OP);
+    assert_ne!(first, last);
+    std::fs::write(op_dir.join("manifest.json"), mixed).unwrap();
+    let found = run_in_data(dir.path(), &["--json", "parse", "locations", CASE, OP]).await;
+    assert_eq!(found.code, 0, "{}", found.stdout);
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let data = dir.path().join("data").to_string_lossy().into_owned();
+    std::fs::write(
+        config.join("config.json"),
+        serde_json::json!({"defaults": {"data_dir": data}}).to_string(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(
+            config.join("config.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+    let by_config = run(dir.path(), &["--json", "parse", "locations", CASE, OP]).await;
+    assert_eq!(by_config.code, 0, "{}", by_config.stdout);
+    assert_eq!(by_config.stdout, found.stdout);
     // The ids are read as the other commands read them.
     let upper = OP.to_uppercase();
     let run = run_in_data(dir.path(), &["--json", "parse", "locations", CASE, &upper]).await;
@@ -1242,6 +1279,11 @@ async fn a_case_and_operation_find_the_downloaded_report() {
         "Items.1.001.zip",
     );
     download_of(dir.path(), &zip, "export", "Reports-x.zip", "Reports-x.zip");
+    // An item report's own action.
+    let reported = tempfile::tempdir().unwrap();
+    download_of(reported.path(), &zip, "report", "Report.zip", "Report.zip");
+    let run = run_in_data(reported.path(), &["--json", "parse", "items", CASE, OP]).await;
+    assert_eq!(run.code, 0, "{}", run.stdout);
     let zip = zip.to_string_lossy().into_owned();
     for command in ["items", "profile"] {
         let by_path = run_in_data(dir.path(), &["--json", "parse", command, &zip]).await;
@@ -1292,7 +1334,9 @@ async fn a_report_that_is_not_downloaded_is_refused_without_guessing() {
     std::fs::write(op_dir.join("Estimate.zip"), b"short").unwrap();
     let run = run_in_data(dir.path(), &ids).await;
     assert_eq!(refused(&run), "ReportNotDownloaded");
-    assert!(run.stdout.contains("--overwrite"), "{}", run.stdout);
+    // The way back downloads the report alone, never the items parts.
+    assert!(run.stdout.contains("operation get <case> <op> --check"));
+    assert!(!run.stdout.contains("purview download"), "{}", run.stdout);
 
     // The file is gone.
     std::fs::remove_file(op_dir.join("Estimate.zip")).unwrap();
@@ -1308,20 +1352,59 @@ async fn a_report_that_is_not_downloaded_is_refused_without_guessing() {
         std::fs::remove_file(op_dir.join("Estimate.zip")).unwrap();
     }
 
-    // Two files that could each be the report.
+    // Of two files that could be the report, the first that reads as one
+    // is read, as `operation get --check` chooses.
     let dir = tempfile::tempdir().unwrap();
     let zip = estimate(dir.path());
-    download_of(dir.path(), &zip, "estimate", "Estimate.zip", "Estimate.zip");
-    download_of(
-        dir.path(),
-        &zip,
-        "estimate",
-        "Other.zip",
-        "Estimate (2).zip",
-    );
+    let other = dir.path().join("other.bin");
+    std::fs::write(&other, b"not a zip").unwrap();
+    download_of(dir.path(), &other, "estimate", "Notes.txt", "Notes.txt");
+    let op_dir = download_of(dir.path(), &zip, "estimate", "Estimate.zip", "Estimate.zip");
+    let path = zip.to_string_lossy().into_owned();
+    let by_path = run_in_data(dir.path(), &["--json", "parse", "locations", &path]).await;
+    let run = run_in_data(dir.path(), &ids).await;
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert_eq!(run.stdout, by_path.stdout);
+    // Neither reads as a report.
+    let size = std::fs::metadata(&zip).unwrap().len() as usize;
+    std::fs::write(op_dir.join("Estimate.zip"), vec![b'x'; size]).unwrap();
     let run = run_in_data(dir.path(), &ids).await;
     assert_eq!(refused(&run), "ReportNotDownloaded");
     assert!(run.stdout.contains("more than one"), "{}", run.stdout);
+
+    // A file recorded under another action is not a report.
+    let dir = tempfile::tempdir().unwrap();
+    let zip = estimate(dir.path());
+    let op_dir = download_of(
+        dir.path(),
+        &zip,
+        "purgeData",
+        "Estimate.zip",
+        "Estimate.zip",
+    );
+    let run = run_in_data(dir.path(), &ids).await;
+    assert_eq!(refused(&run), "ReportNotDownloaded");
+
+    // A manifest that cannot be used, and a linked directory, are refused
+    // without the path, which holds both ids.
+    std::fs::write(op_dir.join("manifest.json"), b"{").unwrap();
+    let run = run_in_data(dir.path(), &ids).await;
+    assert_eq!(refused(&run), "ReportNotDownloaded");
+    assert!(run.stdout.contains("manifest.json"), "{}", run.stdout);
+    assert!(!run.stdout.contains("cases"), "{}", run.stdout);
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = estimate(dir.path());
+        let op_dir = download_of(dir.path(), &zip, "estimate", "Estimate.zip", "Estimate.zip");
+        let moved = dir.path().join("moved");
+        std::fs::rename(&op_dir, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &op_dir).unwrap();
+        let run = run_in_data(dir.path(), &ids).await;
+        assert_eq!(refused(&run), "ReportNotDownloaded");
+        assert!(run.stdout.contains("is a link"), "{}", run.stdout);
+        assert!(!run.stdout.contains("moved"), "{}", run.stdout);
+    }
 
     // A manifest entry cannot point outside its directory.
     let dir = tempfile::tempdir().unwrap();

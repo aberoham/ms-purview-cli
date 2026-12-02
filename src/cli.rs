@@ -2744,7 +2744,7 @@ fn parse_zip(env: &mut Env, output: &OutputOptions, command: ParseCommand) -> Re
     let dir = configuration_dir(env)?;
     let stored = load_config(env, &dir)?;
     let limits = crate::report::ReportLimits::from_config(&stored.extra)?;
-    let zip = report_path(env, zip, op, &stored.extra)?;
+    let zip = report_path(env, zip, op, &stored.extra, limits)?;
     let produced = commands::parse::run(env, output, &zip, limits, what)?;
     Ok(Outcome {
         exit_code: produced.exit_code,
@@ -2761,6 +2761,7 @@ fn report_path(
     zip: PathBuf,
     op: Option<String>,
     extra: &std::collections::BTreeMap<String, serde_json::Value>,
+    limits: crate::report::ReportLimits,
 ) -> Result<PathBuf> {
     let Some(op) = op else {
         return Ok(zip);
@@ -2769,7 +2770,7 @@ fn report_path(
         Some(root) => root,
         None => crate::config::data_dir()?,
     };
-    commands::parse::downloaded(&root, &zip, &op)
+    commands::parse::downloaded(&root, &zip, &op, limits)
 }
 
 impl ItemFilterArgs {
@@ -2918,7 +2919,7 @@ fn parse_items(env: &mut Env, output: &OutputOptions, args: ParseItemsArgs) -> R
     let stored = load_config(env, &dir)?;
     let limits = crate::report::ReportLimits::from_config(&stored.extra)?;
     let request = commands::parse::ItemsRequest {
-        zip: report_path(env, args.zip, args.op, &stored.extra)?,
+        zip: report_path(env, args.zip, args.op, &stored.extra, limits)?,
         filters,
         all_rows: args.all_rows,
         max_unique,
@@ -2961,7 +2962,7 @@ fn parse_profile(env: &mut Env, output: &OutputOptions, args: ParseProfileArgs) 
         None => profile::top_setting(&stored.extra)?,
     };
     let request = commands::parse::ProfileRequest {
-        zip: report_path(env, args.zip, args.op, &stored.extra)?,
+        zip: report_path(env, args.zip, args.op, &stored.extra, limits)?,
         filters,
         max_unique,
         identity,

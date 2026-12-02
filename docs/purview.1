@@ -1483,7 +1483,7 @@ exactly.
 Re-download and replace existing files, including previously verified
 downloads.
 .El
-.It Cm parse locations Ar ZIP
+.It Cm parse locations Ar ZIP | CASE OP
 Local command.
 For every
 .Cm parse
@@ -1517,14 +1517,19 @@ found through the directory's
 .Pa manifest.json :
 an export's
 .Li Reports-
-file, else the one file that is not an items part.
+file, else an estimate's or item report's file that is not an items part.
+Of several such files, the first that reads as a report is read.
 Nothing is looked up on the network, so a case name cannot be used.
-When no such file is downloaded, when its size is not the one recorded, or
-when more than one file could be the report, the command fails with
+When no such file is downloaded, when its size is not the one recorded, when
+the directory is a link or its
+.Pa manifest.json
+cannot be used, or when several files could be the report and none reads as
+one, the command fails with
 .Li ReportNotDownloaded ;
 download the report with
 .Cm operation get Ar CASE OP Fl -check ,
 or give its path.
+.Pp
 List rows of
 .Pa Locations-*.csv
 from an estimate or item report zip, sorted by
@@ -1543,7 +1548,7 @@ Show only locations with at least one hit.
 .It Fl -subtype Cm primary | archive | system
 Keep only primary, archive, or system mailboxes.
 .El
-.It Cm parse failures Ar ZIP
+.It Cm parse failures Ar ZIP | CASE OP
 Local command.
 List failed locations: the union of
 .Pa Locations-*.csv
@@ -1557,7 +1562,7 @@ joined by location and subtype.
 Table columns:
 .Li LOCATION , SUBTYPE , SOURCES , MESSAGE .
 Accepts no subcommand-specific flags.
-.It Cm parse summary Ar ZIP
+.It Cm parse summary Ar ZIP | CASE OP
 Local command.
 Display parsed
 .Pa Summary-*.csv
@@ -1567,7 +1572,7 @@ rows from an estimate or item report zip.
 Table columns:
 .Li FILE , KEY , VALUE .
 Accepts no subcommand-specific flags.
-.It Cm parse items Ar ZIP
+.It Cm parse items Ar ZIP | CASE OP
 Local command.
 Read the
 .Pa Items_N_*.csv
@@ -1657,7 +1662,7 @@ Has no effect with
 .Fl -all-rows ,
 which does not deduplicate.
 .El
-.It Cm parse profile Ar ZIP
+.It Cm parse profile Ar ZIP | CASE OP
 Local command.
 Deduplicate an item report zip as
 .Cm parse items

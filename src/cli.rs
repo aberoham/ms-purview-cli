@@ -31,6 +31,10 @@ use crate::secrets::{delete_value, entry_exists, token_key, CredentialLock};
 use crate::token::{Access, Credential, IdentityEndpoint, StoredPrincipal, StoredTokenProvider};
 use crate::trace::TraceSink;
 
+/// The commands that wait by default and take `--no-wait`, as Clap's
+/// usage names them.
+const WAITS_BY_DEFAULT: &[&str] = &["estimate", "report", "export create"];
+
 /// The command line. Clap never reads the process environment here: flag
 /// defaults come from `Env::vars` (see `FlagDefaults`).
 #[derive(Debug, Clone, Parser)]
@@ -244,7 +248,8 @@ After approval, the estimate is polled to its end, then its report zip is \
 downloaded and read: collection is complete when every location was \
 searched, incomplete when one failed, and unchecked when the zip was not \
 read. An estimate can succeed while locations failed; --strict makes that \
-exit 4. This command changes Purview: it shows a plan and sends it only \
+exit 4. The command waits by default, so it takes no --wait; --no-wait \
+submits and stops. This command changes Purview: it shows a plan and sends it only \
 when approved, by --yes or by answering y at a terminal.",
         after_help = "\
 Examples:
@@ -278,8 +283,9 @@ go into the operation's description.
 After approval, the report is polled to its end, then its zip is \
 downloaded and its Locations file read: collection is complete when every \
 location was searched, incomplete when one failed, and unchecked when the \
-zip was not read. --strict makes incomplete or unchecked exit 4. This \
-command changes Purview: it shows a plan and sends it only when approved, \
+zip was not read. --strict makes incomplete or unchecked exit 4. The \
+command waits by default, so it takes no --wait; --no-wait submits and \
+stops. This command changes Purview: it shows a plan and sends it only when approved, \
 by --yes or by answering y at a terminal.",
         after_help = "\
 Examples:
@@ -1618,7 +1624,8 @@ collection: complete when every location was searched, incomplete when one \
 failed, and unchecked when the report was not read. Item content is never \
 printed. --strict makes incomplete or unchecked exit 4. A stopped export resumes with 'operation get --wait \
 --check', which fetches only the report part and prints its counts; \
-'download' then fetches the items with no limit. This command changes Purview: it shows a plan and sends it only \
+'download' then fetches the items with no limit. The command waits by \
+default, so it takes no --wait; --no-wait submits and stops. This command changes Purview: it shows a plan and sends it only \
 when approved, by --yes or by answering y at a terminal.",
         after_help = "\
 Examples:
@@ -2476,10 +2483,30 @@ impl Printer {
                 }
                 _ => String::new(),
             };
-            format!(
-                "an argument that this command does not take (not repeated here); quote a \
-                 value that holds spaces{usage}\n\nFor more information, try '--help'."
-            )
+            // The one word that is said: `--wait` exactly, on a command
+            // that waits by default. It is compared with a constant, so
+            // nothing of the input is printed (#83).
+            let wait = matches!(
+                error.get(clap::error::ContextKind::InvalidArg),
+                Some(clap::error::ContextValue::String(word)) if word == "--wait"
+            ) && WAITS_BY_DEFAULT.iter().any(|command| {
+                usage
+                    .trim_start()
+                    .strip_prefix("Usage: purview ")
+                    .and_then(|rest| rest.strip_prefix(command))
+                    .is_some_and(|rest| rest.starts_with(' '))
+            });
+            if wait {
+                format!(
+                    "this command waits by default and takes no --wait; leave it out, or give \
+                     --no-wait to submit and stop{usage}\n\nFor more information, try '--help'."
+                )
+            } else {
+                format!(
+                    "an argument that this command does not take (not repeated here); quote a \
+                     value that holds spaces{usage}\n\nFor more information, try '--help'."
+                )
+            }
         } else {
             let text = rendered.trim();
             text.strip_prefix("error: ").unwrap_or(text).to_owned()
@@ -5311,6 +5338,66 @@ mod tests {
             "{message}"
         );
         assert!(captured.stderr.text().is_empty());
+    }
+
+    #[tokio::test]
+    async fn wait_on_a_command_that_waits_by_default_is_explained() {
+        let said = "this command waits by default and takes no --wait; leave it out, or give \
+                    --no-wait to submit and stop";
+        for command in [
+            &["estimate"][..],
+            &["report", "--no-teams-context"],
+            &["export", "create", "--teams-context"],
+        ] {
+            let mut args = vec!["purview"];
+            args.extend_from_slice(command);
+            args.extend_from_slice(&["case", "search", "--wait"]);
+            let (env, captured) = Env::in_memory();
+            let outcome = execute_with(env, args).await;
+            assert_eq!(outcome, Outcome::failure(None));
+            let text = captured.stderr.text();
+            assert_eq!(
+                text.lines().next(),
+                Some(format!("Error: {said}").as_str()),
+                "{text}"
+            );
+            assert!(text.contains("Usage: purview "), "{text}");
+        }
+        // Under --json it is the one error document.
+        let (env, captured) = Env::in_memory();
+        let outcome =
+            execute_with(env, ["purview", "--json", "estimate", "c", "s", "--wait"]).await;
+        assert_eq!(outcome.exit_code, 1);
+        let printed: Value = serde_json::from_str(&captured.stdout.text()).unwrap();
+        assert!(printed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with(said));
+        assert!(captured.stderr.text().is_empty());
+        // A value given to it is not repeated.
+        let (env, captured) = Env::in_memory();
+        execute_with(env, ["purview", "estimate", "c", "s", "--wait=now"]).await;
+        let text = captured.stderr.text();
+        assert!(text.starts_with(&format!("Error: {said}")), "{text}");
+        assert!(!text.contains("now"), "{text}");
+        // Any other spelling, and --wait where it means nothing, get the
+        // general refusal, which repeats no word of the input.
+        for args in [
+            &["purview", "estimate", "c", "s", "--waits"][..],
+            &["purview", "version", "--wait"],
+            &["purview", "export", "index", "--wait"],
+        ] {
+            let (env, captured) = Env::in_memory();
+            let outcome = execute_with(env, args.iter().copied()).await;
+            assert_eq!(outcome, Outcome::failure(None));
+            let text = captured.stderr.text();
+            assert!(
+                text.starts_with("Error: an argument that this command does not take"),
+                "{args:?} {text}"
+            );
+            let word = args.last().copied().unwrap();
+            assert!(!text.contains(word) && !text.contains("waits by"), "{text}");
+        }
     }
 
     #[tokio::test]

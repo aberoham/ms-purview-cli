@@ -432,6 +432,8 @@ pub const JSON_MAX_RECORDS: usize = 10_000;
 #[derive(Debug, Clone)]
 pub struct ItemsRequest {
     pub zip: PathBuf,
+    /// `--also`: further reports read with `zip` as one set.
+    pub also: Vec<PathBuf>,
     pub filters: Filters,
     pub all_rows: bool,
     pub max_unique: usize,
@@ -469,7 +471,7 @@ pub fn items(
     let read = {
         let stdout = &mut env.stdout;
         let redactor = env.redactor.clone();
-        items::read_any(&request.zip, limits, &request.filters, |row| {
+        let mut each = |row: items::ItemRow| {
             if !request.all_rows {
                 dedup.add(row)?;
                 // A document past the limit is certain to be refused: stop
@@ -497,16 +499,37 @@ pub fn items(
                 unprinted += 1;
             }
             Ok(())
-        })
+        };
+        // The report, then each --also report in the order given, as one
+        // set: the same de-duplication runs over all of them.
+        let mut tally = Tally::default();
+        let mut failed = None;
+        for (index, path) in std::iter::once(&request.zip)
+            .chain(&request.also)
+            .enumerate()
+        {
+            match items::read_any(path, limits, &request.filters, &mut each) {
+                Ok(read) => tally.absorb(read),
+                Err(error) => {
+                    failed = Some((index, error));
+                    break;
+                }
+            }
+        }
+        match failed {
+            Some(failure) => Err(failure),
+            None => Ok(tally),
+        }
     };
     // The path is the user's own argument and is not repeated. A failed
     // stdout under --all-rows keeps its own error, for cli to report.
-    let tally = read.map_err(|error| match error {
+    let tally = read.map_err(|(index, error)| match error {
         PurviewError::Io(_) if !env.stdout.has_failed() => {
-            unreadable(error, crate::report::source::noun(&request.zip))
+            unreadable(error, &given(index, &request.zip, &request.also))
         }
         other => other,
     })?;
+    let by_kind = dedup.by_kind();
     let unique = (dedup.len(), dedup.hash_keys());
     if !request.all_rows {
         let found = dedup.finish();
@@ -538,6 +561,11 @@ pub fn items(
         request.all_rows.then_some(written),
         unique,
     );
+    pooled_summary(
+        &mut env.stderr,
+        1 + request.also.len(),
+        (!request.all_rows).then_some(by_kind),
+    );
     if unprinted > 0 {
         let _ = writeln!(
             env.stderr,
@@ -568,6 +596,8 @@ pub fn items(
 #[derive(Debug, Clone)]
 pub struct ProfileRequest {
     pub zip: PathBuf,
+    /// `--also`: further reports read with `zip` as one set.
+    pub also: Vec<PathBuf>,
     pub filters: Filters,
     pub max_unique: usize,
     pub identity: Identity,
@@ -582,8 +612,12 @@ pub fn profile(
     request: &ProfileRequest,
     limits: ReportLimits,
 ) -> Result<Produced> {
-    let read = profile::read(
-        &request.zip,
+    let paths: Vec<&Path> = std::iter::once(&request.zip)
+        .chain(&request.also)
+        .map(PathBuf::as_path)
+        .collect();
+    let read = profile::read_all(
+        &paths,
         true,
         limits,
         &request.filters,
@@ -592,7 +626,7 @@ pub fn profile(
         request.options,
     )
     // The path is the user's own argument and is not repeated.
-    .map_err(|error| unreadable(error, crate::report::source::noun(&request.zip)))?;
+    .map_err(|(index, error)| unreadable(error, &given(index, &request.zip, &request.also)))?;
     items_summary(
         &mut env.stderr,
         "parse profile",
@@ -600,6 +634,7 @@ pub fn profile(
         None,
         read.unique,
     );
+    pooled_summary(&mut env.stderr, paths.len(), Some(read.by_kind));
     channel_note(&mut env.stderr);
     if output.format == OutputFormat::Json {
         return Ok(Produced::success(Some(output.untrusted_json_value(
@@ -625,6 +660,45 @@ pub fn profile(
         .collect();
     write_rows(&mut env.stdout, output, PROFILE_COLUMNS, &table)?;
     Ok(Produced::success(None))
+}
+
+/// What to call the report at `index` of the set in an error: the zip or
+/// folder given, or the one given by the `--also` at that position, from
+/// 1. Never the path.
+fn given(index: usize, zip: &Path, also: &[PathBuf]) -> String {
+    match index.checked_sub(1).and_then(|at| also.get(at)) {
+        None => crate::report::source::noun(zip).to_owned(),
+        Some(path) => format!(
+            "{} of --also number {index}",
+            crate::report::source::noun(path)
+        ),
+    }
+}
+
+/// Under `items_summary`, for `parse items` and `parse profile`: how many
+/// reports were read as one set, when more than one, and the unique items
+/// by key kind, so that a reader sees how much of the count rests on the
+/// weaker keys (#75). `by_kind` is `None` under `--all-rows`.
+pub fn pooled_summary(log: &mut dyn Write, reports: usize, by_kind: Option<[usize; 3]>) {
+    if reports > 1 {
+        let _ = writeln!(
+            log,
+            "  {reports} reports read as one set: an item in more than one of them is one \
+             unique item{}",
+            if by_kind.is_some() {
+                ", with its copies and locations counted across all"
+            } else {
+                "; --all-rows writes every row of each"
+            }
+        );
+    }
+    if let Some([message_id, immutable_id, hash]) = by_kind {
+        let _ = writeln!(
+            log,
+            "  unique items by key: {message_id} by Internet message ID, {immutable_id} by \
+             Immutable ID, {hash} by a hash of their fields"
+        );
+    }
 }
 
 /// The note under the summary of `parse profile`: what a search over every

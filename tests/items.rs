@@ -238,6 +238,187 @@ async fn unique_items_are_written_after_the_pass_by_date_with_copies_and_locatio
     assert!(run.document.is_none());
 }
 
+/// A second report of the same case: m1 again in a third mailbox, the
+/// Teams item again in a mailbox the first report already had, and one
+/// new message.
+fn second_report(dir: &Path) -> PathBuf {
+    let sub = dir.join("second");
+    std::fs::create_dir_all(&sub).unwrap();
+    let rows = format!(
+        "\u{feff}{HEADER}\n{}{}{}",
+        row(
+            "<m1@contoso.example>",
+            "",
+            "IPM.Note",
+            "2026-07-02 08:00:00Z",
+            "Alex <alex@contoso.example>",
+            "Orders",
+            "",
+            3
+        ),
+        row(
+            "",
+            "IMM3",
+            "IPM.SkypeTeams.Message",
+            "2026-07-03 12:00:00Z",
+            "19:x@thread.v2",
+            "",
+            "Orders chat",
+            1
+        ),
+        row(
+            "<m9@contoso.example>",
+            "",
+            "IPM.Note",
+            "2026-07-09 08:00:00Z",
+            "Sam <sam@contoso.example>",
+            "Later",
+            "",
+            3
+        ),
+    );
+    zip_of(
+        &sub,
+        &[
+            ("Items_0_2026-07-10.csv", rows),
+            ("Locations-2026-07-10.csv", LOCATIONS.to_owned()),
+        ],
+    )
+}
+
+/// Issue 75: --also reads further reports with the first as one set.
+#[tokio::test]
+async fn also_reads_several_reports_as_one_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = report(dir.path());
+    let second = second_report(dir.path());
+    let (first, second) = (first.to_str().unwrap(), second.to_str().unwrap());
+    let alone = run(dir.path(), &["parse", "items", first]).await;
+    assert!(
+        alone.stderr.contains(
+            "  unique items by key: 2 by Internet message ID, 1 by Immutable ID, 1 by a hash \
+             of their fields"
+        ),
+        "{}",
+        alone.stderr
+    );
+    assert!(!alone.stderr.contains("reports read as one set"));
+
+    let pooled = run(dir.path(), &["parse", "items", first, "--also", second]).await;
+    assert_eq!(pooled.code, 0, "{}", pooled.stderr);
+    let lines = pooled.lines();
+    assert_eq!(lines.len(), 5);
+    let by_key = |key: &str| {
+        lines
+            .iter()
+            .find(|line| line["key"] == key)
+            .unwrap_or_else(|| panic!("{key}"))
+    };
+    // Copies and locations are counted across both reports.
+    let m1 = by_key("<m1@contoso.example>");
+    let alone_m1 = alone
+        .lines()
+        .into_iter()
+        .find(|line| line["key"] == "<m1@contoso.example>")
+        .unwrap();
+    assert_eq!(m1["copies"], alone_m1["copies"].as_u64().unwrap() + 1);
+    assert_eq!(m1["locations"], alone_m1["locations"].as_u64().unwrap() + 1);
+    assert_eq!(by_key("IMM3")["copies"], 3);
+    assert_eq!(by_key("<m9@contoso.example>")["copies"], 1);
+    // The records keep their shape.
+    assert_eq!(
+        m1.as_object().unwrap().keys().collect::<Vec<_>>(),
+        alone_m1.as_object().unwrap().keys().collect::<Vec<_>>()
+    );
+    assert!(
+        pooled
+            .stderr
+            .contains("10 rows read from 3 Items files, 10 matched the filters; 5 unique items"),
+        "{}",
+        pooled.stderr
+    );
+    assert!(
+        pooled.stderr.contains(
+            "  2 reports read as one set: an item in more than one of them is one unique \
+             item, with its copies and locations counted across all"
+        ),
+        "{}",
+        pooled.stderr
+    );
+    assert!(
+        pooled
+            .stderr
+            .contains("unique items by key: 3 by Internet message ID, 1 by Immutable ID, 1 by"),
+        "{}",
+        pooled.stderr
+    );
+    // The order given does not change the set.
+    let swapped = run(dir.path(), &["parse", "items", second, "--also", first]).await;
+    let keys = |run: &Run| {
+        let mut keys: Vec<String> = run
+            .lines()
+            .iter()
+            .map(|line| format!("{} {}", line["key"], line["copies"]))
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(keys(&swapped), keys(&pooled));
+
+    // --all-rows writes every row of each report.
+    let rows = run(
+        dir.path(),
+        &["parse", "items", first, "--also", second, "--all-rows"],
+    )
+    .await;
+    assert_eq!(rows.lines().len(), 10);
+    assert!(rows.stderr.contains("--all-rows writes every row of each"));
+    assert!(!rows.stderr.contains("unique items by key"));
+
+    // parse profile pools the same way.
+    let profile = run(
+        dir.path(),
+        &["--json", "parse", "profile", first, "--also", second],
+    )
+    .await;
+    assert_eq!(profile.code, 0, "{}", profile.stderr);
+    assert!(
+        profile.stderr.contains("5 unique items") && profile.stderr.contains("2 reports read"),
+        "{}",
+        profile.stderr
+    );
+
+    // A report that cannot be read is named by its flag's position, and a
+    // blank value is refused; neither repeats a path.
+    let missing = dir.path().join("missing.zip");
+    let run_missing = run(
+        dir.path(),
+        &[
+            "parse",
+            "items",
+            first,
+            "--also",
+            second,
+            "--also",
+            missing.to_str().unwrap(),
+        ],
+    )
+    .await;
+    assert_eq!(run_missing.code, 1);
+    assert!(run_missing.stdout.is_empty());
+    assert!(
+        run_missing
+            .stderr
+            .contains("of --also number 2 given cannot be read"),
+        "{}",
+        run_missing.stderr
+    );
+    assert!(!run_missing.stderr.contains("missing.zip"));
+    let blank = run(dir.path(), &["parse", "items", first, "--also", ""]).await;
+    assert_eq!(blank.code, 1);
+    assert!(blank.stderr.contains("a value is required"));
+}
+
 #[tokio::test]
 async fn all_rows_writes_every_row_in_file_order() {
     let dir = tempfile::tempdir().unwrap();

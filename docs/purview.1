@@ -227,6 +227,8 @@
 .Op Fl -force-buffer
 .Op Fl -all-rows
 .Op Fl -max-unique Ar N
+.Op Fl -also Ar ZIP
+.No ...
 .Ar ZIP | CASE OP
 .Nm
 .Cm parse profile
@@ -246,6 +248,8 @@
 .Op Fl -bucket Cm day | week | month
 .Op Fl -merge-local-part
 .Op Fl -max-unique Ar N
+.Op Fl -also Ar ZIP
+.No ...
 .Ar ZIP | CASE OP
 .Nm
 .Cm kql
@@ -1651,6 +1655,11 @@ allow buffering more than 10,000 records in memory.
 .It Fl -all-rows
 Stream one record per comma-separated values (CSV) row without deduplication
 .Pq outputs Li locationId No instead of Li copies No and Li locations .
+.It Fl -also Ar ZIP
+Read another item report of the case, a zip or a folder, with the first as one
+set; repeatable.
+An item in more than one report is one unique item, with its copies and
+locations counted across all of them.
 .It Fl -max-unique Ar N
 Fail with
 .Li TooManyUnique
@@ -1706,6 +1715,11 @@ in
 Refused if
 .Li identity.internal_domains
 is empty.
+.It Fl -also Ar ZIP
+Read another item report of the case, a zip or a folder, with the first as one
+set; repeatable.
+An item in more than one report is one unique item, with its copies and
+locations counted across all of them.
 .It Fl -max-unique Ar N
 Fail with
 .Li TooManyUnique

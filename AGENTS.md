@@ -293,7 +293,8 @@ run with `python3`.
   `items.rs` (the `Items_N_*.csv` files in order of `N`, read a byte
   record at a time; the key by Internet message ID, Immutable ID or a
   SHA-256 of five fields; `Filters`; `Dedup`, with copies, interned
-  distinct `Location ID`s and `TooManyUnique`; `is_thread_id` and
+  distinct `Location ID`s and `TooManyUnique`; `Tally::absorb` and
+  `Dedup::by_kind` for several reports read as one set with `--also`; `is_thread_id` and
   `is_address_list`, the senders that name no person; `is_copilot_class`,
   the Copilot conversations every local reader leaves out unless
   `--include-copilot`), `profile.rs` (the

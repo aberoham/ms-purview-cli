@@ -65,7 +65,10 @@ impl Source {
     /// The folder at `path` when it is one, else the zip there.
     pub fn zip_or_folder(path: &Path, limits: ReportLimits) -> Result<Self> {
         if is_folder(path) {
-            // No link is followed, the one given included.
+            // No link is followed, the one given included. The path is
+            // normalised first, so that a trailing separator cannot make
+            // the check follow the link.
+            let path = &crate::config::normalise(path);
             if crate::config::is_link_like(&fs::symlink_metadata(path)?) {
                 return Err(refused("the path given is a link to a folder"));
             }
@@ -385,6 +388,15 @@ mod tests {
         assert_eq!(noun(&link), "folder");
         let error = Source::zip_or_folder(&link, limits()).err().unwrap();
         assert_eq!(error.metadata().0, "ReportFolderRefused");
+        // A trailing separator, as tab completion adds, changes nothing.
+        for suffix in ["/", "/.", "//"] {
+            let path = PathBuf::from(format!("{}{suffix}", link.display()));
+            let error = Source::zip_or_folder(&path, limits()).err().unwrap();
+            assert_eq!(error.metadata().0, "ReportFolderRefused", "{suffix}");
+        }
+        // The folder itself is read with one.
+        let path = PathBuf::from(format!("{}/", dir.path().display()));
+        assert!(Source::zip_or_folder(&path, limits()).is_ok());
     }
 
     #[cfg(unix)]

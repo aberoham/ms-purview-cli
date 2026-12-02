@@ -1748,3 +1748,28 @@ async fn expect_digest_holds_an_export_to_the_dry_run_s_request() {
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert_eq!(setup.posts().await.len(), 1);
 }
+
+#[tokio::test]
+async fn after_running_stops_an_export_at_the_deadline_without_sending() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            json!({"value": [
+                {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0005", "action": "exportReport", "status": "running", "createdDateTime": "2026-01-05T08:00:00Z"},
+            ]}),
+            estimate(json!(GIB)),
+        )
+        .await;
+    setup.accept().await;
+    let run = setup
+        .run(&["--json", "--yes", "--after-running", "--wait-timeout", "1m"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 5, "{}", run.stdout());
+    let document = run.json();
+    assert_eq!(document["error"]["code"], "WaitTimeout");
+    assert_eq!(
+        document["waitingFor"],
+        json!(["aaaaaaaaaaaaaaaaaaaaaaaaaaaa0005"])
+    );
+    assert!(setup.posts().await.is_empty());
+}

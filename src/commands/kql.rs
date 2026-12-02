@@ -82,6 +82,9 @@ pub fn run(
                 sanitize(&crate::redact::shown(&warning, &env.redactor))
             )?;
         }
+        if let Some(warning) = crate::kql::guard::participants_warning(kql, config) {
+            writeln!(env.stdout, "warning: {warning}")?;
+        }
     }
     if analysis.narrowed {
         Ok(Produced::success(None))

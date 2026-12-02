@@ -642,6 +642,44 @@ async fn an_override_records_its_reason_and_warns() {
     );
 }
 
+/// Issue 81: the plan warns when a Teams query is held only by several
+/// participants, and not when a sender is required with them.
+#[tokio::test]
+async fn a_teams_search_held_only_by_participants_is_warned_about_in_the_plan() {
+    let warned = |run: &Run| {
+        run.json()["plan"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| {
+                warning
+                    .as_str()
+                    .unwrap()
+                    .contains("held only by two or more participants: restrictions")
+            })
+    };
+    let pair = "participants:alex@contoso.example AND participants:sam@contoso.example AND \
+                kind:microsoftteams";
+    let with_sender = format!("{pair} AND from:alex@contoso.example");
+    for (kql, expected) in [(pair, true), (with_sender.as_str(), false)] {
+        let harness = ready_for_search(created_search("x")).await;
+        let run = harness
+            .run(&[
+                "search",
+                "create",
+                CASE,
+                "--name",
+                "orders-api-mail",
+                "--kql",
+                kql,
+                "--json",
+            ])
+            .await;
+        assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+        assert_eq!(warned(&run), expected, "{}", run.stdout());
+    }
+}
+
 /// A search with no `--until` keeps finding newer items, and the plan says
 /// so; with `--until` it does not.
 #[tokio::test]

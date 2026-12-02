@@ -440,6 +440,21 @@ pub struct Tally {
     pub missing_export_columns: BTreeSet<&'static str>,
 }
 
+impl Tally {
+    /// Adds what a pass over another report counted (#75).
+    pub fn absorb(&mut self, other: Tally) {
+        self.files += other.files;
+        self.rows += other.rows;
+        self.matched += other.matched;
+        self.copilot += other.copilot;
+        self.hash_rows += other.hash_rows;
+        self.unreadable_dates += other.unreadable_dates;
+        self.missing_columns.extend(other.missing_columns);
+        self.missing_export_columns
+            .extend(other.missing_export_columns);
+    }
+}
+
 /// Reads every row of the item report zip at `path`, in order of the
 /// files' `N` and then of the rows, giving each that passes `filters` to
 /// `each`.
@@ -632,6 +647,20 @@ impl Dedup {
 
     pub fn len(&self) -> usize {
         self.items.len()
+    }
+
+    /// Unique items by what they are keyed by: Internet message ID,
+    /// Immutable ID, hash. The last two are the weaker keys.
+    pub fn by_kind(&self) -> [usize; 3] {
+        let mut counts = [0usize; 3];
+        for (kind, _) in self.items.keys() {
+            counts[match kind {
+                KeyKind::InternetMessageId => 0,
+                KeyKind::ImmutableId => 1,
+                KeyKind::Hash => 2,
+            }] += 1;
+        }
+        counts
     }
 
     pub fn is_empty(&self) -> bool {

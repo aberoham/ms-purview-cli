@@ -285,10 +285,32 @@ fn query_terms(query: &str) -> Result<(Vec<Term>, bool)> {
         ));
     }
     let node = parse(query).map_err(|error| {
+        // One refused construct reads as it did; several are numbered,
+        // each with its column, as the guard's own error lists them.
+        let places = if error.others.is_empty() {
+            format!("at column {}: {}", error.column, error.reason)
+        } else {
+            let listed = std::iter::once((error.column, error.reason))
+                .chain(error.others)
+                .enumerate()
+                .map(|(index, (column, reason))| {
+                    format!("({}) column {column}: {reason}", index + 1)
+                })
+                .collect::<Vec<_>>();
+            format!(
+                "in {} places{}: {}",
+                listed.len() + error.unlisted,
+                if error.unlisted > 0 {
+                    ", of which the first are listed"
+                } else {
+                    ""
+                },
+                listed.join("; ")
+            )
+        };
         PurviewError::message(format!(
-            "--match-query could not be read as KQL at column {}: {}; the guard's parser reads \
-             a subset of KQL, so give the query's terms with --match instead",
-            error.column, error.reason
+            "--match-query could not be read as KQL {places}; the guard's parser reads \
+             a subset of KQL, so give the query's terms with --match instead"
         ))
     })?;
     let mut terms = Vec::new();

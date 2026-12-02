@@ -578,6 +578,8 @@ pub struct Read {
     pub tally: Tally,
     /// Unique items, and those keyed by hash.
     pub unique: (usize, usize),
+    /// Unique items by key kind (`Dedup::by_kind`).
+    pub by_kind: [usize; 3],
 }
 
 /// Reads the item report zip at `path` through `filters` and profiles its
@@ -592,12 +594,42 @@ pub fn read(
     identity: &Identity,
     options: Options,
 ) -> Result<Read> {
+    read_all(
+        &[path],
+        folders,
+        limits,
+        filters,
+        max_unique,
+        identity,
+        options,
+    )
+    .map_err(|(_, error)| error)
+}
+
+/// As `read`, over several reports of one case read as one set: an item
+/// in more than one of them is one unique item, with its copies and
+/// locations counted across all (#75). A failure names the report by its
+/// position in `paths`, from 0.
+pub fn read_all(
+    paths: &[&Path],
+    folders: bool,
+    limits: ReportLimits,
+    filters: &Filters,
+    max_unique: usize,
+    identity: &Identity,
+    options: Options,
+) -> std::result::Result<Read, (usize, PurviewError)> {
     let mut dedup = Dedup::new(max_unique);
-    let tally = if folders {
-        items::read_any(path, limits, filters, |row| dedup.add(row))?
-    } else {
-        items::read(path, limits, filters, |row| dedup.add(row))?
-    };
+    let mut tally = Tally::default();
+    for (index, path) in paths.iter().enumerate() {
+        let read = if folders {
+            items::read_any(path, limits, filters, |row| dedup.add(row))
+        } else {
+            items::read(path, limits, filters, |row| dedup.add(row))
+        };
+        tally.absorb(read.map_err(|error| (index, error))?);
+    }
+    let by_kind = dedup.by_kind();
     let unique = (dedup.len(), dedup.hash_keys());
     let mut profile = Profile::new(options);
     for (_, agg) in dedup.finish() {
@@ -608,6 +640,7 @@ pub fn read(
         profile,
         tally,
         unique,
+        by_kind,
     })
 }
 

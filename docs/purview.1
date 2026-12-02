@@ -1618,8 +1618,8 @@ and list each location that failed in at least one of them, with whether
 another run searched it in full.
 A run shows a location searched in full only when its
 .Pa Locations-*.csv
-has a row for it with a status that is not
-.Li Failed ,
+has a row for it with the status
+.Li Succeeded ,
 its
 .Pa Statistics-*.csv
 has no error for it, and both files could be read in full; a location that is
@@ -1656,7 +1656,9 @@ JSON entries have
 .Li location , subType , coverage , runsSearchedInFull , runsFailed , runs
 and
 .Li failureMessage .
-In a table, a last line on standard error counts the locations that failed in
+Without
+.Fl -json ,
+a last line on standard error counts the locations that failed in
 at least one run, and those that no run shows searched in full.
 Exits 0 whatever is found.
 .Bl -tag -width Ds

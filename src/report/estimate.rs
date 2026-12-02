@@ -49,6 +49,14 @@ pub struct LocationRow {
 }
 
 impl LocationRow {
+    /// The status of a location that was searched: `Succeeded`, the only
+    /// status seen beside `Failed` (Observed).
+    pub fn succeeded(&self) -> bool {
+        self.status
+            .as_deref()
+            .is_some_and(|status| status.eq_ignore_ascii_case("Succeeded"))
+    }
+
     pub fn failed(&self) -> bool {
         self.status
             .as_deref()
@@ -254,7 +262,7 @@ pub struct LocationCoverage {
     pub location: String,
     pub sub_type: Option<String>,
     pub coverage: Coverage,
-    /// Runs with a row for it whose status is not failed, no Statistics
+    /// Runs with a row for it whose status is `Succeeded`, no Statistics
     /// error for it, and both files read in full.
     pub runs_searched_in_full: usize,
     /// Runs that record a failure for it, in either file.
@@ -280,9 +288,11 @@ pub struct RunEvidence<'a> {
 /// Each location of `runs`, keyed by location and subtype without regard
 /// to case, with what the runs together show for it. Absence from a run's
 /// failures is not evidence: a location is searched in full only where a
-/// checked run has a row for it with a status that is not failed. A
-/// failure that names no subtype counts against every subtype of its
-/// location in that run. The order of the runs does not matter, except
+/// checked run has a row for it with the status `Succeeded`, the one
+/// status seen on a location that did not fail (Observed); any other
+/// status shows nothing. A failure that names no subtype counts against
+/// every subtype of its location in that run, and a row with no subtype
+/// is not searched in full when any subtype of its location failed. The order of the runs does not matter, except
 /// for which spelling and which failure message are kept. Sorted by
 /// coverage (failed first), then location and subtype.
 pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
@@ -303,8 +313,9 @@ pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
     };
     for run in runs {
         let mut failed_here: std::collections::BTreeSet<Key> = Default::default();
-        // Locations with a failure that names no subtype.
+        // Locations with a failure that names no subtype, and with any.
         let mut failed_whole: std::collections::BTreeSet<String> = Default::default();
+        let mut failed_any: std::collections::BTreeSet<String> = Default::default();
         for failure in failed_locations(run.locations, run.errors) {
             let key = key_of(&failure.location, failure.sub_type.as_deref());
             let at = found
@@ -317,6 +328,7 @@ pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
             if failure.message.is_some() {
                 at.message = failure.message;
             }
+            failed_any.insert(key.0.clone());
             if key.1.is_none() {
                 failed_whole.insert(key.0);
             }
@@ -328,9 +340,10 @@ pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
                 .entry(key.clone())
                 .or_insert_with(|| entry(&row.location, row.sub_type.as_deref()));
             let full = run.checked
-                && row.status.is_some()
+                && row.succeeded()
                 && !failed_here.contains(&key)
-                && !failed_whole.contains(&key.0);
+                && !failed_whole.contains(&key.0)
+                && !(key.1.is_none() && failed_any.contains(&key.0));
             // A location listed twice in one run counts once.
             if full && full_here.insert(key) {
                 at.runs_searched_in_full += 1;
@@ -484,16 +497,16 @@ mod tests {
             rows: vec![
                 row("alex@contoso.example", Some("Failed")),
                 row("blake@contoso.example", Some("Failed")),
-                row("casey@contoso.example", Some("Success")),
+                row("casey@contoso.example", Some("Succeeded")),
                 row("drew@contoso.example", None),
             ],
             ..Locations::default()
         };
         let second = Locations {
             rows: vec![
-                row("alex@contoso.example", Some("Success")),
-                row("blake@contoso.example", Some("Success")),
-                row("casey@contoso.example", Some("Success")),
+                row("alex@contoso.example", Some("Succeeded")),
+                row("blake@contoso.example", Some("Succeeded")),
+                row("casey@contoso.example", Some("Succeeded")),
             ],
             ..Locations::default()
         };
@@ -572,11 +585,13 @@ mod tests {
         // Casey has one row that failed and one that did not.
         let locations = Locations {
             rows: vec![
-                row("alex@contoso.example", "PrimaryMailBox", "Success"),
-                row("Alex@Contoso.Example", "primarymailbox", "Success"),
-                row("blake@contoso.example", "PrimaryMailBox", "Success"),
+                row("alex@contoso.example", "PrimaryMailBox", "Succeeded"),
+                row("Alex@Contoso.Example", "primarymailbox", "Succeeded"),
+                row("blake@contoso.example", "PrimaryMailBox", "Succeeded"),
                 row("casey@contoso.example", "PrimaryMailBox", "Failed"),
-                row("casey@contoso.example", "PrimaryMailBox", "Success"),
+                row("casey@contoso.example", "PrimaryMailBox", "Succeeded"),
+                // A status that is neither: it shows nothing.
+                row("drew@contoso.example", "PrimaryMailBox", "Partial"),
             ],
             ..Locations::default()
         };
@@ -621,7 +636,11 @@ mod tests {
         assert_eq!(of("blake@contoso.example", None).coverage, Coverage::Failed);
         let casey = of("casey@contoso.example", Some("PrimaryMailBox"));
         assert_eq!((casey.runs_failed, casey.runs_searched_in_full), (1, 0));
-        assert_eq!(found.len(), 5);
+        assert_eq!(
+            of("drew@contoso.example", Some("PrimaryMailBox")).coverage,
+            Coverage::NotEstablished
+        );
+        assert_eq!(found.len(), 6);
     }
 
     #[test]

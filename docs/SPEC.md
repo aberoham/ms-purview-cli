@@ -939,8 +939,8 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
 - `parse failures <zip>`
 - `parse coverage <zip> [--also ZIP]… [--mailbox ADDRESS]… [--all]` (#63): several estimates
   of one query, read together. Each location, keyed by location and subtype, gets
-  `coverage`: `searchedInFull` when at least one run has a row for it with a status that is
-  not `Failed`, no Statistics error for it, and a collection check that could be made (not
+  `coverage`: `searchedInFull` when at least one run has a row for it with the status
+  `Succeeded` (the only status seen beside `Failed`, Observed), no Statistics error for it, and a collection check that could be made (not
   `unchecked`); else `failed` when a run records a failure for it; else `notEstablished`.
   Absence from a run's failures is not evidence. Locations and subtypes are joined ignoring
   case, and a failure that names no subtype counts against every subtype of its location in

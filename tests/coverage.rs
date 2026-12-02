@@ -435,3 +435,60 @@ async fn a_run_of_two_queries_is_refused_and_a_failure_leaves_stderr_empty() {
         found.stderr
     );
 }
+
+#[tokio::test]
+async fn a_failure_absent_from_a_clean_run_stays_failed_and_another_status_shows_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = estimate(
+        dir.path(),
+        "first.zip",
+        &[
+            row(ALEX, PRIMARY, "Failed", "q"),
+            row(BLAKE, PRIMARY, "Failed", "q"),
+            row(BLAKE, "ArchiveMailBox", "Succeeded", "q"),
+        ],
+        Some(&[]),
+    );
+    // The second run has no failure. It does not list alex at all, and
+    // gives blake's primary mailbox a status that is not Succeeded.
+    let second = estimate(
+        dir.path(),
+        "second.zip",
+        &[
+            row(BLAKE, PRIMARY, "PartiallySucceeded", "q"),
+            row(CASEY, PRIMARY, "Succeeded", "q"),
+        ],
+        Some(&[]),
+    );
+    let found = run(
+        dir.path(),
+        &[
+            first.to_str().unwrap(),
+            "--also",
+            second.to_str().unwrap(),
+            "--mailbox",
+            BLAKE,
+            "--json",
+        ],
+    )
+    .await;
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    assert_eq!(found.of(ALEX)["coverage"], "failed");
+    // Both of blake's subtypes are shown: one failed, one searched.
+    let blake: Vec<(&str, &str)> = found
+        .results()
+        .iter()
+        .filter(|entry| entry["location"] == BLAKE)
+        .map(|entry| {
+            (
+                entry["subType"].as_str().unwrap(),
+                entry["coverage"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        blake,
+        [(PRIMARY, "failed"), ("ArchiveMailBox", "searchedInFull")]
+    );
+    assert_eq!(found.results().len(), 3);
+}

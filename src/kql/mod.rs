@@ -340,6 +340,10 @@ mod tests {
                 "{kql}"
             );
             assert!(analyse(&kql, &config).is_ok(), "{kql}");
+            // The branches agree with the parser's rule for the whole query.
+            if parser::excludes_teams(&parser::parse(&kql).unwrap()) {
+                assert!(!warned, "{kql}");
+            }
         }
         assert!(guard::participants_warning("not ( kql", &config).is_none());
     }

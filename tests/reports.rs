@@ -683,6 +683,30 @@ async fn the_teams_context_choice_is_required_before_any_request() {
     }
 }
 
+/// Issue 81: a report's plan warns when the search's query is held only
+/// by several participants.
+#[tokio::test]
+async fn the_plan_warns_about_a_query_held_only_by_participants() {
+    let setup = Setup::new().await;
+    let mut search = setup.search();
+    search["contentQuery"] =
+        json!("participants:alex@contoso.example AND participants:sam@contoso.example");
+    setup
+        .preflight(
+            search,
+            json!({"value": []}),
+            estimate("succeeded", json!(GIB)),
+        )
+        .await;
+    let run = setup.run(&["--json", "--dry-run", "--teams-context"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(
+        warnings.contains("held only by two or more participants: restrictions"),
+        "{warnings}"
+    );
+}
+
 /// A search that cannot match Teams items gets a plan line saying the
 /// choice adds no context, and no growth estimate; a query with one OR
 /// branch that can match Teams keeps the estimate.

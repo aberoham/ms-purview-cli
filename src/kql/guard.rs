@@ -514,7 +514,7 @@ impl From<KqlError> for PurviewError {
 /// branch held only by two or more `participants:` restrictions, with no
 /// sender and no specific text beside them: the guard counts such a branch
 /// as narrowed, but that says nothing of how much it matches, and a group chat or a
-/// channel with those participants matches too (#81). What
+/// channel with those participants may match too (#81). What
 /// `participants:` and `from:` match on Teams items is not yet observed
 /// (Assumption). `None` when no such branch can match a Teams message,
 /// for a query that cannot be parsed, and for one with more than
@@ -527,7 +527,7 @@ pub fn participants_warning(kql: &str, config: &GuardConfig) -> Option<String> {
     classified.only_participants(&root).then(|| {
         "the query can match Teams messages and a branch of it is held only by two or more \
          participants: restrictions; these do not show that a message came from a one-to-one \
-         chat, because a group chat or a channel with the same participants matches too, so \
+         chat, because a group chat or a channel with the same participants may match too, so \
          the result may be larger than the guard's verdict suggests (what participants: and \
          from: match on Teams items is not yet observed)"
             .to_owned()

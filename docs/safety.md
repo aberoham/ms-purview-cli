@@ -425,7 +425,7 @@ branch of it is held only by two or more `participants:` restrictions, with
 no `from:` and no specific text beside them, `purview kql` prints a warning
 under its table, and `search create`, `estimate`, `report` and
 `export create` put the same warning in their plans: a group chat or a
-channel with those participants matches too. What `participants:` and
+channel with those participants may match too. What `participants:` and
 `from:` match on Teams items has not been observed.
 
 `purview kql` takes no override: it reports what the guard would decide.

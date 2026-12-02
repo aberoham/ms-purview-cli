@@ -167,6 +167,9 @@ async fn participants_alone_on_a_teams_query_get_a_warning_line() {
     let (code, _, _, value) = run(None, &["--json", "kql", "--kql", kql]).await;
     assert_eq!(code, 0);
     assert!(!value.unwrap().to_string().contains("one-to-one"));
+    let (code, plain, _, _) = run(None, &["--plain", "kql", "--kql", kql]).await;
+    assert_eq!(code, 0);
+    assert!(!plain.contains("warning"), "{plain}");
     let with_sender = format!("{kql} AND from:alex@contoso.example");
     let (_, stdout, _, _) = run(None, &["kql", "--kql", &with_sender]).await;
     assert!(

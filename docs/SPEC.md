@@ -463,7 +463,7 @@ Settled in PR 2.2:
   two or more `participants:` restrictions on different addresses, with no `from:` and no
   specific text required with them (`kql::guard::participants_warning`, #81; each way the
   query can match is looked at on its own, up to 256 of them): the guard counts such a
-  branch as narrowed, but a group chat or a channel with those participants matches too, so
+  branch as narrowed, but a group chat or a channel with those participants may match too, so
   the verdict does not predict a small result. `purview kql` prints the same warning under
   its table, and so do the plans of `estimate`, `report` and `export create`. What
   `participants:` and `from:` match on Teams items has not been observed (Assumption); the

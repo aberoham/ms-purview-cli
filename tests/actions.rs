@@ -346,6 +346,28 @@ async fn a_search_with_sources_or_unreadable_sources_is_refused() {
     assert!(setup.posts().await.is_empty());
 }
 
+/// Issue 81: an estimate's plan warns when the search's query is held
+/// only by several participants.
+#[tokio::test]
+async fn the_plan_warns_about_a_query_held_only_by_participants() {
+    let setup = Setup::new().await;
+    let search = search_with(
+        |search| {
+            search["contentQuery"] =
+                json!("participants:alex@contoso.example AND participants:sam@contoso.example")
+        },
+        &setup.harness,
+    );
+    setup.preflight(search, json!({"value": []})).await;
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(
+        warnings.contains("held only by two or more participants: restrictions"),
+        "{warnings}"
+    );
+}
+
 #[tokio::test]
 async fn a_portal_search_with_a_generic_query_is_refused_then_accepted_with_a_reason() {
     let setup = Setup::new().await;

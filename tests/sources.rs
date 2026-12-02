@@ -1282,7 +1282,7 @@ async fn a_team_mailbox_passes_action_preflight_and_scopes_the_channel_warning()
         assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
         let plan = &run.json()["results"]["plan"];
         assert!(plan["warnings"].as_array().unwrap().iter().any(|warning| warning ==
-            "this query can match Teams messages: posts in standard channels are searched only in the named teams; this search names no person, so no one-to-one or group chats are searched (private and shared channels are untested)"));
+            "this query can match Teams messages: channel posts are searched only in the group mailboxes of the named teams (for a shared channel, name the team that hosts it); this search names no person, so no one-to-one or group chats are searched"));
         assert!(plan["preflight"]
             .to_string()
             .contains("team #1: the group mailbox"));

@@ -138,26 +138,31 @@ pub fn location_warnings(
 /// What a search over every mailbox leaves out of Teams: posts in standard
 /// channels are kept in the team's group mailbox (Docs), which was not among
 /// such a search's locations and whose known posts it missed (Observed,
-/// #80), so such a search does not find them (Derived); private and shared
-/// channels are untested.
+/// #80), so such a search does not find them (Derived). In one field check
+/// of one post of each other kind (Observed, #89), such a search missed a
+/// shared-channel post and returned a private-channel post only from some
+/// people's mailboxes, while a search of the group mailbox of the team that
+/// hosts the channel found each.
 /// The plan warnings and the summaries of `parse profile` and `export read`
 /// say it.
 pub const CHANNEL_GAP: &str = "a search over every mailbox does not search posts in standard \
-     Teams channels, which are kept in each team's group mailbox (private and shared channels \
-     are untested)";
+     Teams channels, which are kept in each team's group mailbox; in one field check it also \
+     missed a shared-channel post and returned a private-channel post only from some people's \
+     mailboxes, while --team of the team that hosts the channel found both";
 
 /// The plan warning for a query that can match Teams messages. A search
 /// over every mailbox does not search standard-channel posts
-/// (`CHANNEL_GAP`); a named search searches them only in the group
-/// mailboxes of the teams it names (Observed for one team, Derived in
-/// general, #89). `None` for a query that excludes Teams, or one that
-/// cannot be parsed (the guard refuses those).
+/// (`CHANNEL_GAP`); a named search searches channel posts only in the
+/// group mailboxes of the teams it names (Observed for one post of each
+/// kind of channel, Derived in general, #89), and a named person's mailbox
+/// may hold copies of private-channel posts (Observed: a search over every
+/// mailbox returned one from several people's mailboxes, #89). `None` for a query that excludes Teams, or
+/// one that cannot be parsed (the guard refuses those).
 pub fn channel_warning(query: &str, list: Option<&IntendedList>) -> Option<String> {
     let node = crate::kql::parser::parse(query).ok()?;
     if crate::kql::parser::excludes_teams(&node) {
         return None;
     }
-    const UNTESTED: &str = "(private and shared channels are untested)";
     let has = |team: bool| {
         list.is_some_and(|list| {
             list.sources().iter().any(|source| match source {
@@ -169,19 +174,20 @@ pub fn channel_warning(query: &str, list: Option<&IntendedList>) -> Option<Strin
     };
     let coverage = match (list.is_some(), has(true), has(false)) {
         (false, ..) => format!("one-to-one and group chats are searched, but {CHANNEL_GAP}"),
-        (true, true, true) => format!(
-            "posts in standard channels are searched only in the named teams, and one-to-one \
-             and group chats only in the named people's mailboxes {UNTESTED}"
-        ),
-        (true, true, false) => format!(
-            "posts in standard channels are searched only in the named teams; this search \
-             names no person, so no one-to-one or group chats are searched {UNTESTED}"
-        ),
-        (true, false, _) => format!(
-            "this search names no team, so no posts in standard Teams channels are searched; \
-             one-to-one and group chats are searched only in the named people's mailboxes \
-             {UNTESTED}"
-        ),
+        (true, true, true) => "channel posts are searched in the group mailboxes of the \
+             named teams (for a shared channel, name the team that hosts it), and one-to-one and \
+             group chats only in the named people's mailboxes, which may also hold copies of \
+             private-channel posts"
+            .to_owned(),
+        (true, true, false) => "channel posts are searched only in the group mailboxes of the \
+             named teams (for a shared channel, name the team that hosts it); this search names \
+             no person, so no one-to-one or group chats are searched"
+            .to_owned(),
+        (true, false, _) => "this search names no team, so no team's group mailbox is searched \
+             and no posts in standard Teams channels are found; one-to-one and group chats are \
+             searched only in the named people's mailboxes, which may also hold copies of \
+             private-channel posts"
+            .to_owned(),
     };
     Some(format!("this query can match Teams messages: {coverage}"))
 }
@@ -1334,21 +1340,48 @@ mod tests {
         let list = |sources: Vec<Intended>| IntendedList::new(sources).unwrap();
         let query = "\"orders-api\"";
         let warning = |list: Option<&IntendedList>| channel_warning(query, list).unwrap();
-        assert!(warning(None).contains("a search over every mailbox does not search"));
+        let tenant = warning(None);
+        assert!(tenant.contains(
+            "a search over every mailbox does not search posts in standard Teams channels"
+        ));
+        assert!(
+            tenant.contains(
+                "in one field check it also missed a shared-channel post and returned a \
+                 private-channel post only from some people's mailboxes, while --team of the \
+                 team that hosts the channel found both"
+            ),
+            "{tenant}"
+        );
         let both = warning(Some(&list(vec![person.clone(), team.clone()])));
         assert!(
-            both.contains("only in the named teams, and one-to-one"),
+            both.ends_with(
+                "channel posts are searched in the group mailboxes of the named teams (for a \
+                 shared channel, name the team that hosts it), and one-to-one and group chats \
+                 only in the named people's mailboxes, which may also hold copies of \
+                 private-channel posts"
+            ),
             "{both}"
         );
         let teams = warning(Some(&list(vec![team])));
         assert!(
-            teams.contains("names no person, so no one-to-one"),
+            teams.ends_with(
+                "(for a shared channel, name the team that hosts it); this search names no \
+                 person, so no one-to-one or group chats are searched"
+            ),
             "{teams}"
         );
         let people = warning(Some(&list(vec![person])));
-        assert!(people.contains("names no team, so no posts"), "{people}");
-        for text in [&both, &teams, &people] {
-            assert!(text.ends_with("(private and shared channels are untested)"));
+        assert!(
+            people.ends_with(
+                "this search names no team, so no team's group mailbox is searched and no posts \
+                 in standard Teams channels are found; one-to-one and group chats are searched \
+                 only in the named people's mailboxes, which may also hold copies of \
+                 private-channel posts"
+            ),
+            "{people}"
+        );
+        for text in [&tenant, &both, &teams, &people] {
+            assert!(!text.contains("untested"), "{text}");
         }
         assert!(channel_warning("\"orders-api\" AND kind:email", None).is_none());
     }

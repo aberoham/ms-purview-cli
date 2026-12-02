@@ -1050,7 +1050,9 @@ Examples:
         about = "Create a search over every tenant mailbox, or named people, teams and sites, in a case",
         long_about = "\
 Create a search in an active case, over every mailbox in the tenant \
-(email and Teams chats; posts in standard Teams channels are not found), \
+(email and Teams chats; posts in standard Teams channels are not found, and \
+a field check also missed a shared-channel post and returned a private-channel \
+post only from some people's mailboxes), \
 or with --person or --team over the named sources only. The query is built from the \
 query flags, or taken from --kql, and checked by the guard against generic \
 tenant-wide searches before sign-in, as 'purview kql' checks it: every \
@@ -1069,7 +1071,8 @@ answering y at a terminal. --dry-run shows the plan and sends nothing.
 With --person (repeatable), each address is looked up in the directory \
 (which needs User.Read.All) to search that person's \
 mailbox. --team (repeatable) selects a team's group mailbox by id or mail \
-(GroupMember.Read.All) for standard-channel posts. --with-onedrive adds each \
+(GroupMember.Read.All) for the posts of the channels that team hosts. \
+--with-onedrive adds each \
 person's OneDrive and --site adds a SharePoint site. The \
 search is created, then each source is added with one request, under one \
 approval; the intended list is written into the description. On a search \

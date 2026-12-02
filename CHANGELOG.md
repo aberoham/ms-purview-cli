@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.0 - 2026-12-02
 
 - `docs/api-notes.md` and `docs/SPEC.md` record a pair of item reports of one search: with Teams context on, the report held about 14 times the rows and about 12 times the unique items of the one with `--no-teams-context`. The `report` plan already warns, with Teams context on and a query that can match Teams messages, that reports held about 10 to 37 rows per estimated item; its wording is unchanged (#66).
 - `purview kql` and the plans of `search create`, `estimate`, `report` and `export create` warn when a query can match Teams messages and a branch of it is held only by two or more `participants:` restrictions, with no `from:` and no specific text required with them: the guard counts such a branch as narrowed, but a group chat or a channel with those participants may match too. The verdict, exit codes and JSON of `kql` are unchanged. What `participants:` and `from:` match on Teams items is not yet observed (#81).

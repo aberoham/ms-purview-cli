@@ -1828,6 +1828,32 @@ in PR 4.1 (one small export: items stored, report deflated, Zip64 end records, a
 bytes after the items part's end record; `docs/api-notes.md`); the `zip` crate's `deflate`
 feature is enabled from PR 1.5, and `deflate64` only if an export needs it.
 
+**A downloaded report by case and operation.** Every `parse` command takes `<case> <op>`
+in place of `<zip>` (#51; two values, Abe's decision of 2 December 2026, so that the form
+is told by the number of arguments and never by what a value looks like). Both are ids, as
+`operation get` reads them: the command is local, and a case name cannot be looked up
+without signing in, so a first value that is not a case id is refused. The report is read
+from `<data root>/cases/<case>/<op>/`, the directory `download` and the actions write to
+(`defaults.data_dir`, else the platform's). Its `manifest.json` names the files, and the
+report is an entry of that case and operation that may be the action's evidence by the
+rule of `evidence_files` (section 3.5): for an entry whose action is `export`, a file the
+service named `Reports-…`; for `estimate` or `report`, a file that is not an items part;
+for any other action, none. The file must be a regular file of that directory, not a
+link, of the size the manifest records. Of several such files the first, in the
+manifest's order, that reads as a report zip with the action's evidence is the report,
+as `operation get --check` chooses it. Nothing is created. The data root is used as
+given, as `download` uses it; below it, a directory or file that is a link is refused.
+No such file, a file whose size differs when no other is the report, several candidates
+of which none reads as a report, a linked directory, or a manifest that is a link, too
+large, not a manifest or of another version is `ReportNotDownloaded`, whose message never
+repeats an id or names a path; a manifest that the system will not open is the I/O error
+it is. When the report is missing or changed, the message names `purview operation get
+<case> <op> --check`, which downloads the report alone; `download --overwrite` would
+fetch an export's items parts too. The other refusals say what is wrong with the
+directory, or to give the path of the file to read. The manifest has no record of the operation's detail,
+so the lookup goes by the recorded action alone. The file's SHA-256 is not checked again;
+`operation get --check` does that.
+
 **Report folders.** The `parse` commands also read a folder that holds the files of an
 unzipped report, because reports downloaded from the portal are often unzipped at once
 (Observed, #74). No other command reads a folder. The limits of a report zip bound the

@@ -212,7 +212,10 @@ run with `python3`.
   body (`exportFormat: msg`), the plan's export warnings, and every part
   downloaded, with only the `Reports-` part read.
   `commands/parse.rs` is `parse locations|failures|
-  summary|items|profile`, local; `parse items` writes JSON Lines through
+  summary|items|profile`, local; each takes a zip or folder path, or a
+  case id and an operation id (`downloaded`: the operation's report in
+  the data directory, found through `manifest.json` by the evidence rule,
+  else `ReportNotDownloaded`; `cli`'s `report_path`); `parse items` writes JSON Lines through
   `output::write_json_line`, which `export read` shares, and `parse
   profile` prints one document or a `SECTION`, `NAME`, `COUNT` table.
   `cli`'s `ItemFilterArgs` holds the filter flags both share. `operation get --check` downloads the evidence file and

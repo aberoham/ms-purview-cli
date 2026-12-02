@@ -2687,10 +2687,10 @@ or_expr    = and_expr { "OR" and_expr }
 and_expr   = unary { "AND" unary }
 unary      = "NOT" unary | primary
 primary    = "(" or_expr ")" | restriction | phrase | word
-restriction= addr_prop ":" address
+restriction= addr_prop ":" ( address | '"' address '"' )
            | "subject" ":" ( phrase | word )
-           | "kind" ":" ( "email" | "microsoftteams" )
-           | "sent" ( ">=" | "<=" ) date
+           | "kind" ":" ( "email" | "microsoftteams" | "im" )
+           | ( "sent" | "date" ) ( ">=" | "<=" ) date
 addr_prop  = "participants" | "from" | "to" | "cc" | "bcc"
 phrase     = '"' { any char except '"' } '"'      (non-empty, no wildcard)
 word       = letter-or-digit start, then letters, digits, - _ . / @ ; optional single trailing *
@@ -2707,6 +2707,25 @@ date       = YYYY-MM-DD
   properties not listed above, `=`, `<`, `>`, wildcards inside a word, and `*` in an address.
 - Property names are case-insensitive. Values keep their case. `kind:` values are compared
   ignoring case.
+- The forms the Purview portal writes are read (Observed in portal queries, #72): `date>=`
+  and `date<=`, `kind:im`, and a full address in quotes after an address property. `date`
+  is its own restriction and is never rewritten as `sent`, because `date` also applies to
+  files (Docs); the end-date warning counts `date<=` as it counts `sent<=` (Assumption:
+  whether the two give the same hits on mail is not checked). `kind:im` is a filter like
+  the other kinds and never shows that Teams messages are left out. A quoted address reads
+  as the unquoted one: the text between the quotes must pass the address check whole, so a
+  display name, a space or a `*` there is refused. A `*` inside a phrase stays refused,
+  with a hint to write the words unquoted and joined with `AND` (what Purview matches for
+  a wildcard inside a phrase is not checked).
+- Every refused construct of the lexer is reported in one error, not only the first: after
+  one, reading goes on after that construct's end, the next space or parenthesis outside
+  quotes. One refused construct gives the message it always gave, `the query is not
+  understood at column N: …`; several give `the query is not understood in K places: (1)
+  column N: …; (2) column M: …`, on one line, under the same code and the same rule on
+  what a reason may quote. At most 10 are listed, and the count says when there are more.
+  A quote left open, a web address or a hidden character ends the list, because nothing
+  after it can be read. Errors of structure (a missing operator, unbalanced parentheses)
+  are found only in a query with no refused construct, and still one at a time.
 - An address that fails the address check below is refused as a value (`KqlNotUnderstood`),
   for every address property, so every `participants:` leaf that parses is a full address.
 - A control character other than tab, line feed and carriage return, or a default-ignorable

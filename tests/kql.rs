@@ -148,6 +148,58 @@ async fn a_query_outside_the_grammar_is_an_error_naming_only_the_column() {
     assert!(!stdout.contains("secretword"));
 }
 
+/// Issue 72: the forms the Purview portal writes are read, and a query
+/// with several refused constructs lists every one in one message.
+#[tokio::test]
+async fn portal_syntax_is_read_and_every_problem_is_listed() {
+    let portal = "(orders-api OR svc2) AND date>=2025-01-01 AND date<=2025-06-30 AND \
+                  (kind:im OR kind:microsoftteams) AND \
+                  participants:\"alex@contoso.example\"";
+    let (code, _, stderr, value) = run(None, &["--json", "kql", "--kql", portal]).await;
+    assert_eq!(code, 0, "{stderr} {value:?}");
+    let results = &value.unwrap()["results"];
+    assert_eq!(results["narrowed"], true);
+    // The query is shown as it was given: date stays date.
+    assert_eq!(results["kql"], portal);
+    let leaves = results["leaves"].to_string();
+    assert!(leaves.contains("\"date\""), "{leaves}");
+    assert!(!leaves.contains("\"sent\""), "{leaves}");
+
+    let (code, stdout, stderr, value) = run(
+        None,
+        &[
+            "--json",
+            "kql",
+            "--kql",
+            "\"orders secretphrase*\" AND received>=2025-01-01 AND kind:sms",
+        ],
+    )
+    .await;
+    assert_eq!(code, 1);
+    assert!(stderr.is_empty());
+    let value = value.unwrap();
+    assert_eq!(value["error"]["code"], "KqlNotUnderstood");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("the query is not understood in 3 places: (1) column 21: "),
+        "{message}"
+    );
+    assert!(message.contains("; (2) column 28: "), "{message}");
+    assert!(message.contains("; (3) column 58: "), "{message}");
+    assert!(!stdout.contains("secretphrase"), "{stdout}");
+    assert!(!stdout.contains("received"), "{stdout}");
+
+    // In a table the same message is the one error line.
+    let (code, stdout, stderr, _) = run(None, &["kql", "--kql", "kind:sms AND +svc2"]).await;
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        stderr.starts_with("Error: the query is not understood in 2 places: (1) column 6: "),
+        "{stderr}"
+    );
+    assert_eq!(stderr.trim_end().lines().count(), 1, "{stderr}");
+}
+
 #[tokio::test]
 async fn the_configured_lists_change_the_verdict_and_generic_wins() {
     let config = r#"{"guard": {"specific_terms": ["Slack", "orders-api"], "generic_terms": ["orders-api"]}}"#;

@@ -209,10 +209,14 @@ pub fn parse(query: &str) -> Result<Node, KqlError> {
 /// sent after the search was created.
 pub fn has_end_date(node: &Node) -> bool {
     every_match(node, false, &|restriction, negated| match restriction {
-        Restriction::Sent { comparison, .. } => match comparison {
-            Comparison::AtMost => !negated,
-            Comparison::AtLeast => negated,
-        },
+        // `date<=` counts as `sent<=` does (Assumption: whether the two
+        // give the same hits on mail is not checked).
+        Restriction::Sent { comparison, .. } | Restriction::Date { comparison, .. } => {
+            match comparison {
+                Comparison::AtMost => !negated,
+                Comparison::AtLeast => negated,
+            }
+        }
         _ => false,
     })
 }

@@ -53,6 +53,13 @@ pub enum Restriction {
         comparison: Comparison,
         date: NaiveDate,
     },
+    /// `date>=` or `date<=`, which the Purview portal writes. It is its
+    /// own restriction, never rewritten as `sent`: `date` also applies to
+    /// files (Docs).
+    Date {
+        comparison: Comparison,
+        date: NaiveDate,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +87,9 @@ impl AddressProperty {
 pub enum KindValue {
     Email,
     MicrosoftTeams,
+    /// `kind:im`, which the Purview portal writes beside
+    /// `kind:microsoftteams` (Observed).
+    Im,
 }
 
 impl KindValue {
@@ -87,6 +97,7 @@ impl KindValue {
         match self {
             Self::Email => "email",
             Self::MicrosoftTeams => "microsoftteams",
+            Self::Im => "im",
         }
     }
 }
@@ -111,14 +122,38 @@ impl Comparison {
 pub struct KqlError {
     pub column: usize,
     pub reason: String,
+    /// The constructs refused after this one, each with its column, in
+    /// the order of the query; at most `MAX_PROBLEMS - 1`.
+    pub others: Vec<(usize, String)>,
+    /// How many more were found than are listed.
+    pub unlisted: usize,
 }
+
+/// The most refused constructs one error lists.
+pub const MAX_PROBLEMS: usize = 10;
 
 impl KqlError {
     pub fn new(column: usize, reason: impl Into<String>) -> Self {
         Self {
             column,
             reason: reason.into(),
+            others: Vec::new(),
+            unlisted: 0,
         }
+    }
+
+    /// One error for every construct in `found`, which is not empty and
+    /// is in the order of the query.
+    fn of(mut found: Vec<KqlError>) -> Self {
+        let unlisted = found.len().saturating_sub(MAX_PROBLEMS);
+        found.truncate(MAX_PROBLEMS);
+        let mut found = found.into_iter();
+        let mut first = found
+            .next()
+            .unwrap_or_else(|| Self::new(1, "the query is empty"));
+        first.others = found.map(|error| (error.column, error.reason)).collect();
+        first.unlisted = unlisted;
+        first
     }
 }
 
@@ -237,7 +272,8 @@ impl Lexer {
                 Some('*') => {
                     return Err(KqlError::new(
                         self.column(),
-                        "a * inside a quoted phrase is not supported",
+                        "a * inside a quoted phrase is not supported; write the words without \
+                         the quotes, joined with AND, and keep the * at the end of its word",
                     ))
                 }
                 Some(character) if character.is_control() => {
@@ -399,32 +435,36 @@ impl Lexer {
             _ => None,
         };
         let known = address_property.is_some() || matches!(name.as_str(), "subject" | "kind");
-        if !known && name != "sent" {
+        let dated = matches!(name.as_str(), "sent" | "date");
+        if !known && !dated {
             return Err(KqlError::new(
                 column,
                 "a property this tool does not support; the supported properties are \
-                 participants, from, to, cc, bcc, subject, kind and sent",
+                 participants, from, to, cc, bcc, subject, kind, sent and date",
             ));
         }
-        if name == "sent" {
+        if dated {
             let comparison = match (symbol, self.peek_at(1)) {
                 ('>', Some('=')) => Comparison::AtLeast,
                 ('<', Some('=')) => Comparison::AtMost,
                 _ => {
                     return Err(KqlError::new(
                         column,
-                        "sent takes only >= or <= and a date in the form YYYY-MM-DD",
-                    ))
+                        // `name` is one of two constants here.
+                        format!("{name} takes only >= or <= and a date in the form YYYY-MM-DD"),
+                    ));
                 }
             };
             self.position += 2;
             let value_column = self.column();
             let value = self.take_while(|character| !is_delimiter(Some(character)));
-            let date = parse_date(&value)
-                .ok_or_else(|| KqlError::new(value_column, "sent needs a date as YYYY-MM-DD"))?;
-            return Ok(TokenKind::Restriction(Restriction::Sent {
-                comparison,
-                date,
+            let date = parse_date(&value).ok_or_else(|| {
+                KqlError::new(value_column, format!("{name} needs a date as YYYY-MM-DD"))
+            })?;
+            return Ok(TokenKind::Restriction(if name == "sent" {
+                Restriction::Sent { comparison, date }
+            } else {
+                Restriction::Date { comparison, date }
             }));
         }
         if symbol != ':' {
@@ -446,13 +486,30 @@ impl Lexer {
             return Err(KqlError::new(value_column, "a property with no value"));
         }
         if let Some(property) = address_property {
-            if self.peek() == Some('"') {
-                return Err(KqlError::new(
-                    value_column,
-                    "a quoted address is not supported; write the address without quotes",
-                ));
-            }
-            let address = self.take_while(|character| !is_delimiter(Some(character)));
+            // The portal quotes a full address; it reads as the unquoted
+            // form. Anything else between the quotes (a display name, a
+            // space, a *) fails the address check below.
+            let quoted = self.peek() == Some('"');
+            let address = if quoted {
+                self.position += 1;
+                let inner = self.take_while(|character| character != '"');
+                if self.peek() != Some('"') {
+                    return Err(KqlError::new(
+                        value_column,
+                        "unbalanced quotes: this \" has no closing \"",
+                    ));
+                }
+                self.position += 1;
+                if !is_delimiter(self.peek()) {
+                    return Err(KqlError::new(
+                        self.column(),
+                        "a closing quote must be followed by a space, a parenthesis or the end",
+                    ));
+                }
+                inner
+            } else {
+                self.take_while(|character| !is_delimiter(Some(character)))
+            };
             if address.contains('*') {
                 return Err(KqlError::new(
                     value_column,
@@ -477,10 +534,11 @@ impl Lexer {
             let kind = match value.to_ascii_lowercase().as_str() {
                 "email" => KindValue::Email,
                 "microsoftteams" => KindValue::MicrosoftTeams,
+                "im" => KindValue::Im,
                 _ => {
                     return Err(KqlError::new(
                         value_column,
-                        "kind takes only email or microsoftteams",
+                        "kind takes only email, microsoftteams or im",
                     ))
                 }
             };
@@ -556,11 +614,44 @@ pub fn tokens(query: &str) -> Result<Vec<Token>, KqlError> {
         chars: query.chars().collect(),
         position: 0,
     };
+    // Every refused construct is reported, not only the first, so that a
+    // long query needs one round trip (#72). After one, the lexer carries
+    // on after the construct's end: the next space or parenthesis that is
+    // not inside quotes. A quote left open has no end, so it stops there.
     let mut tokens = Vec::new();
-    while let Some(token) = lexer.next_token()? {
-        tokens.push(token);
+    let mut refused: Vec<KqlError> = Vec::new();
+    loop {
+        while lexer.peek().is_some_and(is_space) {
+            lexer.position += 1;
+        }
+        let start = lexer.position;
+        match lexer.next_token() {
+            Ok(Some(token)) => tokens.push(token),
+            Ok(None) => break,
+            Err(error) => {
+                refused.push(error);
+                let mut quoted = false;
+                let mut at = start;
+                while let Some(&character) = lexer.chars.get(at) {
+                    if character == '"' {
+                        quoted = !quoted;
+                    } else if !quoted && is_delimiter(Some(character)) && at > start {
+                        break;
+                    }
+                    at += 1;
+                }
+                if quoted {
+                    break;
+                }
+                lexer.position = at.max(start + 1);
+            }
+        }
     }
-    Ok(tokens)
+    if refused.is_empty() {
+        Ok(tokens)
+    } else {
+        Err(KqlError::of(refused))
+    }
 }
 
 #[cfg(test)]
@@ -634,6 +725,71 @@ mod tests {
     }
 
     #[test]
+    fn the_portal_forms_are_read() {
+        let day = |d| NaiveDate::from_ymd_opt(2025, 1, d).unwrap();
+        assert_eq!(
+            kinds(
+                "date>=2025-01-01 AND Date<=2025-01-31 AND kind:im AND KIND:IM AND \
+                 participants:\"alex@contoso.example\" AND (from:\"sam@fabrikam.example\")"
+            )
+            .into_iter()
+            .filter(|kind| !matches!(
+                kind,
+                TokenKind::And | TokenKind::LeftParen | TokenKind::RightParen
+            ))
+            .collect::<Vec<_>>(),
+            vec![
+                TokenKind::Restriction(Restriction::Date {
+                    comparison: Comparison::AtLeast,
+                    date: day(1)
+                }),
+                TokenKind::Restriction(Restriction::Date {
+                    comparison: Comparison::AtMost,
+                    date: day(31)
+                }),
+                TokenKind::Restriction(Restriction::Kind(KindValue::Im)),
+                TokenKind::Restriction(Restriction::Kind(KindValue::Im)),
+                // A quoted address reads as the unquoted one.
+                TokenKind::Restriction(Restriction::Address {
+                    property: AddressProperty::Participants,
+                    address: "alex@contoso.example".into()
+                }),
+                TokenKind::Restriction(Restriction::Address {
+                    property: AddressProperty::From,
+                    address: "sam@fabrikam.example".into()
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_refused_construct_is_reported_with_its_column() {
+        // Four constructs, each refused where it starts; the phrase with
+        // spaces is skipped whole, so its words raise nothing.
+        let error = refused(
+            "\"orders api*\" AND received>=2025-01-01 AND kind:sms AND (+svc2 OR orders-api)",
+        );
+        let mut columns = vec![error.column];
+        columns.extend(error.others.iter().map(|(column, _)| *column));
+        assert_eq!(columns, [12, 19, 49, 58], "{error:?}");
+        assert_eq!(error.unlisted, 0);
+        assert!(error.reason.contains("inside a quoted phrase"));
+        assert!(error.others[2].1.contains("prefix +"));
+        // One problem is the error it always was.
+        let one = refused("kind:sms AND orders-api");
+        assert_eq!((one.column, one.others.len(), one.unlisted), (6, 0, 0));
+        // A quote left open ends the list: nothing after it can be read.
+        let open = refused("kind:sms AND \"orders api AND kind:fax");
+        assert_eq!(open.others.len(), 1, "{open:?}");
+        assert_eq!(open.others[0].0, 14);
+        // At most MAX_PROBLEMS are listed, and the rest are counted.
+        let many = vec!["kind:sms"; MAX_PROBLEMS + 3].join(" OR ");
+        let error = refused(&many);
+        assert_eq!(error.others.len(), MAX_PROBLEMS - 1);
+        assert_eq!(error.unlisted, 3);
+    }
+
+    #[test]
     fn columns_count_characters_from_one() {
         let tokens = tokens("é AND \"x y\"").unwrap();
         let columns: Vec<usize> = tokens.iter().map(|token| token.column).collect();
@@ -659,7 +815,14 @@ mod tests {
             ("participants:alex@contoso.*", 14),
             ("participants:contoso.example", 14),
             ("participants:@contoso.example", 14),
-            ("participants:\"alex@contoso.example\"", 14),
+            ("participants:\"Alex Wilber\"", 14),
+            ("participants:\"alex*@contoso.example\"", 14),
+            ("from:\" alex@contoso.example\"", 6),
+            ("from:\"alex@contoso.example", 6),
+            ("from:\"alex@contoso.example\"x", 28),
+            ("date=2025-01-01", 1),
+            ("date>=January", 7),
+            ("date:2025-01-01", 1),
             ("participants:", 14),
             ("ord*ers", 1),
             ("orders**", 1),

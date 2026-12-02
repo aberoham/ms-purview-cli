@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `export read` without `--report` now says in its stderr summary that `date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` are null in every record, and that `sent` and `received` are each message's own times. `export read --help` and the manual page say the same. No record changes (#57).
 - The note after an unclear site add in `search source add` now says that Graph refused a duplicate site source (Observed), so the add may be sent again. The refusal was observed with and without a trailing slash; a duplicate OneDrive source is still not observed.
 - `docs/auth.md` records that, with `Group.ReadBasic.All` alone, the two group reads returned an empty `resourceProvisioningOptions` for a known team (Observed), so that permission cannot support the team check and the lookup keeps `GroupMember.Read.All` (Derived); `docs/api-notes.md` records that check and the acceptance run of a search over a dozen people, their OneDrives and a site.
 

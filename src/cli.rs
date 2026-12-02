@@ -1555,7 +1555,10 @@ a file in the data directory.
 
 With --report, each item is joined to its row in the export's report, which \
 adds the row's date, workload, conversation name, ids and status, and the \
-filters of 'parse items' choose items by their rows. --entry and \
+filters of 'parse items' choose items by their rows. Without --report those \
+fields (date, workload, conversationName, immutableId, locationId and \
+exportStatus) are null in every record; sent and received are the message's \
+own times, read from the .msg. --entry and \
 --immutable-id read only the items named. --cut-quoted cuts each text body \
 at the first line that starts quoted reply history, and --thread-dedup drops \
 an item that repeats an earlier one: the same Internet message ID, or for an \

@@ -129,6 +129,7 @@ async fn each_item_joins_its_row_and_an_item_without_one_exits_4() {
         stderr.contains("joined to the report: 2; with no report row: 1"),
         "{stderr}"
     );
+    assert!(!stderr.contains("no --report"), "{stderr}");
     assert!(
         stderr.contains("report rows with no item in the parts given: 1"),
         "{stderr}"
@@ -253,6 +254,13 @@ async fn every_record_has_the_join_fields_null_without_a_report() {
         }
     }
     assert!(!run.stderr().contains("joined to the report"));
+    // The summary says which fields need the report, and where the time is.
+    let note = "  no --report: date, workload, conversationName, immutableId, locationId and \
+                exportStatus are null in every record; sent and received are each message's \
+                own times\n";
+    assert!(run.stderr().contains(note), "{}", run.stderr());
+    let json = harness.run(&["export", "read", &zip, "--json"]).await;
+    assert!(json.stderr().contains(note), "{}", json.stderr());
 }
 
 #[tokio::test]

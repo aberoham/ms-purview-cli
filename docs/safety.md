@@ -685,7 +685,7 @@ strings is an error.
   preflight, which `--wrap-untrusted` wraps. The `estimate` plan also
   warns when the query ORs several words or phrases: its total cannot be
   split by term, so test a doubtful term with an estimate of a search
-  that holds it alone. Check each before
+  whose query keeps the rest and holds that term alone. Check each before
   approving, and add words your organisation uses often to
   `guard.generic_terms`. A word of fewer than four characters, in any
   script, is generic by rule 3.

@@ -85,7 +85,16 @@ pub fn or_terms_warning(query: &str) -> Option<String> {
             Node::And(children) | Node::Or(children) => children.iter().any(has_text),
         }
     }
-    // The most alternatives with text that any one OR of the query has.
+    // The alternatives with text of the OR at `node`, an OR in brackets
+    // inside it counted by its own alternatives: `(a OR b) OR c` is three.
+    fn alternatives(node: &Node) -> usize {
+        match node {
+            Node::Group { inner, .. } => alternatives(inner),
+            Node::Or(children) => children.iter().map(alternatives).sum(),
+            other => usize::from(has_text(other)),
+        }
+    }
+    // The most alternatives that any one OR of the query has.
     fn widest(node: &Node) -> usize {
         match node {
             Node::Leaf(_) | Node::Not { .. } => 0,
@@ -96,18 +105,23 @@ pub fn or_terms_warning(query: &str) -> Option<String> {
                 .map(widest)
                 .max()
                 .unwrap_or(0)
-                .max(children.iter().filter(|child| has_text(child)).count()),
+                .max(alternatives(node)),
         }
     }
     let node = crate::kql::parser::parse(query).ok()?;
     let terms = widest(&node);
-    (terms >= 2).then(|| {
-        format!(
-            "the query ORs {terms} terms: the estimate gives one total for the whole query and \
-             no count for each term, so which term brings the hits cannot be read from it. To \
-             test a term, estimate a search with that term alone"
-        )
-    })
+    (terms >= 2).then(|| or_terms_text(terms))
+}
+
+/// The text of `or_terms_warning` for an OR of `terms` alternatives. It
+/// holds no word of the query, which is tenant text.
+fn or_terms_text(terms: usize) -> String {
+    format!(
+        "the query ORs {terms} terms or groups of terms: the estimate gives one total for the \
+         whole query and no count for each, so which of them brings the hits cannot be read \
+         from it. To test one, estimate a search whose query keeps the rest of this one and \
+         holds that alternative alone"
+    )
 }
 
 /// The plan warning for a search with OneDrive or site sources whose query
@@ -1584,19 +1598,35 @@ pub fn resume_check(after: &After<'_>, case: CaseId, operation: &OperationId) ->
 
 #[cfg(test)]
 mod or_terms_tests {
-    use super::or_terms_warning;
+    use super::{or_terms_text, or_terms_warning};
 
     #[test]
     fn a_query_that_ors_several_terms_is_warned_about_with_their_count() {
-        let warned = |query: &str| or_terms_warning(query).map(|text| text[..22].to_owned());
-        assert_eq!(
-            warned("participants:alex@contoso.example AND (orders-api OR \"billing run\")"),
-            Some("the query ORs 2 terms:".into())
-        );
-        assert_eq!(
-            warned("orders-api OR billing-api OR (ledger AND sent>=2026-01-01)"),
-            Some("the query ORs 3 terms:".into())
-        );
+        // The whole text is compared, so that no word of a query can be
+        // added to it unseen.
+        for (query, terms) in [
+            (
+                "participants:alex@contoso.example AND (orders-api OR \"billing run\")",
+                2,
+            ),
+            (
+                "orders-api OR billing-api OR (ledger AND sent>=2026-01-01)",
+                3,
+            ),
+            // An OR in brackets inside an OR adds its alternatives.
+            ("(orders-api OR billing-api) OR ledger", 3),
+            ("orders-api OR (billing-api OR (ledger OR invoices))", 4),
+            // Each alternative may be a group of terms.
+            ("(orders-api AND billing-api) OR (ledger AND invoices)", 2),
+        ] {
+            assert_eq!(
+                or_terms_warning(query),
+                Some(or_terms_text(terms)),
+                "{query}"
+            );
+        }
+        let text = or_terms_text(2);
+        assert!(text.starts_with("the query ORs 2 terms or groups of terms:"));
         // One term, an OR of restrictions alone, and an OR inside a NOT
         // are not several terms whose hits add up.
         for query in [

@@ -178,7 +178,8 @@ fn deeper(depth: usize, column: usize) -> Result<usize, KqlError> {
     Ok(depth + 1)
 }
 
-/// Parses `query`, or names the first construct the grammar refuses.
+/// Parses `query`, or names every construct the lexer refuses; an error
+/// of structure is found only when there is none, and one at a time.
 pub fn parse(query: &str) -> Result<Node, KqlError> {
     let tokens = tokens(query)?;
     let end = query.chars().count() + 1;
@@ -209,10 +210,14 @@ pub fn parse(query: &str) -> Result<Node, KqlError> {
 /// sent after the search was created.
 pub fn has_end_date(node: &Node) -> bool {
     every_match(node, false, &|restriction, negated| match restriction {
-        Restriction::Sent { comparison, .. } => match comparison {
-            Comparison::AtMost => !negated,
-            Comparison::AtLeast => negated,
-        },
+        // `date<=` counts as `sent<=` does (Assumption: whether the two
+        // give the same hits on mail is not checked).
+        Restriction::Sent { comparison, .. } | Restriction::Date { comparison, .. } => {
+            match comparison {
+                Comparison::AtMost => !negated,
+                Comparison::AtLeast => negated,
+            }
+        }
         _ => false,
     })
 }
@@ -287,6 +292,10 @@ mod tests {
             ("(orders-api AND kind:email) OR billing-api", false),
             ("(orders-api OR billing-api) AND kind:email", true),
             ("orders-api AND NOT kind:email", false),
+            // kind:im never shows that Teams messages are left out.
+            ("orders-api AND kind:im", false),
+            ("orders-api AND NOT kind:im", false),
+            ("orders-api AND (kind:im OR kind:email)", false),
         ] {
             assert_eq!(excludes_teams(&parse(query).unwrap()), excludes, "{query}");
         }
@@ -303,6 +312,11 @@ mod tests {
             ("orders-api AND NOT sent<=2026-01-31", false),
             ("orders-api AND NOT sent>=2026-01-01", true),
             ("orders-api AND NOT NOT sent<=2026-01-31", true),
+            // date counts as sent does.
+            ("orders-api AND date<=2026-01-31", true),
+            ("orders-api AND date>=2026-01-01", false),
+            ("orders-api AND NOT date>=2026-01-01", true),
+            ("(orders-api AND date<=2026-01-31) OR billing-api", false),
             ("orders-api AND NOT (sent>=2026-01-01 OR kind:email)", true),
             (
                 "orders-api AND NOT (sent>=2026-01-01 AND kind:email)",

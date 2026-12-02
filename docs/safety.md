@@ -419,7 +419,9 @@ verdict: narrowed
 It exits 0 when the query is narrowed. Otherwise it prints the same report,
 then fails with exit 1 and the error code `GenericQuery`, naming the column
 of a branch that is not narrowed. A query outside the supported grammar
-fails with `KqlNotUnderstood` and the column of the construct. Under
+fails with `KqlNotUnderstood` and the column of the construct; when
+several constructs are refused, the one message numbers each with its
+column, up to 10 of them. Under
 `--json`, a narrowed query prints `{"results": {…}, "count": 1}`; a query
 that is not narrowed prints one document holding both
 `{"analysis": {…}, "error": {…}}`, with or without `--results-only`.
@@ -479,10 +481,10 @@ or_expr    = and_expr { "OR" and_expr }
 and_expr   = unary { "AND" unary }
 unary      = "NOT" unary | primary
 primary    = "(" or_expr ")" | restriction | phrase | word
-restriction= addr_prop ":" address
+restriction= addr_prop ":" ( address | '"' address '"' )
            | "subject" ":" ( phrase | word )
-           | "kind" ":" ( "email" | "microsoftteams" )
-           | "sent" ( ">=" | "<=" ) date
+           | "kind" ":" ( "email" | "microsoftteams" | "im" )
+           | ( "sent" | "date" ) ( ">=" | "<=" ) date
 addr_prop  = "participants" | "from" | "to" | "cc" | "bcc"
 phrase     = '"' { any char except '"' } '"'      (non-empty, no wildcard)
 word       = letter-or-digit start, then letters, digits, - _ . / @ ; optional single trailing *
@@ -500,7 +502,8 @@ date       = YYYY-MM-DD
 - Refused outright: a prefix `+` or `-`; `NEAR` and `ONEAR`;
   `property:(…)`; ranges with `..`; any property not in the grammar, such
   as `body:`, `recipients:` or `title:`; `=`, `<` and `>`; a wildcard
-  anywhere but the end of a word, or in a phrase; a quoted address;
+  anywhere but the end of a word, or in a phrase; a quoted value after an
+  address property that is not a full address;
   unbalanced quotes or parentheses; any control character other than tab,
   line feed and carriage return, and any of them inside a phrase; invisible
   characters such as a zero-width space or a bidirectional control, anywhere;
@@ -515,8 +518,15 @@ date       = YYYY-MM-DD
   such as a no-break space, are refused outside a phrase. A quote must not
   touch a word or an operator: `"a"AND"b"` is refused.
 - Property names are compared ignoring case. Values keep their case.
-- `kind:` accepts `email` and `microsoftteams` in any case.
-- A `sent` date must be a real date written as `YYYY-MM-DD`.
+- `kind:` accepts `email`, `microsoftteams` and `im` in any case.
+- A `sent` or `date` date must be a real date written as `YYYY-MM-DD`.
+- The forms the Purview portal writes are read: `date>=` and `date<=`,
+  `kind:im`, and a full address in quotes, such as
+  `participants:"alex@contoso.example"`, which reads as the unquoted
+  address. `date` is kept as written and is not turned into `sent`: `date`
+  also applies to files (Docs). A `*` inside a phrase, such as
+  `"orders api*"`, is refused: write `orders AND api*`. What Purview matches
+  for a wildcard inside a phrase has not been checked.
 
 The forms `participants:`, `from:`, `NOT from:`, `sent>=`, `sent<=`,
 `kind:email`, `kind:microsoftteams`, quoted phrases and nested parentheses
@@ -538,7 +548,8 @@ Every address in `participants:`, `from:`, `to:`, `cc:` and `bcc:`, and every
   so the part before `@` starts with a letter or digit;
 - it has no `*`;
 - the part before `@` is not empty;
-- it is not quoted.
+- with the query flags it is not quoted; in `--kql`, quotes around the
+  whole address are allowed and it is checked without them.
 
 Anything else, including a bare domain such as `contoso.example`, is
 refused as a value. Only `participants:` narrows a query.
@@ -633,7 +644,7 @@ narrowing leaf:
 |---|---|
 | specific phrase or word, `subject:` with a specific value | yes |
 | `participants:` with a full address | yes |
-| generic phrase or word, `from:`, `to:`, `cc:`, `bcc:`, `kind:`, `sent` | no |
+| generic phrase or word, `from:`, `to:`, `cc:`, `bcc:`, `kind:`, `sent`, `date` | no |
 | `NOT x` | no |
 | `a AND b AND …` | if any child is narrowed |
 | `a OR b OR …` | only if every child is narrowed |

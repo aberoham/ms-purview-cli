@@ -460,7 +460,7 @@ Settled in PR 2.2:
 - `{query_summary}` turns a line break or tab between the query's tokens into a space and
   drops white space at either end; the query sent is the one the guard checked, unchanged.
 - The plan warns when the query has no end date (`kql::parser::has_end_date`: every branch
-  of an OR needs a `sent<=`, or a negated `sent>=`), because a later estimate, report or
+  of an OR needs a `sent<=` or `date<=`, or a negated `sent>=` or `date>=`), because a later estimate, report or
   export also finds items sent after today.
 - The description is `--description`, or `naming.search_description`; with
   `--allow-generic`, `Guard overridden with --allow-generic: <reason>` follows it; then
@@ -1882,6 +1882,24 @@ directory, or to give the path of the file to read. The manifest has no record o
 so the lookup goes by the recorded action alone. The file's SHA-256 is not checked again;
 `operation get --check` does that.
 
+**Several reports as one set.** `parse items` and `parse profile` take `--also <ZIP>`, any
+number of times: each names another item report of the case (a zip or a folder, by path
+only), read after the first in the order given, and all are de-duplicated together with
+the key above (#75). An item in more than one report is one unique item, whose `copies`
+and `locations` count across the set; the records keep their shape. `--max-unique` and the
+filters apply to the set, and the report limits to each report. `--all-rows` writes every
+row of each report as it is read, so when a later report fails in JSON Lines mode, the
+rows of the earlier ones are already written and the exit is 1; under `--json` nothing
+but the error document is written. The stderr summary says how many reports were
+read, when more than one, and, except under `--all-rows`, gives the unique items by key
+kind (`unique items by key: N by Internet
+message ID, N by Immutable ID, N by a hash of their fields`), so that a reader sees how
+much of a count rests on the weaker keys. A report that cannot be read, or that is not an item
+report, is named by its `--also`'s position, never by its path. The same report given
+twice is counted twice. Whether the key keeps apart copies that are one
+message across reports is not settled (Observed in field use: a pooled count by this key
+was well above a content-based count on one case and close to it on another).
+
 **Report folders.** The `parse` commands also read a folder that holds the files of an
 unzipped report, because reports downloaded from the portal are often unzipped at once
 (Observed, #74). No other command reads a folder. The limits of a report zip bound the
@@ -2727,10 +2745,10 @@ or_expr    = and_expr { "OR" and_expr }
 and_expr   = unary { "AND" unary }
 unary      = "NOT" unary | primary
 primary    = "(" or_expr ")" | restriction | phrase | word
-restriction= addr_prop ":" address
+restriction= addr_prop ":" ( address | '"' address '"' )
            | "subject" ":" ( phrase | word )
-           | "kind" ":" ( "email" | "microsoftteams" )
-           | "sent" ( ">=" | "<=" ) date
+           | "kind" ":" ( "email" | "microsoftteams" | "im" )
+           | ( "sent" | "date" ) ( ">=" | "<=" ) date
 addr_prop  = "participants" | "from" | "to" | "cc" | "bcc"
 phrase     = '"' { any char except '"' } '"'      (non-empty, no wildcard)
 word       = letter-or-digit start, then letters, digits, - _ . / @ ; optional single trailing *
@@ -2747,6 +2765,25 @@ date       = YYYY-MM-DD
   properties not listed above, `=`, `<`, `>`, wildcards inside a word, and `*` in an address.
 - Property names are case-insensitive. Values keep their case. `kind:` values are compared
   ignoring case.
+- The forms the Purview portal writes are read (Observed in portal queries, #72): `date>=`
+  and `date<=`, `kind:im`, and a full address in quotes after an address property. `date`
+  is its own restriction and is never rewritten as `sent`, because `date` also applies to
+  files (Docs); the end-date warning counts `date<=` as it counts `sent<=` (Assumption:
+  whether the two give the same hits on mail is not checked). `kind:im` is a filter like
+  the other kinds and never shows that Teams messages are left out. A quoted address reads
+  as the unquoted one: the text between the quotes must pass the address check whole, so a
+  display name, a space or a `*` there is refused. A `*` inside a phrase stays refused,
+  with a hint to write the words unquoted and joined with `AND` (what Purview matches for
+  a wildcard inside a phrase is not checked).
+- Every refused construct of the lexer is reported in one error, not only the first: after
+  one, reading goes on after that construct's end, the next space or parenthesis outside
+  quotes. One refused construct gives the message it always gave, `the query is not
+  understood at column N: …`; several give `the query is not understood in K places: (1)
+  column N: …; (2) column M: …`, on one line, under the same code and the same rule on
+  what a reason may quote. At most 10 are listed, and the count says when there are more.
+  A quote left open ends the list, because nothing after it can be read; a web address or
+  a hidden character anywhere in the query is reported alone, before anything else is read. Errors of structure (a missing operator, unbalanced parentheses)
+  are found only in a query with no refused construct, and still one at a time.
 - An address that fails the address check below is refused as a value (`KqlNotUnderstood`),
   for every address property, so every `participants:` leaf that parses is a full address.
 - A control character other than tab, line feed and carriage return, or a default-ignorable
@@ -2784,7 +2821,8 @@ date       = YYYY-MM-DD
   restriction reads `participants://…`);
 - it has no `*`;
 - the part before `@` is not empty;
-- it is not quoted.
+- with the query flags it is not quoted; in `--kql`, quotes around the whole address are
+  allowed and it is checked without them.
 
 A bare domain is refused as a value.
 
@@ -2858,7 +2896,7 @@ must also match a narrowing leaf:
 |---|---|
 | specific phrase or word, `subject:` with a specific value | true |
 | `participants:` with a valid address | true |
-| generic phrase or word, `from:`/`to:`/`cc:`/`bcc:`, `kind:`, `sent` | false |
+| generic phrase or word, `from:`/`to:`/`cc:`/`bcc:`, `kind:`, `sent`, `date` | false |
 | `NOT x` | false |
 | `a AND b AND …` | true if any child is narrowed |
 | `a OR b OR …` | true only if every child is narrowed |

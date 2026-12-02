@@ -298,7 +298,8 @@ run with `python3`.
   `items.rs` (the `Items_N_*.csv` files in order of `N`, read a byte
   record at a time; the key by Internet message ID, Immutable ID or a
   SHA-256 of five fields; `Filters`; `Dedup`, with copies, interned
-  distinct `Location ID`s and `TooManyUnique`; `is_thread_id` and
+  distinct `Location ID`s and `TooManyUnique`; `Tally::absorb` and
+  `Dedup::by_kind` for several reports read as one set with `--also`; `is_thread_id` and
   `is_address_list`, the senders that name no person; `is_copilot_class`,
   the Copilot conversations every local reader leaves out unless
   `--include-copilot`), `profile.rs` (the
@@ -309,8 +310,9 @@ run with `python3`.
   `mod.rs`
   (`ReportFiles`, the zip's `Kind`, `ReportLimits` from `limits`).
 - `src/kql/` is the guard of `docs/SPEC.md` section 6.3. `lexer.rs` lexes
-  each restriction (`participants:…`, `subject:…`, `kind:…`, `sent>=…`)
-  as one token with its value checked; `parser.rs` is the
+  each restriction (`participants:…`, `subject:…`, `kind:…`, `sent>=…`,
+  `date>=…`) as one token with its value checked, and reports every
+  refused construct in one `KqlError` (`others`, at most `MAX_PROBLEMS`); `parser.rs` is the
   recursive-descent parser, with nesting bounded at 64; `classify.rs` holds
   the eight classification rules (rule 7 looks words up in the bundled
   `common-words.txt`, from SCOWL by `tests/scripts/common-words.py`; its

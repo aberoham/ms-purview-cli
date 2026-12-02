@@ -84,6 +84,11 @@ tests, builds, signs and installs `~/.local/bin/purview` in one step:
 ./contrib/install.sh
 ```
 
+The installer records the checkout's commit, which `purview version` then
+prints, followed by `-dirty` when the working tree has uncommitted changes.
+Set `PURVIEW_BUILD_COMMIT` to record another value. A plain `cargo build`
+records none, and `purview version` prints `unknown`.
+
 A source build and a release have different signing identities, so macOS
 treats them as different programs.
 

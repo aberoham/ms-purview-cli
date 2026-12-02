@@ -480,7 +480,7 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `GraphClient` and `DownloadClient` record, and a download's body never;
   token-endpoint exchanges are never traced.
 - `build.rs` records the target triple for `purview version`. The release
-  workflow sets `PURVIEW_BUILD_COMMIT`.
+  workflow sets `PURVIEW_BUILD_COMMIT`, and so does `contrib/install.sh`.
 - `tests/cli.rs` holds offline process contracts (`assert_cmd`);
   `tests/flows.rs` runs whole commands in-process through `execute_with`
   against wiremock, with the harness and canary scanner in
@@ -526,7 +526,10 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   needs the same change in the page; check it with `mandoc -T lint`.
 - `contrib/resign.sh` gives local macOS builds a stable signing identity.
   `contrib/install.sh` tests, builds, signs and installs the per-user
-  `~/.local/bin/purview`.
+  `~/.local/bin/purview`. It keeps a `PURVIEW_BUILD_COMMIT` it is given
+  and otherwise sets it to the checkout's `HEAD`, with `-dirty` when
+  `git status --porcelain` prints anything; it sets nothing when git
+  fails or the script's repository root is not the top of a checkout.
 - `contrib/create-purview-app.sh` creates or updates the app registration,
   its service principals, assignments and consent grants under the
   contract in `docs/SPEC.md` section 5.2: a dry run by default, `--apply`

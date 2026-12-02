@@ -1235,7 +1235,19 @@ async fn reads_with_trace_and_verbose_leak_no_token() {
                 run.stderr()
             );
             harness.assert_no_canaries(&run);
-            traced += std::fs::read_dir(&trace).unwrap().count();
+            let files = std::fs::read_dir(&trace).unwrap().count();
+            // The run ends by saying what it wrote and where.
+            let stderr = run.stderr();
+            let last = stderr.lines().last().unwrap();
+            assert!(
+                last.starts_with(&format!(
+                    "trace: {files} exchange{} recorded in ",
+                    if files == 1 { "" } else { "s" }
+                )) && last.ends_with(&format!("trace-{index}-{json}, one file each")),
+                "{args:?}: {last}"
+            );
+            assert_eq!(stderr.matches("trace: ").count(), 1, "{stderr}");
+            traced += files;
         }
     }
     assert_eq!(traced, 19);
@@ -1813,6 +1825,18 @@ async fn a_failed_resolve_read_with_trace_and_verbose_leaks_no_secret() {
             traced.iter().any(|text| text.contains("\"status\": 403")),
             "{traced:?}"
         );
+        // A failed run ends with the trace summary too, under --json as
+        // well, where stdout still holds exactly the error document.
+        let stderr = run.stderr();
+        let last = stderr.lines().last().unwrap();
+        assert!(
+            last.starts_with(&format!("trace: {} exchanges recorded in ", traced.len()))
+                && last.ends_with(&format!("trace-resolve-{json}, one file each")),
+            "{last}"
+        );
+        if json {
+            assert!(run.json()["error"]["code"].is_string());
+        }
     }
 }
 

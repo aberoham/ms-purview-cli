@@ -2213,6 +2213,11 @@ async fn drive<P>(
         }
         (Err(error), _) => printer.parse_failure(&mut env, args, json_default, error),
     };
+    // A traced run ends by saying what it wrote, whatever its outcome:
+    // the files hold tenant data, and the operator removes them.
+    if let Some(trace) = env.trace.take() {
+        let _ = writeln!(env.stderr, "{}", trace.summary());
+    }
     if let Err(error) = env.stdout.finish() {
         outcome = printer.output_failed(&mut env, &error);
     }
@@ -4526,12 +4531,17 @@ fn token_provider(env: &Env, credential: Credential) -> Result<StoredTokenProvid
 /// warnings. The Graph and download clients share it.
 fn open_trace(env: &mut Env, globals: &Globals) -> Result<Option<Arc<TraceSink>>> {
     Ok(match &globals.trace_dir {
-        Some(dir) => Some(Arc::new(TraceSink::open(
-            dir,
-            env.redactor.clone(),
-            env.clock.clone(),
-            &mut env.stderr,
-        )?)),
+        Some(dir) => {
+            let trace = Arc::new(TraceSink::open(
+                dir,
+                env.redactor.clone(),
+                env.clock.clone(),
+                &mut env.stderr,
+            )?);
+            // For the summary that ends the run (`drive`).
+            env.trace = Some(trace.clone());
+            Some(trace)
+        }
         None => None,
     })
 }

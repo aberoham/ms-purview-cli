@@ -411,6 +411,9 @@ pub struct Env {
     /// Test hooks in `export read`'s pipeline. Always off in production.
     #[doc(hidden)]
     pub export_read_probe: crate::export::read::ReadProbe,
+    /// The trace this run opened for `--trace`, kept so that the run can
+    /// end with its summary. `None` until a command opens one.
+    pub trace: Option<Arc<crate::trace::TraceSink>>,
 }
 
 /// One of the writes that store a sign-in, in the order they are made.
@@ -492,6 +495,7 @@ impl Env {
             data_dir: None,
             download_faults: crate::download::DownloadFaults::default(),
             export_read_probe: crate::export::read::ReadProbe::default(),
+            trace: None,
         }
     }
 
@@ -541,6 +545,7 @@ impl Env {
             data_dir: Some(unusable_data_dir()),
             download_faults: crate::download::DownloadFaults::default(),
             export_read_probe: crate::export::read::ReadProbe::default(),
+            trace: None,
         }
     }
 }

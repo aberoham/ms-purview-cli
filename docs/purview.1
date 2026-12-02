@@ -85,7 +85,7 @@
 .Op Fl -allow-generic Fl -reason Ar TEXT
 .Op Fl -agreed-term Ar TEXT
 .No ...
-.Op Fl -allow-concurrent
+.Op Fl -allow-concurrent | Fl -after-running
 .Op Fl -no-wait
 .Op Fl -no-download
 .Op Fl -strict
@@ -103,7 +103,7 @@
 .Op Fl -agreed-term Ar TEXT
 .No ...
 .Op Fl -expect-digest Ar SHA256
-.Op Fl -allow-concurrent
+.Op Fl -allow-concurrent | Fl -after-running
 .Op Fl -no-wait
 .Op Fl -no-download
 .Op Fl -strict
@@ -122,7 +122,7 @@
 .Op Fl -agreed-term Ar TEXT
 .No ...
 .Op Fl -expect-digest Ar SHA256
-.Op Fl -allow-concurrent
+.Op Fl -allow-concurrent | Fl -after-running
 .Op Fl -no-wait
 .Op Fl -no-download
 .Op Fl -strict
@@ -772,6 +772,28 @@ see
 .Sx THE GUARD .
 .It Fl -allow-concurrent
 Proceed even if an unfinished estimate in the case may be a duplicate.
+.It Fl -after-running
+Wait until the case has no unfinished estimate, then read the search again, show
+the plan and ask for approval as usual; a
+.Fl -yes
+given with it approves the plan made after the wait.
+The wait lists the case's operations at the interval of
+.Fl -poll-interval
+for at most
+.Fl -wait-timeout ,
+which also bound the wait for the command's own operation afterwards.
+At the deadline the command exits 5
+.Pq Li WaitTimeout ,
+and on Ctrl-C 130, with nothing sent.
+A dry run does not wait.
+An unfinished entry of the operation list that cannot be read, or whose
+status the tool does not know, is not waited for: the command is then refused
+as without the flag.
+Progress lines go to a terminal only.
+Conflicts with
+.Fl -allow-concurrent
+and
+.Fl -no-wait .
 .It Fl -no-wait
 Submit the estimate and stop, printing the resume commands.
 The command waits by default and takes no
@@ -905,6 +927,28 @@ which the command checks itself before it sends.
 .It Fl -allow-concurrent
 Proceed even if an unfinished item report or export in the case may be a
 duplicate.
+.It Fl -after-running
+Wait until the case has no unfinished item report or export, then read the
+search again, show the plan and ask for approval as usual; a
+.Fl -yes
+given with it approves the plan made after the wait.
+The wait lists the case's operations at the interval of
+.Fl -poll-interval
+for at most
+.Fl -wait-timeout ,
+which also bound the wait for the command's own operation afterwards.
+At the deadline the command exits 5
+.Pq Li WaitTimeout ,
+and on Ctrl-C 130, with nothing sent.
+A dry run does not wait.
+An unfinished entry of the operation list that cannot be read, or whose
+status the tool does not know, is not waited for: the command is then refused
+as without the flag.
+Progress lines go to a terminal only.
+Conflicts with
+.Fl -allow-concurrent
+and
+.Fl -no-wait .
 .It Fl -no-wait
 Submit the report and stop, printing the resume command.
 The command waits by default and takes no
@@ -1047,6 +1091,28 @@ which the command checks itself before it sends.
 .It Fl -allow-concurrent
 Proceed even if an unfinished item report or export in the case may be a
 duplicate.
+.It Fl -after-running
+Wait until the case has no unfinished item report or export, then read the
+search again, show the plan and ask for approval as usual; a
+.Fl -yes
+given with it approves the plan made after the wait.
+The wait lists the case's operations at the interval of
+.Fl -poll-interval
+for at most
+.Fl -wait-timeout ,
+which also bound the wait for the command's own operation afterwards.
+At the deadline the command exits 5
+.Pq Li WaitTimeout ,
+and on Ctrl-C 130, with nothing sent.
+A dry run does not wait.
+An unfinished entry of the operation list that cannot be read, or whose
+status the tool does not know, is not waited for: the command is then refused
+as without the flag.
+Progress lines go to a terminal only.
+Conflicts with
+.Fl -allow-concurrent
+and
+.Fl -no-wait .
 .It Fl -no-wait
 Submit the export and stop, printing the resume command.
 The command waits by default and takes no
@@ -2680,7 +2746,10 @@ reached
 on
 .Cm operation get Fl -wait , Cm case close Fl -wait , Cm estimate , report ,
 or
-.Cm export create .
+.Cm export create ,
+including the wait of
+.Fl -after-running ,
+which ends before anything is sent.
 The service continues running the operation; prints resume commands naming the
 same account.
 .It 130

@@ -236,7 +236,12 @@ given, whoever created it:
   duplicate: the operation list does not say which search an operation
   runs, and an entry whose action or status cannot be read counts too. The plan names each one, and the action is refused with
   `ConcurrentOperation` unless `--allow-concurrent` is given; `--yes` alone
-  is not enough. A dry run shows the plan either way.
+  is not enough. A dry run shows the plan either way. `--after-running`
+  waits instead: the command lists the case's operations until none of that
+  kind is unfinished, reads the search again, and only then shows the plan
+  and asks, so the plan is of the case as it is when the request is sent.
+  A `--yes` given with it approves that plan. At the `--wait-timeout`
+  deadline it exits 5, and on Ctrl-C 130, with nothing sent.
 
 After approval, and before anything is sent, the search is read again
 with the same checks, and nothing is sent if it no longer passes them

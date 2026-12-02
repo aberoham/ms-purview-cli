@@ -946,6 +946,26 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
 - `parse locations <zip> [--top N] [--with-hits] [--subtype primary|archive|system]`: sorted
   by `Count` descending, ties broken by `Location` ascending, then `LocationSubType`.
 - `parse failures <zip>`
+- `parse coverage <zip> [--also ZIP]… [--mailbox ADDRESS]… [--all]` (#63): several estimates
+  of one query, read together. Each location, keyed by location and subtype, gets
+  `coverage`: `searchedInFull` when at least one run has a row for it with the status
+  `Succeeded` (the only status seen beside `Failed`, Observed), no Statistics error for it, and a collection check that could be made (not
+  `unchecked`); else `failed` when a run records a failure for it; else `notEstablished`.
+  Absence from a run's failures is not evidence. Locations and subtypes are joined ignoring
+  case, and a failure that names no subtype counts against every subtype of its location in
+  that run. The order of the runs does not matter,
+  except for which `failureMessage` and which spelling of a location and subtype are kept. Shown: the locations with a failure in at least
+  one run, each `--mailbox` (compared ignoring case; one `notEstablished` entry with a null
+  `subType` when no run lists it), or every location with `--all`; sorted `failed`,
+  `notEstablished`, `searchedInFull`, then by location and subtype. Entries are
+  `{"location", "subType", "coverage", "runsSearchedInFull", "runsFailed", "runs",
+  "failureMessage"}`. Every path must be an estimate (`NotAReportZip` otherwise), and the
+  `Query` of every row of every run must be equal or the command fails; a run without one is
+  a warning. Warnings are written only once every run has been read and checked.
+  A zip does not say which search it is of, so the query is the only check that the runs
+  belong together. Errors and warnings name a run by its position, never its path. Exit 0
+  whatever is found. A `<case> <search>` form, and naming in `estimate`'s result the
+  locations that also failed before, are not built.
 - `parse summary <zip>`
 - `parse items <zip> [filters] [--include-copilot] [--jsonl | --json [--force-buffer]]
   [--all-rows] [--max-unique N]`. The default is `--jsonl`: one line per unique item, written after the

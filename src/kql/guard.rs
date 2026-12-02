@@ -224,54 +224,89 @@ impl Classified<'_> {
         }
     }
 
-    /// Whether some branch of `node` that can match is held only by two
-    /// or more `participants:` restrictions on different addresses: its
-    /// conjunction has no `from:` and no specific text of its own, and no
-    /// OR beside them that holds a sender or any text. A NOT restricts
-    /// nothing here.
-    fn only_participants(&self, node: &Node) -> bool {
-        let mut parts = Vec::new();
-        conjuncts(node, &mut parts);
-        let mut addresses: Vec<String> = Vec::new();
-        let mut held = false;
-        for part in &parts {
-            match part {
-                Node::Leaf(leaf) => match &leaf.kind {
-                    LeafKind::Restriction(Restriction::Address { property, address }) => {
-                        match property {
-                            super::lexer::AddressProperty::Participants => {
-                                let address = address.to_lowercase();
-                                if !addresses.contains(&address) {
-                                    addresses.push(address);
-                                }
-                            }
-                            super::lexer::AddressProperty::From => held = true,
-                            _ => {}
-                        }
-                    }
-                    kind => {
-                        held |= self
-                            .text_class(kind)
-                            .is_some_and(|class| class.class == Class::Specific);
-                    }
+    /// The branches of `node`: an OR's are those of each child, and an
+    /// AND's are every combination of its children's. A NOT requires
+    /// nothing here, except that `NOT kind:microsoftteams` leaves Teams
+    /// out. `None` past `MAX_BRANCHES`.
+    fn branches(&self, node: &Node) -> Option<Vec<Branch>> {
+        use super::lexer::{AddressProperty, KindValue};
+        let one = |branch: Branch| Some(vec![branch]);
+        match node {
+            Node::Leaf(leaf) => match &leaf.kind {
+                LeafKind::Restriction(Restriction::Address { property, address }) => match property
+                {
+                    AddressProperty::Participants => one(Branch {
+                        participants: vec![address.to_lowercase()],
+                        ..Branch::default()
+                    }),
+                    AddressProperty::From => one(Branch {
+                        held: true,
+                        ..Branch::default()
+                    }),
+                    _ => one(Branch::default()),
                 },
-                Node::Not { .. } => {}
-                other => held |= has_sender_or_text(other),
+                LeafKind::Restriction(Restriction::Kind(KindValue::Email)) => one(Branch {
+                    no_teams: true,
+                    ..Branch::default()
+                }),
+                kind => one(Branch {
+                    held: self
+                        .text_class(kind)
+                        .is_some_and(|class| class.class == Class::Specific),
+                    ..Branch::default()
+                }),
+            },
+            Node::Not { inner, .. } => {
+                let mut inner = &**inner;
+                while let Node::Group { inner: grouped, .. } = inner {
+                    inner = grouped;
+                }
+                one(Branch {
+                    no_teams: matches!(
+                        inner,
+                        Node::Leaf(leaf) if matches!(
+                            leaf.kind,
+                            LeafKind::Restriction(Restriction::Kind(KindValue::MicrosoftTeams))
+                        )
+                    ),
+                    ..Branch::default()
+                })
+            }
+            Node::Group { inner, .. } => self.branches(inner),
+            Node::Or(children) => {
+                let mut all = Vec::new();
+                for child in children {
+                    all.extend(self.branches(child)?);
+                    if all.len() > MAX_BRANCHES {
+                        return None;
+                    }
+                }
+                Some(all)
+            }
+            Node::And(children) => {
+                let mut all = vec![Branch::default()];
+                for child in children {
+                    let next = self.branches(child)?;
+                    if all.len().saturating_mul(next.len()) > MAX_BRANCHES {
+                        return None;
+                    }
+                    all = all
+                        .iter()
+                        .flat_map(|left| next.iter().map(|right| left.and(right)))
+                        .collect();
+                }
+                Some(all)
             }
         }
-        if addresses.len() >= 2 && !held {
-            return true;
-        }
-        // Each branch of an OR is a conjunction of its own.
-        parts.iter().any(|part| {
-            let inner = match part {
-                Node::Group { inner, .. } => inner,
-                other => *other,
-            };
-            match inner {
-                Node::Or(children) => children.iter().any(|child| self.only_participants(child)),
-                _ => false,
-            }
+    }
+
+    /// Whether some branch that can match a Teams message requires two
+    /// or more participants and neither a sender nor specific text.
+    fn only_participants(&self, node: &Node) -> bool {
+        self.branches(node).is_some_and(|branches| {
+            branches
+                .iter()
+                .any(|branch| branch.participants.len() >= 2 && !branch.held && !branch.no_teams)
         })
     }
 
@@ -477,17 +512,15 @@ impl From<KqlError> for PurviewError {
 
 /// The warning for a query that can match Teams messages and has a
 /// branch held only by two or more `participants:` restrictions, with no
-/// sender and no specific text beside them: the guard finds it narrowed,
-/// but that says nothing of how much it matches, and a group chat or a
+/// sender and no specific text beside them: the guard counts such a branch
+/// as narrowed, but that says nothing of how much it matches, and a group chat or a
 /// channel with those participants matches too (#81). What
 /// `participants:` and `from:` match on Teams items is not yet observed
-/// (Assumption). `None` for a query that leaves Teams out, or one that
-/// cannot be parsed.
+/// (Assumption). `None` when no such branch can match a Teams message,
+/// for a query that cannot be parsed, and for one with more than
+/// `MAX_BRANCHES` branches.
 pub fn participants_warning(kql: &str, config: &GuardConfig) -> Option<String> {
     let root = parse(kql).ok()?;
-    if super::parser::excludes_teams(&root) {
-        return None;
-    }
     let classified = Classified {
         lists: &config.lists,
     };
@@ -501,33 +534,38 @@ pub fn participants_warning(kql: &str, config: &GuardConfig) -> Option<String> {
     })
 }
 
-/// The operands of the conjunction `node` is: the children of an AND, and
-/// of an AND or a single operand inside parentheses, to any depth.
-fn conjuncts<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
-    match node {
-        Node::And(children) => children.iter().for_each(|child| conjuncts(child, out)),
-        Node::Group { inner, .. } if !matches!(**inner, Node::Or(_)) => conjuncts(inner, out),
-        other => out.push(other),
+/// One way a query can match, for `participants_warning`: what a
+/// conjunction of leaves requires.
+#[derive(Debug, Clone, Default)]
+struct Branch {
+    /// The addresses of its positive `participants:` restrictions.
+    participants: Vec<String>,
+    /// It has a positive `from:` or specific text.
+    held: bool,
+    /// It cannot match a Teams message: `kind:email`, or a negated
+    /// `kind:microsoftteams`.
+    no_teams: bool,
+}
+
+impl Branch {
+    fn and(&self, other: &Branch) -> Branch {
+        let mut participants = self.participants.clone();
+        for address in &other.participants {
+            if !participants.contains(address) {
+                participants.push(address.clone());
+            }
+        }
+        Branch {
+            participants,
+            held: self.held || other.held,
+            no_teams: self.no_teams || other.no_teams,
+        }
     }
 }
 
-/// Whether `node` holds a `from:` restriction or any text, at any depth.
-fn has_sender_or_text(node: &Node) -> bool {
-    match node {
-        Node::Leaf(leaf) => match &leaf.kind {
-            LeafKind::Restriction(Restriction::Address { property, .. }) => {
-                *property == super::lexer::AddressProperty::From
-            }
-            LeafKind::Restriction(Restriction::Subject { .. })
-            | LeafKind::Phrase(_)
-            | LeafKind::Word(_) => true,
-            LeafKind::Restriction(_) => false,
-        },
-        Node::Not { .. } => false,
-        Node::Group { inner, .. } => has_sender_or_text(inner),
-        Node::And(children) | Node::Or(children) => children.iter().any(has_sender_or_text),
-    }
-}
+/// The most branches `participants_warning` works out; past it, a query
+/// gets no warning.
+const MAX_BRANCHES: usize = 256;
 
 /// Parses `kql` and reports each leaf and the verdict. A query outside the
 /// grammar is `KqlNotUnderstood`; a query that is not narrowed is still an

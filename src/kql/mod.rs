@@ -294,7 +294,20 @@ mod tests {
             (format!("{a} AND {b}"), true),
             (format!("({a} AND {b}) AND sent>=2026-01-01"), true),
             (format!("({a} AND {b}) OR orders-api"), true),
-            (format!("orders-api AND ({a} AND {b} OR svc2)"), true),
+            // A term required on every branch holds each of them.
+            (format!("orders-api AND ({a} AND {b} OR svc2)"), false),
+            (format!("meeting AND ({a} AND {b} OR svc2)"), true),
+            // Two participants required across an OR.
+            (
+                format!("{a} AND ({b} OR participants:kim@contoso.example)"),
+                true,
+            ),
+            // Only the mail branch has the pair.
+            (
+                format!("(kind:email AND {a} AND {b}) OR (kind:microsoftteams AND orders-api)"),
+                false,
+            ),
+            (format!("{a} AND {b} AND (orders-api OR meeting)"), true),
             // A generic word holds nothing, and neither does an exclusion.
             (format!("{a} AND {b} AND meeting"), true),
             (

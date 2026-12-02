@@ -2797,6 +2797,39 @@ purview estimate 00000000-0000-4000-8000-000000000001 \e
   orders-api-mail --yes --strict
 .Ed
 .Pp
+A script runs the estimate, checks
+.Li collection ,
+and then runs the report or export.
+Under
+.Fl -strict ,
+an exit 4 from
+.Cm estimate
+is not always a failure.
+Under
+.Fl -json ,
+when the document's
+.Li results.result.operationStatus
+is
+.Li succeeded
+and every
+.Li code
+in
+.Li outcome.reasons
+is
+.Li FailedLocations
+or
+.Li EvidenceMissing ,
+the estimate exists, and a report or export may go on with the caveat that a
+location was not searched in full or that the collection could not be
+checked.
+Treat any other exit 4 as a failure.
+The report or export still checks the size and age of the search's latest
+estimate itself.
+After the search changes, run
+.Cm estimate
+again before a report or export, which by default refuse an estimate older
+than the search's last change.
+.Pp
 Collect a metadata-only item report with a profile:
 .Bd -literal -offset indent
 purview report 00000000-0000-4000-8000-000000000001 \e

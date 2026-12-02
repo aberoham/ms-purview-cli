@@ -250,7 +250,20 @@ downloaded and read: collection is complete when every location was \
 searched, incomplete when one failed, and unchecked when the zip was not \
 read. An estimate can succeed while locations failed; --strict makes that \
 exit 4. The command waits by default, so it takes no --wait; --no-wait \
-submits and stops. This command changes Purview: it shows a plan and sends it only \
+submits and stops.
+
+In a script, an exit 4 under --strict is not always a failure. Pass --json \
+and read the document: when results.result.operationStatus is succeeded and \
+every code in outcome.reasons is FailedLocations or EvidenceMissing, the \
+estimate exists and a report or export may go on, with the caveat that a \
+location was not searched in full or that the collection could not be \
+checked. Treat any other exit 4 as a failure. The report or export still \
+checks the size and age of the search's latest estimate itself. The order is: estimate, check collection, then report or \
+export. After the search changes, run estimate again first, because a \
+report or export refuses, unless --allow-large with --reason, an estimate \
+older than the search's last change.
+
+This command changes Purview: it shows a plan and sends it only \
 when approved, by --yes or by answering y at a terminal.",
         after_help = "\
 Examples:
@@ -273,7 +286,9 @@ The size of the search's latest estimate must be within \
 volume.max_export_size in config.json (default 10GiB). A larger estimate, \
 no estimate, a failed one or one older than the search's last change is \
 refused: run estimate first, narrow the query, or pass --allow-large with \
---reason. A report can hold more rows than the estimate counts items, \
+--reason. In a script the order is: estimate, check its collection, then \
+report; an estimate that exits 4 under --strict but finished as succeeded \
+still counts as the search's estimate (see 'estimate --help'). A report can hold more rows than the estimate counts items, \
 many per estimated item with Teams context on. Teams context is the \
 messages around each Teams hit; choose it for each run with exactly one of \
 --teams-context and --no-teams-context, which is checked before sign-in. \

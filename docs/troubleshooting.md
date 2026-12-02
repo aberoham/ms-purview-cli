@@ -13,8 +13,9 @@ purview version
 
 `purview version` prints the version, the commit and the build target, for
 example `purview 0.6.0 <commit> aarch64-apple-darwin`. A release build reports
-the commit it was built from. A build from source reports `unknown`, because
-only the release workflow records the commit.
+the commit it was built from, and so does a build installed by
+`contrib/install.sh` from a git checkout. Any other build from source reports
+`unknown`, unless `PURVIEW_BUILD_COMMIT` was set when it was compiled.
 
 If the version is not the one you installed, an older copy earlier on `PATH`
 is running. Remove it, or put the Homebrew or `~/.local/bin` directory first.

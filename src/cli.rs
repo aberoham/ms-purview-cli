@@ -4811,7 +4811,8 @@ async fn auth_logout(env: &mut Env, output: &OutputOptions, globals: &Globals) -
 }
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// The release workflow sets this at build time; a local build has none.
+/// The release workflow and `contrib/install.sh` set this at build time; a
+/// plain `cargo build` has none.
 const BUILD_COMMIT: Option<&str> = option_env!("PURVIEW_BUILD_COMMIT");
 /// Set by `build.rs` from Cargo's `TARGET`.
 const BUILD_TARGET: &str = env!("PURVIEW_BUILD_TARGET");

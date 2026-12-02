@@ -1933,8 +1933,8 @@ The format is the prototype's:
 - At the end of a run that opened a trace, whatever its outcome and under `--json` too,
   one line on stderr gives the number of exchanges recorded and the directory, so the
   operator knows what to remove: `trace: N exchanges recorded in DIR, one file each`, with
-  `; M could not be written` when a file could not be; such a file is removed, not left
-  incomplete. A command that opens no trace (a local one, or one that fails before
+  `; M could not be written` when a file could not be; the tool then tries to remove
+  such a file, so that none is left incomplete. A command that opens no trace (a local one, or one that fails before
   sign-in) prints no such line. One estimate wrote about fifty
   files in field use (Observed, #65).
 

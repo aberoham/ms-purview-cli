@@ -280,6 +280,57 @@ mod tests {
         }
     }
 
+    /// Issue 81: two or more participants alone, on a query that can
+    /// match Teams, is warned about; the verdict is unchanged.
+    #[test]
+    fn participants_alone_on_a_teams_query_are_warned_about() {
+        let config = GuardConfig::default();
+        let (a, b) = (
+            "participants:alex@contoso.example",
+            "participants:sam@contoso.example",
+        );
+        for (kql, warned) in [
+            (format!("{a} AND {b} AND kind:microsoftteams"), true),
+            (format!("{a} AND {b}"), true),
+            (format!("({a} AND {b}) AND sent>=2026-01-01"), true),
+            (format!("({a} AND {b}) OR orders-api"), true),
+            (format!("orders-api AND ({a} AND {b} OR svc2)"), true),
+            // A generic word holds nothing, and neither does an exclusion.
+            (format!("{a} AND {b} AND meeting"), true),
+            (
+                format!("{a} AND {b} AND NOT from:kim@contoso.example"),
+                true,
+            ),
+            // One participant, or the same one twice.
+            (a.to_owned(), false),
+            (
+                format!(
+                    "{a} AND {}",
+                    a.to_uppercase().replace("PARTICIPANTS", "participants")
+                ),
+                false,
+            ),
+            // A sender or specific text beside them.
+            (format!("{a} AND {b} AND from:alex@contoso.example"), false),
+            (format!("{a} AND {b} AND orders-api"), false),
+            (format!("{a} AND {b} AND subject:orders-api"), false),
+            (format!("{a} AND {b} AND (orders-api OR svc2)"), false),
+            // An OR of participants is not a conjunction of them.
+            (format!("{a} OR {b}"), false),
+            // No Teams messages can match.
+            (format!("{a} AND {b} AND kind:email"), false),
+            (format!("{a} AND {b} AND NOT kind:microsoftteams"), false),
+        ] {
+            assert_eq!(
+                guard::participants_warning(&kql, &config).is_some(),
+                warned,
+                "{kql}"
+            );
+            assert!(analyse(&kql, &config).is_ok(), "{kql}");
+        }
+        assert!(guard::participants_warning("not ( kql", &config).is_none());
+    }
+
     #[test]
     fn every_verdict_row() {
         // Specific phrase or word, and subject: with a specific value.

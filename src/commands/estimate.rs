@@ -161,6 +161,7 @@ impl WriteCommand for Estimate {
             },
         ));
         warnings.extend(super::action::copilot_warning(&query));
+        warnings.extend(crate::kql::guard::participants_warning(&query, &guard));
         warnings.extend(checked.sources_warnings());
         warnings.extend(super::action::channel_warning(
             &query,

@@ -459,6 +459,14 @@ Settled in PR 2.2:
   never the name; an entry whose name cannot be read refuses as for `case create`.
 - `{query_summary}` turns a line break or tab between the query's tokens into a space and
   drops white space at either end; the query sent is the one the guard checked, unchanged.
+- The plan warns when the query can match Teams messages and a branch of it is held only by
+  two or more `participants:` restrictions on different addresses, with no `from:` and no
+  specific text beside them (`kql::guard::participants_warning`, #81): the guard finds such
+  a query narrowed, but a group chat or a channel with those participants matches too, so
+  the verdict does not predict a small result. `purview kql` prints the same warning under
+  its table, and so do the plans of `estimate`, `report` and `export create`. What
+  `participants:` and `from:` match on Teams items has not been observed (Assumption); the
+  warning gives no sender guidance until a controlled test does.
 - The plan warns when the query has no end date (`kql::parser::has_end_date`: every branch
   of an OR needs a `sent<=`, or a negated `sent>=`), because a later estimate, report or
   export also finds items sent after today.

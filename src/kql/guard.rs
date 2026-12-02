@@ -224,6 +224,57 @@ impl Classified<'_> {
         }
     }
 
+    /// Whether some branch of `node` that can match is held only by two
+    /// or more `participants:` restrictions on different addresses: its
+    /// conjunction has no `from:` and no specific text of its own, and no
+    /// OR beside them that holds a sender or any text. A NOT restricts
+    /// nothing here.
+    fn only_participants(&self, node: &Node) -> bool {
+        let mut parts = Vec::new();
+        conjuncts(node, &mut parts);
+        let mut addresses: Vec<String> = Vec::new();
+        let mut held = false;
+        for part in &parts {
+            match part {
+                Node::Leaf(leaf) => match &leaf.kind {
+                    LeafKind::Restriction(Restriction::Address { property, address }) => {
+                        match property {
+                            super::lexer::AddressProperty::Participants => {
+                                let address = address.to_lowercase();
+                                if !addresses.contains(&address) {
+                                    addresses.push(address);
+                                }
+                            }
+                            super::lexer::AddressProperty::From => held = true,
+                            _ => {}
+                        }
+                    }
+                    kind => {
+                        held |= self
+                            .text_class(kind)
+                            .is_some_and(|class| class.class == Class::Specific);
+                    }
+                },
+                Node::Not { .. } => {}
+                other => held |= has_sender_or_text(other),
+            }
+        }
+        if addresses.len() >= 2 && !held {
+            return true;
+        }
+        // Each branch of an OR is a conjunction of its own.
+        parts.iter().any(|part| {
+            let inner = match part {
+                Node::Group { inner, .. } => inner,
+                other => *other,
+            };
+            match inner {
+                Node::Or(children) => children.iter().any(|child| self.only_participants(child)),
+                _ => false,
+            }
+        })
+    }
+
     /// `narrowed` of `docs/SPEC.md` section 6.3.
     fn narrowed(&self, node: &Node) -> bool {
         match node {
@@ -421,6 +472,60 @@ impl From<KqlError> for PurviewError {
             column: error.column,
             reason: error.reason,
         }
+    }
+}
+
+/// The warning for a query that can match Teams messages and has a
+/// branch held only by two or more `participants:` restrictions, with no
+/// sender and no specific text beside them: the guard finds it narrowed,
+/// but that says nothing of how much it matches, and a group chat or a
+/// channel with those participants matches too (#81). What
+/// `participants:` and `from:` match on Teams items is not yet observed
+/// (Assumption). `None` for a query that leaves Teams out, or one that
+/// cannot be parsed.
+pub fn participants_warning(kql: &str, config: &GuardConfig) -> Option<String> {
+    let root = parse(kql).ok()?;
+    if super::parser::excludes_teams(&root) {
+        return None;
+    }
+    let classified = Classified {
+        lists: &config.lists,
+    };
+    classified.only_participants(&root).then(|| {
+        "the query can match Teams messages and a branch of it is held only by two or more \
+         participants: restrictions; these do not show that a message came from a one-to-one \
+         chat, because a group chat or a channel with the same participants matches too, so \
+         the result may be larger than the guard's verdict suggests (what participants: and \
+         from: match on Teams items is not yet observed)"
+            .to_owned()
+    })
+}
+
+/// The operands of the conjunction `node` is: the children of an AND, and
+/// of an AND or a single operand inside parentheses, to any depth.
+fn conjuncts<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
+    match node {
+        Node::And(children) => children.iter().for_each(|child| conjuncts(child, out)),
+        Node::Group { inner, .. } if !matches!(**inner, Node::Or(_)) => conjuncts(inner, out),
+        other => out.push(other),
+    }
+}
+
+/// Whether `node` holds a `from:` restriction or any text, at any depth.
+fn has_sender_or_text(node: &Node) -> bool {
+    match node {
+        Node::Leaf(leaf) => match &leaf.kind {
+            LeafKind::Restriction(Restriction::Address { property, .. }) => {
+                *property == super::lexer::AddressProperty::From
+            }
+            LeafKind::Restriction(Restriction::Subject { .. })
+            | LeafKind::Phrase(_)
+            | LeafKind::Word(_) => true,
+            LeafKind::Restriction(_) => false,
+        },
+        Node::Not { .. } => false,
+        Node::Group { inner, .. } => has_sender_or_text(inner),
+        Node::And(children) | Node::Or(children) => children.iter().any(has_sender_or_text),
     }
 }
 

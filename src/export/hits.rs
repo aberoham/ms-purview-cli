@@ -298,9 +298,15 @@ fn query_terms(query: &str) -> Result<(Vec<Term>, bool)> {
                 })
                 .collect::<Vec<_>>();
             format!(
-                "in {} places: {}",
+                "in {} places{}: {}",
                 listed.len() + error.unlisted,
+                if error.unlisted > 0 {
+                    ", of which the first are listed"
+                } else {
+                    ""
+                },
                 listed.join("; ")
+            )
             )
         };
         PurviewError::message(format!(

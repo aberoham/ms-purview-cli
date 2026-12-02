@@ -68,6 +68,97 @@ impl What {
     }
 }
 
+/// The downloaded report of an operation: `parse <case> <op>`
+/// (`docs/SPEC.md` section 4.8). Local: the directory is the one
+/// `download` and the actions write to, `<root>/cases/<case>/<op>/`, so
+/// both values are ids. Its `manifest.json` names the files; the report
+/// is the one file that may be the action's evidence, by the rule of
+/// `action::evidence_files`: an export's `Reports-` file, else a file that
+/// is not an items part. Nothing is created, no link is followed, and a
+/// file whose size is not the manifest's is refused.
+pub fn downloaded(root: &Path, case: &Path, op: &str) -> Result<PathBuf> {
+    use crate::download::manifest::Manifest;
+    use crate::routes::{CaseId, OperationId};
+    let missing = |what: &str| {
+        PurviewError::ReportNotDownloaded(format!(
+            "{what}; download it with 'purview operation get <case> <op> --check', or give \
+             the path of the zip"
+        ))
+    };
+    let case = case.to_str().and_then(CaseId::parse).ok_or_else(|| {
+        PurviewError::message(
+            "with <OP>, the first value is a case id: the report is found in the data \
+                 directory without signing in, so a case name or a path cannot be used",
+        )
+    })?;
+    let op = OperationId::parse(op)
+        .ok_or_else(|| PurviewError::message("<OP> is not an operation id"))?;
+    let mut dir = std::path::absolute(crate::config::normalise(root))?;
+    for part in ["cases".to_owned(), case.to_string(), op.to_string()] {
+        if crate::config::check_dir_kind(&dir)?.is_none() {
+            return Err(missing(
+                "no download of this operation is in the data directory",
+            ));
+        }
+        dir.push(part);
+    }
+    if crate::config::check_dir_kind(&dir)?.is_none() {
+        return Err(missing(
+            "no download of this operation is in the data directory",
+        ));
+    }
+    let manifest = Manifest::load(&dir)?;
+    let (case, op) = (case.to_string(), op.to_string());
+    let mut found: Vec<PathBuf> = Vec::new();
+    for entry in &manifest.files {
+        if !entry.case_id.eq_ignore_ascii_case(&case)
+            || !entry.operation_id.eq_ignore_ascii_case(&op)
+        {
+            continue;
+        }
+        let keep = match entry.action.as_str() {
+            "export" => super::download::Keep::Reports,
+            _ => super::download::Keep::NoItems,
+        };
+        if !keep.allows(&entry.server_file_name) {
+            continue;
+        }
+        // A manifest names files of its own directory only.
+        let mut components = Path::new(&entry.file_name).components();
+        let (Some(std::path::Component::Normal(name)), None) =
+            (components.next(), components.next())
+        else {
+            continue;
+        };
+        let path = dir.join(name);
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_file() || crate::config::is_link_like(&metadata) {
+            continue;
+        }
+        if metadata.len() != entry.size {
+            return Err(PurviewError::ReportNotDownloaded(
+                "the downloaded report is not the size its manifest records; download it \
+                 again with 'purview download <case> <op> --overwrite'"
+                    .into(),
+            ));
+        }
+        if !found.contains(&path) {
+            found.push(path);
+        }
+    }
+    match found.len() {
+        0 => Err(missing("no report of this operation is downloaded")),
+        1 => Ok(found.remove(0)),
+        _ => Err(PurviewError::ReportNotDownloaded(
+            "more than one downloaded file could be this operation's report; give the path \
+             of the one to read"
+                .into(),
+        )),
+    }
+}
+
 /// Reads the zip at `path`, or the folder of an unzipped report's files
 /// there, and prints what `what` asks for.
 pub fn run(

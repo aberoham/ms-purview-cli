@@ -202,13 +202,13 @@
 .Op Fl -top Ar N
 .Op Fl -with-hits
 .Op Fl -subtype Cm primary | archive | system
-.Ar ZIP
+.Ar ZIP | CASE OP
 .Nm
 .Cm parse failures
-.Ar ZIP
+.Ar ZIP | CASE OP
 .Nm
 .Cm parse summary
-.Ar ZIP
+.Ar ZIP | CASE OP
 .Nm
 .Cm parse items
 .Op Fl -since Ar DATE
@@ -227,7 +227,7 @@
 .Op Fl -force-buffer
 .Op Fl -all-rows
 .Op Fl -max-unique Ar N
-.Ar ZIP
+.Ar ZIP | CASE OP
 .Nm
 .Cm parse profile
 .Op Fl -since Ar DATE
@@ -246,7 +246,7 @@
 .Op Fl -bucket Cm day | week | month
 .Op Fl -merge-local-part
 .Op Fl -max-unique Ar N
-.Ar ZIP
+.Ar ZIP | CASE OP
 .Nm
 .Cm kql
 .Op Fl -term Ar TEXT
@@ -1501,6 +1501,30 @@ read, refuses the folder with
 .Li ReportFolderRefused .
 The output is that of the zip of the same files.
 Of two files of one kind, which is a warning, the first by name is read.
+.Pp
+Every
+.Cm parse
+command also takes
+.Ar CASE OP
+in place of
+.Ar ZIP :
+a case id and an operation id, as
+.Cm operation get
+takes them.
+It then reads that operation's downloaded report from the data directory
+.Pq Pa cases/CASE/OP ,
+found through the directory's
+.Pa manifest.json :
+an export's
+.Li Reports-
+file, else the one file that is not an items part.
+Nothing is looked up on the network, so a case name cannot be used.
+When no such file is downloaded, when its size is not the one recorded, or
+when more than one file could be the report, the command fails with
+.Li ReportNotDownloaded ;
+download the report with
+.Cm operation get Ar CASE OP Fl -check ,
+or give its path.
 List rows of
 .Pa Locations-*.csv
 from an estimate or item report zip, sorted by

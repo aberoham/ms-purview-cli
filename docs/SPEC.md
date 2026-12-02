@@ -1823,6 +1823,22 @@ in PR 4.1 (one small export: items stored, report deflated, Zip64 end records, a
 bytes after the items part's end record; `docs/api-notes.md`); the `zip` crate's `deflate`
 feature is enabled from PR 1.5, and `deflate64` only if an export needs it.
 
+**A downloaded report by case and operation.** Every `parse` command takes `<case> <op>`
+in place of `<zip>` (#51; two values, Abe's decision of 2 December 2026, so that the form
+is told by the number of arguments and never by what a value looks like). Both are ids, as
+`operation get` reads them: the command is local, and a case name cannot be looked up
+without signing in, so a first value that is not a case id is refused. The report is read
+from `<data root>/cases/<case>/<op>/`, the directory `download` and the actions write to
+(`defaults.data_dir`, else the platform's). Its `manifest.json` names the files, and the
+report is the one entry of that case and operation that may be the action's evidence by
+the rule of `evidence_files` (section 3.5): for an entry whose action is `export`, a file
+the service named `Reports-…`; for any other, a file that is not an items part. The file
+must be a regular file of that directory, not a link, of the size the manifest records.
+Nothing is created and no directory or file that is a link is used. No such file, a size
+that differs, or more than one candidate is `ReportNotDownloaded`, whose message names
+`purview operation get <case> <op> --check` and never repeats an id or names a file. The
+file's SHA-256 is not checked again; `operation get --check` does that.
+
 **Report folders.** The `parse` commands also read a folder that holds the files of an
 unzipped report, because reports downloaded from the portal are often unzipped at once
 (Observed, #74). No other command reads a folder. The limits of a report zip bound the

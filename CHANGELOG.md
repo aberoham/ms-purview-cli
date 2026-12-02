@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `parse locations`, `parse failures`, `parse summary`, `parse items` and `parse profile` take a case id and an operation id in place of the zip's path, and read that operation's downloaded report from the data directory: `purview parse locations <case-id> <op-id>`. Nothing is looked up on the network. A report that is not downloaded is the new error `ReportNotDownloaded`, which names `purview operation get <case> <op> --check` (#51).
 - `export read --thread-dedup` gives each record it keeps `copies`, the number of records it stands for: itself and every record dropped as a repeat of it. To count them it reads the items twice, so a run with the flag takes about twice as long, and it holds a second copy of the report's rows while it counts. A record with an error has no `copies`. A zip that cannot be read while counting ends the run before anything is written (#56).
 - `export read` without `--thread-dedup` now says in its stderr summary how many records repeat an earlier one, and names the flag. Its records are unchanged (#56).
 - `export read` without `--report` now says in its stderr summary that `date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` are null in every record, and that `sent` and `received` are each message's own times. `export read --help` and the manual page say the same. No record changes (#57).

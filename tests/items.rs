@@ -1156,3 +1156,206 @@ async fn an_empty_folder_and_a_missing_path_are_refused_without_the_path() {
     );
     assert!(!message.contains("missing-path"), "{message}");
 }
+
+const CASE: &str = "00000000-0000-4000-8000-000000000001";
+const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
+
+/// Runs with `<dir>/data` as the data directory.
+async fn run_in_data(dir: &Path, args: &[&str]) -> Run {
+    let (mut env, captured) = Env::in_memory();
+    env.config_dir = Some(dir.join("config"));
+    env.data_dir = Some(dir.join("data"));
+    let mut argv = vec!["purview"];
+    argv.extend_from_slice(args);
+    let outcome = execute_with(env, argv).await;
+    Run {
+        code: outcome.exit_code,
+        stdout: captured.stdout.text(),
+        stderr: captured.stderr.text(),
+        document: outcome.stdout_value,
+    }
+}
+
+/// Puts `zip` into the operation's download directory under `<dir>/data`
+/// as `file`, with a manifest entry of `action` that names it `server`.
+/// Returns the directory.
+fn download_of(dir: &Path, zip: &Path, action: &str, server: &str, file: &str) -> PathBuf {
+    let op_dir = dir.join("data").join("cases").join(CASE).join(OP);
+    std::fs::create_dir_all(&op_dir).unwrap();
+    std::fs::copy(zip, op_dir.join(file)).unwrap();
+    let size = std::fs::metadata(zip).unwrap().len();
+    let path = op_dir.join("manifest.json");
+    let mut manifest: Value = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
+        Err(_) => serde_json::json!({"version": 1, "files": []}),
+    };
+    manifest["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "caseId": CASE,
+            "operationId": OP,
+            "action": action,
+            "serverFileName": server,
+            "fileName": file,
+            "size": size,
+            "sha256": "0".repeat(64),
+            "downloadedAt": "2026-01-05T09:00:00Z",
+        }));
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    op_dir
+}
+
+fn error_code(run: &Run) -> String {
+    let document: Value = serde_json::from_str(&run.stdout).unwrap();
+    document["error"]["code"].as_str().unwrap().to_owned()
+}
+
+/// `parse <case> <op>` reads the operation's downloaded report, found
+/// through the manifest, and gives what the zip's path gives.
+#[tokio::test]
+async fn a_case_and_operation_find_the_downloaded_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = estimate(dir.path());
+    download_of(dir.path(), &zip, "estimate", "Estimate.zip", "Estimate.zip");
+    let zip = zip.to_string_lossy().into_owned();
+    for command in ["locations", "failures", "summary"] {
+        let by_path = run_in_data(dir.path(), &["--json", "parse", command, &zip]).await;
+        let by_ids = run_in_data(dir.path(), &["--json", "parse", command, CASE, OP]).await;
+        assert_eq!(by_ids.code, by_path.code, "{command}: {}", by_ids.stdout);
+        assert_eq!(by_ids.stdout, by_path.stdout, "{command}");
+    }
+    // The ids are read as the other commands read them.
+    let upper = OP.to_uppercase();
+    let run = run_in_data(dir.path(), &["--json", "parse", "locations", CASE, &upper]).await;
+    assert_eq!(run.code, 0, "{}", run.stdout);
+
+    // An item report, and an export, whose report is its Reports- file and
+    // never an items part.
+    let dir = tempfile::tempdir().unwrap();
+    let zip = report(dir.path());
+    download_of(
+        dir.path(),
+        &zip,
+        "export",
+        "Items.1.001.zip",
+        "Items.1.001.zip",
+    );
+    download_of(dir.path(), &zip, "export", "Reports-x.zip", "Reports-x.zip");
+    let zip = zip.to_string_lossy().into_owned();
+    for command in ["items", "profile"] {
+        let by_path = run_in_data(dir.path(), &["--json", "parse", command, &zip]).await;
+        let by_ids = run_in_data(dir.path(), &["--json", "parse", command, CASE, OP]).await;
+        assert_eq!(by_path.code, 0, "{command}: {}", by_path.stdout);
+        assert_eq!(by_ids.stdout, by_path.stdout, "{command}");
+    }
+}
+
+/// Nothing downloaded, a file that is gone, changed or linked, and two
+/// candidates are each `ReportNotDownloaded`; no message repeats an id or
+/// names a file, and nothing is created.
+#[tokio::test]
+async fn a_report_that_is_not_downloaded_is_refused_without_guessing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ids = ["--json", "parse", "locations", CASE, OP];
+    let refused = |run: &Run| {
+        assert_eq!(run.code, 1, "{}", run.stdout);
+        assert!(run.stderr.is_empty(), "{}", run.stderr);
+        assert!(!run.stdout.contains(CASE) && !run.stdout.contains(OP));
+        assert!(!run.stdout.contains("Estimate"), "{}", run.stdout);
+        error_code(run)
+    };
+    // No data directory at all.
+    let run = run_in_data(dir.path(), &ids).await;
+    assert_eq!(refused(&run), "ReportNotDownloaded");
+    assert!(run
+        .stdout
+        .contains("purview operation get <case> <op> --check"));
+    assert!(!dir.path().join("data").exists());
+
+    // Only an items part is downloaded.
+    let zip = estimate(dir.path());
+    let op_dir = download_of(
+        dir.path(),
+        &zip,
+        "export",
+        "Items.1.001.zip",
+        "Items.1.001.zip",
+    );
+    let run = run_in_data(dir.path(), &ids).await;
+    assert_eq!(refused(&run), "ReportNotDownloaded");
+
+    // The report is there: read. Then its size changes.
+    download_of(dir.path(), &zip, "export", "Reports-x.zip", "Estimate.zip");
+    let run = run_in_data(dir.path(), &ids).await;
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    std::fs::write(op_dir.join("Estimate.zip"), b"short").unwrap();
+    let run = run_in_data(dir.path(), &ids).await;
+    assert_eq!(refused(&run), "ReportNotDownloaded");
+    assert!(run.stdout.contains("--overwrite"), "{}", run.stdout);
+
+    // The file is gone.
+    std::fs::remove_file(op_dir.join("Estimate.zip")).unwrap();
+    let run = run_in_data(dir.path(), &ids).await;
+    assert_eq!(refused(&run), "ReportNotDownloaded");
+
+    // A link in its place is not followed.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&zip, op_dir.join("Estimate.zip")).unwrap();
+        let run = run_in_data(dir.path(), &ids).await;
+        assert_eq!(refused(&run), "ReportNotDownloaded");
+        std::fs::remove_file(op_dir.join("Estimate.zip")).unwrap();
+    }
+
+    // Two files that could each be the report.
+    let dir = tempfile::tempdir().unwrap();
+    let zip = estimate(dir.path());
+    download_of(dir.path(), &zip, "estimate", "Estimate.zip", "Estimate.zip");
+    download_of(
+        dir.path(),
+        &zip,
+        "estimate",
+        "Other.zip",
+        "Estimate (2).zip",
+    );
+    let run = run_in_data(dir.path(), &ids).await;
+    assert_eq!(refused(&run), "ReportNotDownloaded");
+    assert!(run.stdout.contains("more than one"), "{}", run.stdout);
+
+    // A manifest entry cannot point outside its directory.
+    let dir = tempfile::tempdir().unwrap();
+    let zip = estimate(dir.path());
+    download_of(dir.path(), &zip, "estimate", "Estimate.zip", "kept.zip");
+    let op_dir = dir.path().join("data").join("cases").join(CASE).join(OP);
+    let manifest = std::fs::read_to_string(op_dir.join("manifest.json")).unwrap();
+    std::fs::write(
+        op_dir.join("manifest.json"),
+        manifest.replace("\"kept.zip\"", "\"../../../../report.zip\""),
+    )
+    .unwrap();
+    let run = run_in_data(dir.path(), &ids).await;
+    assert_eq!(refused(&run), "ReportNotDownloaded");
+}
+
+/// With an operation, the first value must be a case id and the second an
+/// operation id; neither is repeated, and nothing is read.
+#[tokio::test]
+async fn a_case_and_operation_must_be_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = estimate(dir.path());
+    let zip = zip.to_string_lossy().into_owned();
+    for (first, second) in [("Orders case", OP), (zip.as_str(), OP), (CASE, "not-an-op")] {
+        let run = run_in_data(dir.path(), &["--json", "parse", "summary", first, second]).await;
+        assert_eq!(run.code, 1, "{}", run.stdout);
+        assert_eq!(error_code(&run), "CommandFailed");
+        assert!(!run.stdout.contains("Orders case") && !run.stdout.contains("not-an-op"));
+    }
+    // A third value is Clap's error.
+    let run = run_in_data(
+        dir.path(),
+        &["--json", "parse", "summary", CASE, OP, "more"],
+    )
+    .await;
+    assert_eq!(run.code, 1);
+}

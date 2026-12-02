@@ -2292,9 +2292,9 @@ restriction on a full address.
 is narrowed if any child is narrowed;
 .Li OR
 is narrowed only if every child is narrowed;
-.Li NOT , from\&: , to\&: , cc\&: , bcc\&: , kind\&: ,
+.Li NOT , from\&: , to\&: , cc\&: , bcc\&: , kind\&: , sent
 and
-.Li sent
+.Li date
 do not narrow.
 .Pp
 The parser accepts only a small KQL subset: upper-case
@@ -2306,12 +2306,18 @@ nested at most 64 deep together; address properties
 with full addresses;
 .Li subject\&:
 with a phrase or word;
-.Li kind:email
+.Li kind:email ,
+.Li kind:microsoftteams
 or
-.Li kind:microsoftteams ;
+.Li kind:im ;
 .Li sent>=YYYY-MM-DD
 or
-.Li sent<=YYYY-MM-DD ;
+.Li sent<=YYYY-MM-DD ,
+and the same with
+.Li date ,
+which is kept as written;
+a full address in quotes after an address property, read as the unquoted
+address;
 non-empty quoted phrases without wildcards; and words with an optional single
 trailing
 .Li * .
@@ -2332,6 +2338,8 @@ or
 web addresses, and control or invisible characters fail with
 .Li KqlNotUnderstood ,
 except tabs and line breaks outside quotes, which separate tokens.
+When several constructs are refused, the one error message numbers each with
+its column, up to 10 of them.
 .Pp
 To classify a phrase, word, or
 .Li subject\&:

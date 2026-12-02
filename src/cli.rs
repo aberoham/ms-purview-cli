@@ -411,6 +411,47 @@ Examples:
         op: Option<String>,
     },
     #[command(
+        about = "Compare the failed locations of several estimates of one query",
+        long_about = "\
+Read several estimates of one query and list each location that failed in at \
+least one of them, with whether another run searched it in full. A location \
+is searched in full only where a run has a row for it whose status is not \
+failed and no Statistics error; being absent from a run's failures shows \
+nothing. COVERAGE is failed (in every run that lists it), notEstablished, or \
+searchedInFull. The zips must be estimates whose Locations files repeat the \
+same query; a zip does not say which search it is of.",
+        after_help = "\
+Examples:
+  purview parse coverage <zip> --also <zip-of-the-rerun>
+  purview parse coverage <zip> --also <zip> --mailbox alex@contoso.example --json"
+    )]
+    Coverage {
+        #[arg(value_name = "ZIP", help = "An estimate zip, or a folder of its files")]
+        zip: PathBuf,
+        #[arg(
+            value_name = "OP",
+            help = "With a case id in place of ZIP: the operation whose downloaded report to read"
+        )]
+        op: Option<String>,
+        #[arg(
+            long,
+            value_name = "ZIP",
+            help = "Another estimate of the same query, as a zip or a folder of its files; repeatable"
+        )]
+        also: Vec<PathBuf>,
+        #[arg(
+            long,
+            value_name = "ADDRESS",
+            help = "Show this mailbox whatever the runs found, as notEstablished when none lists it; repeatable"
+        )]
+        mailbox: Vec<String>,
+        #[arg(
+            long,
+            help = "List every location, not only those that failed in a run"
+        )]
+        all: bool,
+    },
+    #[command(
         about = "Show the summary and settings",
         after_help = "\
 Examples:
@@ -2738,6 +2779,13 @@ fn parse_zip(env: &mut Env, output: &OutputOptions, command: ParseCommand) -> Re
     let (zip, op, what) = match command {
         ParseCommand::Items(args) => return parse_items(env, output, args),
         ParseCommand::Profile(args) => return parse_profile(env, output, args),
+        ParseCommand::Coverage {
+            zip,
+            op,
+            also,
+            mailbox,
+            all,
+        } => return parse_coverage(env, output, zip, op, also, mailbox, all),
         ParseCommand::Locations {
             zip,
             op,
@@ -2769,6 +2817,45 @@ fn parse_zip(env: &mut Env, output: &OutputOptions, command: ParseCommand) -> Re
     let limits = crate::report::ReportLimits::from_config(&stored.extra)?;
     let zip = report_path(env, zip, op, &stored.extra, limits)?;
     let produced = commands::parse::run(env, output, &zip, limits, what)?;
+    Ok(Outcome {
+        exit_code: produced.exit_code,
+        stdout_value: produced.document,
+    })
+}
+
+/// `purview parse coverage`: local. The paths, the addresses and
+/// `--select` are checked before anything is read.
+fn parse_coverage(
+    env: &mut Env,
+    output: &OutputOptions,
+    zip: PathBuf,
+    op: Option<String>,
+    also: Vec<PathBuf>,
+    mailbox: Vec<String>,
+    all: bool,
+) -> Result<Outcome> {
+    if zip.as_os_str().is_empty() {
+        return Err(PurviewError::message("<ZIP> was given an empty value"));
+    }
+    if also.iter().any(|path| path.as_os_str().is_empty()) {
+        return Err(PurviewError::message("--also was given an empty value"));
+    }
+    let mailboxes = mailbox
+        .into_iter()
+        .map(|address| not_blank("--mailbox", address).map(|address| address.trim().to_owned()))
+        .collect::<Result<Vec<String>>>()?;
+    crate::output::selected_indices(&output.select, commands::parse::COVERAGE_COLUMNS)?;
+    let dir = configuration_dir(env)?;
+    let stored = load_config(env, &dir)?;
+    let limits = crate::report::ReportLimits::from_config(&stored.extra)?;
+    let mut paths = vec![report_path(env, zip, op, &stored.extra, limits)?];
+    paths.extend(also);
+    let request = commands::parse::CoverageRequest {
+        paths,
+        mailboxes,
+        all,
+    };
+    let produced = commands::parse::coverage(env, output, &request, limits)?;
     Ok(Outcome {
         exit_code: produced.exit_code,
         stdout_value: produced.document,

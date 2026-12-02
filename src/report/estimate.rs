@@ -218,6 +218,124 @@ pub fn failed_locations(
     failed
 }
 
+/// What several estimates of one query show for a location.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Coverage {
+    /// It failed in every run that lists it, and no run shows it searched
+    /// in full.
+    Failed,
+    /// No run records a failure for it and none shows it searched in
+    /// full: it is in no run, or only in runs whose files cannot show a
+    /// location searched in full.
+    NotEstablished,
+    /// At least one run shows it searched in full.
+    SearchedInFull,
+}
+
+impl Coverage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::NotEstablished => "notEstablished",
+            Self::SearchedInFull => "searchedInFull",
+        }
+    }
+}
+
+/// One location across the runs given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocationCoverage {
+    pub location: String,
+    pub sub_type: Option<String>,
+    pub coverage: Coverage,
+    /// Runs with a row for it whose status is not failed, no Statistics
+    /// error for it, and both files read in full.
+    pub runs_searched_in_full: usize,
+    /// Runs that record a failure for it, in either file.
+    pub runs_failed: usize,
+    /// The runs given.
+    pub runs: usize,
+    /// The message of the last run that failed and gave one.
+    #[serde(rename = "failureMessage")]
+    pub message: Option<String>,
+}
+
+/// One estimate's evidence, for `coverage`.
+#[derive(Debug, Clone, Copy)]
+pub struct RunEvidence<'a> {
+    pub locations: Option<&'a Locations>,
+    pub errors: Option<&'a [FailedLocation]>,
+    /// Whether a row without a failure shows its location searched in
+    /// full: the run's collection check could be made (both files read,
+    /// with the columns it needs and no row it cannot read).
+    pub checked: bool,
+}
+
+/// Each location of `runs`, keyed by location and subtype, with what the
+/// runs together show for it. Absence from a run's failures is not
+/// evidence: a location is searched in full only where a checked run has a
+/// row for it with a status that is not failed. The order of the runs does
+/// not matter, except for which failure message is kept. Sorted by
+/// coverage (failed first), then location and subtype.
+pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
+    let mut found: BTreeMap<(String, Option<String>), LocationCoverage> = BTreeMap::new();
+    let total = runs.len();
+    let entry = |key: (String, Option<String>)| LocationCoverage {
+        location: key.0,
+        sub_type: key.1,
+        coverage: Coverage::NotEstablished,
+        runs_searched_in_full: 0,
+        runs_failed: 0,
+        runs: total,
+        message: None,
+    };
+    for run in runs {
+        let mut failed_here = std::collections::BTreeSet::new();
+        for failure in failed_locations(run.locations, run.errors) {
+            let key = (failure.location.clone(), failure.sub_type.clone());
+            let at = found
+                .entry(key.clone())
+                .or_insert_with(|| entry(key.clone()));
+            at.runs_failed += 1;
+            if failure.message.is_some() {
+                at.message = failure.message;
+            }
+            failed_here.insert(key);
+        }
+        let mut full_here = std::collections::BTreeSet::new();
+        for row in run.locations.into_iter().flat_map(|l| &l.rows) {
+            let key = (row.location.clone(), row.sub_type.clone());
+            let at = found
+                .entry(key.clone())
+                .or_insert_with(|| entry(key.clone()));
+            let full = run.checked && row.status.is_some() && !failed_here.contains(&key);
+            // A location listed twice in one run counts once.
+            if full && full_here.insert(key) {
+                at.runs_searched_in_full += 1;
+            }
+        }
+    }
+    let mut all: Vec<LocationCoverage> = found
+        .into_values()
+        .map(|mut location| {
+            location.coverage = if location.runs_searched_in_full > 0 {
+                Coverage::SearchedInFull
+            } else if location.runs_failed > 0 {
+                Coverage::Failed
+            } else {
+                Coverage::NotEstablished
+            };
+            location
+        })
+        .collect();
+    all.sort_by(|a, b| {
+        (a.coverage, &a.location, &a.sub_type).cmp(&(b.coverage, &b.location, &b.sub_type))
+    });
+    all
+}
+
 /// Whether every location was searched (`docs/SPEC.md` section 3.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Collection {
@@ -323,6 +441,93 @@ mod tests {
         assert_eq!(failed[1].sub_type.as_deref(), Some("SystemMailbox"));
         assert_eq!(failed_locations(Some(&locations), None).len(), 1);
         assert_eq!(failed_locations(None, Some(&errors)).len(), 2);
+    }
+
+    #[test]
+    fn coverage_needs_a_row_that_did_not_fail_in_a_checked_run() {
+        let row = |location: &str, status: Option<&str>| LocationRow {
+            location: location.into(),
+            location_id: None,
+            location_type: None,
+            sub_type: Some("PrimaryMailBox".into()),
+            count: Some(0),
+            size: Some(0),
+            status: status.map(str::to_owned),
+            error_warning: None,
+        };
+        let first = Locations {
+            rows: vec![
+                row("alex@contoso.example", Some("Failed")),
+                row("blake@contoso.example", Some("Failed")),
+                row("casey@contoso.example", Some("Success")),
+                row("drew@contoso.example", None),
+            ],
+            ..Locations::default()
+        };
+        let second = Locations {
+            rows: vec![
+                row("alex@contoso.example", Some("Success")),
+                row("blake@contoso.example", Some("Success")),
+                row("casey@contoso.example", Some("Success")),
+            ],
+            ..Locations::default()
+        };
+        // The second run's Statistics file has an error for blake.
+        let errors = [FailedLocation {
+            location: "blake@contoso.example".into(),
+            sub_type: Some("PrimaryMailBox".into()),
+            message: Some("OperationCanceledException".into()),
+            sources: vec!["statistics"],
+        }];
+        let runs = [
+            RunEvidence {
+                locations: Some(&first),
+                errors: Some(&[]),
+                checked: true,
+            },
+            RunEvidence {
+                locations: Some(&second),
+                errors: Some(&errors),
+                checked: true,
+            },
+        ];
+        let found = coverage(&runs);
+        let of = |location: &str| found.iter().find(|l| l.location == location).unwrap();
+        assert_eq!(
+            of("alex@contoso.example").coverage,
+            Coverage::SearchedInFull
+        );
+        assert_eq!(of("alex@contoso.example").runs_failed, 1);
+        assert_eq!(of("blake@contoso.example").coverage, Coverage::Failed);
+        assert_eq!(of("blake@contoso.example").runs_failed, 2);
+        assert_eq!(
+            of("blake@contoso.example").message.as_deref(),
+            Some("OperationCanceledException")
+        );
+        assert_eq!(of("casey@contoso.example").runs_searched_in_full, 2);
+        assert_eq!(
+            of("drew@contoso.example").coverage,
+            Coverage::NotEstablished
+        );
+        assert_eq!(found[0].location, "blake@contoso.example");
+        // A run whose files could not be checked shows nothing searched in
+        // full, in either order.
+        let unchecked = [
+            RunEvidence {
+                locations: Some(&second),
+                errors: None,
+                checked: false,
+            },
+            RunEvidence {
+                locations: Some(&first),
+                errors: Some(&[]),
+                checked: true,
+            },
+        ];
+        let found = coverage(&unchecked);
+        let of = |location: &str| found.iter().find(|l| l.location == location).unwrap();
+        assert_eq!(of("alex@contoso.example").coverage, Coverage::Failed);
+        assert_eq!(of("casey@contoso.example").runs_searched_in_full, 1);
     }
 
     #[test]

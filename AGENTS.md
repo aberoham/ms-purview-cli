@@ -577,6 +577,12 @@ check whether the other repository needs the same fix.
 - A failure exits 1. Under `--json` it prints
   `{"error": {"code", "status", "message"}}` on stdout and nothing on
   stderr; otherwise `Error: …` goes to stderr and nothing to stdout.
+- With `--trace`, once the trace directory has been opened, stderr also
+  holds the trace warnings and, as its last line, the trace summary
+  (`trace: N exchanges recorded in DIR, one file each`), under `--json`
+  and on a failure too; both show the directory, sanitised. A directory
+  that cannot be opened leaves stderr empty under `--json`. Stdout is
+  unchanged.
 - One exception: `auth login` writes its interactive sign-in text (the app
   registration line and the device-code prompt) to stderr in every mode,
   `--json` included, because the person signing in must see the code. Under

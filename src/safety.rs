@@ -595,6 +595,11 @@ pub(crate) async fn decide(
     }
     prompt.flush()?;
     let answer = input.read_line().await?;
+    if answer.is_none() {
+        // The input ended at the prompt, so nothing ended its line; what
+        // stderr gets next starts on a line of its own.
+        writeln!(prompt)?;
+    }
     let yes = answer.as_deref().map(str::trim).is_some_and(|answer| {
         match (plan.typed.as_deref(), shown.as_deref()) {
             (Some(text), Some(shown)) => {

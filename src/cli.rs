@@ -2213,13 +2213,16 @@ async fn drive<P>(
         }
         (Err(error), _) => printer.parse_failure(&mut env, args, json_default, error),
     };
-    // A traced run ends by saying what it wrote, whatever its outcome:
-    // the files hold tenant data, and the operator removes them.
-    if let Some(trace) = env.trace.take() {
-        let _ = writeln!(env.stderr, "{}", trace.summary());
-    }
     if let Err(error) = env.stdout.finish() {
         outcome = printer.output_failed(&mut env, &error);
+    }
+    // A run that opened a trace ends by saying what it wrote, whatever its
+    // outcome: the files hold tenant data, and the operator removes them.
+    // It is the last line on stderr; a run that could not say it fails.
+    if let Some(trace) = env.trace.take() {
+        if writeln!(env.stderr, "{}", trace.summary()).is_err() {
+            outcome.exit_code = 1;
+        }
     }
     if env.stderr.finish().is_err() {
         outcome.exit_code = 1;

@@ -239,8 +239,13 @@ impl TraceSink {
             options.mode(0o600);
         }
         let mut file = options.open(&path)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
+        if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+            // A file that may be incomplete is not left behind: the
+            // summary counts this exchange as not written.
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(error.into());
+        }
         Ok(path)
     }
 }

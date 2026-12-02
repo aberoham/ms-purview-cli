@@ -426,6 +426,15 @@ column, up to 10 of them. Under
 that is not narrowed prints one document holding both
 `{"analysis": {…}, "error": {…}}`, with or without `--results-only`.
 
+A narrowed verdict says that the query is not generic. It does not say
+that the result is small. When a query can match Teams messages and a
+branch of it is held only by two or more `participants:` restrictions, with
+no `from:` and no specific text beside them, `purview kql` prints a warning
+under its table, and `search create`, `estimate`, `report` and
+`export create` put the same warning in their plans: a group chat or a
+channel with those participants may match too. What `participants:` and
+`from:` match on Teams items has not been observed.
+
 `purview kql` takes no override: it reports what the guard would decide.
 `purview search create` accepts `--allow-generic` with a `--reason` that
 is not blank, and records the reason in the search description. The

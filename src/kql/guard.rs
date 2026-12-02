@@ -224,6 +224,82 @@ impl Classified<'_> {
         }
     }
 
+    /// The branches of `node`: an OR's are those of each child, and an
+    /// AND's are every combination of its children's. A NOT requires
+    /// nothing here, except that `NOT kind:microsoftteams` leaves Teams
+    /// out. `None` past `MAX_BRANCHES`.
+    fn branches(&self, node: &Node) -> Option<Vec<Branch>> {
+        use super::lexer::{AddressProperty, KindValue};
+        let one = |branch: Branch| Some(vec![branch]);
+        match node {
+            Node::Leaf(leaf) => match &leaf.kind {
+                LeafKind::Restriction(Restriction::Address { property, address }) => match property
+                {
+                    AddressProperty::Participants => one(Branch {
+                        participants: vec![address.to_lowercase()],
+                        ..Branch::default()
+                    }),
+                    AddressProperty::From => one(Branch {
+                        held: true,
+                        ..Branch::default()
+                    }),
+                    _ => one(Branch::default()),
+                },
+                LeafKind::Restriction(Restriction::Kind(KindValue::Email)) => one(Branch {
+                    no_teams: true,
+                    ..Branch::default()
+                }),
+                kind => one(Branch {
+                    held: self
+                        .text_class(kind)
+                        .is_some_and(|class| class.class == Class::Specific),
+                    ..Branch::default()
+                }),
+            },
+            // The parser's rule decides whether a negation leaves Teams
+            // out, a negated group included.
+            Node::Not { .. } => one(Branch {
+                no_teams: super::parser::excludes_teams(node),
+                ..Branch::default()
+            }),
+            Node::Group { inner, .. } => self.branches(inner),
+            Node::Or(children) => {
+                let mut all = Vec::new();
+                for child in children {
+                    all.extend(self.branches(child)?);
+                    if all.len() > MAX_BRANCHES {
+                        return None;
+                    }
+                }
+                Some(all)
+            }
+            Node::And(children) => {
+                let mut all = vec![Branch::default()];
+                for child in children {
+                    let next = self.branches(child)?;
+                    if all.len().saturating_mul(next.len()) > MAX_BRANCHES {
+                        return None;
+                    }
+                    all = all
+                        .iter()
+                        .flat_map(|left| next.iter().map(|right| left.and(right)))
+                        .collect();
+                }
+                Some(all)
+            }
+        }
+    }
+
+    /// Whether some branch that can match a Teams message requires two
+    /// or more participants and neither a sender nor specific text.
+    fn only_participants(&self, node: &Node) -> bool {
+        self.branches(node).is_some_and(|branches| {
+            branches
+                .iter()
+                .any(|branch| branch.participants.len() >= 2 && !branch.held && !branch.no_teams)
+        })
+    }
+
     /// `narrowed` of `docs/SPEC.md` section 6.3.
     fn narrowed(&self, node: &Node) -> bool {
         match node {
@@ -447,6 +523,65 @@ impl From<KqlError> for PurviewError {
         }
     }
 }
+
+/// The warning for a query that can match Teams messages and has a
+/// branch held only by two or more `participants:` restrictions, with no
+/// sender and no specific text beside them: the guard counts such a branch
+/// as narrowed, but that says nothing of how much it matches, and a group chat or a
+/// channel with those participants may match too (#81). What
+/// `participants:` and `from:` match on Teams items is not yet observed
+/// (Assumption). `None` when no such branch can match a Teams message,
+/// for a query that cannot be parsed, and for one with more than
+/// `MAX_BRANCHES` branches.
+pub fn participants_warning(kql: &str, config: &GuardConfig) -> Option<String> {
+    let root = parse(kql).ok()?;
+    let classified = Classified {
+        lists: &config.lists,
+    };
+    classified.only_participants(&root).then(|| {
+        "the query can match Teams messages and a branch of it is held only by two or more \
+         participants: restrictions; these do not show that a message came from a one-to-one \
+         chat, because a group chat or a channel with the same participants may match too, so \
+         the result may be larger than the guard's verdict suggests (what participants: and \
+         from: match on Teams items is not yet observed)"
+            .to_owned()
+    })
+}
+
+/// One way a query can match, for `participants_warning`: what a
+/// conjunction of leaves requires.
+#[derive(Debug, Clone, Default)]
+struct Branch {
+    /// The addresses of its positive `participants:` restrictions, at
+    /// most two of them.
+    participants: Vec<String>,
+    /// It has a positive `from:` or specific text.
+    held: bool,
+    /// It cannot match a Teams message: `kind:email`, or a negated
+    /// `kind:microsoftteams`.
+    no_teams: bool,
+}
+
+impl Branch {
+    fn and(&self, other: &Branch) -> Branch {
+        let mut participants = self.participants.clone();
+        for address in &other.participants {
+            // Two different addresses are all the warning needs.
+            if participants.len() < 2 && !participants.contains(address) {
+                participants.push(address.clone());
+            }
+        }
+        Branch {
+            participants,
+            held: self.held || other.held,
+            no_teams: self.no_teams || other.no_teams,
+        }
+    }
+}
+
+/// The most branches `participants_warning` works out; past it, a query
+/// gets no warning.
+const MAX_BRANCHES: usize = 256;
 
 /// Parses `kql` and reports each leaf and the verdict. A query outside the
 /// grammar is `KqlNotUnderstood`; a query that is not narrowed is still an

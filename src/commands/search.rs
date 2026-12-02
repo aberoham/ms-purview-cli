@@ -260,6 +260,8 @@ pub struct SearchCreate {
     narrowed: Option<bool>,
     /// The words that narrowed it only by not being common English words.
     uncommon: Vec<String>,
+    /// `kql::guard::participants_warning`, worked out in `check`.
+    participants: Option<String>,
     /// The case the plan writes to, for reconciliation.
     planned_case: Option<CaseId>,
     /// `--person`, each a full address, none repeated.
@@ -406,6 +408,7 @@ impl SearchCreate {
             naming: None,
             narrowed: None,
             uncommon: Vec::new(),
+            participants: None,
             planned_case: None,
         })
     }
@@ -694,6 +697,7 @@ impl WriteCommand for SearchCreate {
         let analysis = enforce(&self.kql, &guard, allow)?;
         self.narrowed = Some(analysis.narrowed);
         self.uncommon = analysis.uncommon_words();
+        self.participants = crate::kql::guard::participants_warning(&self.kql, &guard);
         self.naming = Some(settings.naming.clone());
         Ok(())
     }
@@ -778,6 +782,7 @@ impl WriteCommand for SearchCreate {
             },
         ));
         warnings.extend(super::action::copilot_warning(&self.kql));
+        warnings.extend(self.participants.clone());
         warnings.extend(super::action::channel_warning(&self.kql, list.as_ref()));
         if !crate::kql::parser::parse(&self.kql)
             .is_ok_and(|node| crate::kql::parser::has_end_date(&node))

@@ -333,10 +333,15 @@ the summary and settings, or an item report's unique items. The zip is read in m
 its entries and sizes (config.json limits), and nothing is extracted. <ZIP> may \
 also be a folder holding the files of an unzipped report: its own regular \
 files are read under the same limits on their number and sizes, no subfolder \
-is read and no link is followed, the path given included.",
+is read and no link is followed, the path given included. In place of <ZIP>, \
+a case id and an operation id read that operation's downloaded report from \
+the data directory, found through its manifest.json; nothing is looked up on \
+the network, so a case name cannot be used, and a report that is not \
+downloaded is an error that names 'purview operation get <case> <op> --check'.",
         after_help = "\
 Examples:
   purview parse locations <zip> --top 10 --with-hits
+  purview parse locations <case-id> <op-id> --top 10
   purview parse failures <zip> --json
   purview parse summary <zip>
   purview parse items <zip> > items.jsonl
@@ -377,6 +382,11 @@ Examples:
             help = "An estimate or report zip, or a folder of its files"
         )]
         zip: PathBuf,
+        #[arg(
+            value_name = "OP",
+            help = "With a case id in place of ZIP: the operation whose downloaded report to read"
+        )]
+        op: Option<String>,
         #[arg(long, value_name = "N", help = "Only the first N locations")]
         top: Option<usize>,
         #[arg(long, help = "Only locations with at least one hit")]
@@ -400,6 +410,11 @@ Examples:
             help = "An estimate or report zip, or a folder of its files"
         )]
         zip: PathBuf,
+        #[arg(
+            value_name = "OP",
+            help = "With a case id in place of ZIP: the operation whose downloaded report to read"
+        )]
+        op: Option<String>,
     },
     #[command(
         about = "Show the summary and settings",
@@ -413,6 +428,11 @@ Examples:
             help = "An estimate or report zip, or a folder of its files"
         )]
         zip: PathBuf,
+        #[arg(
+            value_name = "OP",
+            help = "With a case id in place of ZIP: the operation whose downloaded report to read"
+        )]
+        op: Option<String>,
     },
     #[command(
         about = "List the unique items of an item report",
@@ -530,6 +550,11 @@ struct ParseItemsArgs {
         help = "An item report zip, or a folder of its files"
     )]
     zip: PathBuf,
+    #[arg(
+        value_name = "OP",
+        help = "With a case id in place of ZIP: the operation whose downloaded report to read"
+    )]
+    op: Option<String>,
     #[command(flatten)]
     filters: ItemFilterArgs,
     #[arg(
@@ -562,6 +587,11 @@ struct ParseProfileArgs {
         help = "An item report zip, or a folder of its files"
     )]
     zip: PathBuf,
+    #[arg(
+        value_name = "OP",
+        help = "With a case id in place of ZIP: the operation whose downloaded report to read"
+    )]
+    op: Option<String>,
     #[command(flatten)]
     filters: ItemFilterArgs,
     #[arg(
@@ -2712,16 +2742,18 @@ fn kql(env: &mut Env, output: &OutputOptions, query: QueryArgs) -> Result<Outcom
 /// limits, then the zip is read.
 fn parse_zip(env: &mut Env, output: &OutputOptions, command: ParseCommand) -> Result<Outcome> {
     use commands::parse::{LocationFilters, SubType, What};
-    let (zip, what) = match command {
+    let (zip, op, what) = match command {
         ParseCommand::Items(args) => return parse_items(env, output, args),
         ParseCommand::Profile(args) => return parse_profile(env, output, args),
         ParseCommand::Locations {
             zip,
+            op,
             top,
             with_hits,
             subtype,
         } => (
             zip,
+            op,
             What::Locations(LocationFilters {
                 top,
                 with_hits,
@@ -2732,8 +2764,8 @@ fn parse_zip(env: &mut Env, output: &OutputOptions, command: ParseCommand) -> Re
                 }),
             }),
         ),
-        ParseCommand::Failures { zip } => (zip, What::Failures),
-        ParseCommand::Summary { zip } => (zip, What::Summary),
+        ParseCommand::Failures { zip, op } => (zip, op, What::Failures),
+        ParseCommand::Summary { zip, op } => (zip, op, What::Summary),
     };
     if zip.as_os_str().is_empty() {
         return Err(PurviewError::message("<ZIP> was given an empty value"));
@@ -2742,11 +2774,33 @@ fn parse_zip(env: &mut Env, output: &OutputOptions, command: ParseCommand) -> Re
     let dir = configuration_dir(env)?;
     let stored = load_config(env, &dir)?;
     let limits = crate::report::ReportLimits::from_config(&stored.extra)?;
+    let zip = report_path(env, zip, op, &stored.extra, limits)?;
     let produced = commands::parse::run(env, output, &zip, limits, what)?;
     Ok(Outcome {
         exit_code: produced.exit_code,
         stdout_value: produced.document,
     })
+}
+
+/// What a `parse` command reads: the path given, or, when an operation
+/// follows it, that operation's downloaded report in the data directory
+/// (`config.json`'s `defaults.data_dir`, else the platform's). Nothing is
+/// looked up on the network, so the first value is then a case id.
+fn report_path(
+    env: &Env,
+    zip: PathBuf,
+    op: Option<String>,
+    extra: &std::collections::BTreeMap<String, serde_json::Value>,
+    limits: crate::report::ReportLimits,
+) -> Result<PathBuf> {
+    let Some(op) = op else {
+        return Ok(zip);
+    };
+    let root = match data_root_setting(env, extra)? {
+        Some(root) => root,
+        None => crate::config::data_dir()?,
+    };
+    commands::parse::downloaded(&root, &zip, &op, limits)
 }
 
 impl ItemFilterArgs {
@@ -2895,7 +2949,7 @@ fn parse_items(env: &mut Env, output: &OutputOptions, args: ParseItemsArgs) -> R
     let stored = load_config(env, &dir)?;
     let limits = crate::report::ReportLimits::from_config(&stored.extra)?;
     let request = commands::parse::ItemsRequest {
-        zip: args.zip,
+        zip: report_path(env, args.zip, args.op, &stored.extra, limits)?,
         filters,
         all_rows: args.all_rows,
         max_unique,
@@ -2938,7 +2992,7 @@ fn parse_profile(env: &mut Env, output: &OutputOptions, args: ParseProfileArgs) 
         None => profile::top_setting(&stored.extra)?,
     };
     let request = commands::parse::ProfileRequest {
-        zip: args.zip,
+        zip: report_path(env, args.zip, args.op, &stored.extra, limits)?,
         filters,
         max_unique,
         identity,

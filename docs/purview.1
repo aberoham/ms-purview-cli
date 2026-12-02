@@ -202,13 +202,13 @@
 .Op Fl -top Ar N
 .Op Fl -with-hits
 .Op Fl -subtype Cm primary | archive | system
-.Ar ZIP
+.Ar ZIP | CASE OP
 .Nm
 .Cm parse failures
-.Ar ZIP
+.Ar ZIP | CASE OP
 .Nm
 .Cm parse summary
-.Ar ZIP
+.Ar ZIP | CASE OP
 .Nm
 .Cm parse items
 .Op Fl -since Ar DATE
@@ -227,7 +227,7 @@
 .Op Fl -force-buffer
 .Op Fl -all-rows
 .Op Fl -max-unique Ar N
-.Ar ZIP
+.Ar ZIP | CASE OP
 .Nm
 .Cm parse profile
 .Op Fl -since Ar DATE
@@ -246,7 +246,7 @@
 .Op Fl -bucket Cm day | week | month
 .Op Fl -merge-local-part
 .Op Fl -max-unique Ar N
-.Ar ZIP
+.Ar ZIP | CASE OP
 .Nm
 .Cm kql
 .Op Fl -term Ar TEXT
@@ -1489,7 +1489,7 @@ exactly.
 Re-download and replace existing files, including previously verified
 downloads.
 .El
-.It Cm parse locations Ar ZIP
+.It Cm parse locations Ar ZIP | CASE OP
 Local command.
 For every
 .Cm parse
@@ -1507,6 +1507,35 @@ read, refuses the folder with
 .Li ReportFolderRefused .
 The output is that of the zip of the same files.
 Of two files of one kind, which is a warning, the first by name is read.
+.Pp
+Every
+.Cm parse
+command also takes
+.Ar CASE OP
+in place of
+.Ar ZIP :
+a case id and an operation id, as
+.Cm operation get
+takes them.
+It then reads that operation's downloaded report from the data directory
+.Pq Pa cases/CASE/OP ,
+found through the directory's
+.Pa manifest.json :
+an export's
+.Li Reports-
+file, else an estimate's or item report's file that is not an items part.
+Of several such files, the first that reads as a report is read.
+Nothing is looked up on the network, so a case name cannot be used.
+When no such file is downloaded, when its size is not the one recorded and no
+other file is the report, when the directory is a link or its
+.Pa manifest.json
+is not a manifest this release reads, or when several files could be the
+report and none reads as one, the command fails with
+.Li ReportNotDownloaded ;
+download the report with
+.Cm operation get Ar CASE OP Fl -check ,
+or give its path.
+.Pp
 List rows of
 .Pa Locations-*.csv
 from an estimate or item report zip, sorted by
@@ -1525,7 +1554,7 @@ Show only locations with at least one hit.
 .It Fl -subtype Cm primary | archive | system
 Keep only primary, archive, or system mailboxes.
 .El
-.It Cm parse failures Ar ZIP
+.It Cm parse failures Ar ZIP | CASE OP
 Local command.
 List failed locations: the union of
 .Pa Locations-*.csv
@@ -1539,7 +1568,7 @@ joined by location and subtype.
 Table columns:
 .Li LOCATION , SUBTYPE , SOURCES , MESSAGE .
 Accepts no subcommand-specific flags.
-.It Cm parse summary Ar ZIP
+.It Cm parse summary Ar ZIP | CASE OP
 Local command.
 Display parsed
 .Pa Summary-*.csv
@@ -1549,7 +1578,7 @@ rows from an estimate or item report zip.
 Table columns:
 .Li FILE , KEY , VALUE .
 Accepts no subcommand-specific flags.
-.It Cm parse items Ar ZIP
+.It Cm parse items Ar ZIP | CASE OP
 Local command.
 Read the
 .Pa Items_N_*.csv
@@ -1639,7 +1668,7 @@ Has no effect with
 .Fl -all-rows ,
 which does not deduplicate.
 .El
-.It Cm parse profile Ar ZIP
+.It Cm parse profile Ar ZIP | CASE OP
 Local command.
 Deduplicate an item report zip as
 .Cm parse items

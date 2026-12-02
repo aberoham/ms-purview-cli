@@ -399,6 +399,21 @@ or
 .Li unknown
 .Pq any other read error ,
 each exiting 0; a broken sign-in or failed refresh exits 1.
+JSON
+.Li access
+is the kind of session the stored credential records:
+.Li read-write ,
+.Li read-only ,
+or
+.Li null
+when it records none.
+When a read-only session's Graph scope still lists
+.Li eDiscovery.ReadWrite.All ,
+which a read-only sign-in was given when the app was consented for it
+.Pq Observed ,
+the text form adds a
+.Li Session: read-only
+line under the scope; every write is refused in such a session.
 Reads the download token expiry from the stored credential without sending
 that token.
 Accepts no subcommand-specific flags.

@@ -225,6 +225,133 @@ async fn read_only_login_asks_for_the_read_scope() {
     )));
 }
 
+/// A read-only sign-in was given the write permission too (Observed,
+/// `docs/api-notes.md`), as the mock gives it here; `auth status` says that
+/// the session is read-only all the same.
+#[tokio::test]
+async fn status_says_a_read_only_session_is_one_when_its_token_carries_the_write_scope() {
+    let harness = Harness::new().await;
+    mount_login(
+        &harness,
+        "id-claims-preferred.json",
+        json_response(200, fixture("token-download.json")),
+    )
+    .await;
+    let login = harness
+        .run(&[
+            "auth",
+            "login",
+            "--read-only",
+            "--client-id",
+            CLIENT_ID,
+            "--tenant-id",
+            TENANT_ID,
+        ])
+        .await;
+    assert_eq!(login.outcome.exit_code, 0, "{}", login.stderr());
+    harness.identity.reset().await;
+    assert!(GRAPH_SCOPE.contains("eDiscovery.ReadWrite.All"));
+    mount_probe(
+        &harness,
+        "canary-graph-access-0001",
+        json_response(
+            200,
+            graph_fixture("cases-list-top1.json", &harness.graph.uri()),
+        ),
+    )
+    .await;
+    let run = harness.run(&["auth", "status"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let stdout = run.stdout();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[2], format!("Graph scope: {GRAPH_SCOPE}"), "{stdout}");
+    assert_eq!(
+        lines[3],
+        "Session: read-only. The token also carries eDiscovery.ReadWrite.All because the app \
+         is consented for it; purview refuses every write in this session.",
+        "{stdout}"
+    );
+    assert!(lines[4].starts_with("Graph token expires: "), "{stdout}");
+    let json = harness.run(&["--json", "auth", "status"]).await;
+    assert_eq!(json.json()["results"]["access"], "read-only");
+    assert_eq!(json.json()["results"]["graphScope"], GRAPH_SCOPE);
+    harness.assert_no_canaries(&run);
+}
+
+/// The line is only for a read-only session whose Graph scope lists the
+/// write permission: not for one with the read permission alone, nor for
+/// the same permission name on another resource. A credential that
+/// records no kind of session has `access: null`.
+#[tokio::test]
+async fn status_adds_no_session_line_without_the_graph_write_scope() {
+    for (access, scope, expected) in [
+        (
+            Some("read-only"),
+            "https://graph.microsoft.com/eDiscovery.Read.All openid profile",
+            serde_json::json!("read-only"),
+        ),
+        (
+            Some("read-only"),
+            "https://graph.microsoft.com/eDiscovery.Read.All \
+             https://other.example/eDiscovery.ReadWrite.All",
+            serde_json::json!("read-only"),
+        ),
+        (None, GRAPH_SCOPE, Value::Null),
+    ] {
+        let harness = Harness::new().await;
+        sign_in_alex(&harness).await;
+        let key = format!("purview:token:{ALEX}");
+        let mut stored = harness.stored(ALEX).unwrap();
+        stored["graph"]["scope"] = serde_json::json!(scope);
+        match access {
+            Some(access) => stored["access"] = serde_json::json!(access),
+            None => {
+                stored.as_object_mut().unwrap().remove("access");
+            }
+        }
+        ms_purview_cli::secrets::store_value(harness.store.as_ref(), &key, &stored.to_string())
+            .unwrap();
+        mount_probe(
+            &harness,
+            "canary-graph-access-0001",
+            json_response(
+                200,
+                graph_fixture("cases-list-top1.json", &harness.graph.uri()),
+            ),
+        )
+        .await;
+        let run = harness.run(&["auth", "status"]).await;
+        assert_eq!(run.outcome.exit_code, 0, "{scope}: {}", run.stderr());
+        assert!(!run.stdout().contains("Session:"), "{}", run.stdout());
+        let json = harness.run(&["--json", "auth", "status"]).await;
+        assert_eq!(
+            json.json()["results"].get("access"),
+            Some(&expected),
+            "{scope}"
+        );
+    }
+}
+
+/// A session that may write gets no such line.
+#[tokio::test]
+async fn status_adds_no_session_line_for_a_session_that_may_write() {
+    let harness = Harness::new().await;
+    sign_in_alex(&harness).await;
+    mount_probe(
+        &harness,
+        "canary-graph-access-0001",
+        json_response(
+            200,
+            graph_fixture("cases-list-top1.json", &harness.graph.uri()),
+        ),
+    )
+    .await;
+    let run = harness.run(&["auth", "status"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(!run.stdout().contains("Session:"), "{}", run.stdout());
+    assert!(run.stdout().contains("\nGraph token expires: "));
+}
+
 #[tokio::test]
 async fn the_account_falls_back_to_the_upn_claim() {
     let harness = Harness::new().await;
@@ -2680,6 +2807,7 @@ async fn status_reads_one_case_with_the_stored_token_and_never_sends_the_downloa
                 "upn": "alex.w@contoso.example",
                 "tenantId": TENANT_ID,
                 "clientId": CLIENT_ID,
+                "access": "read-write",
                 "graphScope": GRAPH_SCOPE,
                 "graphExpiresAt": "2026-01-05T10:11:21Z",
                 "downloadScope": "b26e684c-5068-4120-a679-64a5d2c909d9/eDiscovery.Download.Read",

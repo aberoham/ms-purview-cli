@@ -942,14 +942,17 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
   `coverage`: `searchedInFull` when at least one run has a row for it with a status that is
   not `Failed`, no Statistics error for it, and a collection check that could be made (not
   `unchecked`); else `failed` when a run records a failure for it; else `notEstablished`.
-  Absence from a run's failures is not evidence. The order of the runs does not matter,
+  Absence from a run's failures is not evidence. Locations and subtypes are joined ignoring
+  case, and a failure that names no subtype counts against every subtype of its location in
+  that run. The order of the runs does not matter,
   except for which `failureMessage` is kept. Shown: the locations with a failure in at least
   one run, each `--mailbox` (compared ignoring case; one `notEstablished` entry with a null
   `subType` when no run lists it), or every location with `--all`; sorted `failed`,
   `notEstablished`, `searchedInFull`, then by location and subtype. Entries are
   `{"location", "subType", "coverage", "runsSearchedInFull", "runsFailed", "runs",
   "failureMessage"}`. Every path must be an estimate (`NotAReportZip` otherwise), and the
-  runs' `Query` values must be equal or the command fails; a run without one is a warning.
+  `Query` of every row of every run must be equal or the command fails; a run without one is
+  a warning. Warnings are written only once every run has been read and checked.
   A zip does not say which search it is of, so the query is the only check that the runs
   belong together. Errors and warnings name a run by its position, never its path. Exit 0
   whatever is found. A `<case> <search>` form, and naming in `estimate`'s result the

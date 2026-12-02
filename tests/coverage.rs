@@ -173,8 +173,8 @@ async fn all_lists_every_location_and_a_table_ends_with_the_counts() {
     assert!(!table.stdout.contains(CASEY), "{}", table.stdout);
     assert!(
         table.stderr.contains(
-            "2 runs of one query: 2 locations failed in at least one, and 1 of them in every \
-             run that lists them"
+            "2 runs of one query: 2 locations failed in at least one, and 1 of them have no \
+             run that shows them searched in full"
         ),
         "{}",
         table.stderr
@@ -366,4 +366,72 @@ async fn one_run_alone_and_blank_values_are_handled_before_anything_is_read() {
         let found = run(dir.path(), &args).await;
         assert_eq!(found.code, 1, "{args:?}");
     }
+}
+
+#[tokio::test]
+async fn a_run_of_two_queries_is_refused_and_a_failure_leaves_stderr_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    // The first run warns (a row with no status); the second is refused.
+    let first = estimate(
+        dir.path(),
+        "first.zip",
+        &[format!(
+            "Exchange,Mailbox,{ALEX},1,Mailbox,{PRIMARY},0,0,,,q\r\n"
+        )],
+        Some(&[]),
+    );
+    let mixed = estimate(
+        dir.path(),
+        "mixed.zip",
+        &[
+            row(ALEX, PRIMARY, "Succeeded", "q"),
+            row(BLAKE, PRIMARY, "Succeeded", "other"),
+        ],
+        Some(&[]),
+    );
+    let found = run(
+        dir.path(),
+        &[
+            first.to_str().unwrap(),
+            "--also",
+            mixed.to_str().unwrap(),
+            "--json",
+        ],
+    )
+    .await;
+    assert_eq!(found.code, 1);
+    let message = found.document.as_ref().unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        message.contains("run 2 holds rows of more than one query"),
+        "{message}"
+    );
+    assert!(found.stderr.is_empty(), "{}", found.stderr);
+    // The same first run with a good second: its warnings name the run.
+    let second = estimate(
+        dir.path(),
+        "second.zip",
+        &[row(ALEX, PRIMARY, "Succeeded", "q")],
+        Some(&[]),
+    );
+    let found = run(
+        dir.path(),
+        &[
+            first.to_str().unwrap(),
+            "--also",
+            second.to_str().unwrap(),
+            "--json",
+        ],
+    )
+    .await;
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    assert!(
+        found
+            .stderr
+            .contains("run 1: warning: 1 Locations or Statistics rows"),
+        "{}",
+        found.stderr
+    );
 }

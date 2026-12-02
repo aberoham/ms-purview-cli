@@ -62,6 +62,8 @@ pub struct Locations {
     pub rows: Vec<LocationRow>,
     /// The first row's `Query`.
     pub query: Option<String>,
+    /// Whether a later row gives another `Query` than the first.
+    pub mixed_queries: bool,
     pub missing_columns: Vec<&'static str>,
     /// Rows whose `Count` or `Size` was not a whole number.
     pub unreadable_counts: usize,
@@ -97,8 +99,10 @@ pub fn read_locations(input: impl Read, limit: u64) -> Result<Locations> {
         if field(&row, index[6]).is_none() {
             locations.unusable_rows += 1;
         }
-        if locations.query.is_none() {
-            locations.query = field(&row, index[8]);
+        match (&locations.query, field(&row, index[8])) {
+            (None, query) => locations.query = query,
+            (Some(first), Some(query)) if *first != query => locations.mixed_queries = true,
+            _ => {}
         }
         let mut unreadable = false;
         let count = number(field(&row, index[4]), &mut unreadable);
@@ -273,18 +277,24 @@ pub struct RunEvidence<'a> {
     pub checked: bool,
 }
 
-/// Each location of `runs`, keyed by location and subtype, with what the
-/// runs together show for it. Absence from a run's failures is not
-/// evidence: a location is searched in full only where a checked run has a
-/// row for it with a status that is not failed. The order of the runs does
-/// not matter, except for which failure message is kept. Sorted by
+/// Each location of `runs`, keyed by location and subtype without regard
+/// to case, with what the runs together show for it. Absence from a run's
+/// failures is not evidence: a location is searched in full only where a
+/// checked run has a row for it with a status that is not failed. A
+/// failure that names no subtype counts against every subtype of its
+/// location in that run. The order of the runs does not matter, except
+/// for which spelling and which failure message are kept. Sorted by
 /// coverage (failed first), then location and subtype.
 pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
-    let mut found: BTreeMap<(String, Option<String>), LocationCoverage> = BTreeMap::new();
+    type Key = (String, Option<String>);
+    let key_of = |location: &str, sub_type: Option<&str>| -> Key {
+        (location.to_lowercase(), sub_type.map(str::to_lowercase))
+    };
+    let mut found: BTreeMap<Key, LocationCoverage> = BTreeMap::new();
     let total = runs.len();
-    let entry = |key: (String, Option<String>)| LocationCoverage {
-        location: key.0,
-        sub_type: key.1,
+    let entry = |location: &str, sub_type: Option<&str>| LocationCoverage {
+        location: location.to_owned(),
+        sub_type: sub_type.map(str::to_owned),
         coverage: Coverage::NotEstablished,
         runs_searched_in_full: 0,
         runs_failed: 0,
@@ -292,25 +302,35 @@ pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
         message: None,
     };
     for run in runs {
-        let mut failed_here = std::collections::BTreeSet::new();
+        let mut failed_here: std::collections::BTreeSet<Key> = Default::default();
+        // Locations with a failure that names no subtype.
+        let mut failed_whole: std::collections::BTreeSet<String> = Default::default();
         for failure in failed_locations(run.locations, run.errors) {
-            let key = (failure.location.clone(), failure.sub_type.clone());
+            let key = key_of(&failure.location, failure.sub_type.as_deref());
             let at = found
                 .entry(key.clone())
-                .or_insert_with(|| entry(key.clone()));
-            at.runs_failed += 1;
+                .or_insert_with(|| entry(&failure.location, failure.sub_type.as_deref()));
+            // Two failures of one run that differ only in case are one.
+            if failed_here.insert(key.clone()) {
+                at.runs_failed += 1;
+            }
             if failure.message.is_some() {
                 at.message = failure.message;
             }
-            failed_here.insert(key);
+            if key.1.is_none() {
+                failed_whole.insert(key.0);
+            }
         }
-        let mut full_here = std::collections::BTreeSet::new();
+        let mut full_here: std::collections::BTreeSet<Key> = Default::default();
         for row in run.locations.into_iter().flat_map(|l| &l.rows) {
-            let key = (row.location.clone(), row.sub_type.clone());
+            let key = key_of(&row.location, row.sub_type.as_deref());
             let at = found
                 .entry(key.clone())
-                .or_insert_with(|| entry(key.clone()));
-            let full = run.checked && row.status.is_some() && !failed_here.contains(&key);
+                .or_insert_with(|| entry(&row.location, row.sub_type.as_deref()));
+            let full = run.checked
+                && row.status.is_some()
+                && !failed_here.contains(&key)
+                && !failed_whole.contains(&key.0);
             // A location listed twice in one run counts once.
             if full && full_here.insert(key) {
                 at.runs_searched_in_full += 1;
@@ -330,10 +350,15 @@ pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
             location
         })
         .collect();
+    sort_coverage(&mut all);
+    all
+}
+
+/// Sorts by coverage (failed first), then location and subtype.
+pub fn sort_coverage(all: &mut [LocationCoverage]) {
     all.sort_by(|a, b| {
         (a.coverage, &a.location, &a.sub_type).cmp(&(b.coverage, &b.location, &b.sub_type))
     });
-    all
 }
 
 /// Whether every location was searched (`docs/SPEC.md` section 3.5).
@@ -528,6 +553,75 @@ mod tests {
         let of = |location: &str| found.iter().find(|l| l.location == location).unwrap();
         assert_eq!(of("alex@contoso.example").coverage, Coverage::Failed);
         assert_eq!(of("casey@contoso.example").runs_searched_in_full, 1);
+    }
+
+    #[test]
+    fn coverage_joins_by_case_and_a_failure_without_a_subtype_covers_the_location() {
+        let row = |location: &str, sub_type: &str, status: &str| LocationRow {
+            location: location.into(),
+            location_id: None,
+            location_type: None,
+            sub_type: Some(sub_type.into()),
+            count: Some(0),
+            size: Some(0),
+            status: Some(status.into()),
+            error_warning: None,
+        };
+        // Alex succeeds twice in one run, in two spellings; Blake has a
+        // row that succeeded and a Statistics error with no subtype;
+        // Casey has one row that failed and one that did not.
+        let locations = Locations {
+            rows: vec![
+                row("alex@contoso.example", "PrimaryMailBox", "Success"),
+                row("Alex@Contoso.Example", "primarymailbox", "Success"),
+                row("blake@contoso.example", "PrimaryMailBox", "Success"),
+                row("casey@contoso.example", "PrimaryMailBox", "Failed"),
+                row("casey@contoso.example", "PrimaryMailBox", "Success"),
+            ],
+            ..Locations::default()
+        };
+        let errors = [
+            FailedLocation {
+                location: "Blake@contoso.example".into(),
+                sub_type: None,
+                message: None,
+                sources: vec!["statistics"],
+            },
+            FailedLocation {
+                location: "ALEX@contoso.example".into(),
+                sub_type: Some("ArchiveMailBox".into()),
+                message: None,
+                sources: vec!["statistics"],
+            },
+        ];
+        let found = coverage(&[RunEvidence {
+            locations: Some(&locations),
+            errors: Some(&errors),
+            checked: true,
+        }]);
+        let of = |location: &str, sub_type: Option<&str>| {
+            found
+                .iter()
+                .find(|l| {
+                    l.location.eq_ignore_ascii_case(location)
+                        && l.sub_type.as_deref().map(str::to_lowercase)
+                            == sub_type.map(str::to_lowercase)
+                })
+                .unwrap()
+        };
+        let alex = of("alex@contoso.example", Some("PrimaryMailBox"));
+        assert_eq!(alex.runs_searched_in_full, 1);
+        assert_eq!(alex.coverage, Coverage::SearchedInFull);
+        assert_eq!(
+            of("alex@contoso.example", Some("ArchiveMailBox")).coverage,
+            Coverage::Failed
+        );
+        let blake = of("blake@contoso.example", Some("PrimaryMailBox"));
+        assert_eq!(blake.coverage, Coverage::NotEstablished);
+        assert_eq!(of("blake@contoso.example", None).coverage, Coverage::Failed);
+        let casey = of("casey@contoso.example", Some("PrimaryMailBox"));
+        assert_eq!((casey.runs_failed, casey.runs_searched_in_full), (1, 0));
+        assert_eq!(found.len(), 5);
     }
 
     #[test]

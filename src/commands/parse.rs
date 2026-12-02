@@ -236,7 +236,7 @@ pub struct CoverageRequest {
 
 /// Reads several estimates of one query and prints, for each location
 /// that failed in at least one of them, whether another run searched it
-/// in full (`docs/SPEC.md` section 3.5). Each `--mailbox` is shown
+/// in full, or `failed` when none did (`docs/SPEC.md` section 3.5). Each `--mailbox` is shown
 /// whatever was found, as `notEstablished` when no run lists it. Exit 0
 /// whatever is found. The paths are the user's own arguments and are not
 /// repeated: a run is named by its position.
@@ -246,6 +246,9 @@ pub fn coverage(
     request: &CoverageRequest,
     limits: ReportLimits,
 ) -> Result<Produced> {
+    // Warnings wait until every run is read and checked, so that a failure
+    // under --json leaves standard error empty.
+    let mut warnings: Vec<u8> = Vec::new();
     let mut runs = Vec::new();
     for (index, path) in request.paths.iter().enumerate() {
         let number = index + 1;
@@ -258,7 +261,11 @@ pub fn coverage(
                  coverage compares estimates"
             )));
         }
-        warn_missing_columns_of(&mut env.stderr, &files, &format!("{noun} of run {number}"));
+        let mut own: Vec<u8> = Vec::new();
+        warn_missing_columns_of(&mut own, &files, noun);
+        for line in String::from_utf8_lossy(&own).lines() {
+            let _ = writeln!(warnings, "run {number}: {line}");
+        }
         runs.push(files);
     }
     // A zip does not say which search it is of. The query its Locations
@@ -267,13 +274,19 @@ pub fn coverage(
     let mut first: Option<(usize, &str)> = None;
     for (index, files) in runs.iter().enumerate() {
         let number = index + 1;
+        if files.locations.as_ref().is_some_and(|l| l.mixed_queries) {
+            return Err(PurviewError::message(format!(
+                "run {number} holds rows of more than one query, so its locations cannot be \
+                 compared with another run's"
+            )));
+        }
         match (
             files.locations.as_ref().and_then(|l| l.query.as_deref()),
             first,
         ) {
             (None, _) => {
                 let _ = writeln!(
-                    env.stderr,
+                    warnings,
                     "warning: run {number} does not give its query, so it could not be checked \
                      to be an estimate of the same query as the others"
                 );
@@ -297,7 +310,7 @@ pub fn coverage(
                 != crate::report::estimate::Collection::Unchecked;
             if !checked {
                 let _ = writeln!(
-                    env.stderr,
+                    warnings,
                     "warning: run {} cannot show a location searched in full: its Locations or \
                      Statistics file is missing, lacks a column or has a row that cannot be \
                      read; only its failures are counted",
@@ -314,6 +327,7 @@ pub fn coverage(
             }
         })
         .collect();
+    let _ = env.stderr.write_all(&warnings);
     let all = estimate::coverage(&evidence);
     let named = |location: &LocationCoverage| {
         request
@@ -344,24 +358,18 @@ pub fn coverage(
             absent.push(mailbox);
         }
     }
-    let at = shown
-        .iter()
-        .position(|location| location.coverage == Coverage::SearchedInFull)
-        .unwrap_or(shown.len());
-    for (offset, mailbox) in absent.into_iter().enumerate() {
-        shown.insert(
-            at + offset,
-            LocationCoverage {
-                location: mailbox.clone(),
-                sub_type: None,
-                coverage: Coverage::NotEstablished,
-                runs_searched_in_full: 0,
-                runs_failed: 0,
-                runs: runs.len(),
-                message: None,
-            },
-        );
+    for mailbox in absent {
+        shown.push(LocationCoverage {
+            location: mailbox.clone(),
+            sub_type: None,
+            coverage: Coverage::NotEstablished,
+            runs_searched_in_full: 0,
+            runs_failed: 0,
+            runs: runs.len(),
+            message: None,
+        });
     }
+    estimate::sort_coverage(&mut shown);
     if output.format == OutputFormat::Json {
         let count = shown.len();
         return Ok(Produced::success(Some(output.untrusted_json_value(
@@ -389,7 +397,7 @@ pub fn coverage(
     let _ = writeln!(
         env.stderr,
         "{} runs of one query: {failed_once} locations failed in at least one, and \
-         {failed_always} of them in every run that lists them",
+         {failed_always} of them have no run that shows them searched in full",
         runs.len()
     );
     Ok(Produced::success(None))

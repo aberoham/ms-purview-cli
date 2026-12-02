@@ -1626,16 +1626,23 @@ has no error for it, and both files could be read in full; a location that is
 absent from a run's failures is not thereby shown to be searched.
 .Li COVERAGE
 is
-.Li failed
-when every run that lists the location records a failure,
-.Li notEstablished
-when no run records a failure and none shows it searched in full, and
 .Li searchedInFull
-when at least one run does.
-Rows are sorted in that order, then by location and subtype.
+when at least one run shows it so,
+.Li failed
+when a run records a failure and no run shows it searched in full, and
+.Li notEstablished
+when no run records a failure and none shows it searched in full.
+Rows are sorted
+.Li failed ,
+.Li notEstablished ,
+.Li searchedInFull ,
+then by location and subtype.
+Locations and subtypes are joined without regard to case, and a failure that
+names no subtype counts against every subtype of its location in that run.
 Every path must be an estimate, and the
 .Li Query
-that each Locations file repeats must be the same, or the command fails; a zip
+that each Locations file repeats must be the same in every row of every run,
+or the command fails; a zip
 does not say which search it is of, so two searches with the same query are
 not told apart.
 Table columns:
@@ -1650,7 +1657,7 @@ JSON entries have
 and
 .Li failureMessage .
 In a table, a last line on standard error counts the locations that failed in
-at least one run and in every run.
+at least one run, and those that no run shows searched in full.
 Exits 0 whatever is found.
 .Bl -tag -width Ds
 .It Fl -also Ar ZIP

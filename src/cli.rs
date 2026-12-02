@@ -417,8 +417,8 @@ Read several estimates of one query and list each location that failed in at \
 least one of them, with whether another run searched it in full. A location \
 is searched in full only where a run has a row for it whose status is not \
 failed and no Statistics error; being absent from a run's failures shows \
-nothing. COVERAGE is failed (in every run that lists it), notEstablished, or \
-searchedInFull. The zips must be estimates whose Locations files repeat the \
+nothing. COVERAGE is searchedInFull, failed (a run records a failure and none \
+shows it searched in full), or notEstablished. The zips must be estimates whose Locations files repeat the \
 same query; a zip does not say which search it is of.",
         after_help = "\
 Examples:

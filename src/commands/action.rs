@@ -68,6 +68,48 @@ pub fn copilot_warning(query: &str) -> Option<String> {
     })
 }
 
+/// The plan warning of an estimate whose query ORs several text terms: an
+/// estimate gives one total for the whole query, and its files hold no
+/// count for each term (Observed, `docs/api-notes.md`), so a term that
+/// brings most of the hits cannot be told from the total (#47). `None`
+/// for a query with no such OR, or one that cannot be parsed (the guard
+/// refuses those). Only words and phrases count as terms, and an OR
+/// inside a NOT is left out, since it removes hits.
+pub fn or_terms_warning(query: &str) -> Option<String> {
+    use crate::kql::parser::{LeafKind, Node};
+    fn has_text(node: &Node) -> bool {
+        match node {
+            Node::Leaf(leaf) => matches!(leaf.kind, LeafKind::Word(_) | LeafKind::Phrase(_)),
+            Node::Not { .. } => false,
+            Node::Group { inner, .. } => has_text(inner),
+            Node::And(children) | Node::Or(children) => children.iter().any(has_text),
+        }
+    }
+    // The most alternatives with text that any one OR of the query has.
+    fn widest(node: &Node) -> usize {
+        match node {
+            Node::Leaf(_) | Node::Not { .. } => 0,
+            Node::Group { inner, .. } => widest(inner),
+            Node::And(children) => children.iter().map(widest).max().unwrap_or(0),
+            Node::Or(children) => children
+                .iter()
+                .map(widest)
+                .max()
+                .unwrap_or(0)
+                .max(children.iter().filter(|child| has_text(child)).count()),
+        }
+    }
+    let node = crate::kql::parser::parse(query).ok()?;
+    let terms = widest(&node);
+    (terms >= 2).then(|| {
+        format!(
+            "the query ORs {terms} terms: the estimate gives one total for the whole query and \
+             no count for each term, so which term brings the hits cannot be read from it. To \
+             test a term, estimate a search with that term alone"
+        )
+    })
+}
+
 /// The plan warning for a search with OneDrive or site sources whose query
 /// restricts by an address property: documents have authors, not
 /// participants, so such a restriction may leave them out (Assumption).
@@ -1538,6 +1580,35 @@ pub fn resume_check(after: &After<'_>, case: CaseId, operation: &OperationId) ->
     vec![format!(
         "purview --account={account} operation get {case} {operation} --wait --check"
     )]
+}
+
+#[cfg(test)]
+mod or_terms_tests {
+    use super::or_terms_warning;
+
+    #[test]
+    fn a_query_that_ors_several_terms_is_warned_about_with_their_count() {
+        let warned = |query: &str| or_terms_warning(query).map(|text| text[..22].to_owned());
+        assert_eq!(
+            warned("participants:alex@contoso.example AND (orders-api OR \"billing run\")"),
+            Some("the query ORs 2 terms:".into())
+        );
+        assert_eq!(
+            warned("orders-api OR billing-api OR (ledger AND sent>=2026-01-01)"),
+            Some("the query ORs 3 terms:".into())
+        );
+        // One term, an OR of restrictions alone, and an OR inside a NOT
+        // are not several terms whose hits add up.
+        for query in [
+            "orders-api AND participants:alex@contoso.example",
+            "orders-api AND (kind:email OR kind:microsoftteams)",
+            "orders-api AND NOT (draft OR test)",
+            "orders-api OR kind:email",
+            "not ( a query",
+        ] {
+            assert_eq!(or_terms_warning(query), None, "{query}");
+        }
+    }
 }
 
 #[cfg(test)]

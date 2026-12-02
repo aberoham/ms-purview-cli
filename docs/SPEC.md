@@ -616,6 +616,11 @@ Settled in PR 2.3:
 - A plan whose concurrency check (section 6.7) found an estimate not yet finished is
   `blocked`: a dry run prints it with a warning per operation, and any other run fails with
   `ConcurrentOperation` before anyone is asked, unless `--allow-concurrent` is given.
+- The plan warns when the query ORs two or more words or phrases outside a `NOT`, with the
+  number of the widest such OR (`action::or_terms_warning`, #47): the estimate gives one
+  total, and its files hold no count for each term (Observed), so a term is tested with an
+  estimate of a search of its own. Running those estimates for the operator needs a search
+  per term or a search update, which the write allow list does not have.
 - `result` is `{"operationId", "operationStatus", "collection", "indexedItemCount",
   "indexedItemsSize", "unindexedItemCount", "mailboxCount", "locationsWithHits",
   "locationsSearched",

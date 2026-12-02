@@ -291,6 +291,10 @@ mod tests {
             ("(orders-api AND kind:email) OR billing-api", false),
             ("(orders-api OR billing-api) AND kind:email", true),
             ("orders-api AND NOT kind:email", false),
+            // kind:im never shows that Teams messages are left out.
+            ("orders-api AND kind:im", false),
+            ("orders-api AND NOT kind:im", false),
+            ("orders-api AND (kind:im OR kind:email)", false),
         ] {
             assert_eq!(excludes_teams(&parse(query).unwrap()), excludes, "{query}");
         }
@@ -307,6 +311,11 @@ mod tests {
             ("orders-api AND NOT sent<=2026-01-31", false),
             ("orders-api AND NOT sent>=2026-01-01", true),
             ("orders-api AND NOT NOT sent<=2026-01-31", true),
+            // date counts as sent does.
+            ("orders-api AND date<=2026-01-31", true),
+            ("orders-api AND date>=2026-01-01", false),
+            ("orders-api AND NOT date>=2026-01-01", true),
+            ("(orders-api AND date<=2026-01-31) OR billing-api", false),
             ("orders-api AND NOT (sent>=2026-01-01 OR kind:email)", true),
             (
                 "orders-api AND NOT (sent>=2026-01-01 AND kind:email)",

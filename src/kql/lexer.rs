@@ -450,8 +450,12 @@ impl Lexer {
                 _ => {
                     return Err(KqlError::new(
                         column,
-                        // `name` is one of two constants here.
-                        format!("{name} takes only >= or <= and a date in the form YYYY-MM-DD"),
+                        // A fixed text for each of the two properties.
+                        if name == "sent" {
+                            "sent takes only >= or <= and a date in the form YYYY-MM-DD"
+                        } else {
+                            "date takes only >= or <= and a date in the form YYYY-MM-DD"
+                        },
                     ));
                 }
             };
@@ -459,7 +463,14 @@ impl Lexer {
             let value_column = self.column();
             let value = self.take_while(|character| !is_delimiter(Some(character)));
             let date = parse_date(&value).ok_or_else(|| {
-                KqlError::new(value_column, format!("{name} needs a date as YYYY-MM-DD"))
+                KqlError::new(
+                    value_column,
+                    if name == "sent" {
+                        "sent needs a date as YYYY-MM-DD"
+                    } else {
+                        "date needs a date as YYYY-MM-DD"
+                    },
+                )
             })?;
             return Ok(TokenKind::Restriction(if name == "sent" {
                 Restriction::Sent { comparison, date }

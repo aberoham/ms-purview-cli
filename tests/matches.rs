@@ -487,6 +487,11 @@ async fn bad_terms_are_refused_before_any_zip_is_read() {
             vec!["--match-query", "brindlewick rollout"],
             "--match-query could not be read as KQL",
         ),
+        // Several refused constructs are all listed.
+        (
+            vec!["--match-query", "kind:sms AND +brindlewick"],
+            "--match-query could not be read as KQL in 2 places: (1) column 6: ",
+        ),
         (
             vec!["--match-query", "NOT brindlewick"],
             "--match-query has no word, phrase or subject: value",

@@ -533,7 +533,8 @@ Every address in `participants:`, `from:`, `to:`, `cc:` and `bcc:`, and every
   so the part before `@` starts with a letter or digit;
 - it has no `*`;
 - the part before `@` is not empty;
-- it is not quoted.
+- with the query flags it is not quoted; in `--kql`, quotes around the
+  whole address are allowed and it is checked without them.
 
 Anything else, including a bare domain such as `contoso.example`, is
 refused as a value. Only `participants:` narrows a query.
@@ -628,7 +629,7 @@ narrowing leaf:
 |---|---|
 | specific phrase or word, `subject:` with a specific value | yes |
 | `participants:` with a full address | yes |
-| generic phrase or word, `from:`, `to:`, `cc:`, `bcc:`, `kind:`, `sent` | no |
+| generic phrase or word, `from:`, `to:`, `cc:`, `bcc:`, `kind:`, `sent`, `date` | no |
 | `NOT x` | no |
 | `a AND b AND …` | if any child is narrowed |
 | `a OR b OR …` | only if every child is narrowed |

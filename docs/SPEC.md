@@ -460,7 +460,7 @@ Settled in PR 2.2:
 - `{query_summary}` turns a line break or tab between the query's tokens into a space and
   drops white space at either end; the query sent is the one the guard checked, unchanged.
 - The plan warns when the query has no end date (`kql::parser::has_end_date`: every branch
-  of an OR needs a `sent<=`, or a negated `sent>=`), because a later estimate, report or
+  of an OR needs a `sent<=` or `date<=`, or a negated `sent>=` or `date>=`), because a later estimate, report or
   export also finds items sent after today.
 - The description is `--description`, or `naming.search_description`; with
   `--allow-generic`, `Guard overridden with --allow-generic: <reason>` follows it; then
@@ -2723,8 +2723,8 @@ date       = YYYY-MM-DD
   understood at column N: …`; several give `the query is not understood in K places: (1)
   column N: …; (2) column M: …`, on one line, under the same code and the same rule on
   what a reason may quote. At most 10 are listed, and the count says when there are more.
-  A quote left open, a web address or a hidden character ends the list, because nothing
-  after it can be read. Errors of structure (a missing operator, unbalanced parentheses)
+  A quote left open ends the list, because nothing after it can be read; a web address or
+  a hidden character anywhere in the query is reported alone, before anything else is read. Errors of structure (a missing operator, unbalanced parentheses)
   are found only in a query with no refused construct, and still one at a time.
 - An address that fails the address check below is refused as a value (`KqlNotUnderstood`),
   for every address property, so every `participants:` leaf that parses is a full address.
@@ -2763,7 +2763,8 @@ date       = YYYY-MM-DD
   restriction reads `participants://…`);
 - it has no `*`;
 - the part before `@` is not empty;
-- it is not quoted.
+- with the query flags it is not quoted; in `--kql`, quotes around the whole address are
+  allowed and it is checked without them.
 
 A bare domain is refused as a value.
 
@@ -2837,7 +2838,7 @@ must also match a narrowing leaf:
 |---|---|
 | specific phrase or word, `subject:` with a specific value | true |
 | `participants:` with a valid address | true |
-| generic phrase or word, `from:`/`to:`/`cc:`/`bcc:`, `kind:`, `sent` | false |
+| generic phrase or word, `from:`/`to:`/`cc:`/`bcc:`, `kind:`, `sent`, `date` | false |
 | `NOT x` | false |
 | `a AND b AND …` | true if any child is narrowed |
 | `a OR b OR …` | true only if every child is narrowed |

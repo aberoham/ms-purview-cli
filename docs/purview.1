@@ -2613,21 +2613,25 @@ Under
 an exit 4 from
 .Cm estimate
 is not always a failure.
-When the JSON document's
+Under
+.Fl -json ,
+when the document's
 .Li results.result.operationStatus
 is
 .Li succeeded
-or
-.Li partiallySucceeded
-and
+and every
+.Li code
+in
 .Li outcome.reasons
-holds only
+is
 .Li FailedLocations
 or
 .Li EvidenceMissing ,
-the estimate exists, and a report or export can follow with the caveat that a
-location was not searched in full or that the zip was not checked.
+the estimate exists, and a report or export may go on with the caveat that a
+location was not searched in full or that the collection could not be
+checked.
 Treat any other exit 4 as a failure.
+The report or export still checks that estimate's size and age itself.
 After the search changes, run
 .Cm estimate
 again before a report or export, which refuse an estimate older than the

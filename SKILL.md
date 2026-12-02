@@ -214,6 +214,12 @@ Pass `--strict` so that `incomplete` or `unchecked` exits 4. Run
 failed locations. Tell the requester that a count from an incomplete
 collection is a lower bound.
 
+These failures can be transient. After a second estimate of the same search,
+`purview parse coverage <zip> --also <zip-of-the-rerun>` says which failed
+locations another run searched in full (`searchedInFull`) and which no run
+did (`failed`); add `--mailbox <address>` for each mailbox that matters, and
+treat `notEstablished` as not searched.
+
 Exit 5 means the wait ended before the operation finished; the service
 carries on. Resume with `purview operation get <case> <op> --wait --check`.
 For an export, that fetches only the report part and prints, on stderr,

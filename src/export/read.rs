@@ -66,6 +66,12 @@ const ROW_FIELDS: &[&str] = &[
     "exportStatus",
 ];
 
+/// `ROW_FIELDS` as a list in words: `date, workload, … and exportStatus`.
+fn row_fields() -> String {
+    let (last, rest) = ROW_FIELDS.split_last().expect("a field");
+    format!("{} and {last}", rest.join(", "))
+}
+
 /// The checked arguments.
 #[derive(Debug, Clone)]
 pub struct ReadRequest {
@@ -1395,6 +1401,14 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
                 );
             }
         }
+    }
+    if !joining {
+        let _ = writeln!(
+            log,
+            "  no --report: {} are null in every record; sent and received are each message's \
+             own times",
+            row_fields()
+        );
     }
     if walked.filtered > 0 {
         let _ = writeln!(log, "  left out by the filters: {}", walked.filtered);

@@ -1573,7 +1573,10 @@ a file in the data directory.
 
 With --report, each item is joined to its row in the export's report, which \
 adds the row's date, workload, conversation name, ids and status, and the \
-filters of 'parse items' choose items by their rows. --entry and \
+filters of 'parse items' choose items by their rows. Without --report those \
+fields (date, workload, conversationName, immutableId, locationId and \
+exportStatus) are null in every record; sent and received are the message's \
+own times, read from the .msg. --entry and \
 --immutable-id read only the items named. --cut-quoted cuts each text body \
 at the first line that starts quoted reply history, and --thread-dedup drops \
 an item that repeats an earlier one: the same Internet message ID, or for an \
@@ -4695,6 +4698,9 @@ async fn auth_status(env: &mut Env, output: &OutputOptions, globals: &Globals) -
             "upn": account.upn,
             "tenantId": credential.tenant_id,
             "clientId": credential.client_id,
+            // The kind of session the credential records, which is what
+            // the write commands go by; `null` when it records none.
+            "access": credential.access.map(Access::as_str),
             "graphScope": credential.graph.scope,
             "graphExpiresAt": credential.graph.expires_at_text(),
             "downloadScope": download.map(|token| token.scope.clone()),
@@ -4704,10 +4710,21 @@ async fn auth_status(env: &mut Env, output: &OutputOptions, globals: &Globals) -
         });
         return Ok(Outcome::success(Some(output.json_value(&result, 1)?)));
     }
+    // A read-only session whose token still lists the write permission:
+    // the identity platform grants every permission consented for the app,
+    // whatever the sign-in asked for (Observed, `docs/auth.md`).
+    let carries_write = crate::auth::graph_permissions(&credential.graph.scope)
+        .contains(&crate::auth::SCOPE_READ_WRITE.to_ascii_lowercase());
+    let session = if credential.access == Some(Access::ReadOnly) && carries_write {
+        "\nSession: read-only. The token also carries eDiscovery.ReadWrite.All because the app \
+         is consented for it; purview refuses every write in this session."
+    } else {
+        ""
+    };
     writeln!(
         env.stdout,
-        "Account: {}\nTenant: {}\nGraph scope: {}\nGraph token expires: {}\nDownload scope: \
-         {}\nDownload token expires: {}\nPurview role: {role}{}",
+        "Account: {}\nTenant: {}\nGraph scope: {}{session}\nGraph token expires: {}\nDownload \
+         scope: {}\nDownload token expires: {}\nPurview role: {role}{}",
         sanitize(&account.email),
         sanitize(&credential.tenant_id),
         sanitize(&credential.graph.scope),

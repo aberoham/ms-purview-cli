@@ -226,7 +226,15 @@ JSON: `{"account", "graphExpiresAt", "downloadExpiresAt", "graphScope"}`.
 Calls `GET /security/cases/ediscoveryCases?$top=1` to prove the Graph token and the Purview
 role. It reads the download token's expiry from local metadata and never sends that token.
 
-Output: account, tenant, scopes, both expiries, `purviewRole: ok | denied | unknown`. A 403
+Output: account, tenant, scopes, both expiries, `purviewRole: ok | denied | unknown`. JSON
+also has `access`, the kind of session the stored credential records (`read-write`,
+`read-only`, or `null` for a credential that records none, section 5.1), which is what the
+write commands go by. When the session is read-only and the Graph scope still lists
+`eDiscovery.ReadWrite.All`, the text form adds one line under the scope: `Session:
+read-only. The token also carries eDiscovery.ReadWrite.All because the app is consented for
+it; purview refuses every write in this session.` A read-only sign-in was given both
+Graph eDiscovery permissions (Observed, `docs/api-notes.md`), and a field tester stopped
+to ask whether the read-only sign-in had worked (Observed, #73). A 403
 means `denied`; any other failure of the read means `unknown`; each exits 0. A Graph token
 that cannot be had (the identity platform refuses the refresh, or the refreshed credential
 cannot be stored) is an error, exit 1, so that a check of the exit code alone sees a broken
@@ -2009,7 +2017,7 @@ An entry over the cap gets
 
 `date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` come
 from the CSV; the other fields, `class` included, come from the `.msg` (decided for PR 5.2b:
-the `.msg`'s class is kept so that adding `--report` changes no field already written). `error` is one of `cfbInvalid`, `rtfOnly`, `attachmentOnly`, `emptyBody`, `noBody`,
+the `.msg`'s class is kept so that adding `--report` changes no field already written). Without `--report` the six CSV fields are `null` and `sent` and `received`, the message's own times, are the only times; the stderr summary says so, because a reader of a field test's output could not tell which field held the time (Observed, #57). `error` is one of `cfbInvalid`, `rtfOnly`, `attachmentOnly`, `emptyBody`, `noBody`,
 `bodyDecode`, `entryTooLarge`, `entryUnreadable`, `unsupportedClass`, with `errorDetail`
 explaining. Each attachment in `attachments` has `name`, `size`, `contentType`
 (`PidTagAttachMimeTag`, as the sender's client declared it) and `embedded` (an embedded

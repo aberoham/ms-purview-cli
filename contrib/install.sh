@@ -14,10 +14,14 @@ cd "$REPO_ROOT"
 # unset. Otherwise it is the checkout's HEAD, with `-dirty` when the working
 # tree differs from it. Nothing is recorded when git is missing, fails, or
 # finds REPO_ROOT below the top of a checkout: a source archive unpacked
-# inside another repository must not report that repository's commit.
-checkout_commit() {
-  local prefix head changes
+# inside another repository must not report that repository's commit. The
+# function runs in a subshell, where git's repository variables (GIT_DIR and
+# the like) are cleared, so that git finds the checkout from REPO_ROOT alone.
+checkout_commit() (
   command -v git >/dev/null 2>&1 || return 0
+  for name in $(git rev-parse --local-env-vars 2>/dev/null); do
+    unset "$name"
+  done
   prefix=$(git -C "$REPO_ROOT" rev-parse --show-prefix 2>/dev/null) || return 0
   [ -z "$prefix" ] || return 0
   head=$(git -C "$REPO_ROOT" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null) || return 0
@@ -26,7 +30,7 @@ checkout_commit() {
     head="$head-dirty"
   fi
   printf '%s\n' "$head"
-}
+)
 
 if [ -z "${PURVIEW_BUILD_COMMIT:-}" ]; then
   PURVIEW_BUILD_COMMIT=$(checkout_commit)

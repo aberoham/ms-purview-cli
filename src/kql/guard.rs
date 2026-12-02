@@ -307,7 +307,9 @@ impl Classified<'_> {
                 LeafKind::Restriction(Restriction::Address { property, .. }) => {
                     *property == super::lexer::AddressProperty::Participants
                 }
-                LeafKind::Restriction(Restriction::Kind(_) | Restriction::Sent { .. }) => false,
+                LeafKind::Restriction(
+                    Restriction::Kind(_) | Restriction::Sent { .. } | Restriction::Date { .. },
+                ) => false,
                 kind => self
                     .text_class(kind)
                     .is_some_and(|class| class.class == Class::Specific),
@@ -433,6 +435,14 @@ impl Classified<'_> {
                     "a filter on the date",
                 )
             }
+            LeafKind::Restriction(Restriction::Date { comparison, date }) => {
+                return restriction(
+                    "date",
+                    format!("{}{}", comparison.symbol(), date.format("%Y-%m-%d")),
+                    "not narrowing",
+                    "a filter on the date",
+                )
+            }
         };
         let class = classify(text, self.lists);
         let rule = class.deciding_rule();
@@ -493,9 +503,23 @@ struct Polarity {
 
 impl From<KqlError> for PurviewError {
     fn from(error: KqlError) -> Self {
-        Self::KqlNotUnderstood {
-            column: error.column,
-            reason: error.reason,
+        if error.others.is_empty() {
+            return Self::KqlNotUnderstood {
+                column: error.column,
+                reason: error.reason,
+            };
+        }
+        let count = 1 + error.others.len() + error.unlisted;
+        let list = std::iter::once((error.column, error.reason))
+            .chain(error.others)
+            .enumerate()
+            .map(|(index, (column, reason))| format!("({}) column {column}: {reason}", index + 1))
+            .collect::<Vec<_>>()
+            .join("; ");
+        Self::KqlNotUnderstoodMany {
+            count,
+            list,
+            unlisted: error.unlisted,
         }
     }
 }

@@ -253,7 +253,9 @@ mod tests {
             // Addresses.
             "participants:contoso.example",
             "participants:@contoso.example",
-            "participants:\"alex@contoso.example\"",
+            "participants:\"Alex Wilber\"",
+            "participants:\"alex*@contoso.example\"",
+            "date=2025-01-01",
             "participants:alex",
             // Quotes and parentheses.
             "\"orders-api",

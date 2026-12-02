@@ -749,6 +749,14 @@ pub enum Planned {
     /// already and may be used (`case create --reuse-existing`). `result`
     /// is shown as the command's result, after `notice`.
     Existing { result: Value, notice: String },
+    /// Nothing was sent, because a wait the command made before its plan
+    /// ended first: exit 5 at the deadline, 130 on Ctrl-C (`--after-running`).
+    /// `document` is the whole JSON document; `message` is for a person.
+    Stopped {
+        exit_code: i32,
+        document: Value,
+        message: String,
+    },
 }
 
 /// What reconciliation found: candidates the write may have created, each
@@ -771,6 +779,12 @@ pub struct Preflight<'a> {
     pub log: &'a mut (dyn Write + Send),
     pub verbose: bool,
     pub clock: &'a dyn crate::env::Clock,
+    /// Ctrl-C, for a command that waits before its plan.
+    pub interrupt: &'a dyn crate::env::Interrupt,
+    /// `--dry-run`: a command that would wait before its plan does not.
+    pub dry_run: bool,
+    /// Whether standard error is a terminal, for a wait's progress lines.
+    pub stderr_is_terminal: bool,
 }
 
 /// What a write command gets after Graph accepted the write, to read and

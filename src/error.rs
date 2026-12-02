@@ -205,6 +205,17 @@ pub enum PurviewError {
     #[error("the query is not understood at column {column}: {reason}")]
     KqlNotUnderstood { column: usize, reason: String },
 
+    /// As `KqlNotUnderstood`, for a query with several constructs the
+    /// parser does not accept: `list` numbers each with its column and
+    /// reason, under the same rule about what a reason may quote.
+    /// `unlisted` counts those found beyond the ones listed.
+    #[error("the query is not understood in {count} places{}: {list}", if *.unlisted > 0 { ", of which the first are listed" } else { "" })]
+    KqlNotUnderstoodMany {
+        count: usize,
+        list: String,
+        unlisted: usize,
+    },
+
     /// A query that the guard does not find narrowed: some branch that can
     /// match a message has neither a specific term nor a `participants:`
     /// restriction on a full address.
@@ -467,7 +478,9 @@ impl PurviewError {
             Self::TargetAppeared { .. } => ("TargetAppeared", 0),
             Self::PublishUnsupported { .. } => ("PublishUnsupported", 0),
             Self::ManifestWriteFailed { .. } => ("ManifestWriteFailed", 0),
-            Self::KqlNotUnderstood { .. } => ("KqlNotUnderstood", 0),
+            Self::KqlNotUnderstood { .. } | Self::KqlNotUnderstoodMany { .. } => {
+                ("KqlNotUnderstood", 0)
+            }
             Self::GenericQuery(_) => ("GenericQuery", 0),
             Self::CaseNameInUse(_) => ("CaseNameInUse", 0),
             Self::SearchNameInUse(_) => ("SearchNameInUse", 0),

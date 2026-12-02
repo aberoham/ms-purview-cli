@@ -3065,6 +3065,15 @@ says instead that the one report observed without it held one row per estimated 
 (PR 2.5, Observed), and, when the latest estimate includes an item count, gives that many
 rows.
 
+One pair of reports of the same search compared the two choices: the report with Teams
+context on held about 14 times the rows and about 12 times the unique items of the report
+with `--no-teams-context` (Observed, one pair). The plan does not quote this pair, because
+its warning gives rows per estimated item; the plan's rows per estimated item without Teams
+context were not worked out for this pair, so its "one report observed" wording stands.
+Another report with Teams context on held about 1.1 rows per estimated item (Observed,
+`docs/api-notes.md`), so the rows per estimated item depend on the query as well as on the
+choice (Derived).
+
 The estimate seems to count a Teams conversation once, while the report lists each message
 and each mailbox copy (Derived).
 

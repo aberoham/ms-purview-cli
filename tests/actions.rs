@@ -1915,9 +1915,51 @@ async fn after_running_waits_for_the_unfinished_estimate_then_plans_and_sends() 
     setup.operation(0, setup.succeeded()).await;
     setup.serve(estimate_zip(false)).await;
 
-    let run = setup.run(&["--json", "--yes", "--after-running"]).await;
+    // The search as it is before the wait: another query, read once.
+    let mut before = fixture_value(&setup.harness, "search-get-mailboxes.json");
+    before["contentQuery"] = json!("participants:blake@contoso.example AND \"before-the-wait\"");
+    Mock::given(method("GET"))
+        .and(path(search_path("")))
+        .respond_with(json_response(200, before))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&setup.harness.graph)
+        .await;
+    let after = fixture_value(&setup.harness, "search-get-mailboxes.json")["contentQuery"].clone();
+    let run = setup
+        .harness
+        .run_with(
+            &[
+                "--json",
+                "estimate",
+                CASE,
+                SEARCH,
+                "--yes",
+                "--after-running",
+            ],
+            |env, _| {
+                setup.configure(env);
+                env.stderr_is_terminal = true;
+            },
+        )
+        .await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert_eq!(setup.posts().await.len(), 1);
+    // The plan approved is of the search as read after the wait.
+    let preflight = run.json()["results"]["plan"]["preflight"].clone();
+    assert!(
+        preflight
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line["contentQuery"] == after),
+        "{preflight}"
+    );
+    assert!(
+        !run.stdout().contains("before-the-wait"),
+        "{}",
+        run.stdout()
+    );
     let stderr = run.stderr();
     assert!(
         stderr.contains(&format!("waiting for 1 unfinished estimate of case {CASE}")),
@@ -1982,10 +2024,14 @@ async fn after_running_stops_at_the_deadline_and_on_ctrl_c_without_sending() {
     assert_eq!(document["caseId"], CASE);
     assert_eq!(document["waitingFor"], json!([OTHER_OP]));
     assert_eq!(document["elapsedSeconds"], 60);
-    assert_eq!(
-        document["resume"],
-        json!([format!("purview operation get {CASE} {OTHER_OP} --wait")])
+    let resume = document["resume"][0].as_str().unwrap();
+    assert!(resume.starts_with("purview --account="), "{resume}");
+    assert!(
+        resume.ends_with(&format!(" operation get {CASE} {OTHER_OP} --wait")),
+        "{resume}"
     );
+    // Not a terminal: no progress lines, so stderr is empty.
+    assert!(run.stderr().is_empty(), "{}", run.stderr());
     assert!(setup.posts().await.is_empty());
 
     // Ctrl-C while it waits: exit 130, nothing sent. A person reads why.
@@ -2031,17 +2077,60 @@ async fn after_running_does_not_wait_in_a_dry_run_or_for_an_entry_it_cannot_read
     let run = setup.run(&["--json", "--yes", "--after-running"]).await;
     assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
     assert_eq!(run.json()["error"]["code"], "ConcurrentOperation");
-    assert!(
-        run.stderr().contains("--after-running cannot wait"),
-        "{}",
-        run.stderr()
-    );
-    assert!(!run.stderr().contains("waiting for"), "{}", run.stderr());
+    assert!(run.stderr().is_empty(), "{}", run.stderr());
     assert!(setup.posts().await.is_empty());
     // The two flags answer the same refusal in opposite ways.
     let run = setup
         .run(&["--json", "--yes", "--after-running", "--allow-concurrent"])
         .await;
     assert_eq!(run.outcome.exit_code, 1);
+    assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn after_running_sends_nothing_when_the_list_clears_only_after_the_deadline() {
+    let setup = Setup::new().await;
+    setup
+        .preflight_search(fixture_value(&setup.harness, "search-get-mailboxes.json"))
+        .await;
+    unfinished_for(&setup, 1).await;
+    // The second read of the list ends two minutes later, past the
+    // one-minute deadline, and shows nothing unfinished.
+    Mock::given(method("GET"))
+        .and(path(format!("{CASES}/{CASE}/operations")))
+        .respond_with(AdvanceOn {
+            clock: setup.harness.clock.clone(),
+            seen: std::sync::atomic::AtomicUsize::new(0),
+            nth: 1,
+            by: Duration::from_secs(120),
+            response: json_response(200, json!({"value": []})),
+        })
+        .mount(&setup.harness.graph)
+        .await;
+    setup.accept(&setup.key_form_location()).await;
+    let run = setup
+        .run(&["--json", "--yes", "--after-running", "--wait-timeout", "1m"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 5, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "WaitTimeout");
+    assert_eq!(run.json()["waitingFor"], json!([OTHER_OP]));
+    assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn after_running_does_not_wait_for_an_operation_whose_status_it_does_not_know() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            fixture_value(&setup.harness, "search-get-mailboxes.json"),
+            json!({"value": [
+                {"id": OTHER_OP, "action": "estimateStatistics", "status": "paused", "createdDateTime": "2026-01-05T08:00:00Z"},
+            ]}),
+        )
+        .await;
+    setup.accept(&setup.key_form_location()).await;
+    let run = setup.run(&["--json", "--yes", "--after-running"]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "ConcurrentOperation");
     assert!(setup.posts().await.is_empty());
 }

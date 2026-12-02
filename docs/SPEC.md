@@ -3041,9 +3041,14 @@ and the approval are of the case after the wait; a `--yes` given up front approv
 plan. The recheck after approval lists the operations once more, and an operation started
 in between is refused as before. At the deadline the command exits 5, and on Ctrl-C 130,
 with `{"caseId", "waitingFor": [ids], "elapsedSeconds", "resume": [ … ], "error"}` and no
-POST (`Planned::Stopped`). A dry run does not wait. An entry that cannot be read is not
-waited for, and the plan is blocked as without the flag. A read that fails while waiting
-ends the command with that error.
+POST (`Planned::Stopped`); `resume` names the account, as for an operation wait. One
+deadline covers the whole wait, the search reads between two waits included; a list read
+is abandoned at the deadline or on Ctrl-C, and one that ends after the deadline does not
+count, whatever it says. A dry run does not wait. An entry that cannot be read, or whose
+status is not `notStarted` or `running`, is not waited for, and the plan is blocked as
+without the flag. A read that fails while waiting ends the command with that error.
+Progress lines follow the rule of an operation wait (a terminal, without `--verbose`). The
+flag conflicts with `--no-wait`, whose runs take no timing flags.
 
 PR 1.4 checks whether `GET …/operations/{id}?$expand=search` (Docs: estimate and export
 operations have a `search` relationship) returns the search. If it does, the preflight

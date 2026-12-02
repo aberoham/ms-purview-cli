@@ -783,6 +783,8 @@ pub struct Preflight<'a> {
     pub interrupt: &'a dyn crate::env::Interrupt,
     /// `--dry-run`: a command that would wait before its plan does not.
     pub dry_run: bool,
+    /// Whether standard error is a terminal, for a wait's progress lines.
+    pub stderr_is_terminal: bool,
 }
 
 /// What a write command gets after Graph accepted the write, to read and

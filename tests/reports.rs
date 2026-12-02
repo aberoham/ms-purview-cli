@@ -2238,7 +2238,23 @@ async fn after_running_waits_for_an_unfinished_export_before_the_report() {
         .mount(&setup.harness.graph)
         .await;
     let run = setup
-        .run(&["--json", "--yes", "--no-download", "--after-running"])
+        .harness
+        .run_with(
+            &[
+                "--json",
+                "report",
+                CASE,
+                SEARCH,
+                "--teams-context",
+                "--yes",
+                "--no-download",
+                "--after-running",
+            ],
+            |env, _| {
+                setup.configure(env);
+                env.stderr_is_terminal = true;
+            },
+        )
         .await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert_eq!(setup.posts().await.len(), 1);

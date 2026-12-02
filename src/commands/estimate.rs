@@ -114,6 +114,7 @@ impl WriteCommand for Estimate {
         // With --after-running the case's unfinished estimates are waited
         // for first, and the search is then read again, so that the plan
         // shows the search as it is after the wait.
+        let wait_started = preflight.clock.elapsed();
         let checked = loop {
             let checked = check_search(
                 preflight.graph,
@@ -131,6 +132,7 @@ impl WriteCommand for Estimate {
                     &["estimateStatistics"],
                     "estimate",
                     self.flags.timing,
+                    wait_started,
                 )
                 .await?
                 {

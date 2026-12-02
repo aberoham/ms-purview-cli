@@ -238,7 +238,8 @@ list in its description ('search create' with --person or --team); and its query
 the guard against generic tenant-wide searches (--allow-generic with --reason \
 overrides a query that is not narrowed; on a named search the generic-term \
 rule does not apply). An estimate of the case not yet \
-finished may be a duplicate, and needs --allow-concurrent.
+finished may be a duplicate, and needs --allow-concurrent, or --after-running \
+to wait for it.
 
 After approval, the estimate is polled to its end, then its report zip is \
 downloaded and read: collection is complete when every location was \
@@ -272,7 +273,8 @@ many per estimated item with Teams context on. Teams context is the \
 messages around each Teams hit; choose it for each run with exactly one of \
 --teams-context and --no-teams-context, which is checked before sign-in. \
 defaults.teams_context in config.json no longer decides. An item report or \
-export of the case not yet finished may be a duplicate, and needs --allow-concurrent. The reasons of the overrides \
+export of the case not yet finished may be a duplicate, and needs --allow-concurrent, \
+or --after-running to wait for it. The reasons of the overrides \
 go into the operation's description.
 
 After approval, the report is polled to its end, then its zip is \
@@ -1437,7 +1439,7 @@ struct EstimateArgs {
     allow_concurrent: bool,
     #[arg(
         long,
-        conflicts_with = "allow_concurrent",
+        conflicts_with_all = ["allow_concurrent", "no_wait"],
         help = "Wait for the case's unfinished estimates to finish, then plan and ask as usual"
     )]
     after_running: bool,
@@ -1540,7 +1542,7 @@ be a duplicate"
     allow_concurrent: bool,
     #[arg(
         long,
-        conflicts_with = "allow_concurrent",
+        conflicts_with_all = ["allow_concurrent", "no_wait"],
         help = "Wait for the case's unfinished item reports and exports to finish, then plan and \
 ask as usual"
     )]
@@ -1617,7 +1619,7 @@ download is large. Choose Teams context for each run with exactly one of \
 defaults.teams_context in config.json no longer decides, and an export \
 without context is experimental. An item \
 report or export of the case not yet finished may be a duplicate, and \
-needs --allow-concurrent.
+needs --allow-concurrent, or --after-running to wait for it.
 
 After approval, the export is polled to its end, then its report part is \
 downloaded into the data directory (or --out). Its items are counted, and \
@@ -1971,7 +1973,7 @@ be a duplicate"
     allow_concurrent: bool,
     #[arg(
         long,
-        conflicts_with = "allow_concurrent",
+        conflicts_with_all = ["allow_concurrent", "no_wait"],
         help = "Wait for the case's unfinished item reports and exports to finish, then plan and \
 ask as usual"
     )]
@@ -3694,6 +3696,7 @@ async fn run_write(
     };
     let input = env.input.clone();
     let interrupt = env.interrupt.clone();
+    let stderr_is_terminal = env.stderr_is_terminal;
     let redactor = env.redactor.clone();
     let planned = command
         .plan(&mut Preflight {
@@ -3704,6 +3707,7 @@ async fn run_write(
             clock: clock.as_ref(),
             interrupt: interrupt.as_ref(),
             dry_run: globals.dry_run,
+            stderr_is_terminal,
         })
         .await?;
     let plan = match planned {
@@ -3834,6 +3838,7 @@ async fn run_write(
                     clock: clock.as_ref(),
                     interrupt: interrupt.as_ref(),
                     dry_run: globals.dry_run,
+                    stderr_is_terminal,
                 })
                 .await?;
             // A series sends its create, then each source request bound to
@@ -3973,6 +3978,7 @@ async fn unclear_write(
 ) -> PurviewError {
     let clock = env.clock.clone();
     let interrupt = env.interrupt.clone();
+    let stderr_is_terminal = env.stderr_is_terminal;
     let PurviewError::WriteOutcomeUnknown { reason, .. } = error else {
         return error;
     };
@@ -3985,6 +3991,7 @@ async fn unclear_write(
             clock: clock.as_ref(),
             interrupt: interrupt.as_ref(),
             dry_run: globals.dry_run,
+            stderr_is_terminal,
         })
         .await;
     // The error's code and status only: its message can hold text Graph

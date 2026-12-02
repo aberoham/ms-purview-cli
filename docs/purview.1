@@ -786,10 +786,14 @@ At the deadline the command exits 5
 .Pq Li WaitTimeout ,
 and on Ctrl-C 130, with nothing sent.
 A dry run does not wait.
-An entry of the operation list that cannot be read is not waited for: the
-command is then refused as without the flag.
+An entry of the operation list that cannot be read, or whose status is not
+one read as not started or running, is not waited for: the command is then
+refused as without the flag.
+Progress lines go to a terminal only.
 Conflicts with
-.Fl -allow-concurrent .
+.Fl -allow-concurrent
+and
+.Fl -no-wait .
 .It Fl -no-wait
 Submit the estimate and stop, printing the resume commands.
 .It Fl -no-download
@@ -935,10 +939,14 @@ At the deadline the command exits 5
 .Pq Li WaitTimeout ,
 and on Ctrl-C 130, with nothing sent.
 A dry run does not wait.
-An entry of the operation list that cannot be read is not waited for: the
-command is then refused as without the flag.
+An entry of the operation list that cannot be read, or whose status is not
+one read as not started or running, is not waited for: the command is then
+refused as without the flag.
+Progress lines go to a terminal only.
 Conflicts with
-.Fl -allow-concurrent .
+.Fl -allow-concurrent
+and
+.Fl -no-wait .
 .It Fl -no-wait
 Submit the report and stop, printing the resume command.
 .It Fl -no-download
@@ -1093,10 +1101,14 @@ At the deadline the command exits 5
 .Pq Li WaitTimeout ,
 and on Ctrl-C 130, with nothing sent.
 A dry run does not wait.
-An entry of the operation list that cannot be read is not waited for: the
-command is then refused as without the flag.
+An entry of the operation list that cannot be read, or whose status is not
+one read as not started or running, is not waited for: the command is then
+refused as without the flag.
+Progress lines go to a terminal only.
 Conflicts with
-.Fl -allow-concurrent .
+.Fl -allow-concurrent
+and
+.Fl -no-wait .
 .It Fl -no-wait
 Submit the export and stop, printing the resume command.
 .It Fl -no-download

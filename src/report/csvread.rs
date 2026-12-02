@@ -147,11 +147,8 @@ impl<R: Read> CsvFile<R> {
                     limit: self.limit,
                 };
             }
-            if let Some(limit) = io
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<crate::zipread::ZipLimitExceeded>())
-            {
-                return PurviewError::HostileZip(limit.0.clone());
+            if let Some(limit) = crate::zipread::limit_error(io) {
+                return limit;
             }
         }
         // The message names the file's kind and the position, never a

@@ -324,7 +324,10 @@ Examples:
 Read an estimate or item report zip that 'purview download' wrote, with no \
 sign-in: the locations searched with their hits, the locations that failed, \
 the summary and settings, or an item report's unique items. The zip is read in memory through limits on \
-its entries and sizes (config.json limits), and nothing is extracted.",
+its entries and sizes (config.json limits), and nothing is extracted. <ZIP> may \
+also be a folder holding the files of an unzipped report: its own regular \
+files are read under the same limits on their number and sizes, no subfolder \
+is read and no link is followed, the path given included.",
         after_help = "\
 Examples:
   purview parse locations <zip> --top 10 --with-hits
@@ -363,7 +366,10 @@ Examples:
   purview parse locations <zip> --with-hits --subtype archive --json"
     )]
     Locations {
-        #[arg(value_name = "ZIP", help = "An estimate or report zip")]
+        #[arg(
+            value_name = "ZIP",
+            help = "An estimate or report zip, or a folder of its files"
+        )]
         zip: PathBuf,
         #[arg(long, value_name = "N", help = "Only the first N locations")]
         top: Option<usize>,
@@ -383,7 +389,10 @@ Examples:
   purview parse failures <zip>"
     )]
     Failures {
-        #[arg(value_name = "ZIP", help = "An estimate or report zip")]
+        #[arg(
+            value_name = "ZIP",
+            help = "An estimate or report zip, or a folder of its files"
+        )]
         zip: PathBuf,
     },
     #[command(
@@ -393,7 +402,10 @@ Examples:
   purview parse summary <zip> --json"
     )]
     Summary {
-        #[arg(value_name = "ZIP", help = "An estimate or report zip")]
+        #[arg(
+            value_name = "ZIP",
+            help = "An estimate or report zip, or a folder of its files"
+        )]
         zip: PathBuf,
     },
     #[command(
@@ -507,7 +519,10 @@ struct ItemFilterArgs {
 
 #[derive(Debug, Clone, Args)]
 struct ParseItemsArgs {
-    #[arg(value_name = "ZIP", help = "An item report zip")]
+    #[arg(
+        value_name = "ZIP",
+        help = "An item report zip, or a folder of its files"
+    )]
     zip: PathBuf,
     #[command(flatten)]
     filters: ItemFilterArgs,
@@ -536,7 +551,10 @@ struct ParseItemsArgs {
 
 #[derive(Debug, Clone, Args)]
 struct ParseProfileArgs {
-    #[arg(value_name = "ZIP", help = "An item report zip")]
+    #[arg(
+        value_name = "ZIP",
+        help = "An item report zip, or a folder of its files"
+    )]
     zip: PathBuf,
     #[command(flatten)]
     filters: ItemFilterArgs,

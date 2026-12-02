@@ -203,16 +203,7 @@ impl ZipReader {
 
     /// Every entry `find` would match, in the zip's order.
     pub fn find_all(&self, prefix: &str) -> Vec<usize> {
-        (0..self.names.len())
-            .filter(|index| {
-                let name = &self.names[*index];
-                let base = name.rsplit('/').next().unwrap_or(name);
-                let bytes = base.as_bytes();
-                base.starts_with(prefix)
-                    && bytes.len() >= prefix.len() + 4
-                    && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".csv")
-            })
-            .collect()
+        matching(&self.names, prefix)
     }
 
     /// The size entry `index` declares, decompressed, from the central
@@ -252,6 +243,21 @@ impl ZipReader {
         };
         read(&mut counted)
     }
+}
+
+/// The indexes of the `names` whose file name (after the last `/`) starts
+/// with `prefix` and ends with `.csv`, ignoring the case of `.csv`.
+pub(crate) fn matching(names: &[String], prefix: &str) -> Vec<usize> {
+    (0..names.len())
+        .filter(|index| {
+            let name = &names[*index];
+            let base = name.rsplit('/').next().unwrap_or(name);
+            let bytes = base.as_bytes();
+            base.starts_with(prefix)
+                && bytes.len() >= prefix.len() + 4
+                && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".csv")
+        })
+        .collect()
 }
 
 /// The number of entries the zip declares; see `zip_end`.
@@ -450,16 +456,35 @@ impl std::fmt::Display for ZipLimitExceeded {
 
 impl std::error::Error for ZipLimitExceeded {}
 
-/// An I/O error from a counted read, as `HostileZip` when a limit stopped
-/// it.
-pub fn read_error(error: io::Error) -> PurviewError {
-    match error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<ZipLimitExceeded>())
-    {
-        Some(limit) => PurviewError::HostileZip(limit.0.clone()),
-        None => PurviewError::Io(error),
+/// The reason a counted read of a file in a report folder stopped
+/// (`report::source`), carried through `io::Error`.
+#[derive(Debug)]
+pub struct FolderLimitExceeded(pub String);
+
+impl std::fmt::Display for FolderLimitExceeded {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
     }
+}
+
+impl std::error::Error for FolderLimitExceeded {}
+
+/// The error of a limit that stopped a counted read, when `error` carries
+/// one: `HostileZip` for a zip, `ReportFolderRefused` for a folder.
+pub fn limit_error(error: &io::Error) -> Option<PurviewError> {
+    let inner = error.get_ref()?;
+    if let Some(limit) = inner.downcast_ref::<ZipLimitExceeded>() {
+        return Some(PurviewError::HostileZip(limit.0.clone()));
+    }
+    inner
+        .downcast_ref::<FolderLimitExceeded>()
+        .map(|limit| PurviewError::ReportFolderRefused(limit.0.clone()))
+}
+
+/// An I/O error from a counted read, as `HostileZip` or
+/// `ReportFolderRefused` when a limit stopped it.
+pub fn read_error(error: io::Error) -> PurviewError {
+    limit_error(&error).unwrap_or(PurviewError::Io(error))
 }
 
 #[cfg(test)]

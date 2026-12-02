@@ -581,9 +581,11 @@ pub struct Read {
 }
 
 /// Reads the item report zip at `path` through `filters` and profiles its
-/// unique items.
+/// unique items. With `folders`, `path` may also be a folder of the
+/// report's files (`source`), as `purview parse` allows.
 pub fn read(
     path: &Path,
+    folders: bool,
     limits: ReportLimits,
     filters: &Filters,
     max_unique: usize,
@@ -591,7 +593,11 @@ pub fn read(
     options: Options,
 ) -> Result<Read> {
     let mut dedup = Dedup::new(max_unique);
-    let tally = items::read(path, limits, filters, |row| dedup.add(row))?;
+    let tally = if folders {
+        items::read_any(path, limits, filters, |row| dedup.add(row))?
+    } else {
+        items::read(path, limits, filters, |row| dedup.add(row))?
+    };
     let unique = (dedup.len(), dedup.hash_keys());
     let mut profile = Profile::new(options);
     for (_, agg) in dedup.finish() {

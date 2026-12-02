@@ -2607,7 +2607,7 @@ audit log, not to a log inside the case (Docs).
     hexadecimal characters, with or without `sha256:` before them, checked before sign-in.
     When the plan's digest differs, nothing is sent and no one is asked: exit 3 with
     `DigestMismatch` and the plan, under `--yes` too. `--dry-run` still wins: it prints the
-    plan, with a warning that a run would exit 3, and exits 0. The preflight reads
+    plan, with a warning that a run would send nothing, and exits 0. The preflight reads
     still run. On a run that is not a dry run, a blocked plan is refused first, with its
     own error. The default `naming.export_name` holds the
     time, so the human plan of a run without the flag prints, on the line after its digest, the

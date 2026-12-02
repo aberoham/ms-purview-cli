@@ -2092,7 +2092,10 @@ otherwise no Purview write is sent and the command exits 3 with
 A plan whose digest is not the one given with
 .Fl -expect-digest
 is never sent and no one is asked: the command exits 3 with
-.Li DigestMismatch .
+.Li DigestMismatch ,
+or under
+.Fl -dry-run
+prints the plan with a warning and exits 0.
 .It
 For
 .Cm case close , estimate , report ,

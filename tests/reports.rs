@@ -2083,10 +2083,10 @@ async fn a_digest_that_differs_warns_in_a_dry_run_and_stops_a_human_run() {
         .await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     let warnings = run.json()["results"]["plan"]["warnings"].to_string();
-    assert!(warnings.contains("DigestMismatch"), "{warnings}");
+    assert!(warnings.contains("--expect-digest"), "{warnings}");
     let run = setup.run(&["--json", "--dry-run"]).await;
     let warnings = run.json()["results"]["plan"]["warnings"].to_string();
-    assert!(!warnings.contains("DigestMismatch"), "{warnings}");
+    assert!(!warnings.contains("--expect-digest"), "{warnings}");
     // A person sees the plan that was made, then why it was not sent, and
     // is not asked.
     let run = setup.run(&["--yes", "--expect-digest", &other]).await;
@@ -2214,6 +2214,6 @@ async fn a_blocked_plan_is_refused_ahead_of_a_digest_that_differs() {
         .await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     let warnings = run.json()["results"]["plan"]["warnings"].to_string();
-    assert!(warnings.contains("DigestMismatch"), "{warnings}");
+    assert!(warnings.contains("--expect-digest"), "{warnings}");
     assert!(setup.posts().await.is_empty());
 }

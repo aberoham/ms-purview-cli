@@ -38,7 +38,7 @@ Every write runs the same steps, in this order:
      digest an earlier plan printed. When the plan's digest differs,
      nothing is sent, no one is asked, and the command exits 3 with
      `DigestMismatch` and the plan it made; a dry run prints the plan with a
-     warning that says so, and exits 0. Their default
+     warning that a run would send nothing, and exits 0. Their default
      name holds the time, so a run after a dry run plans another body
      unless it is given the dry run's `displayName` with `--name`; the plan
      for a person says which options to add. The digest covers method, path and

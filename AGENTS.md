@@ -452,7 +452,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `--expect-digest` value; a command returns it from
   `WriteCommand::expected_digest`, and `cli`'s runner exits 3 with
   `DigestMismatch` instead of calling `decide` when the plan's digest
-  differs; a dry run prints the plan with a warning), `ApprovedWrite`, which only
+  differs; a dry run prints the plan with a warning and exits 0),
+  `ApprovedWrite`, which only
   `approve` builds from an `Approval` only this module makes, and the
   `WriteCommand` trait (`check`, `plan`, `applied`, `reconcile`, which
   returns `Reconciled`: candidates by id, and notes). `check`

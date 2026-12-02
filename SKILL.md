@@ -151,7 +151,8 @@ way:
    run already had `--name`: their default name holds the time, and with
    both the run sends the request that was approved or exits 3
    (`DigestMismatch`) without sending. Under `--wrap-untrusted`, give the
-   name without the `[UNTRUSTED:…]` markers around it.
+   name without the `[UNTRUSTED:…]` markers around it. A dry run with a
+   digest that differs exits 0 and says so in the plan's `warnings`.
 
 Never add `--yes` to a command whose plan the requester has not seen. A
 write is sent once and never retried. If it fails with

@@ -1480,7 +1480,7 @@ compared with it; needs --reason"
     #[arg(
         long,
         value_name = "SHA256",
-        help = "Send only if the plan's digest is this one, from an earlier plan; otherwise exit 3"
+        help = "Send only if the plan's digest is this one, from an earlier plan; otherwise exit 3 (a dry run warns)"
     )]
     expect_digest: Option<String>,
     #[command(flatten)]
@@ -1904,7 +1904,7 @@ compared with it; needs --reason"
     #[arg(
         long,
         value_name = "SHA256",
-        help = "Send only if the plan's digest is this one, from an earlier plan; otherwise exit 3"
+        help = "Send only if the plan's digest is this one, from an earlier plan; otherwise exit 3 (a dry run warns)"
     )]
     expect_digest: Option<String>,
     #[command(flatten)]
@@ -3632,7 +3632,7 @@ async fn run_write(
         (true, true) => Decision::DryRun(
             plan.with_warning(
                 "the digest of this plan is not the one given with --expect-digest: a run would \
-             send nothing and exit 3 (DigestMismatch)"
+                 send nothing"
                     .into(),
             ),
         ),

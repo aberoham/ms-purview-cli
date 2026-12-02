@@ -862,7 +862,8 @@ and one from a shared channel, each in a team that hosts the channel; then one n
 post was written for the check in a new private channel with a single member. Each query
 was a quoted phrase or token from the post's plain text, limited to Teams messages and to
 the post's day or later. Outputs stayed outside the repository; only shapes are recorded
-here. One post of each kind in one tenant is a small sample.
+here. An older and a new private-channel post and one shared-channel post, in one tenant,
+are a small sample.
 
 - **Where the documentation puts them.** The eDiscovery page says private-channel
   messages "are stored in the Exchange Online mailboxes of all members of the private
@@ -897,15 +898,14 @@ here. One post of each kind in one tenant is a small sample.
 - **An older private-channel post, named mailboxes.** A search created with `--person`
   of the post's author and of one current member found nothing, with every location
   searched. (Observed)
-- **A new private-channel post.** Minutes after the post was written, a search created
-  with `--team` of the parent team found it in a `PrimaryMailBox` location of the group
-  mailbox, and an item report listed it as `IPM.SkypeTeams.Message` with `Conversation
-  type` `Channel`. (Observed) A search created with `--person` of its author, the
-  channel's only member, found nothing, and neither did a tenant-wide search, each
-  estimated twice, the second time about twenty minutes after the post, with every
-  location searched. (Observed) This fits the Teams page: copies now go to the group
-  mailbox and not to members' mailboxes, and the older post's copies in people's
-  mailboxes date from the earlier model. (Derived)
+- **A new private-channel post.** A search created with `--team` of the parent team
+  found it in a `PrimaryMailBox` location of the group mailbox, and an item report listed
+  it as `IPM.SkypeTeams.Message` with `Conversation type` `Channel`. (Observed) A search
+  created with `--person` of its author, the channel's only member, found nothing, and
+  neither did a tenant-wide search, each with every location searched. (Observed) These
+  results are consistent with the change the Teams page describes. (Derived) When and
+  why the older post's copies were delivered to people's mailboxes could not be
+  determined.
 - **Which team hosts the shared channel** was Derived: the channel was listed by
   `GET /teams/{id}/channels`, which returns the channels in a team, while channels shared
   into a team are listed by `incomingChannels` (Docs). Its `membershipType` read
@@ -921,10 +921,11 @@ here. One post of each kind in one tenant is a small sample.
   channel posts, name the team with `--team`. (Derived)
 - **A report request that timed out had started.** One item report's request got no
   answer before the timeout, and the command exited with `WriteOutcomeUnknown`, having
-  found no new operation. An operation of that report was listed seconds later and
-  finished; `operation get --wait --check` downloaded it. (Observed) So the advice in
-  that error, to list the operations again before sending again, is needed in practice.
+  found no new operation. Listing the operations again showed an operation of that
+  report, which finished; `operation get --wait --check` downloaded it. (Observed) So the
+  advice in that error, to list the operations again before sending again, is needed in
+  practice.
 - **Not checked:** replies in private and shared channels; a shared channel searched
-  through a team it is only shared into; whether a private-channel post is ever copied
-  to a member's mailbox later than twenty minutes after it is written; the dedicated
+  through a team it is only shared into; whether a new private-channel post is copied
+  to a member's mailbox later; the dedicated
   private-channel mailbox that the eDiscovery page also names.

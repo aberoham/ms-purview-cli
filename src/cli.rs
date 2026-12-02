@@ -1051,7 +1051,8 @@ Examples:
         long_about = "\
 Create a search in an active case, over every mailbox in the tenant \
 (email and Teams chats; posts in standard Teams channels are not found, and \
-field checks also missed a shared-channel post and a new private-channel post), \
+field checks also missed a shared-channel post and a new private-channel post, \
+and returned an older private-channel post only from some people's mailboxes), \
 or with --person or --team over the named sources only. The query is built from the \
 query flags, or taken from --kql, and checked by the guard against generic \
 tenant-wide searches before sign-in, as 'purview kql' checks it: every \

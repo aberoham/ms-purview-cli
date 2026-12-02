@@ -139,8 +139,9 @@ either way (Observed). So:
 - A named search needs a person or a team. OneDrives require a person.
 - `--team` looks up a Microsoft 365 group by id or mail, requires the Team provisioning
   option (Docs) and adds its group mailbox as a mailbox-only user source (Observed, #89).
-  Channel posts are searched only in the group mailboxes of named teams, and chats only
-  in the mailboxes of named people (Derived). In field checks, private-channel posts
+  Channel posts are searched in the group mailboxes of named teams (for a shared
+  channel, the team that hosts it), and chats only in the mailboxes of named people,
+  which may also hold copies of older private-channel posts (Derived). In field checks, private-channel posts
   and a shared-channel post were each found through the group mailbox of the team that
   hosts the channel; an older private-channel post was also returned from some people's
   mailboxes, and a new one from none (Observed, `docs/api-notes.md`).

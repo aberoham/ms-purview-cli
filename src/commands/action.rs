@@ -153,12 +153,12 @@ pub const CHANNEL_GAP: &str = "a search over every mailbox does not search posts
 
 /// The plan warning for a query that can match Teams messages. A search
 /// over every mailbox does not search standard-channel posts
-/// (`CHANNEL_GAP`); a named search searches channel posts only in the
-/// group mailboxes of the teams it names (Observed for one post of each
-/// kind of channel, Derived in general, #89), and a named person's mailbox
-/// may hold copies of older private-channel posts (Observed: a search over
-/// every mailbox returned an older post from several people's mailboxes,
-/// and a new post from none, #89). `None` for a query that excludes Teams, or
+/// (`CHANNEL_GAP`); a named search searches the group mailboxes of the
+/// teams it names, where `--team` of the host team found a post of each
+/// kind of channel (Observed, #89; Derived in general), and a named
+/// person's mailbox may hold copies of older private-channel posts
+/// (Observed: a search over every mailbox returned an older post from
+/// several people's mailboxes, and a new post from none, #89). `None` for a query that excludes Teams, or
 /// one that cannot be parsed (the guard refuses those).
 pub fn channel_warning(query: &str, list: Option<&IntendedList>) -> Option<String> {
     let node = crate::kql::parser::parse(query).ok()?;
@@ -185,10 +185,11 @@ pub fn channel_warning(query: &str, list: Option<&IntendedList>) -> Option<Strin
              named teams (for a shared channel, name the team that hosts it); this search names \
              no person, so no one-to-one or group chats are searched"
             .to_owned(),
-        (true, false, _) => "this search names no team, so no team's group mailbox is searched \
-             and no posts in standard Teams channels are found; one-to-one and group chats are \
-             searched only in the named people's mailboxes, which may also hold copies of \
-             older private-channel posts"
+        (true, false, _) => "this search names no team, so no team's group mailbox is searched: \
+             no posts in standard Teams channels are found, and in field checks neither were a \
+             shared-channel post or a new private-channel post (name the team that hosts the \
+             channel with --team); one-to-one and group chats are searched only in the named \
+             people's mailboxes, which may also hold copies of older private-channel posts"
             .to_owned(),
     };
     Some(format!("this query can match Teams messages: {coverage}"))
@@ -1376,10 +1377,12 @@ mod tests {
         let people = warning(Some(&list(vec![person])));
         assert!(
             people.ends_with(
-                "this search names no team, so no team's group mailbox is searched and no posts \
-                 in standard Teams channels are found; one-to-one and group chats are searched \
-                 only in the named people's mailboxes, which may also hold copies of \
-                 older private-channel posts"
+                "this search names no team, so no team's group mailbox is searched: no posts in \
+                 standard Teams channels are found, and in field checks neither were a \
+                 shared-channel post or a new private-channel post (name the team that hosts \
+                 the channel with --team); one-to-one and group chats are searched only in the \
+                 named people's mailboxes, which may also hold copies of older private-channel \
+                 posts"
             ),
             "{people}"
         );

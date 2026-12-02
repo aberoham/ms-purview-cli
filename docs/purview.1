@@ -1260,6 +1260,17 @@ else the normalised subject; the date is the report's, else the sent time.
 An item with an error, or one that did not join a row of the given
 .Fl -report ,
 is always kept.
+Each record kept has
+.Li copies :
+itself and every record dropped as a repeat of it, counted on the first
+record kept with that Internet message ID or that conversation, date and
+sender.
+A record with an error has no
+.Li copies .
+To count them the items are read twice, so a run with this option takes about
+twice as long.
+Without it, the summary on standard error says how many records repeat an
+earlier one and names this option.
 .It Fl -match Ar TERM
 Repeatable.
 Mark each record's

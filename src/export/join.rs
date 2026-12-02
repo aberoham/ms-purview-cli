@@ -30,7 +30,7 @@ pub fn normalise_target_path(path: &str) -> Option<(String, String)> {
 }
 
 /// The rows of an export's report, by part and entry.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Join {
     rows: HashMap<(String, String), ItemRow>,
     /// Rows whose `Target path` is a repeat of an earlier row's; the first

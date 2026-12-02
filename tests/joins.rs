@@ -560,6 +560,44 @@ async fn thread_dedup_drops_a_repeat_of_conversation_date_and_sender() {
         "{}",
         run.stderr()
     );
+    // The kept record stands for itself and the copy dropped; a record
+    // with an error has no count.
+    let records = lines(&run);
+    assert_eq!(copies(&records), [Some(2), Some(1), Some(1), None, None]);
+    assert!(records[3].get("copies").is_none());
+    // Without the flag every record is written as before, with no count,
+    // and the summary names the flag.
+    let run = harness.run(&["export", "read", &zip]).await;
+    let records = lines(&run);
+    assert_eq!(records.len(), 6);
+    assert!(records.iter().all(|record| record.get("copies").is_none()));
+    assert!(
+        run.stderr()
+            .contains("records that repeat an earlier one: 1; --thread-dedup drops them"),
+        "{}",
+        run.stderr()
+    );
+    assert!(
+        !run.stderr().contains("repeats dropped"),
+        "{}",
+        run.stderr()
+    );
+    // The same line under --json.
+    let run = harness.run(&["--json", "export", "read", &zip]).await;
+    assert!(
+        run.stderr()
+            .contains("records that repeat an earlier one: 1;"),
+        "{}",
+        run.stderr()
+    );
+}
+
+/// Each record's `copies`, in order.
+fn copies(records: &[Value]) -> Vec<Option<u64>> {
+    records
+        .iter()
+        .map(|record| record["copies"].as_u64())
+        .collect()
 }
 
 /// A copy with no report row is never dropped: it is what exit 4 is about.
@@ -585,6 +623,9 @@ async fn thread_dedup_keeps_an_unjoined_copy_and_counts_it_as_seen() {
         .map(|record| record["entry"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(entries, [entry(1), entry(2)]);
+    // The dropped copy is counted on the first record kept with its ID;
+    // the unjoined copy, kept in its own right, stands for itself.
+    assert_eq!(copies(&lines(&run)), [Some(2), Some(1)]);
     // With the unjoined copy first, the joined copy after it is a repeat.
     let third = report(&harness, &[row(3, PART, "IPM.Note")]);
     let zip = items(
@@ -610,6 +651,7 @@ async fn thread_dedup_keeps_an_unjoined_copy_and_counts_it_as_seen() {
     let records = lines(&run);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["joined"], false);
+    assert_eq!(records[0]["copies"], 2);
     // Without the report, copies after the first are repeats.
     let run = harness
         .run(&["export", "read", &zip, "--thread-dedup"])
@@ -640,6 +682,42 @@ async fn thread_dedup_keeps_an_unjoined_copy_and_counts_it_as_seen() {
     let records = lines(&run);
     assert_eq!(records.len(), 2);
     assert_eq!(records[1]["body"], "Text");
+    assert_eq!(copies(&records), [None, Some(1)]);
+}
+
+/// A message in two items zips: the copy in the second part is dropped and
+/// counted on the record kept from the first, which is written before the
+/// second part is read.
+#[tokio::test]
+async fn thread_dedup_counts_a_copy_in_a_later_part() {
+    let harness = Harness::new().await;
+    let copy = |body: &str| {
+        note("Receipt", body)
+            .with(MESSAGE_ID, P::Unicode("<r1@contoso.example>".into()))
+            .build()
+    };
+    let part = |name: &str, n: u32, bytes: Vec<u8>| {
+        write(&harness, name, items_zip(&[(entry(n).as_str(), bytes)]))
+    };
+    let first = part(PART, 1, copy("First"));
+    let second = part("Items.1.002.export_2026_07_01_0900Z.zip", 2, copy("Second"));
+    let run = harness
+        .run(&["export", "read", &first, &second, "--thread-dedup"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["body"], "First");
+    assert_eq!(records[0]["copies"], 2);
+    // Without the flag both are written and the summary counts the repeat.
+    let run = harness.run(&["export", "read", &first, &second]).await;
+    assert_eq!(lines(&run).len(), 2);
+    assert!(
+        run.stderr()
+            .contains("records that repeat an earlier one: 1;"),
+        "{}",
+        run.stderr()
+    );
 }
 
 /// Two records with Internet message IDs repeat only when the IDs do; a
@@ -695,6 +773,18 @@ async fn thread_dedup_compares_message_ids_first() {
         entries,
         [entry(1), entry(2), entry(7), entry(8), entry(5), entry(6)]
     );
+    // Receipt 1 stands for itself, its copy by ID and the ID-less copy
+    // with its key; every count together is every record read.
+    let counts = copies(&lines(&run));
+    assert_eq!(
+        counts,
+        [Some(3), Some(1), Some(1), Some(1), Some(1), Some(1)]
+    );
+    assert_eq!(counts.iter().flatten().sum::<u64>(), 8);
+    // A run with nothing to drop says nothing about repeats.
+    let zip = items(&harness, &[(1, note("One", "Text").build())]);
+    let run = harness.run(&["export", "read", &zip]).await;
+    assert!(!run.stderr().contains("repeat"), "{}", run.stderr());
 }
 
 /// `docs/SPEC.md` section 8.7: `--cut-quoted` and `--thread-dedup` give the
@@ -887,6 +977,40 @@ async fn json_past_10000_items_needs_force_buffer() {
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     let document: Value = serde_json::from_str(&run.stdout()).unwrap();
     assert_eq!(document["count"], 1);
+    assert_eq!(document["results"][0]["copies"], 10_001);
+    // 10,001 messages that are not copies stay past the limit: refused
+    // while they are counted, with nothing written.
+    let distinct: Vec<(u32, Vec<u8>)> = (1..=10_001)
+        .map(|n| {
+            let id = format!("<m{n}@contoso.example>");
+            let message = self::note("One", "Text").with(MESSAGE_ID, P::Unicode(id));
+            (n, message.build())
+        })
+        .collect();
+    let distinct = items(&harness, &distinct);
+    let run = harness
+        .run(&["--json", "export", "read", &distinct, "--thread-dedup"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert!(run.stderr().is_empty(), "{}", run.stderr());
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert!(document["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--force-buffer"));
+    let run = harness
+        .run(&[
+            "--json",
+            "export",
+            "read",
+            &distinct,
+            "--thread-dedup",
+            "--force-buffer",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0);
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert_eq!(document["count"], 10_001);
     // With a filter the limit is met while reading; the report's warning
     // about a missing column waits for the document, so stderr stays
     // empty when the run fails.

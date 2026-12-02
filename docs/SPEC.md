@@ -3044,9 +3044,10 @@ with `{"caseId", "waitingFor": [ids], "elapsedSeconds", "resume": [ … ], "erro
 POST (`Planned::Stopped`); `resume` names the account, as for an operation wait. One
 deadline covers the whole wait, the search reads between two waits included; a list read
 is abandoned at the deadline or on Ctrl-C, and one that ends after the deadline does not
-count, whatever it says. A dry run does not wait. An entry that cannot be read, or whose
-status is not `notStarted` or `running`, is not waited for, and the plan is blocked as
-without the flag. A read that fails while waiting ends the command with that error.
+count, whatever it says, a failed one included; the read of the search after a wait is
+under the same deadline and Ctrl-C. A dry run does not wait. An unfinished entry that
+cannot be read, or whose status the tool does not know, is not waited for, and the plan is
+made from that same list, so it is blocked as without the flag. A read that fails while waiting ends the command with that error.
 Progress lines follow the rule of an operation wait (a terminal, without `--verbose`). The
 flag conflicts with `--no-wait`, whose runs take no timing flags.
 

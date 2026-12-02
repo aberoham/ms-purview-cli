@@ -2134,3 +2134,42 @@ async fn after_running_does_not_wait_for_an_operation_whose_status_it_does_not_k
     assert_eq!(run.json()["error"]["code"], "ConcurrentOperation");
     assert!(setup.posts().await.is_empty());
 }
+
+#[tokio::test]
+async fn after_running_sends_nothing_when_the_reread_of_the_search_ends_after_the_deadline() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            fixture_value(&setup.harness, "search-get-mailboxes.json"),
+            json!({"value": []}),
+        )
+        .await;
+    unfinished_for(&setup, 1).await;
+    // The wait ends in time, but the read of the search after it takes two
+    // minutes, past the one-minute deadline.
+    Mock::given(method("GET"))
+        .and(path(search_path("")))
+        .respond_with(AdvanceOn {
+            clock: setup.harness.clock.clone(),
+            seen: std::sync::atomic::AtomicUsize::new(0),
+            nth: 2,
+            by: Duration::from_secs(120),
+            response: json_response(
+                200,
+                fixture_value(&setup.harness, "search-get-mailboxes.json"),
+            ),
+        })
+        .with_priority(1)
+        .mount(&setup.harness.graph)
+        .await;
+    setup.accept(&setup.key_form_location()).await;
+    let run = setup
+        .run(&["--json", "--yes", "--after-running", "--wait-timeout", "1m"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 5, "{}", run.stdout());
+    let document = run.json();
+    assert_eq!(document["error"]["code"], "WaitTimeout");
+    assert_eq!(document["caseId"], CASE);
+    assert_eq!(document["waitingFor"], json!([]));
+    assert!(setup.posts().await.is_empty());
+}

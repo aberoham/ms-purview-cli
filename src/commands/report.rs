@@ -697,16 +697,41 @@ impl WriteCommand for Report {
         // exports are waited for first, and the search is then read again,
         // so that the plan shows the search as it is after the wait.
         let wait_started = preflight.clock.elapsed();
+        let deadline = wait_started + self.flags.timing.timeout;
+        // The case's operations as the wait last read them, and the case
+        // waited in: after a wait, the search is read again under the same
+        // deadline and Ctrl-C.
+        let mut listed: Option<Vec<super::action::Active>> = None;
+        let mut waited_in: Option<crate::routes::CaseId> = None;
         let checked = loop {
-            let checked = check_search(
+            let (interrupt, clock) = (preflight.interrupt, preflight.clock);
+            let email = preflight.account.email.clone();
+            let read = check_search(
                 preflight.graph,
                 &self.flags.case,
                 &self.flags.search,
                 &guard,
                 generic_reason,
                 preflight.log,
-            )
-            .await?;
+            );
+            let checked = match waited_in {
+                None => read.await?,
+                Some(case) => {
+                    match super::action::bounded(interrupt, clock, deadline, read).await {
+                        Ok(checked) => checked?,
+                        Err(interrupted) => {
+                            return Ok(super::action::stopped_wait(
+                                &email,
+                                case,
+                                "item report or export",
+                                interrupted,
+                                clock.elapsed().saturating_sub(wait_started),
+                                &[],
+                            ))
+                        }
+                    }
+                }
+            };
             if self.flags.after_running && !preflight.dry_run {
                 match super::action::wait_for_active(
                     preflight,
@@ -719,8 +744,11 @@ impl WriteCommand for Report {
                 .await?
                 {
                     super::action::Waited::Stopped(stopped) => return Ok(*stopped),
-                    super::action::Waited::Finished => continue,
-                    super::action::Waited::Clear => {}
+                    super::action::Waited::Finished => {
+                        waited_in = Some(checked.case);
+                        continue;
+                    }
+                    super::action::Waited::Clear(active) => listed = Some(active),
                 }
             }
             break checked;
@@ -733,8 +761,13 @@ impl WriteCommand for Report {
             uncommon,
             ..
         } = checked.clone();
-        let active =
-            active_operations(preflight.graph, case, &EXPORT_ACTIONS, preflight.log).await?;
+        // With --after-running, the list the wait read last.
+        let active = match listed {
+            Some(active) => active,
+            None => {
+                active_operations(preflight.graph, case, &EXPORT_ACTIONS, preflight.log).await?
+            }
+        };
         let basis = latest_estimate(preflight.graph, case, &search, preflight.log).await?;
         let limit = self.volume.unwrap_or_default().max_export_size;
         let (size_block, size_warning, size_line) =

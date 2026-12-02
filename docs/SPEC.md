@@ -1984,7 +1984,7 @@ An entry over the cap gets
 
 `date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` come
 from the CSV; the other fields, `class` included, come from the `.msg` (decided for PR 5.2b:
-the `.msg`'s class is kept so that adding `--report` changes no field already written). `error` is one of `cfbInvalid`, `rtfOnly`, `attachmentOnly`, `emptyBody`, `noBody`,
+the `.msg`'s class is kept so that adding `--report` changes no field already written). Without `--report` the six CSV fields are `null` and `sent` and `received`, the message's own times, are the only times; the stderr summary says so, because a reader of a field test's output could not tell which field held the time (Observed, #57). `error` is one of `cfbInvalid`, `rtfOnly`, `attachmentOnly`, `emptyBody`, `noBody`,
 `bodyDecode`, `entryTooLarge`, `entryUnreadable`, `unsupportedClass`, with `errorDetail`
 explaining. Each attachment in `attachments` has `name`, `size`, `contentType`
 (`PidTagAttachMimeTag`, as the sender's client declared it) and `embedded` (an embedded

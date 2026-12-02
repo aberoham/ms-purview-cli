@@ -1105,6 +1105,20 @@ falling back to plain-text bodies, and marks unread items with
 .Li cfbInvalid ,
 or
 .Li unsupportedClass .
+The fields
+.Li date , workload , conversationName , immutableId , locationId
+and
+.Li exportStatus
+come from the report row and are
+.Li null
+in every record without
+.Fl -report ;
+.Li sent
+and
+.Li received
+are the message's own times, read from the
+.Pa .msg .
+The summary says so when no report was given.
 Exits 4 when any item has an error, an item read has no report row under
 .Fl -report ,
 or an

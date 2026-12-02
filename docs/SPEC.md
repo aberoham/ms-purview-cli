@@ -1104,7 +1104,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--body text\|html\|none` | default `text` |
 | `--max-body-chars N` | default 200,000; longer bodies are cut and `bodyTruncated` set |
 | `--cut-quoted` | cut at the first quoted-reply marker |
-| `--thread-dedup` | drop an item with the same Internet message ID as an earlier kept item, or, for an item without one, the same conversation (the report's, else the normalised subject), date (the report's, else the sent time) and sender; an item with no Internet message ID and missing any of the three is kept. An item with an error, or one that did not join a row of `--report`, is always kept, and an item with an error is not remembered, so a later readable copy is kept too; applied after reordering. Each kept record has `copies`, and the items are read twice to count them |
+| `--thread-dedup` | drop an item with the same Internet message ID as an earlier kept item, or, for an item without one, the same conversation (the report's, else the normalised subject), date (the report's, else the sent time) and sender; an item with no Internet message ID and missing any of the three is kept. An item with an error, or one that did not join a row of `--report`, is always kept, and an item with an error is not remembered, so a later readable copy is kept too; applied after reordering. Each kept record without an error has `copies`, and the items are read twice to count them |
 | `--headers` | include transport headers when present |
 | `--max-entry-bytes SIZE` | default 64 MiB per `.msg` |
 | `--jobs N` | parse threads, 1 to 16, default 4 |

@@ -63,18 +63,23 @@ use the delegated permission `GroupMember.Read.All`.
 - **What the tool reads with it.** Only the five properties above, of the
   groups named with `--team`. It never reads a member list, and no command
   lists groups.
-- **It is wider than the lookup needs.** The lookup needs no membership
-  read. Microsoft's permission tables for reading a group list other
-  delegated permissions too, among them `Group.ReadBasic.All` (Docs).
-  Whether one of them is narrower in practice and still returns
-  `resourceProvisioningOptions`, which the tool needs to tell a team from
-  another Microsoft 365 group, has not been tried; if one does, the tool
-  can move to it.
+- **It is wider than the lookup needs, and the narrower one tried is not enough.** The
+  lookup needs no membership read. Microsoft's permission tables for reading a group
+  list other delegated permissions too, among them `Group.ReadBasic.All` (Docs). With a
+  token that held `Group.ReadBasic.All` alone, both group reads answered 200 with `id`,
+  `mail`, `displayName` and `groupTypes`, but `resourceProvisioningOptions` was an empty
+  list for a team that reads `Team` there under `GroupMember.Read.All` (Observed,
+  `docs/api-notes.md`, "`Group.ReadBasic.All` for the team lookup"). The tool needs that
+  value to tell a team from another Microsoft 365 group, so it keeps
+  `GroupMember.Read.All` (Derived). Reading `GET /teams/{id}` under `Team.ReadBasic.All` for the
+  team check, beside `Group.ReadBasic.All` for the address, has not been tried.
 - **Observed.** Both group reads, the `mail eq` filter without a
   `ConsistencyLevel` header and `Team` as a value of
   `resourceProvisioningOptions` worked with the tool's own token once the
   grant held the permission (`docs/api-notes.md`, "PR 7.1: `--team` with the
-  tool's own build"). A group that is not a team has not been tried.
+  tool's own build"). For a Microsoft 365 group that is not a team, the directory
+  lookup completed and a dry run returned `SourceRefused` before any Purview write
+  (Observed, `docs/api-notes.md`, "PR 7.1: acceptance leftovers").
 - When the sign-in holds no permission that allows the group read, Graph
   answers 403, and the command refuses with `SourceRefused`, naming
   `GroupMember.Read.All`. `--person` does not need it.

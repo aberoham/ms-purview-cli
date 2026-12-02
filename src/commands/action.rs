@@ -90,9 +90,9 @@ pub fn documents_warning(list: &IntendedList, query: &str) -> Option<String> {
 /// Locations rows with the intended list (`docs/SPEC.md` section 6.4):
 /// the distinct `Site` and `OneDriveSite` locations against the sites and
 /// OneDrives listed, and whether any mailbox location appears. Subtypes are
-/// Observed (PR 7.0); which column identifies each source, and whether a
-/// mailbox with no hits is listed, are not, so a difference is reported,
-/// never treated as a failure.
+/// Observed (PR 7.0), and one named mailbox with no hits was listed
+/// (Observed, PR 7.1); which column identifies each source is not, so a
+/// difference is reported, never treated as a failure.
 pub fn location_warnings(
     list: &IntendedList,
     rows: &[crate::report::estimate::LocationRow],

@@ -793,6 +793,60 @@ recorded here.
   intended list raised no warning. (Observed)
 - **No hold.** Afterwards the case's `custodians`, `noncustodialDataSources` and
   `legalHolds` each read empty to the last page. (Observed)
-- **Not checked:** a search with a dozen people; a duplicate site source; private and
-  shared channels; another permission for the group read,
-  such as `Group.ReadBasic.All`; a group that is not a team.
+- **Not checked in this run:** a search with a dozen people, a duplicate site source,
+  another permission for the group read, such as `Group.ReadBasic.All`, and a group that
+  is not a team (see "PR 7.1: acceptance leftovers" and "`Group.ReadBasic.All` for the
+  team lookup" below); private and shared channels.
+
+### PR 7.1: acceptance leftovers
+
+Status: **run in field use of v0.6.0**, on new searches created for each check in an open
+test case; the two duplicate adds were sent from the unpublished local build of PR 7.0.
+Only shapes and status codes are recorded here.
+
+- **A dozen people, their OneDrives and a site.** `search create` with twelve `--person`
+  flags, `--with-onedrive` and one `--site` planned 26 requests, the create and 25 source
+  adds, under one approval. Every add answered **200** and read back present. (Observed)
+- **Description length.** The description, holding the intended list of 25 sources, was
+  about 2,600 characters, and Graph accepted and returned it. (Observed) No limit was
+  reached, so the limit is still not known.
+- **The estimate.** The action preflight accepted the search and the estimate completed,
+  every location searched. Its Locations file listed locations of the subtypes
+  `PrimaryMailBox`, `SystemMailbox`, `OneDriveSite` and `Site`, with several mailbox
+  locations per person, and the comparison with the intended list raised no warning.
+  (Observed) The plan and the `parse locations` table were still readable at this size.
+- **A duplicate site source is refused.** On a new search that already held a site
+  source, a second typed `siteSource` with the same `webUrl` answered **400**
+  `BadRequest: The site source already exists.`, and so did one with a trailing slash
+  added to the URL. The search's sources read back unchanged. (Observed, sent from the
+  unpublished local build of PR 7.0, since `search source add` never sends a source that
+  a read shows present) So a site add whose outcome was unclear can be sent again
+  without adding a second copy. (Derived) A duplicate OneDrive, which is also a
+  `siteSource`, was not tried.
+- **A group that is not a team.** `search create --team` with the id of a Microsoft 365
+  group that is not a team: the directory lookup completed, and a dry run returned
+  `SourceRefused`, naming the flag's position and saying that the group is not a team,
+  before any Purview write. (Observed)
+- **Not checked:** what a sign-in stored before a grant change does at its next refresh;
+  the portal's Hold policies tab on a case with sources; an alias lookup with the tool's
+  own token; a duplicate OneDrive source.
+
+### `Group.ReadBasic.All` for the team lookup
+
+Status: **run once**, on a separate app registration made for the check, which requested
+only the delegated Microsoft Graph permission `Group.ReadBasic.All` and was deleted
+afterwards. The tool's own registration was not changed. A device-code sign-in consented
+for one user; the token's scope listed `Group.ReadBasic.All` and no other Graph
+permission, with the OpenID Connect scopes `openid`, `profile` and `email`. (Observed)
+
+- **Both reads answer.** `GET /groups/{id}` and `GET /groups?$filter=mail eq '<address>'`
+  (no `ConsistencyLevel` header), each selecting
+  `id,mail,displayName,groupTypes,resourceProvisioningOptions`, answered **200** for a
+  team, with `id`, `mail`, `displayName` and `Unified` in `groupTypes`. (Observed)
+- **`resourceProvisioningOptions` is empty.** Each read returned the property as an empty
+  list, for a team that reads `Team` there under `GroupMember.Read.All`. Without `$select`
+  the property was returned empty too. (Observed)
+- **So** `Group.ReadBasic.All` alone cannot tell a team from another Microsoft 365 group,
+  and the tool keeps `GroupMember.Read.All`. (Derived)
+- **Not checked:** `Team.ReadBasic.All` and `GET /teams/{id}` as the team check beside
+  `Group.ReadBasic.All`; any other permission the group read's table lists.

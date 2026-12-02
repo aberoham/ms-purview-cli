@@ -1387,9 +1387,11 @@ impl WriteCommand for SourceAdd {
                 match &list.sources()[index] {
                     Intended::Mailbox { .. } | Intended::Team { .. } =>
                         ", since Graph refused a duplicate user source (Observed).",
-                    Intended::OneDrive { .. } | Intended::Site { .. } =>
-                        ". What Graph does with a duplicate site source is not yet observed, so \
-                         read the search again first.",
+                    Intended::Site { .. } =>
+                        ", since Graph refused a duplicate site source (Observed).",
+                    Intended::OneDrive { .. } =>
+                        ". What Graph does with a duplicate OneDrive source is not yet \
+                         observed, so read the search again first.",
                 }
             ),
             Err(error) => {

@@ -36,14 +36,15 @@ the notes and follows the same rule.
 - creates searches over every mailbox in the tenant, which covers mail and Teams chats.
   Standard-channel posts are stored in the team's group mailbox (Docs), and a search over
   every mailbox missed known standard-channel posts (Observed), so such a search does not
-  find them (Derived; `docs/api-notes.md`). In one field check of one private-channel post
-  and one shared-channel post, such a search missed the shared-channel post and returned the
+  find them (Derived; `docs/api-notes.md`). In field checks, such a search missed a
+  shared-channel post and a new private-channel post, and returned an older
   private-channel post only from some people's mailboxes, while a search of the group
   mailbox of the team that hosts the channel found each (Observed, #89). The
   plans of `search create`, `estimate`, `report` and `export create` say so when the query
   can match Teams items. Named-search plans identify the named teams whose group mailboxes
   are searched for channel posts and the named people whose mailboxes are searched for
-  chats, and say that those mailboxes may hold copies of private-channel posts (Derived, #89). The summaries
+  chats, and say that those mailboxes may hold copies of older private-channel posts
+  (Derived, #89). The summaries
   of `parse profile` and `export read` describe tenant-wide coverage;
 - runs estimates, item reports (`exportReport`) and item exports (`exportResult`), polls the
   resulting operations and downloads their files;

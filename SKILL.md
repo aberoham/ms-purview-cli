@@ -8,15 +8,15 @@ description: Search mail and Teams chats across every mailbox in a Microsoft 365
 `purview` creates eDiscovery cases and tenant-wide mailbox searches, runs
 estimates, item reports and exports, downloads them, and reads the files on
 this computer. Without named sources, a search covers tenant mailboxes, including email and Teams chats.
-A tenant-wide search missed known standard-channel posts (Observed). In one field check of
-one private-channel post and one shared-channel post, a tenant-wide search missed the
-shared-channel post and returned the private-channel post only from some people's
-mailboxes; a search naming the post's author with `--person` did not find it; `--team` of
-the team that hosts the channel found each (Observed, #89). Use `--team` for each team
+A tenant-wide search missed known standard-channel posts (Observed). In field checks, a
+tenant-wide search missed a shared-channel post and a new private-channel post, and
+returned an older private-channel post only from some people's mailboxes; a search naming
+a private-channel post's author with `--person` did not find it, for the new post or the
+older one; `--team` of the team that hosts the channel found each (Observed, #89). Use `--team` for each team
 whose channels the requester wants searched, and for a shared channel name the team that
 hosts it. For Teams messages, a named search covers only the group mailboxes of those teams
 and the named people's mailboxes, which hold their chats and may hold copies of
-private-channel posts (Derived, #89). When reporting no matches, state which locations were
+older private-channel posts (Derived, #89). When reporting no matches, state which locations were
 searched.
 
 For flags and output shapes, run `purview <command> <subcommand> --help`.

@@ -140,10 +140,10 @@ either way (Observed). So:
 - `--team` looks up a Microsoft 365 group by id or mail, requires the Team provisioning
   option (Docs) and adds its group mailbox as a mailbox-only user source (Observed, #89).
   Channel posts are searched only in the group mailboxes of named teams, and chats only
-  in the mailboxes of named people (Derived). In one field check, a private-channel post
+  in the mailboxes of named people (Derived). In field checks, private-channel posts
   and a shared-channel post were each found through the group mailbox of the team that
-  hosts the channel, and the private-channel post was also returned from some people's
-  mailboxes (Observed, `docs/api-notes.md`).
+  hosts the channel; an older private-channel post was also returned from some people's
+  mailboxes, and a new one from none (Observed, `docs/api-notes.md`).
 - Each `--person` is looked up in the directory by `mail`, then as a
   sign-in name (`User.Read.All`, see `docs/auth.md`), and added by the
   user's `mail` as a mailbox only (`includedSources: mailbox`). With
@@ -376,9 +376,9 @@ a new case or search at once.
 Without named sources, a search covers every mailbox in the tenant. A search
 on a common word reads a large amount of unrelated mail and Teams chat
 messages. It does not find posts in standard Teams channels (Derived from
-a field test, `docs/api-notes.md`). In one field check it also missed a
-shared-channel post, and returned a private-channel post only from some
-people's mailboxes (Observed). The guard refuses such a query before
+a field test, `docs/api-notes.md`). In field checks it also missed a
+shared-channel post and a new private-channel post, and returned an older
+private-channel post only from some people's mailboxes (Observed). The guard refuses such a query before
 anything is sent:
 
 > Every branch of the query that can match a message must be narrowed. A

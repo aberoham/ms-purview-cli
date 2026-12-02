@@ -138,25 +138,27 @@ pub fn location_warnings(
 /// What a search over every mailbox leaves out of Teams: posts in standard
 /// channels are kept in the team's group mailbox (Docs), which was not among
 /// such a search's locations and whose known posts it missed (Observed,
-/// #80), so such a search does not find them (Derived). In one field check
-/// of one post of each other kind (Observed, #89), such a search missed a
-/// shared-channel post and returned a private-channel post only from some
-/// people's mailboxes, while a search of the group mailbox of the team that
-/// hosts the channel found each.
+/// #80), so such a search does not find them (Derived). In field checks
+/// (Observed, #89), such a search missed a shared-channel post and a new
+/// private-channel post, and returned an older private-channel post only
+/// from some people's mailboxes, while a search of the group mailbox of the
+/// team that hosts the channel found each.
 /// The plan warnings and the summaries of `parse profile` and `export read`
 /// say it.
 pub const CHANNEL_GAP: &str = "a search over every mailbox does not search posts in standard \
-     Teams channels, which are kept in each team's group mailbox; in one field check it also \
-     missed a shared-channel post and returned a private-channel post only from some people's \
-     mailboxes, while --team of the team that hosts the channel found both";
+     Teams channels, which are kept in each team's group mailbox; in field checks it also \
+     missed a shared-channel post and a new private-channel post, and returned an older \
+     private-channel post only from some people's mailboxes, while --team of the team that \
+     hosts the channel found each";
 
 /// The plan warning for a query that can match Teams messages. A search
 /// over every mailbox does not search standard-channel posts
 /// (`CHANNEL_GAP`); a named search searches channel posts only in the
 /// group mailboxes of the teams it names (Observed for one post of each
 /// kind of channel, Derived in general, #89), and a named person's mailbox
-/// may hold copies of private-channel posts (Observed: a search over every
-/// mailbox returned one from several people's mailboxes, #89). `None` for a query that excludes Teams, or
+/// may hold copies of older private-channel posts (Observed: a search over
+/// every mailbox returned an older post from several people's mailboxes,
+/// and a new post from none, #89). `None` for a query that excludes Teams, or
 /// one that cannot be parsed (the guard refuses those).
 pub fn channel_warning(query: &str, list: Option<&IntendedList>) -> Option<String> {
     let node = crate::kql::parser::parse(query).ok()?;
@@ -177,7 +179,7 @@ pub fn channel_warning(query: &str, list: Option<&IntendedList>) -> Option<Strin
         (true, true, true) => "channel posts are searched in the group mailboxes of the \
              named teams (for a shared channel, name the team that hosts it), and one-to-one and \
              group chats only in the named people's mailboxes, which may also hold copies of \
-             private-channel posts"
+             older private-channel posts"
             .to_owned(),
         (true, true, false) => "channel posts are searched only in the group mailboxes of the \
              named teams (for a shared channel, name the team that hosts it); this search names \
@@ -186,7 +188,7 @@ pub fn channel_warning(query: &str, list: Option<&IntendedList>) -> Option<Strin
         (true, false, _) => "this search names no team, so no team's group mailbox is searched \
              and no posts in standard Teams channels are found; one-to-one and group chats are \
              searched only in the named people's mailboxes, which may also hold copies of \
-             private-channel posts"
+             older private-channel posts"
             .to_owned(),
     };
     Some(format!("this query can match Teams messages: {coverage}"))
@@ -1346,9 +1348,10 @@ mod tests {
         ));
         assert!(
             tenant.contains(
-                "in one field check it also missed a shared-channel post and returned a \
-                 private-channel post only from some people's mailboxes, while --team of the \
-                 team that hosts the channel found both"
+                "in field checks it also missed a shared-channel post and a new \
+                 private-channel post, and returned an older private-channel post only from \
+                 some people's mailboxes, while --team of the team that hosts the channel \
+                 found each"
             ),
             "{tenant}"
         );
@@ -1358,7 +1361,7 @@ mod tests {
                 "channel posts are searched in the group mailboxes of the named teams (for a \
                  shared channel, name the team that hosts it), and one-to-one and group chats \
                  only in the named people's mailboxes, which may also hold copies of \
-                 private-channel posts"
+                 older private-channel posts"
             ),
             "{both}"
         );
@@ -1376,7 +1379,7 @@ mod tests {
                 "this search names no team, so no team's group mailbox is searched and no posts \
                  in standard Teams channels are found; one-to-one and group chats are searched \
                  only in the named people's mailboxes, which may also hold copies of \
-                 private-channel posts"
+                 older private-channel posts"
             ),
             "{people}"
         );

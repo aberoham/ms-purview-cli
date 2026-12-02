@@ -1365,6 +1365,11 @@ async fn a_report_that_is_not_downloaded_is_refused_without_guessing() {
     let run = run_in_data(dir.path(), &ids).await;
     assert_eq!(run.code, 0, "{}", run.stdout);
     assert_eq!(run.stdout, by_path.stdout);
+    // A changed file beside the report does not stand in its way.
+    std::fs::write(op_dir.join("Notes.txt"), b"changed since download").unwrap();
+    let run = run_in_data(dir.path(), &ids).await;
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    std::fs::write(op_dir.join("Notes.txt"), b"not a zip").unwrap();
     // Neither reads as a report.
     let size = std::fs::metadata(&zip).unwrap().len() as usize;
     std::fs::write(op_dir.join("Estimate.zip"), vec![b'x'; size]).unwrap();

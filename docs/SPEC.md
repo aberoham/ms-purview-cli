@@ -1838,11 +1838,14 @@ link, of the size the manifest records. Of several such files the first, in the
 manifest's order, that reads as a report zip with the action's evidence is the report,
 as `operation get --check` chooses it. Nothing is created. The data root is used as
 given, as `download` uses it; below it, a directory or file that is a link is refused.
-No such file, a size that differs, several candidates of which none reads as a report, a
-linked directory, or a manifest that cannot be used is `ReportNotDownloaded`, whose
-message never repeats an id or names a path. The way back it names is `purview operation
-get <case> <op> --check`, which downloads the report alone; `download --overwrite` would
-fetch an export's items parts too. The manifest has no record of the operation's detail,
+No such file, a file whose size differs when no other is the report, several candidates
+of which none reads as a report, a linked directory, or a manifest that is a link, too
+large, not a manifest or of another version is `ReportNotDownloaded`, whose message never
+repeats an id or names a path; a manifest that the system will not open is the I/O error
+it is. When the report is missing or changed, the message names `purview operation get
+<case> <op> --check`, which downloads the report alone; `download --overwrite` would
+fetch an export's items parts too. The other refusals say what is wrong with the
+directory, or to give the path of the file to read. The manifest has no record of the operation's detail,
 so the lookup goes by the recorded action alone. The file's SHA-256 is not checked again;
 `operation get --check` does that.
 

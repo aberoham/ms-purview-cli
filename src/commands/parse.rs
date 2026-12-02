@@ -133,6 +133,7 @@ pub fn downloaded(root: &Path, case: &Path, op: &str, limits: ReportLimits) -> R
     })?;
     let (case, op) = (case.to_string(), op.to_string());
     let mut found: Vec<(PathBuf, EvidenceOf)> = Vec::new();
+    let mut changed = false;
     for entry in &manifest.files {
         if !entry.case_id.eq_ignore_ascii_case(&case)
             || !entry.operation_id.eq_ignore_ascii_case(&op)
@@ -164,17 +165,21 @@ pub fn downloaded(root: &Path, case: &Path, op: &str, limits: ReportLimits) -> R
         if !metadata.is_file() || crate::config::is_link_like(&metadata) {
             continue;
         }
+        // A changed file is no candidate; it is the refusal only when
+        // nothing else is the report, as the check would still find it.
         if metadata.len() != entry.size {
-            return Err(refused(
-                "the downloaded report is not the size its manifest records; move it aside \
-                 and download it again with 'purview operation get <case> <op> --check'",
-            ));
+            changed = true;
+            continue;
         }
         if !found.iter().any(|(known, _)| *known == path) {
             found.push((path, evidence_of));
         }
     }
     match found.len() {
+        0 if changed => Err(refused(
+            "the downloaded report is not the size its manifest records; move it aside and \
+             download it again with 'purview operation get <case> <op> --check'",
+        )),
         0 => Err(missing("no report of this operation is downloaded")),
         1 => Ok(found.remove(0).0),
         _ => found

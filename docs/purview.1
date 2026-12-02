@@ -1520,11 +1520,11 @@ an export's
 file, else an estimate's or item report's file that is not an items part.
 Of several such files, the first that reads as a report is read.
 Nothing is looked up on the network, so a case name cannot be used.
-When no such file is downloaded, when its size is not the one recorded, when
-the directory is a link or its
+When no such file is downloaded, when its size is not the one recorded and no
+other file is the report, when the directory is a link or its
 .Pa manifest.json
-cannot be used, or when several files could be the report and none reads as
-one, the command fails with
+is not a manifest this release reads, or when several files could be the
+report and none reads as one, the command fails with
 .Li ReportNotDownloaded ;
 download the report with
 .Cm operation get Ar CASE OP Fl -check ,

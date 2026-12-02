@@ -613,6 +613,12 @@ struct ParseItemsArgs {
         help = "With a case id in place of ZIP: the operation whose downloaded report to read"
     )]
     op: Option<String>,
+    #[arg(
+        long,
+        value_name = "ZIP",
+        help = "Another item report of the case, read with ZIP as one set; repeatable"
+    )]
+    also: Vec<PathBuf>,
     #[command(flatten)]
     filters: ItemFilterArgs,
     #[arg(
@@ -650,6 +656,12 @@ struct ParseProfileArgs {
         help = "With a case id in place of ZIP: the operation whose downloaded report to read"
     )]
     op: Option<String>,
+    #[arg(
+        long,
+        value_name = "ZIP",
+        help = "Another item report of the case, read with ZIP as one set; repeatable"
+    )]
+    also: Vec<PathBuf>,
     #[command(flatten)]
     filters: ItemFilterArgs,
     #[arg(
@@ -3084,6 +3096,9 @@ fn parse_items(env: &mut Env, output: &OutputOptions, args: ParseItemsArgs) -> R
     if args.zip.as_os_str().is_empty() {
         return Err(PurviewError::message("<ZIP> was given an empty value"));
     }
+    if args.also.iter().any(|path| path.as_os_str().is_empty()) {
+        return Err(PurviewError::message("--also was given an empty value"));
+    }
     let filters = args.filters.filters()?;
     let max_unique = max_unique(args.max_unique)?;
     let json = json_lines_output(output, args.jsonl)?;
@@ -3097,6 +3112,7 @@ fn parse_items(env: &mut Env, output: &OutputOptions, args: ParseItemsArgs) -> R
     let limits = crate::report::ReportLimits::from_config(&stored.extra)?;
     let request = commands::parse::ItemsRequest {
         zip: report_path(env, args.zip, args.op, &stored.extra, limits)?,
+        also: args.also,
         filters,
         all_rows: args.all_rows,
         max_unique,
@@ -3117,6 +3133,9 @@ fn parse_profile(env: &mut Env, output: &OutputOptions, args: ParseProfileArgs) 
     use crate::report::profile::{self, Identity, Options};
     if args.zip.as_os_str().is_empty() {
         return Err(PurviewError::message("<ZIP> was given an empty value"));
+    }
+    if args.also.iter().any(|path| path.as_os_str().is_empty()) {
+        return Err(PurviewError::message("--also was given an empty value"));
     }
     let filters = args.filters.filters()?;
     let max_unique = max_unique(args.max_unique)?;
@@ -3140,6 +3159,7 @@ fn parse_profile(env: &mut Env, output: &OutputOptions, args: ParseProfileArgs) 
     };
     let request = commands::parse::ProfileRequest {
         zip: report_path(env, args.zip, args.op, &stored.extra, limits)?,
+        also: args.also,
         filters,
         max_unique,
         identity,

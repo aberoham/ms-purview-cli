@@ -482,7 +482,10 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   not succeed, and 130 on Ctrl-C.
 - `src/trace.rs` is `TraceSink` (`docs/SPEC.md` section 4.9). Only
   `GraphClient` and `DownloadClient` record, and a download's body never;
-  token-endpoint exchanges are never traced.
+  token-endpoint exchanges are never traced. The sink counts the files it
+  wrote and those it could not; `cli`'s `open_trace` keeps it in `Env`
+  (`trace`), and `drive` ends a traced run with `TraceSink::summary` on
+  stderr, whatever the outcome.
 - `build.rs` records the target triple for `purview version`. The release
   workflow sets `PURVIEW_BUILD_COMMIT`, and so does `contrib/install.sh`.
 - `tests/cli.rs` holds offline process contracts (`assert_cmd`);
@@ -578,6 +581,12 @@ check whether the other repository needs the same fix.
 - A failure exits 1. Under `--json` it prints
   `{"error": {"code", "status", "message"}}` on stdout and nothing on
   stderr; otherwise `Error: …` goes to stderr and nothing to stdout.
+- With `--trace`, once the trace directory has been opened, stderr also
+  holds the trace warnings and, as its last line, the trace summary
+  (`trace: N exchanges recorded in DIR, one file each`), under `--json`
+  and on a failure too; both show the directory, sanitised. A directory
+  that cannot be opened leaves stderr empty under `--json`. Stdout is
+  unchanged.
 - One exception: `auth login` writes its interactive sign-in text (the app
   registration line and the device-code prompt) to stderr in every mode,
   `--json` included, because the person signing in must see the code. Under

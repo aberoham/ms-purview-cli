@@ -15,6 +15,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::SecondsFormat;
@@ -78,6 +79,9 @@ pub struct TraceSink {
     /// The time stamp of the last file name, so names stay unique and in
     /// order when the clock does not move between two exchanges.
     last_nanos: Mutex<i64>,
+    /// The exchanges written to a file, and those that could not be.
+    written: AtomicU64,
+    unwritten: AtomicU64,
 }
 
 impl std::fmt::Debug for TraceSink {
@@ -137,11 +141,40 @@ impl TraceSink {
             redactor,
             clock,
             last_nanos: Mutex::new(i64::MIN),
+            written: AtomicU64::new(0),
+            unwritten: AtomicU64::new(0),
         })
     }
 
     /// Writes one exchange to a new file and returns its path.
     pub fn record(&self, exchange: &Exchange<'_>) -> Result<PathBuf> {
+        let result = self.write(exchange);
+        let count = match result {
+            Ok(_) => &self.written,
+            Err(_) => &self.unwritten,
+        };
+        count.fetch_add(1, Ordering::Relaxed);
+        result
+    }
+
+    /// The line a traced run ends with: how many exchanges were recorded,
+    /// one file each, and where, so that the operator knows what to remove
+    /// afterwards; and how many could not be written, when any.
+    pub fn summary(&self) -> String {
+        let written = self.written.load(Ordering::Relaxed);
+        let unwritten = self.unwritten.load(Ordering::Relaxed);
+        let shown = sanitize(&self.dir.display().to_string());
+        let mut line = format!(
+            "trace: {written} exchange{} recorded in {shown}, one file each",
+            if written == 1 { "" } else { "s" }
+        );
+        if unwritten > 0 {
+            line.push_str(&format!("; {unwritten} could not be written"));
+        }
+        line
+    }
+
+    fn write(&self, exchange: &Exchange<'_>) -> Result<PathBuf> {
         let now = self.clock.now();
         let nanos = {
             let mut last = self
@@ -206,8 +239,13 @@ impl TraceSink {
             options.mode(0o600);
         }
         let mut file = options.open(&path)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
+        if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+            // A file that may be incomplete is not left behind: the
+            // summary counts this exchange as not written.
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(error.into());
+        }
         Ok(path)
     }
 }
@@ -394,6 +432,41 @@ mod tests {
 
     fn read(path: &Path) -> Value {
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_summary_counts_the_files_written_and_those_that_could_not_be() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("trace");
+        let (sink, _, _) = sink(&dir);
+        let shown = sanitize(&crate::config::normalise(&dir).display().to_string());
+        assert_eq!(
+            sink.summary(),
+            format!("trace: 0 exchanges recorded in {shown}, one file each")
+        );
+        let url = Url::parse("https://graph.microsoft.com/v1.0/x").unwrap();
+        let exchange = Exchange {
+            method: "GET",
+            url: &url,
+            request_body: None,
+            response: None,
+            error: Some("no response"),
+        };
+        sink.record(&exchange).unwrap();
+        assert_eq!(
+            sink.summary(),
+            format!("trace: 1 exchange recorded in {shown}, one file each")
+        );
+        sink.record(&exchange).unwrap();
+        // With the directory gone, a file cannot be written.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(sink.record(&exchange).is_err());
+        assert_eq!(
+            sink.summary(),
+            format!(
+                "trace: 2 exchanges recorded in {shown}, one file each; 1 could not be written"
+            )
+        );
     }
 
     #[test]

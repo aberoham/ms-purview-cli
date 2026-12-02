@@ -1815,6 +1815,9 @@ URL query values redacted except Open Data Protocol (OData) options and
 Trace files hold tenant data; keep
 .Ar DIR
 outside version control.
+A traced run ends with one line on standard error that gives the number of
+exchanges recorded and the directory, so that the files can be removed
+afterwards.
 Environment:
 .Ev PURVIEW_TRACE_DIR .
 .It Fl -wrap-untrusted

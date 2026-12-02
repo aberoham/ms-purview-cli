@@ -881,13 +881,15 @@ the digest an earlier plan printed, with or without
 .Li sha256\&:
 before it.
 Otherwise nothing is sent and the command exits 3 with
-.Li DigestMismatch ,
-on a dry run too.
+.Li DigestMismatch ;
+a dry run prints the plan with a warning and exits 0.
 The default name holds the time, so give the earlier plan's
 .Li displayName
 with
 .Fl -name
-as well; the plan for a person prints both options.
+as well, unless the earlier run was given
+.Fl -name ;
+the plan for a person says which options to add.
 The digest covers the request's method, path and body, not the search's query,
 which the command checks itself before it sends.
 .It Fl -allow-concurrent
@@ -1019,13 +1021,15 @@ the digest an earlier plan printed, with or without
 .Li sha256\&:
 before it.
 Otherwise nothing is sent and the command exits 3 with
-.Li DigestMismatch ,
-on a dry run too.
+.Li DigestMismatch ;
+a dry run prints the plan with a warning and exits 0.
 The default name holds the time, so give the earlier plan's
 .Li displayName
 with
 .Fl -name
-as well; the plan for a person prints both options.
+as well, unless the earlier run was given
+.Fl -name ;
+the plan for a person says which options to add.
 The digest covers the request's method, path and body, not the search's query,
 which the command checks itself before it sends.
 .It Fl -allow-concurrent
@@ -2497,7 +2501,7 @@ prints
 .It 3
 Write not applied: approval required without
 .Fl -yes
-.Pq Li ConfirmationRequired
+.Pq Li ConfirmationRequired ,
 operator declined the interactive prompt
 .Pq Li Declined ,
 or the plan's digest is not the one given with

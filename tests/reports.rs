@@ -2073,15 +2073,20 @@ async fn expect_digest_holds_a_later_run_to_the_dry_run_s_request() {
 }
 
 #[tokio::test]
-async fn a_digest_that_differs_stops_a_dry_run_and_a_human_run_too() {
+async fn a_digest_that_differs_warns_in_a_dry_run_and_stops_a_human_run() {
     let mut setup = Setup::new().await;
     setup.ready(false).await;
     let other = "0".repeat(64);
+    // A dry run wins, as over --yes: the plan, with a warning, and exit 0.
     let run = setup
         .run(&["--json", "--dry-run", "--expect-digest", &other])
         .await;
-    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
-    assert_eq!(run.json()["error"]["code"], "DigestMismatch");
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(warnings.contains("DigestMismatch"), "{warnings}");
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(!warnings.contains("DigestMismatch"), "{warnings}");
     // A person sees the plan that was made, then why it was not sent, and
     // is not asked.
     let run = setup.run(&["--yes", "--expect-digest", &other]).await;
@@ -2103,17 +2108,31 @@ async fn the_plan_for_a_person_says_how_a_later_run_is_held_to_it() {
     let run = setup.run(&["--dry-run"]).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
     let line = format!(
-        "  to send this request in a later run, add: --name '{name}' --expect-digest {digest}\n"
+        "  to send this request in a later run, add: --name \"{name}\" --expect-digest {digest}\n"
     );
     assert!(run.stdout().contains(&line), "{}", run.stdout());
-    // A name a shell would not take in single quotes is pointed at.
+    // A run that was given its name repeats it, and adds the digest alone.
     let run = setup.run(&["--dry-run", "--name", "Alex's report"]).await;
     let stdout = run.stdout();
     assert!(
-        stdout.contains("add --name with the displayName above and --expect-digest "),
+        stdout.contains("in a later run, add: --expect-digest "),
         "{stdout}"
     );
-    assert!(!stdout.contains("--name 'Alex"), "{stdout}");
+    assert!(!stdout.contains("add: --name"), "{stdout}");
+    // A rendered name a shell could read as more than text is pointed at,
+    // never printed for pasting.
+    set_config(
+        &setup.harness,
+        "naming",
+        json!({"export_name": "{action} $(id) {utc_hhmm}Z"}),
+    );
+    let run = setup.run(&["--dry-run"]).await;
+    let stdout = run.stdout();
+    assert!(
+        stdout.contains("add --name with the exact displayName of the body"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("--name \""), "{stdout}");
     // The JSON plan has no key for it.
     let run = setup.run(&["--json", "--dry-run"]).await;
     assert!(!run.stdout().contains("later run"), "{}", run.stdout());
@@ -2127,6 +2146,8 @@ async fn expect_digest_is_checked_before_any_request_and_never_repeated() {
         "abc123",
         &"g".repeat(64),
         &format!("md5:{}", "a".repeat(64)),
+        &format!(" {}", "a".repeat(64)),
+        &format!("{}\n", "a".repeat(64)),
     ] {
         let run = setup
             .run(&["--json", "--yes", "--expect-digest", value])
@@ -2137,4 +2158,62 @@ async fn expect_digest_is_checked_before_any_request_and_never_repeated() {
         assert!(value.is_empty() || !message.contains(value), "{message}");
     }
     assert!(setup.graph_requests().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_digest_that_differs_is_not_put_to_a_person_at_a_terminal() {
+    let mut setup = Setup::new().await;
+    setup.ready(false).await;
+    let other = "0".repeat(64);
+    let run = setup
+        .harness
+        .run_with(
+            &[
+                "report",
+                CASE,
+                SEARCH,
+                "--teams-context",
+                "--expect-digest",
+                &other,
+            ],
+            |env, _| {
+                setup.configure(env);
+                env.stdin_is_terminal = true;
+                env.stderr_is_terminal = true;
+            },
+        )
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stderr());
+    let stderr = run.stderr();
+    assert!(stderr.contains("Plan: purview report"), "{stderr}");
+    assert!(!stderr.contains("Apply?"), "{stderr}");
+    assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_blocked_plan_is_refused_ahead_of_a_digest_that_differs() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            setup.search(),
+            json!({"value": [
+                {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003", "action": "exportReport", "status": "running", "createdDateTime": "2026-01-05T08:00:00Z"},
+            ]}),
+            estimate("succeeded", json!(GIB)),
+        )
+        .await;
+    let other = "0".repeat(64);
+    let run = setup
+        .run(&["--json", "--yes", "--expect-digest", &other])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "ConcurrentOperation");
+    // A dry run shows a blocked plan, with both warnings.
+    let run = setup
+        .run(&["--json", "--dry-run", "--expect-digest", &other])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(warnings.contains("DigestMismatch"), "{warnings}");
+    assert!(setup.posts().await.is_empty());
 }

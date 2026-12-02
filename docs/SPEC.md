@@ -2606,10 +2606,14 @@ audit log, not to a log inside the case (Docs).
   - `--expect-digest <sha256>` on `report` and `export create` (#82): the value is 64
     hexadecimal characters, with or without `sha256:` before them, checked before sign-in.
     When the plan's digest differs, nothing is sent and no one is asked: exit 3 with
-    `DigestMismatch` and the plan, under `--dry-run` and `--yes` too. The preflight reads
-    still run. A blocked plan is refused first. The default `naming.export_name` holds the
-    time, so the human plan of a run without the flag ends its digest line with the
-    `--name` and `--expect-digest` to give a later run; the JSON plan has no key for it.
+    `DigestMismatch` and the plan, under `--yes` too. `--dry-run` still wins: it prints the
+    plan, with a warning that a run would exit 3, and exits 0. The preflight reads
+    still run. On a run that is not a dry run, a blocked plan is refused first, with its
+    own error. The default `naming.export_name` holds the
+    time, so the human plan of a run without the flag prints, on the line after its digest, the
+    `--name` and `--expect-digest` to give a later run (the name only when it is letters,
+    digits, spaces and `.`, `_`, `:` or `-`; a run given `--name` is shown the digest
+    option alone); the JSON plan has no key for it.
     The digest does not cover the search's query, which the recheck reads before the send.
 - **`ApprovedWrite`** can only be built by `safety::approve(plan, Approval)`, which only
   `safety::decide` calls, and only the write runner in `cli` calls `decide` and

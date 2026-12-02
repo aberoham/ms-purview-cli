@@ -3622,13 +3622,23 @@ async fn run_write(
         return Err(blocked.error());
     }
     // A plan that is not the one --expect-digest names is never sent, and
-    // no one is asked; a dry run exits 3 with it too, so that the flag
-    // checks a plan without sending it.
-    let decision = match command.expected_digest() {
-        Some(expected) if expected != plan.digest() => {
-            Decision::NotApplied(plan, NotApplied::DigestMismatch)
+    // no one is asked. A dry run shows it, as it shows a blocked plan, with
+    // a warning.
+    let mismatch = command
+        .expected_digest()
+        .is_some_and(|expected| expected != plan.digest());
+    let decision = match (mismatch, settings.dry_run) {
+        (true, false) => Decision::NotApplied(plan, NotApplied::DigestMismatch),
+        (true, true) => Decision::DryRun(
+            plan.with_warning(
+                "the digest of this plan is not the one given with --expect-digest: a run would \
+             send nothing and exit 3 (DigestMismatch)"
+                    .into(),
+            ),
+        ),
+        (false, _) => {
+            safety::decide(plan, settings, input.as_ref(), &mut env.stderr, &redactor).await?
         }
-        _ => safety::decide(plan, settings, input.as_ref(), &mut env.stderr, &redactor).await?,
     };
     match decision {
         Decision::DryRun(plan) => {

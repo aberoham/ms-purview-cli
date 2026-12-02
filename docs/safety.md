@@ -37,10 +37,11 @@ Every write runs the same steps, in this order:
    - `report` and `export create` take `--expect-digest <sha256>`, the
      digest an earlier plan printed. When the plan's digest differs,
      nothing is sent, no one is asked, and the command exits 3 with
-     `DigestMismatch` and the plan it made, on a dry run too. Their default
+     `DigestMismatch` and the plan it made; a dry run prints the plan with a
+     warning that says so, and exits 0. Their default
      name holds the time, so a run after a dry run plans another body
      unless it is given the dry run's `displayName` with `--name`; the plan
-     for a person prints both options. The digest covers method, path and
+     for a person says which options to add. The digest covers method, path and
      body. It does not cover the search's query, which the command reads
      and checks again before it sends.
 6. **Send.** The approved request is sent once, exactly as planned. It is

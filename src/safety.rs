@@ -56,7 +56,17 @@ pub struct WritePlan {
     /// Whether the plan for a person says how a later run is held to this
     /// request: `--name` with the body's `displayName`, and
     /// `--expect-digest`.
-    reuse_hint: bool,
+    reuse_hint: Option<ReuseName>,
+}
+
+/// Where the name of a plan with a reuse hint came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReuseName {
+    /// Rendered from a template, so a later run must be given it with
+    /// `--name`.
+    Rendered,
+    /// Given with `--name`, which a later run repeats as it is.
+    Given,
 }
 
 /// The path of a source request before the create answers: the case's
@@ -142,7 +152,7 @@ impl WritePlan {
             warnings: input.warnings,
             preflight: input.preflight,
             blocked: input.blocked,
-            reuse_hint: false,
+            reuse_hint: None,
             typed: None,
             sources: Vec::new(),
         })
@@ -200,8 +210,15 @@ impl WritePlan {
     /// held to this request (`--name` and `--expect-digest`). For a plan
     /// whose default name holds the time, so that a run after a dry run
     /// would otherwise plan another body.
-    pub fn with_reuse_hint(mut self) -> Self {
-        self.reuse_hint = true;
+    pub fn with_reuse_hint(mut self, name: ReuseName) -> Self {
+        self.reuse_hint = Some(name);
+        self
+    }
+
+    /// The plan with one more warning. The digest covers method, path and
+    /// body, so a warning does not change it.
+    pub fn with_warning(mut self, warning: String) -> Self {
+        self.warnings.push(warning);
         self
     }
 
@@ -313,25 +330,44 @@ impl WritePlan {
             }
         }
         writeln!(out, "  digest:  sha256:{}", text("digest"))?;
-        if self.reuse_hint {
-            // The name as shown, in single quotes; a name a shell could
-            // not take that way is pointed at instead.
-            let name = shown["body"]["displayName"].as_str().unwrap_or_default();
-            let quoted = sanitize(name);
-            if !name.is_empty() && quoted == name && !name.contains('\'') {
-                writeln!(
-                    out,
-                    "  to send this request in a later run, add: --name '{quoted}' \
-                     --expect-digest {}",
-                    text("digest")
-                )?;
-            } else {
-                writeln!(
-                    out,
-                    "  to send this request in a later run, add --name with the displayName \
-                     above and --expect-digest {}",
-                    text("digest")
-                )?;
+        match self.reuse_hint {
+            None => {}
+            Some(ReuseName::Given) => writeln!(
+                out,
+                "  to send this request in a later run, add: --expect-digest {}",
+                text("digest")
+            )?,
+            Some(ReuseName::Rendered) => {
+                // The name that will be sent, not the one shown: a name the
+                // display changed could not reproduce the digest. It is
+                // printed for pasting only when it is letters, digits,
+                // spaces and `.`, `_`, `:` or `-`, which no shell reads as
+                // more than text inside quotes; any other name is pointed
+                // at instead.
+                let sent = serde_json::from_slice::<Value>(&self.body).unwrap_or(Value::Null);
+                let name = sent["displayName"].as_str().unwrap_or_default();
+                let plain = !name.is_empty()
+                    && shown["body"]["displayName"].as_str() == Some(name)
+                    && !name.starts_with('-')
+                    && name.chars().all(|character| {
+                        character.is_ascii_alphanumeric() || " ._:-".contains(character)
+                    });
+                if plain {
+                    writeln!(
+                        out,
+                        "  to send this request in a later run, add: --name \"{name}\" \
+                         --expect-digest {}",
+                        text("digest")
+                    )?;
+                } else {
+                    writeln!(
+                        out,
+                        "  to send this request in a later run, add --name with the exact \
+                         displayName of the body (in JSON, plan.body.displayName) and \
+                         --expect-digest {}",
+                        text("digest")
+                    )?;
+                }
             }
         }
         writeln!(out, "  effects:")?;
@@ -521,7 +557,7 @@ impl PendingSources {
                     warnings: Vec::new(),
                     preflight: Vec::new(),
                     blocked: None,
-                    reuse_hint: false,
+                    reuse_hint: None,
                     typed: None,
                     sources: Vec::new(),
                 },
@@ -595,7 +631,6 @@ impl NotApplied {
 /// in lowercase as a plan's digest is. The error names the flag, never
 /// the value.
 pub fn expected_digest(flag: &str, value: &str) -> Result<String> {
-    let value = value.trim();
     let hex = match value.get(..7) {
         Some(prefix) if prefix.eq_ignore_ascii_case("sha256:") => &value[7..],
         _ => value,
@@ -859,7 +894,7 @@ pub trait WriteCommand: Send {
 
     /// The digest given with `--expect-digest`, which the plan's must
     /// equal: otherwise the runner sends nothing and exits 3
-    /// (`DigestMismatch`), on a dry run too.
+    /// (`DigestMismatch`); a dry run shows the plan with a warning.
     fn expected_digest(&self) -> Option<&str> {
         None
     }

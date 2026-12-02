@@ -38,7 +38,7 @@ use crate::report::volume::{grouped, size_text, size_texts, VolumeLimits, Volume
 use crate::report::{EvidenceOf, ReportLimits};
 use crate::routes::{CaseId, OperationId, Query, ReadRoute, SearchId, WriteRoute};
 use crate::safety::{
-    After, Applied, Blocked, PlanInput, Planned, Preflight, ProfileSettings, Reconciled,
+    After, Applied, Blocked, PlanInput, Planned, Preflight, ProfileSettings, Reconciled, ReuseName,
     WriteCommand, WritePlan, WriteSettings,
 };
 use crate::sources::IntendedList;
@@ -926,7 +926,11 @@ impl WriteCommand for Report {
         })?;
         // A run held to a digest already has its name and digest.
         Ok(Planned::Write(if self.flags.expect_digest.is_none() {
-            plan.with_reuse_hint()
+            plan.with_reuse_hint(if self.flags.name.is_some() {
+                ReuseName::Given
+            } else {
+                ReuseName::Rendered
+            })
         } else {
             plan
         }))

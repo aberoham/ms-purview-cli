@@ -1454,10 +1454,13 @@ Its own regular files are read, under the limits of a report zip on their
 number
 .Pq every entry of the folder counts
 and on their bytes.
-No subfolder is read and no link is followed; a report file that is a link
-refuses the folder with
+No subfolder is read and no link is followed.
+A folder past a limit, a path that is a link to a folder, a report file that
+is a link or not a regular file, or a file that changes while the folder is
+read, refuses the folder with
 .Li ReportFolderRefused .
 The output is that of the zip of the same files.
+Of two files of one kind, which is a warning, the first by name is read.
 List rows of
 .Pa Locations-*.csv
 from an estimate or item report zip, sorted by

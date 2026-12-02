@@ -160,6 +160,11 @@ impl Run {
     }
 }
 
+/// `run`, for a test that has a variable of that name.
+async fn run_with(dir: &Path, args: &[&str]) -> Run {
+    run(dir, args).await
+}
+
 async fn run(dir: &Path, args: &[&str]) -> Run {
     let (mut env, captured) = Env::in_memory();
     // No config.json: the default limits.
@@ -574,6 +579,15 @@ async fn a_failure_while_rows_stream_leaves_only_records_on_stdout() {
     assert!(run.document.is_none());
     assert!(run.stderr.contains("Error: "), "{}", run.stderr);
     assert!(!run.stderr.contains("xxxx"), "{}", run.stderr);
+    // The record budget bounds a folder's files as it does a zip's.
+    let folder = unzipped(&zip);
+    let folder = folder.to_str().unwrap();
+    let from_folder = run_with(dir.path(), &["parse", "items", folder, "--all-rows"]).await;
+    assert_eq!(from_folder.code, 1);
+    assert_eq!(from_folder.stdout, run.stdout);
+    assert_eq!(from_folder.stderr, run.stderr);
+    let json = run_with(dir.path(), &["--json", "parse", "items", folder]).await;
+    assert_eq!(json.document.unwrap()["error"]["code"], "RecordTooLarge");
 }
 
 #[tokio::test]
@@ -1000,6 +1014,61 @@ async fn a_folder_of_an_estimates_files_is_read_as_its_zip_is() {
         "{message}"
     );
     assert!(!message.contains("unzipped"), "{message}");
+}
+
+/// Two files of one kind are a warning, and the first by name is read,
+/// whatever the zip's order: the folder of the same files gives the same.
+#[tokio::test]
+async fn of_two_files_of_one_kind_the_zip_and_the_folder_read_the_same_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = zip_of(
+        dir.path(),
+        &[
+            ("Summary-b.csv", "\u{feff}LocationCount,2,x\n".to_owned()),
+            ("Summary-a.csv", "\u{feff}LocationCount,7,x\n".to_owned()),
+        ],
+    );
+    let folder = unzipped(&zip);
+    let from_zip = run(
+        dir.path(),
+        &["--json", "parse", "summary", zip.to_str().unwrap()],
+    )
+    .await;
+    let from_folder = run(
+        dir.path(),
+        &["--json", "parse", "summary", folder.to_str().unwrap()],
+    )
+    .await;
+    assert_eq!(from_zip.code, 0, "{}", from_zip.stderr);
+    assert!(from_zip.stdout.contains('7'), "{}", from_zip.stdout);
+    assert_eq!(from_folder.document, from_zip.document);
+    assert!(from_zip
+        .stderr
+        .contains("warning: the zip holds more than one file"));
+    assert!(from_folder
+        .stderr
+        .contains("warning: the folder holds more than one file"));
+}
+
+/// No link is followed, the path given included.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_to_a_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = unzipped(&report(dir.path()));
+    let link = dir.path().join("linked-report");
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    for command in ["items", "profile", "locations"] {
+        let run = run(
+            dir.path(),
+            &["--json", "parse", command, link.to_str().unwrap()],
+        )
+        .await;
+        assert_eq!(run.code, 1, "{command}");
+        let error = &run.document.as_ref().unwrap()["error"];
+        assert_eq!(error["code"], "ReportFolderRefused", "{command}");
+        assert!(!error["message"].as_str().unwrap().contains("linked-report"));
+    }
 }
 
 #[tokio::test]

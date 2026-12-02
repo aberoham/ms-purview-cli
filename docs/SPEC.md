@@ -1813,15 +1813,18 @@ read, as far as they apply to files that are not compressed:
 - the record budget below applies unchanged;
 - the ratio does not apply, as nothing is decompressed.
 
-Only the folder's own regular files are read, by the same name rules as a zip's entries,
-in order of name where a zip is read in its own order. A subfolder is not entered. No link
-is followed: an entry that is a link (on Windows, any reparse point) or another kind of
-file is skipped, unless its name is a report file's, which refuses the folder. A file is
-opened only while it is still the regular file the listing showed (on Unix, by device and
-inode). The path given may itself be a link to a folder, as a zip's path may be a link. A
-refusal is `ReportFolderRefused`, whose message never names a file; a folder without the
-files a command needs is `NotAReportZip`, as a zip is. The output is that of the zip of
-the same files; only messages say `folder` for `zip`.
+Only the folder's own regular files are read, by the same name rules as a zip's entries.
+A subfolder is not entered. No link is followed: a path given that is a link to a folder
+refuses the read, and an entry that is a link (on Windows, any reparse point) or another
+kind of file is skipped, unless its name is a report file's, which refuses the folder. A
+file is opened only while it is still the regular file the listing showed; on Unix the
+file opened must have the listed file's device and inode, and on Windows, where the
+standard library gives no such identity, its length and modification time. A refusal is
+`ReportFolderRefused`, whose message never names a file; a folder without the files a
+command needs is `NotAReportZip`, as a zip is. The output is that of the zip of the same
+files; only messages say `folder` for `zip`. For that to hold when a report has two files
+of one kind (a warning), the first by name is the one read, from a zip as from a folder;
+before this, a zip's first in its own order was read.
 
 **CSV.** The tool uses `csv` with `flexible(true)` and reads `ByteRecord`s as a stream.
 

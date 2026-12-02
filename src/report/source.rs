@@ -16,8 +16,12 @@
 //! entered, and no link is followed: an entry that is a link (on Windows,
 //! any reparse point) or another kind of file is skipped, unless its name
 //! is a report file's, which refuses the folder, so that a link cannot
-//! stand in for a report file. The path given may itself be a link to a
-//! folder, as the path of a zip may be a link to a zip.
+//! stand in for a report file. A path given that is itself a link to a
+//! folder is refused too. Each file is opened only while it is still the
+//! file the listing showed (on Unix, by device and inode).
+//!
+//! Where a report holds two files of one kind, the first by name is read,
+//! from a zip as from a folder, so that both give the same output.
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -37,7 +41,8 @@ pub(crate) enum Source {
     Folder(Folder),
 }
 
-/// Whether `path` is a folder, so that `parse` reads it as one.
+/// Whether `path` is a folder, or a link to one, so that `parse` treats
+/// it as a folder and not as a zip.
 pub fn is_folder(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }
@@ -60,6 +65,10 @@ impl Source {
     /// The folder at `path` when it is one, else the zip there.
     pub fn zip_or_folder(path: &Path, limits: ReportLimits) -> Result<Self> {
         if is_folder(path) {
+            // No link is followed, the one given included.
+            if crate::config::is_link_like(&fs::symlink_metadata(path)?) {
+                return Err(refused("the path given is a link to a folder"));
+            }
             Ok(Self::Folder(Folder::open(path, limits.zip)?))
         } else {
             Self::zip(path, limits)
@@ -80,10 +89,15 @@ impl Source {
         self.find_all(prefix).first().copied()
     }
 
-    /// Every file whose name starts with `prefix` and ends with `.csv`,
-    /// in the order of `names`.
+    /// Every file whose name (after the last `/`) starts with `prefix`
+    /// and ends with `.csv`, in order of that name and then of the whole
+    /// name: one order for a zip and for the folder of its files.
     pub fn find_all(&self, prefix: &str) -> Vec<usize> {
-        matching(self.names(), prefix)
+        let names = self.names();
+        let mut found = matching(names, prefix);
+        let base = |index: &usize| names[*index].rsplit('/').next().unwrap_or(&names[*index]);
+        found.sort_by(|a, b| base(a).cmp(base(b)).then_with(|| names[*a].cmp(&names[*b])));
+        found
     }
 
     /// Reads file `index` to its end through the limits, giving the
@@ -105,8 +119,9 @@ pub(crate) struct Folder {
     dir: PathBuf,
     /// Each regular file's name, as text for matching, sorted.
     names: Vec<String>,
-    /// The same files' names as the listing gave them, for opening.
-    os_names: Vec<OsString>,
+    /// The same files' names as the listing gave them, for opening, and
+    /// what the listing showed each to be.
+    listed: Vec<(OsString, fs::Metadata)>,
     limits: ZipLimits,
     total: Rc<Cell<u64>>,
 }
@@ -127,7 +142,7 @@ fn is_report_name(name: &str) -> bool {
 
 impl Folder {
     fn open(path: &Path, limits: ZipLimits) -> Result<Self> {
-        let mut files: Vec<(String, OsString)> = Vec::new();
+        let mut files: Vec<(String, (OsString, fs::Metadata))> = Vec::new();
         let mut seen = 0usize;
         for entry in fs::read_dir(path)? {
             let entry = entry?;
@@ -146,7 +161,7 @@ impl Folder {
             let metadata = entry.metadata()?;
             let link = crate::config::is_link_like(&metadata);
             if metadata.is_file() && !link {
-                files.push((name, os_name));
+                files.push((name, (os_name, metadata)));
             } else if metadata.is_dir() && !link {
                 // A subfolder is not read.
             } else if is_report_name(&name) {
@@ -156,12 +171,12 @@ impl Folder {
                 ));
             }
         }
-        files.sort();
-        let (names, os_names) = files.into_iter().unzip();
+        files.sort_by(|a, b| (&a.0, &a.1 .0).cmp(&(&b.0, &b.1 .0)));
+        let (names, listed) = files.into_iter().unzip();
         Ok(Self {
             dir: path.to_owned(),
             names,
-            os_names,
+            listed,
             limits,
             total: Rc::new(Cell::new(0)),
         })
@@ -173,17 +188,24 @@ impl Folder {
         read: impl FnOnce(&mut dyn Read) -> Result<T>,
     ) -> Result<T> {
         let changed = || refused("a file in it changed while the folder was being read");
-        let path = self.dir.join(self.os_names.get(index).ok_or_else(changed)?);
-        // The file must still be the regular file the listing showed, and
-        // the file opened must be that one, so that a link put in its
-        // place between the two reads is not followed.
-        let before = fs::symlink_metadata(&path).map_err(|_| changed())?;
+        let (os_name, listed) = self.listed.get(index).ok_or_else(changed)?;
+        let path = self.dir.join(os_name);
+        // The path must still hold the regular file the listing showed,
+        // and the file opened must be that one, so that a link or another
+        // file put in its place since is not read.
+        // A file that is gone has changed; any other failure, such as a
+        // file that may not be read, is the I/O error it is.
+        let gone = |error: io::Error| match error.kind() {
+            io::ErrorKind::NotFound => changed(),
+            _ => PurviewError::Io(error),
+        };
+        let before = fs::symlink_metadata(&path).map_err(gone)?;
         if !before.is_file() || crate::config::is_link_like(&before) {
             return Err(changed());
         }
-        let file = File::open(&path).map_err(|_| changed())?;
-        let after = file.metadata().map_err(|_| changed())?;
-        if !after.is_file() || !same_file(&before, &after) {
+        let file = File::open(&path).map_err(gone)?;
+        let after = file.metadata()?;
+        if !after.is_file() || !same_file(listed, &before) || !same_file(listed, &after) {
             return Err(changed());
         }
         let mut counted = Counted {
@@ -196,8 +218,9 @@ impl Folder {
     }
 }
 
-/// Whether two metadata readings are of one file. Windows gives no stable
-/// file identity to compare, so there the kinds alone are checked.
+/// Whether two metadata readings are of one file: on Unix by device and
+/// inode. The standard library gives no such identity elsewhere, so there
+/// the length and the modification time are compared, as `config` does.
 #[cfg(unix)]
 fn same_file(before: &fs::Metadata, after: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -205,8 +228,9 @@ fn same_file(before: &fs::Metadata, after: &fs::Metadata) -> bool {
 }
 
 #[cfg(not(unix))]
-fn same_file(_before: &fs::Metadata, _after: &fs::Metadata) -> bool {
-    true
+fn same_file(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+    before.len() == after.len()
+        && matches!((before.modified(), after.modified()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// A file reader that counts the bytes it gives and fails past the limits.
@@ -351,14 +375,143 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_to_a_folder_is_read_as_the_folder() {
+    fn a_link_to_a_folder_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("Locations-1.csv"), "l").unwrap();
         let holder = tempfile::tempdir().unwrap();
         let link = holder.path().join("report");
         std::os::unix::fs::symlink(dir.path(), &link).unwrap();
         assert!(is_folder(&link));
-        let source = Source::zip_or_folder(&link, limits()).unwrap();
-        assert_eq!(source.names(), ["Locations-1.csv"]);
+        assert_eq!(noun(&link), "folder");
+        let error = Source::zip_or_folder(&link, limits()).err().unwrap();
+        assert_eq!(error.metadata().0, "ReportFolderRefused");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_replaced_by_another_file_after_the_listing_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Locations-1.csv");
+        fs::write(&file, "l").unwrap();
+        let mut source = Source::zip_or_folder(dir.path(), limits()).unwrap();
+        // A new file under the old name, made beside it so that it cannot
+        // take the removed file's inode.
+        let other = dir.path().join("other");
+        fs::write(&other, "o").unwrap();
+        fs::rename(&other, &file).unwrap();
+        let error = text(&mut source, 0).err().unwrap();
+        assert_eq!(error.metadata().0, "ReportFolderRefused");
+    }
+
+    /// The byte limits reach a folder's files through the CSV reader, as
+    /// `ReportFolderRefused`.
+    #[test]
+    fn the_byte_limits_stop_a_csv_read_of_a_folder() {
+        use crate::report::items::{self, Filters};
+        use crate::report::ReportFiles;
+        let dir = tempfile::tempdir().unwrap();
+        let rows = "a@contoso.example,Succeeded\n".repeat(100);
+        fs::write(
+            dir.path().join("Locations-1.csv"),
+            format!("Location,Status\n{rows}"),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("Items_0_x.csv"),
+            format!("File ID\n{}", "1\n".repeat(1000)),
+        )
+        .unwrap();
+        let mut limits = limits();
+        assert!(ReportFiles::read_any(dir.path(), limits).is_ok());
+        limits.zip.entry_bytes = 64;
+        let error = ReportFiles::read_any(dir.path(), limits).err().unwrap();
+        assert_eq!(error.metadata().0, "ReportFolderRefused", "{error}");
+        let error = items::read_any(dir.path(), limits, &Filters::default(), |_| Ok(()))
+            .err()
+            .unwrap();
+        assert_eq!(error.metadata().0, "ReportFolderRefused", "{error}");
+    }
+
+    /// A file that may not be read is an I/O error, not a changed folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_opened_is_an_io_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Locations-1.csv");
+        fs::write(&file, "l").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        // A privileged runner can read regardless of the mode.
+        if File::open(&file).is_ok() {
+            return;
+        }
+        let mut source = Source::zip_or_folder(dir.path(), limits()).unwrap();
+        let error = text(&mut source, 0).err().unwrap();
+        assert!(matches!(error, PurviewError::Io(_)), "{error}");
+    }
+
+    /// Only `parse` reads a folder: the readers of every other command
+    /// take a zip, and a folder is an error for them.
+    #[test]
+    fn the_zip_readers_do_not_read_a_folder() {
+        use crate::report::items::{self, Filters};
+        use crate::report::{profile, EvidenceOf, ReportFiles};
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Locations-1.csv"), "Location,Status\n").unwrap();
+        fs::write(dir.path().join("Items_0_x.csv"), "File ID\n").unwrap();
+        let path = dir.path();
+        assert!(ReportFiles::read_any(path, limits()).is_ok());
+        assert!(Source::zip(path, limits()).is_err());
+        assert!(ReportFiles::read(path, limits()).is_err());
+        for action in [EvidenceOf::Estimate, EvidenceOf::Report] {
+            assert!(ReportFiles::read_for(path, limits(), action).is_err());
+        }
+        let filters = Filters::default();
+        assert!(items::read_any(path, limits(), &filters, |_| Ok(())).is_ok());
+        assert!(items::read(path, limits(), &filters, |_| Ok(())).is_err());
+        let profiled = |folders| {
+            profile::read(
+                path,
+                folders,
+                limits(),
+                &filters,
+                10,
+                &profile::Identity::default(),
+                profile::Options {
+                    top: 5,
+                    bucket: profile::Bucket::Day,
+                    merge_local_part: false,
+                },
+            )
+        };
+        assert!(profiled(true).is_ok());
+        assert!(profiled(false).is_err());
+    }
+
+    #[test]
+    fn of_two_files_of_one_kind_the_first_by_name_is_found_in_a_zip_too() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, body) in [("Summary-b.csv", "b"), ("Summary-a.csv", "a")] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(body.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+        let mut zip = Source::zip(&path, limits()).unwrap();
+        assert_eq!(zip.names(), ["Summary-b.csv", "Summary-a.csv"]);
+        let index = zip.find("Summary-").unwrap();
+        assert_eq!(text(&mut zip, index).unwrap(), "a");
+        assert_eq!(zip.find_all("Summary-").len(), 2);
+
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("Summary-b.csv"), "b").unwrap();
+        fs::write(folder.join("Summary-a.csv"), "a").unwrap();
+        let mut folder = Source::zip_or_folder(&folder, limits()).unwrap();
+        let index = folder.find("Summary-").unwrap();
+        assert_eq!(text(&mut folder, index).unwrap(), "a");
     }
 }

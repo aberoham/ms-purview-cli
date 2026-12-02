@@ -112,7 +112,7 @@ pub struct ReportFiles {
     /// Missing columns, as `File: Column`.
     pub missing_columns: Vec<String>,
     /// The kinds of file the zip holds more than one of, such as
-    /// `Locations`; only the first is read.
+    /// `Locations`; only the first by name is read.
     pub duplicates: Vec<&'static str>,
 }
 

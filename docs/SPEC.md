@@ -3994,9 +3994,11 @@ phase 6.
   every consented scope whatever the sign-in asked for. From the documentation:
   `holdStatus` values, and no remove method for additional sources.
 - Read live after PR 7.1 (`docs/api-notes.md`, "PR 7.1: acceptance leftovers"): a
-  duplicate `siteSource` is refused with 400, with and without a trailing slash; a search
-  with a dozen people, their OneDrives and a site was created under one approval, its
-  description was accepted and its estimate listed every source. Earlier, in "PR 7.1:
+  duplicate `siteSource` for a SharePoint site is refused with 400, with and without a
+  trailing slash; a search with a dozen people, their OneDrives and a site was created
+  under one approval, its description was accepted, and its estimate completed with every
+  location searched, the Locations subtypes `PrimaryMailBox`, `SystemMailbox`,
+  `OneDriveSite` and `Site`, and no comparison warning (Observed). Earlier, in "PR 7.1:
   `--team` with the tool's own build", one named mailbox with no hits was listed in the
   Locations file (Observed).
 - Still to read live:
@@ -4005,6 +4007,7 @@ phase 6.
     provider refuses a refresh whose permission set changes (section 4.5), so each
     assigned user is expected to sign in once after the grant changes;
   - which Locations columns identify a named mailbox, a OneDrive and a site;
+  - what a duplicate OneDrive `siteSource` does;
   - the portal's Hold policies tab on a case with sources.
 
 **PR 7.1: Sources, preflight and guard.**

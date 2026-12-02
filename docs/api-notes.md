@@ -801,7 +801,8 @@ recorded here.
 ### PR 7.1: acceptance leftovers
 
 Status: **run in field use of v0.6.0**, on new searches created for each check in an open
-test case. Only shapes and status codes are recorded here.
+test case; the two duplicate adds were sent from the unpublished local build of PR 7.0.
+Only shapes and status codes are recorded here.
 
 - **A dozen people, their OneDrives and a site.** `search create` with twelve `--person`
   flags, `--with-onedrive` and one `--site` planned 26 requests, the create and 25 source
@@ -811,10 +812,9 @@ test case. Only shapes and status codes are recorded here.
   reached, so the limit is still not known.
 - **The estimate.** The action preflight accepted the search and the estimate completed,
   every location searched. Its Locations file listed locations of the subtypes
-  `PrimaryMailBox`, `SystemMailbox`, `OneDriveSite` and `Site`, several per person, and
-  the comparison with the intended list raised no warning. (Observed) The plan and the
-  `parse locations` table stayed readable at this size; the plan lists one line per
-  source.
+  `PrimaryMailBox`, `SystemMailbox`, `OneDriveSite` and `Site`, with several mailbox
+  locations per person, and the comparison with the intended list raised no warning.
+  (Observed) The plan and the `parse locations` table were still readable at this size.
 - **A duplicate site source is refused.** On a new search that already held a site
   source, a second typed `siteSource` with the same `webUrl` answered **400**
   `BadRequest: The site source already exists.`, and so did one with a trailing slash
@@ -837,7 +837,7 @@ Status: **run once**, on a separate app registration made for the check, which r
 only the delegated Microsoft Graph permission `Group.ReadBasic.All` and was deleted
 afterwards. The tool's own registration was not changed. A device-code sign-in consented
 for one user; the token's scope listed `Group.ReadBasic.All` and no other Graph
-permission beyond `openid`, `profile` and `email`. (Observed)
+permission, with the OpenID Connect scopes `openid`, `profile` and `email`. (Observed)
 
 - **Both reads answer.** `GET /groups/{id}` and `GET /groups?$filter=mail eq '<address>'`
   (no `ConsistencyLevel` header), each selecting

@@ -1094,6 +1094,46 @@ async fn source_add_does_not_repeat_graphs_message() {
 }
 
 #[tokio::test]
+async fn an_unclear_site_add_says_a_duplicate_is_refused() {
+    let harness = signed_in().await;
+    get(
+        &harness,
+        &format!("{CASES}/{CASE}"),
+        graph_fixture("case-get.json", &harness.graph.uri()),
+    )
+    .await;
+    get(
+        &harness,
+        &format!("{CASES}/{CASE}/searches/{SEARCH}"),
+        search_record(Some(&alex_and_site())),
+    )
+    .await;
+    get(
+        &harness,
+        &sources_path(SEARCH),
+        page(vec![user_source(ALEX_ID, ALEX)]),
+    )
+    .await;
+    post(&harness, &sources_path(SEARCH), ResponseTemplate::new(503)).await;
+    let run = harness
+        .run(&[
+            "search", "source", "add", CASE, SEARCH, "--site", SITE, "--json", "--yes",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "WriteOutcomeUnknown");
+    assert_eq!(writes(&harness).await.len(), 1);
+    let text = run.json().to_string();
+    assert!(
+        text.contains(
+            "'purview search source add' may send it again, since Graph refused a duplicate \
+             site source (Observed)."
+        ),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn source_add_rereads_the_sources_after_approval() {
     let harness = signed_in().await;
     get(

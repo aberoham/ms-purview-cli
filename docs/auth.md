@@ -71,7 +71,7 @@ use the delegated permission `GroupMember.Read.All`.
   list for a team that reads `Team` there under `GroupMember.Read.All` (Observed,
   `docs/api-notes.md`, "`Group.ReadBasic.All` for the team lookup"). The tool needs that
   value to tell a team from another Microsoft 365 group, so it keeps
-  `GroupMember.Read.All`. Reading `GET /teams/{id}` under `Team.ReadBasic.All` for the
+  `GroupMember.Read.All` (Derived). Reading `GET /teams/{id}` under `Team.ReadBasic.All` for the
   team check, beside `Group.ReadBasic.All` for the address, has not been tried.
 - **Observed.** Both group reads, the `mail eq` filter without a
   `ConsistencyLevel` header and `Team` as a value of
@@ -79,7 +79,7 @@ use the delegated permission `GroupMember.Read.All`.
   grant held the permission (`docs/api-notes.md`, "PR 7.1: `--team` with the
   tool's own build"). For a Microsoft 365 group that is not a team, the directory
   lookup completed and a dry run returned `SourceRefused` before any Purview write
-  (Observed).
+  (Observed, `docs/api-notes.md`, "PR 7.1: acceptance leftovers").
 - When the sign-in holds no permission that allows the group read, Graph
   answers 403, and the command refuses with `SourceRefused`, naming
   `GroupMember.Read.All`. `--person` does not need it.

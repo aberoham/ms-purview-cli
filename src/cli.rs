@@ -1437,6 +1437,12 @@ struct EstimateArgs {
     allow_concurrent: bool,
     #[arg(
         long,
+        conflicts_with = "allow_concurrent",
+        help = "Wait for the case's unfinished estimates to finish, then plan and ask as usual"
+    )]
+    after_running: bool,
+    #[arg(
+        long,
         help = "Submit the estimate and stop, printing the commands that carry on"
     )]
     no_wait: bool,
@@ -1532,6 +1538,13 @@ compared with it; needs --reason"
 be a duplicate"
     )]
     allow_concurrent: bool,
+    #[arg(
+        long,
+        conflicts_with = "allow_concurrent",
+        help = "Wait for the case's unfinished item reports and exports to finish, then plan and \
+ask as usual"
+    )]
+    after_running: bool,
     #[arg(
         long,
         help = "Submit the report and stop, printing the commands that carry on"
@@ -1956,6 +1969,13 @@ compared with it; needs --reason"
 be a duplicate"
     )]
     allow_concurrent: bool,
+    #[arg(
+        long,
+        conflicts_with = "allow_concurrent",
+        help = "Wait for the case's unfinished item reports and exports to finish, then plan and \
+ask as usual"
+    )]
+    after_running: bool,
     #[arg(
         long,
         help = "Submit the export and stop, printing the command that carries on"
@@ -2638,6 +2658,7 @@ async fn run(
                     override_reason,
                     agreed_terms: args.agreed.checked()?,
                     allow_concurrent: args.allow_concurrent,
+                    after_running: args.after_running,
                     no_wait: args.no_wait,
                     no_download: args.no_download,
                     strict: args.strict,
@@ -2678,6 +2699,7 @@ async fn run(
                     .map(|digest| safety::expected_digest("--expect-digest", &digest))
                     .transpose()?,
                 allow_concurrent: args.allow_concurrent,
+                after_running: args.after_running,
                 no_wait: args.no_wait,
                 no_download: args.no_download,
                 strict: args.strict,
@@ -2723,6 +2745,7 @@ async fn run(
                     .map(|digest| safety::expected_digest("--expect-digest", &digest))
                     .transpose()?,
                 allow_concurrent: args.allow_concurrent,
+                after_running: args.after_running,
                 no_wait: args.no_wait,
                 no_download: args.no_download,
                 strict: args.strict,
@@ -3670,6 +3693,7 @@ async fn run_write(
         interactive: env.stdin_is_terminal && env.stderr_is_terminal,
     };
     let input = env.input.clone();
+    let interrupt = env.interrupt.clone();
     let redactor = env.redactor.clone();
     let planned = command
         .plan(&mut Preflight {
@@ -3678,10 +3702,31 @@ async fn run_write(
             log: &mut env.stderr,
             verbose: globals.verbose,
             clock: clock.as_ref(),
+            interrupt: interrupt.as_ref(),
+            dry_run: globals.dry_run,
         })
         .await?;
     let plan = match planned {
         Planned::Write(plan) => plan,
+        Planned::Stopped {
+            exit_code,
+            document,
+            message,
+        } => {
+            // The whole document, whatever --results-only says: it is not
+            // a success envelope.
+            if json {
+                return Ok(Outcome {
+                    exit_code,
+                    stdout_value: Some(redactor.redact_value(&document)),
+                });
+            }
+            writeln!(env.stderr, "{}", sanitize(&message))?;
+            return Ok(Outcome {
+                exit_code,
+                stdout_value: None,
+            });
+        }
         Planned::Existing { result, notice } => {
             if json {
                 let value =
@@ -3787,6 +3832,8 @@ async fn run_write(
                     log: &mut env.stderr,
                     verbose: globals.verbose,
                     clock: clock.as_ref(),
+                    interrupt: interrupt.as_ref(),
+                    dry_run: globals.dry_run,
                 })
                 .await?;
             // A series sends its create, then each source request bound to
@@ -3925,6 +3972,7 @@ async fn unclear_write(
     globals: &Globals,
 ) -> PurviewError {
     let clock = env.clock.clone();
+    let interrupt = env.interrupt.clone();
     let PurviewError::WriteOutcomeUnknown { reason, .. } = error else {
         return error;
     };
@@ -3935,6 +3983,8 @@ async fn unclear_write(
             log: &mut env.stderr,
             verbose: globals.verbose,
             clock: clock.as_ref(),
+            interrupt: interrupt.as_ref(),
+            dry_run: globals.dry_run,
         })
         .await;
     // The error's code and status only: its message can hold text Graph

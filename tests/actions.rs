@@ -1883,3 +1883,165 @@ async fn an_unclear_estimate_looks_from_after_the_last_read_before_the_send() {
     );
     assert!(!message.contains(OTHER_OP), "{message}");
 }
+
+/// The case's operation list answers `running` with an unfinished
+/// estimate for the first `times` reads, then with none.
+async fn unfinished_for(setup: &Setup, times: u64) {
+    Mock::given(method("GET"))
+        .and(path(format!("{CASES}/{CASE}/operations")))
+        .respond_with(json_response(
+            200,
+            json!({"value": [
+                {"id": OTHER_OP, "action": "estimateStatistics", "status": "running", "createdDateTime": "2026-01-05T08:00:00Z"},
+            ]}),
+        ))
+        .up_to_n_times(times)
+        .with_priority(1)
+        .mount(&setup.harness.graph)
+        .await;
+}
+
+#[tokio::test]
+async fn after_running_waits_for_the_unfinished_estimate_then_plans_and_sends() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            fixture_value(&setup.harness, "search-get-mailboxes.json"),
+            json!({"value": []}),
+        )
+        .await;
+    unfinished_for(&setup, 2).await;
+    setup.accept(&setup.key_form_location()).await;
+    setup.operation(0, setup.succeeded()).await;
+    setup.serve(estimate_zip(false)).await;
+
+    let run = setup.run(&["--json", "--yes", "--after-running"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(setup.posts().await.len(), 1);
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains(&format!("waiting for 1 unfinished estimate of case {CASE}")),
+        "{stderr}"
+    );
+    assert!(stderr.contains("reading the search again"), "{stderr}");
+    // The plan is the one made after the wait: nothing is unfinished.
+    let plan = &run.json()["results"]["plan"];
+    assert!(
+        plan["preflight"]
+            .to_string()
+            .contains("estimates not yet finished in the case: none"),
+        "{plan}"
+    );
+    assert!(!plan["warnings"].to_string().contains("may be a duplicate"));
+    // The search was read before the wait and again after it, before the
+    // POST.
+    let requests = setup.graph_requests().await;
+    let post = requests
+        .iter()
+        .position(|request| request.method.as_str() == "POST")
+        .unwrap();
+    let search_reads = requests[..post]
+        .iter()
+        .filter(|request| request.url.path() == search_path(""))
+        .count();
+    assert!(search_reads >= 3, "{search_reads}");
+    // One line and one sleep per unfinished read.
+    assert_eq!(
+        stderr.matches("waiting for 1 unfinished estimate").count(),
+        2
+    );
+    assert!(setup.harness.clock.sleeps().len() >= 2);
+}
+
+#[tokio::test]
+async fn after_running_stops_at_the_deadline_and_on_ctrl_c_without_sending() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            fixture_value(&setup.harness, "search-get-mailboxes.json"),
+            json!({"value": []}),
+        )
+        .await;
+    unfinished_for(&setup, 1000).await;
+    setup.accept(&setup.key_form_location()).await;
+
+    let run = setup
+        .run(&[
+            "--json",
+            "--yes",
+            "--after-running",
+            "--wait-timeout",
+            "1m",
+            "--poll-interval",
+            "20s",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 5, "{}", run.stdout());
+    let document = run.json();
+    assert_eq!(document["error"]["code"], "WaitTimeout");
+    assert_eq!(document["caseId"], CASE);
+    assert_eq!(document["waitingFor"], json!([OTHER_OP]));
+    assert_eq!(document["elapsedSeconds"], 60);
+    assert_eq!(
+        document["resume"],
+        json!([format!("purview operation get {CASE} {OTHER_OP} --wait")])
+    );
+    assert!(setup.posts().await.is_empty());
+
+    // Ctrl-C while it waits: exit 130, nothing sent. A person reads why.
+    let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+    interrupt.fire();
+    let run = setup
+        .harness
+        .run_with(
+            &["estimate", CASE, SEARCH, "--yes", "--after-running"],
+            |env, _| {
+                setup.configure(env);
+                env.interrupt = interrupt.clone();
+            },
+        )
+        .await;
+    assert_eq!(run.outcome.exit_code, 130, "{}", run.stderr());
+    assert!(run.stdout().is_empty(), "{}", run.stdout());
+    let stderr = run.stderr();
+    assert!(stderr.contains("interrupted after"), "{stderr}");
+    assert!(stderr.contains("nothing was sent"), "{stderr}");
+    assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn after_running_does_not_wait_in_a_dry_run_or_for_an_entry_it_cannot_read() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            fixture_value(&setup.harness, "search-get-mailboxes.json"),
+            json!({"value": [
+                {"id": OTHER_OP, "action": "estimateStatistics", "status": "running", "createdDateTime": "2026-01-05T08:00:00Z"},
+                "not an operation",
+            ]}),
+        )
+        .await;
+    setup.accept(&setup.key_form_location()).await;
+    // A dry run shows the blocked plan at once.
+    let run = setup.run(&["--json", "--dry-run", "--after-running"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert!(!run.stderr().contains("waiting for"), "{}", run.stderr());
+    // An entry that cannot be read never finishes: the run is refused as
+    // without the flag, and says why it did not wait.
+    let run = setup.run(&["--json", "--yes", "--after-running"]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "ConcurrentOperation");
+    assert!(
+        run.stderr().contains("--after-running cannot wait"),
+        "{}",
+        run.stderr()
+    );
+    assert!(!run.stderr().contains("waiting for"), "{}", run.stderr());
+    assert!(setup.posts().await.is_empty());
+    // The two flags answer the same refusal in opposite ways.
+    let run = setup
+        .run(&["--json", "--yes", "--after-running", "--allow-concurrent"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert!(setup.posts().await.is_empty());
+}

@@ -528,6 +528,146 @@ pub async fn active_operations(
     Ok(active)
 }
 
+impl Active {
+    /// Whether the entry is an operation that can be seen to finish: one
+    /// with a valid id. An entry that cannot be read never leaves the
+    /// list, so waiting for it would only reach the deadline.
+    pub fn waitable(&self) -> bool {
+        self.id != "?"
+    }
+}
+
+/// How the wait of `--after-running` ended.
+pub enum Waited {
+    /// Nothing to wait for, or an entry that cannot be waited for: the
+    /// plan is made as without the flag, and is blocked by what remains.
+    Clear,
+    /// Operations were waited for and have finished; what was read before
+    /// the wait may be out of date.
+    Finished,
+    /// The deadline or Ctrl-C came first: nothing is sent.
+    Stopped(Box<crate::safety::Planned>),
+}
+
+/// `--after-running` (#48): waits until the case has no unfinished
+/// operation with one of `actions`, listing its operations at the
+/// interval of `timing` until its timeout, the one `--wait-timeout` gives
+/// the wait for the command's own operation. Nothing is sent while it
+/// waits or when it stops: the deadline is exit 5 (`WaitTimeout`), Ctrl-C
+/// exit 130. `noun` names the kind of operation, in the singular.
+pub async fn wait_for_active(
+    preflight: &mut crate::safety::Preflight<'_>,
+    case: CaseId,
+    actions: &[&str],
+    noun: &str,
+    timing: crate::poll::Timing,
+) -> Result<Waited> {
+    let started = preflight.clock.elapsed();
+    let deadline = started + timing.timeout;
+    let interrupted = preflight.interrupt.wait();
+    tokio::pin!(interrupted);
+    let mut waited_once = false;
+    loop {
+        let active = active_operations(preflight.graph, case, actions, preflight.log)
+            .await
+            .map_err(|error| {
+                if waited_once {
+                    error.context(format!(
+                        "waiting for the unfinished operations of case {case}; nothing was sent"
+                    ))
+                } else {
+                    error
+                }
+            })?;
+        let waited = preflight.clock.elapsed().saturating_sub(started);
+        if active.is_empty() {
+            if !waited_once {
+                return Ok(Waited::Clear);
+            }
+            let _ = writeln!(
+                preflight.log,
+                "notice: no {noun} of case {case} is unfinished after {}; reading the search \
+                 again",
+                crate::poll::elapsed_text(waited)
+            );
+            return Ok(Waited::Finished);
+        }
+        if !active.iter().all(Active::waitable) {
+            let _ = writeln!(
+                preflight.log,
+                "warning: --after-running cannot wait: the operation list of case {case} has an \
+                 entry that cannot be read"
+            );
+            return Ok(Waited::Clear);
+        }
+        let ids: Vec<String> = active
+            .iter()
+            .map(|operation| operation.id.clone())
+            .collect();
+        let stopped = |interrupted: bool, waited: std::time::Duration| {
+            let (exit_code, code, what) = if interrupted {
+                (130, "Interrupted", "interrupted")
+            } else {
+                (5, "WaitTimeout", "stopped waiting")
+            };
+            let message = format!(
+                "{what} after {} for {} unfinished {noun}{} of case {case} ({}); nothing was \
+                 sent. Wait for {} with 'purview operation get {case} <op> --wait', then run \
+                 the command again",
+                crate::poll::elapsed_text(waited),
+                ids.len(),
+                if ids.len() == 1 { "" } else { "s" },
+                ids.join(", "),
+                if ids.len() == 1 { "it" } else { "them" },
+            );
+            Waited::Stopped(Box::new(crate::safety::Planned::Stopped {
+                exit_code,
+                document: serde_json::json!({
+                    "caseId": case.to_string(),
+                    "waitingFor": ids,
+                    "elapsedSeconds": waited.as_secs(),
+                    "resume": ids
+                        .iter()
+                        .map(|id| format!("purview operation get {case} {id} --wait"))
+                        .collect::<Vec<_>>(),
+                    "error": {"code": code, "status": 0, "message": message},
+                }),
+                message,
+            }))
+        };
+        let Some(remaining) = deadline
+            .checked_sub(preflight.clock.elapsed())
+            .filter(|left| !left.is_zero())
+        else {
+            return Ok(stopped(false, waited));
+        };
+        let _ = writeln!(
+            preflight.log,
+            "waiting for {} unfinished {noun}{} of case {case}: {} · {}",
+            active.len(),
+            if active.len() == 1 { "" } else { "s" },
+            active
+                .iter()
+                .map(Active::describe)
+                .collect::<Vec<_>>()
+                .join("; "),
+            crate::poll::elapsed_text(waited)
+        );
+        waited_once = true;
+        let interval = timing
+            .interval
+            .unwrap_or_else(|| crate::poll::scheduled_interval(waited));
+        tokio::select! {
+            biased;
+            () = &mut interrupted => {
+                let waited = preflight.clock.elapsed().saturating_sub(started);
+                return Ok(stopped(true, waited));
+            }
+            () = preflight.clock.sleep(interval.min(remaining)) => {}
+        }
+    }
+}
+
 /// The operations with one of `actions` that the signed-in account may
 /// have started at or after `since`, for reconciliation (`docs/SPEC.md`
 /// section 6.7): by `createdBy` when the record has it, else every one

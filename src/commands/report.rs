@@ -104,6 +104,9 @@ pub struct ReportFlags {
     /// `--expect-digest`, checked: the digest the plan must have.
     pub expect_digest: Option<String>,
     pub allow_concurrent: bool,
+    /// `--after-running`: wait for the case's unfinished item reports and
+    /// exports first.
+    pub after_running: bool,
     pub no_wait: bool,
     pub no_download: bool,
     pub strict: bool,
@@ -632,8 +635,8 @@ fn export_warnings(basis: &Basis, teams_context: bool, growth: bool) -> Vec<Stri
 fn concurrent_message(case: CaseId, active: &[Active]) -> String {
     format!(
         "case {case} has {} item report{} or export{} not yet finished that may be a duplicate \
-         ({}); nothing was sent. Wait for {} with 'purview operation get {case} <op> --wait', or \
-         pass --allow-concurrent to start another",
+         ({}); nothing was sent. Wait for {} with 'purview operation get {case} <op> --wait' or \
+         run the command with --after-running, or pass --allow-concurrent to start another",
         active.len(),
         if active.len() == 1 { "" } else { "s" },
         if active.len() == 1 { "" } else { "s" },
@@ -690,15 +693,36 @@ impl WriteCommand for Report {
             .allow_generic
             .then_some(self.flags.reason.as_deref())
             .flatten();
-        let checked = check_search(
-            preflight.graph,
-            &self.flags.case,
-            &self.flags.search,
-            &guard,
-            generic_reason,
-            preflight.log,
-        )
-        .await?;
+        // With --after-running the case's unfinished item reports and
+        // exports are waited for first, and the search is then read again,
+        // so that the plan shows the search as it is after the wait.
+        let checked = loop {
+            let checked = check_search(
+                preflight.graph,
+                &self.flags.case,
+                &self.flags.search,
+                &guard,
+                generic_reason,
+                preflight.log,
+            )
+            .await?;
+            if self.flags.after_running && !preflight.dry_run {
+                match super::action::wait_for_active(
+                    preflight,
+                    checked.case,
+                    &EXPORT_ACTIONS,
+                    "item report or export",
+                    self.flags.timing,
+                )
+                .await?
+                {
+                    super::action::Waited::Stopped(stopped) => return Ok(*stopped),
+                    super::action::Waited::Finished => continue,
+                    super::action::Waited::Clear => {}
+                }
+            }
+            break checked;
+        };
         let Checked {
             case,
             search,

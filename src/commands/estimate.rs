@@ -49,6 +49,8 @@ pub struct EstimateFlags {
     /// `--agreed-term`, checked.
     pub agreed_terms: Vec<String>,
     pub allow_concurrent: bool,
+    /// `--after-running`: wait for the case's unfinished estimates first.
+    pub after_running: bool,
     pub no_wait: bool,
     pub no_download: bool,
     pub strict: bool,
@@ -109,15 +111,36 @@ impl WriteCommand for Estimate {
             .guard
             .clone()
             .ok_or_else(|| PurviewError::message("estimate ran without its settings"))?;
-        let checked = check_search(
-            preflight.graph,
-            &self.flags.case,
-            &self.flags.search,
-            &guard,
-            self.flags.override_reason.as_deref(),
-            preflight.log,
-        )
-        .await?;
+        // With --after-running the case's unfinished estimates are waited
+        // for first, and the search is then read again, so that the plan
+        // shows the search as it is after the wait.
+        let checked = loop {
+            let checked = check_search(
+                preflight.graph,
+                &self.flags.case,
+                &self.flags.search,
+                &guard,
+                self.flags.override_reason.as_deref(),
+                preflight.log,
+            )
+            .await?;
+            if self.flags.after_running && !preflight.dry_run {
+                match super::action::wait_for_active(
+                    preflight,
+                    checked.case,
+                    &["estimateStatistics"],
+                    "estimate",
+                    self.flags.timing,
+                )
+                .await?
+                {
+                    super::action::Waited::Stopped(stopped) => return Ok(*stopped),
+                    super::action::Waited::Finished => continue,
+                    super::action::Waited::Clear => {}
+                }
+            }
+            break checked;
+        };
         let Checked {
             case,
             search,
@@ -169,8 +192,9 @@ impl WriteCommand for Estimate {
         let blocked = (!active.is_empty() && !self.flags.allow_concurrent).then(|| {
             Blocked::Concurrent(format!(
                 "case {case} has {} estimate{} not yet finished that may be a duplicate ({}); \
-                 nothing was sent. Wait for {} with 'purview operation get {case} <op> --wait', \
-                 or pass --allow-concurrent to start another",
+                 nothing was sent. Wait for {} with 'purview operation get {case} <op> --wait' \
+                 or run the command with --after-running, or pass --allow-concurrent to \
+                 start another",
                 active.len(),
                 if active.len() == 1 { "" } else { "s" },
                 active

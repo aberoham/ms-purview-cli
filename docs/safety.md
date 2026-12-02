@@ -693,12 +693,12 @@ strings is an error.
   ("taken as names because they are not common English words"); the plans
   of `estimate`, `report` and `export create`, whose query is the saved
   search's, give their number and list them as `uncommonWords` in the
-  preflight, which `--wrap-untrusted` wraps. The `estimate` plan also
-  warns when the query ORs several terms or groups of terms: its total
-  cannot be split between them, so test a doubtful one with an estimate of
-  a search whose query keeps the rest and holds that alternative alone. Check each before
+  preflight, which `--wrap-untrusted` wraps. Check each before
   approving, and add words your organisation uses often to
-  `guard.generic_terms`. A word of fewer than four characters, in any
+  `guard.generic_terms`. The `estimate` plan also warns when the query
+  ORs several terms or groups of terms: its total cannot be split between
+  them, so test a doubtful one with an estimate of a search whose query
+  keeps the rest and holds that alternative alone. A word of fewer than four characters, in any
   script, is generic by rule 3.
 - Some broad hyphenated or numbered words that are not on the built-in
   list are accepted, such as `pre-approval` or `q3-2025`. Add them to

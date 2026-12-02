@@ -73,13 +73,19 @@ pub fn copilot_warning(query: &str) -> Option<String> {
 /// count for each term (Observed, `docs/api-notes.md`), so a term that
 /// brings most of the hits cannot be told from the total (#47). `None`
 /// for a query with no such OR, or one that cannot be parsed (the guard
-/// refuses those). Only words and phrases count as terms, and an OR
+/// refuses those). Words, phrases and `subject:` values count as terms, and an OR
 /// inside a NOT is left out, since it removes hits.
 pub fn or_terms_warning(query: &str) -> Option<String> {
+    use crate::kql::lexer::Restriction;
     use crate::kql::parser::{LeafKind, Node};
     fn has_text(node: &Node) -> bool {
         match node {
-            Node::Leaf(leaf) => matches!(leaf.kind, LeafKind::Word(_) | LeafKind::Phrase(_)),
+            Node::Leaf(leaf) => matches!(
+                leaf.kind,
+                LeafKind::Word(_)
+                    | LeafKind::Phrase(_)
+                    | LeafKind::Restriction(Restriction::Subject { .. })
+            ),
             Node::Not { .. } => false,
             Node::Group { inner, .. } => has_text(inner),
             Node::And(children) | Node::Or(children) => children.iter().any(has_text),
@@ -1618,6 +1624,16 @@ mod or_terms_tests {
             ("orders-api OR (billing-api OR (ledger OR invoices))", 4),
             // Each alternative may be a group of terms.
             ("(orders-api AND billing-api) OR (ledger AND invoices)", 2),
+            // A subject: value is a text term, as in the guard.
+            ("subject:orders-api OR subject:billing-api", 2),
+            ("subject:\"orders api\" OR subject:\"billing run\"", 2),
+            ("orders-api OR billing-api OR subject:ledger", 3),
+            ("orders* OR billing*", 2),
+            // Two ORs joined by AND: the widest is counted.
+            (
+                "(orders-api OR billing-api) AND (ledger OR invoices OR payroll)",
+                3,
+            ),
         ] {
             assert_eq!(
                 or_terms_warning(query),
@@ -1634,6 +1650,7 @@ mod or_terms_tests {
             "orders-api AND (kind:email OR kind:microsoftteams)",
             "orders-api AND NOT (draft OR test)",
             "orders-api OR kind:email",
+            "orders-api AND (participants:alex@contoso.example OR participants:sam@contoso.example)",
             "not ( a query",
         ] {
             assert_eq!(or_terms_warning(query), None, "{query}");

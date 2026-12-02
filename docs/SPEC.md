@@ -616,13 +616,14 @@ Settled in PR 2.3:
 - A plan whose concurrency check (section 6.7) found an estimate not yet finished is
   `blocked`: a dry run prints it with a warning per operation, and any other run fails with
   `ConcurrentOperation` before anyone is asked, unless `--allow-concurrent` is given.
-- The plan warns when the query ORs two or more alternatives that hold a word or phrase,
-  outside a `NOT`, with the number in the widest such OR, an OR in brackets inside it
-  counted by its own alternatives (`action::or_terms_warning`, #47): the estimate gives one
-  total, and its files hold no count for each term (Observed), so one is tested with an
-  estimate of a search whose query keeps the rest and holds that alternative alone. The
-  warning quotes no word of the query. Running those estimates for the operator needs a search
-  per term or a search update, which the write allow list does not have.
+- The plan warns when the query ORs two or more alternatives that hold a word, phrase or
+  `subject:` value, outside a `NOT`, with the number in the widest such OR, an OR in
+  brackets inside it counted by its own alternatives (`action::or_terms_warning`, #47):
+  the estimate gives one total, and its files hold no count for each term (Observed), so
+  one is tested with an estimate of a search whose query keeps the rest and holds that
+  alternative alone. The warning quotes no word of the query. Running those estimates for
+  the operator needs a search per term or a search update, which the write allow list
+  does not have.
 - `result` is `{"operationId", "operationStatus", "collection", "indexedItemCount",
   "indexedItemsSize", "unindexedItemCount", "mailboxCount", "locationsWithHits",
   "locationsSearched",

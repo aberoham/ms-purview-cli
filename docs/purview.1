@@ -1445,6 +1445,19 @@ downloads.
 .El
 .It Cm parse locations Ar ZIP
 Local command.
+For every
+.Cm parse
+command,
+.Ar ZIP
+may also be a folder that holds the files of an unzipped report.
+Its own regular files are read, under the limits of a report zip on their
+number
+.Pq every entry of the folder counts
+and on their bytes.
+No subfolder is read and no link is followed; a report file that is a link
+refuses the folder with
+.Li ReportFolderRefused .
+The output is that of the zip of the same files.
 List rows of
 .Pa Locations-*.csv
 from an estimate or item report zip, sorted by

@@ -305,6 +305,13 @@ pub enum PurviewError {
     #[error("refusing the zip: {0}")]
     HostileZip(String),
 
+    /// A folder of report files that `parse` refuses before or while it
+    /// is read: more entries than the limit allows, a report file that is
+    /// a link or not a regular file, or more bytes than the limits allow.
+    /// Never names a file.
+    #[error("refusing the folder: {0}")]
+    ReportFolderRefused(String),
+
     /// A CSV record larger than `limits.csv_max_record_bytes`.
     // The limit may be configured, so it is not repeated.
     #[error("a CSV record in {file} is larger than limits.csv_max_record_bytes allows")]
@@ -473,6 +480,7 @@ impl PurviewError {
             Self::UnexpectedLocation(_) => ("UnexpectedLocation", 0),
             Self::SearchChanged(_) => ("SearchChanged", 0),
             Self::HostileZip(_) => ("HostileZip", 0),
+            Self::ReportFolderRefused(_) => ("ReportFolderRefused", 0),
             Self::RecordTooLarge { .. } => ("RecordTooLarge", 0),
             Self::NotAReportZip(_) => ("NotAReportZip", 0),
             Self::TooManyUnique(_) => ("TooManyUnique", 0),

@@ -275,6 +275,9 @@ run with `python3`.
   entry and in total, and a 1,000:1 ratio checked past 1 MiB, all counted
   on bytes read), refusing a name that fails `enclosed_name()` as
   `HostileZip`; nothing is extracted. `src/report/` reads the files:
+  `source.rs` (`Source`: a zip, or for `parse` alone a folder of an
+  unzipped report's files, its own regular files under the same entry and
+  byte limits, no link followed, `ReportFolderRefused`),
   `csvread.rs` (flexible records, the byte-order mark, a per-record byte
   budget, `RecordTooLarge`), `estimate.rs` (Locations, Statistics errors,
   their union as failed locations, `Collection`), `summary.rs` (Summary

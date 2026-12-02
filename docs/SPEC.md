@@ -1801,6 +1801,28 @@ in PR 4.1 (one small export: items stored, report deflated, Zip64 end records, a
 bytes after the items part's end record; `docs/api-notes.md`); the `zip` crate's `deflate`
 feature is enabled from PR 1.5, and `deflate64` only if an export needs it.
 
+**Report folders.** The `parse` commands also read a folder that holds the files of an
+unzipped report, because reports downloaded from the portal are often unzipped at once
+(Observed, #74). No other command reads a folder. The limits of a report zip bound the
+read, as far as they apply to files that are not compressed:
+
+- the folder may hold at most `limits.report_zip_entries` entries of any kind, counted
+  while the listing is read, before any file is opened;
+- a file gives at most the per-entry byte limit and all files together at most the total,
+  both counted on bytes read;
+- the record budget below applies unchanged;
+- the ratio does not apply, as nothing is decompressed.
+
+Only the folder's own regular files are read, by the same name rules as a zip's entries,
+in order of name where a zip is read in its own order. A subfolder is not entered. No link
+is followed: an entry that is a link (on Windows, any reparse point) or another kind of
+file is skipped, unless its name is a report file's, which refuses the folder. A file is
+opened only while it is still the regular file the listing showed (on Unix, by device and
+inode). The path given may itself be a link to a folder, as a zip's path may be a link. A
+refusal is `ReportFolderRefused`, whose message never names a file; a folder without the
+files a command needs is `NotAReportZip`, as a zip is. The output is that of the zip of
+the same files; only messages say `folder` for `zip`.
+
 **CSV.** The tool uses `csv` with `flexible(true)` and reads `ByteRecord`s as a stream.
 
 - Files are UTF-8 with a byte-order mark (BOM) (Observed). A leading U+FEFF is removed from

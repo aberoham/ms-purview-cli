@@ -877,3 +877,213 @@ async fn copilot_rows_are_left_out_and_counted_unless_asked_for() {
     assert_eq!(results["items"], 3);
     assert_eq!(results["copilotRowsLeftOut"], 0);
 }
+
+/// The entries of `zip`, written as files into a new folder beside it, as
+/// unzipping the report would.
+fn unzipped(zip: &Path) -> PathBuf {
+    let folder = zip.parent().unwrap().join("unzipped");
+    std::fs::create_dir(&folder).unwrap();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(zip).unwrap()).unwrap();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let mut file = std::fs::File::create(folder.join(entry.name().unwrap().as_ref())).unwrap();
+        std::io::copy(&mut entry, &mut file).unwrap();
+    }
+    folder
+}
+
+/// An estimate's files: one location that succeeded and one that failed.
+fn estimate(dir: &Path) -> PathBuf {
+    zip_of(
+        dir,
+        &[
+            (
+                "Locations-2026-01-05_09-00-00.csv",
+                format!(
+                    "\u{feff}{LOCATIONS}Exchange,Mailbox,alex@contoso.example,1,Mailbox,\
+                     PrimaryMailBox,12,2048,Succeeded,,q\nExchange,Mailbox,sam@contoso.example,\
+                     2,Mailbox,ArchiveMailBox,0,0,Failed,Timed out,q\n"
+                ),
+            ),
+            (
+                "Statistics-2026-01-05_09-00-00.csv",
+                "\u{feff}DataSourceName,DataSourceType,Location,LocationType,LocationSubType,\
+                 StatType,StatName,OriginalStatName,Value\n"
+                    .to_owned(),
+            ),
+            (
+                "Summary-2026-01-05_09-00-00.csv",
+                "\u{feff}LocationCount,2,x\n".to_owned(),
+            ),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn a_folder_of_a_reports_files_is_read_as_its_zip_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = report(dir.path());
+    let folder = unzipped(&zip);
+    // A subfolder is not read, whatever it holds.
+    std::fs::create_dir(folder.join("more")).unwrap();
+    std::fs::write(folder.join("more").join("Items_3_x.csv"), "not a report").unwrap();
+    let (zip, folder) = (zip.to_str().unwrap(), folder.to_str().unwrap());
+    for args in [
+        &["parse", "items"][..],
+        &["parse", "items", "--all-rows"],
+        &["--json", "parse", "items"],
+        &[
+            "parse",
+            "items",
+            "--class",
+            "IPM.Note",
+            "--since",
+            "2026-07-01",
+        ],
+        &["--json", "parse", "profile"],
+        &["parse", "profile", "--top", "2"],
+        &["--json", "parse", "locations"],
+    ] {
+        let mut from_zip = args.to_vec();
+        from_zip.push(zip);
+        let mut from_folder = args.to_vec();
+        from_folder.push(folder);
+        let (a, b) = (
+            run(dir.path(), &from_zip).await,
+            run(dir.path(), &from_folder).await,
+        );
+        assert_eq!(a.code, 0, "{args:?}: {}", a.stderr);
+        assert_eq!(b.code, a.code, "{args:?}: {}", b.stderr);
+        assert_eq!(b.stdout, a.stdout, "{args:?}");
+        assert_eq!(b.document, a.document, "{args:?}");
+        assert_eq!(b.stderr, a.stderr, "{args:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_folder_of_an_estimates_files_is_read_as_its_zip_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = estimate(dir.path());
+    let folder = unzipped(&zip);
+    let (zip, folder) = (zip.to_str().unwrap(), folder.to_str().unwrap());
+    for args in [
+        &["parse", "locations"][..],
+        &["--json", "parse", "locations", "--with-hits"],
+        &["parse", "failures"],
+        &["--json", "parse", "failures"],
+        &["parse", "summary"],
+        &["--json", "parse", "summary"],
+    ] {
+        let mut from_zip = args.to_vec();
+        from_zip.push(zip);
+        let mut from_folder = args.to_vec();
+        from_folder.push(folder);
+        let (a, b) = (
+            run(dir.path(), &from_zip).await,
+            run(dir.path(), &from_folder).await,
+        );
+        assert_eq!(a.code, 0, "{args:?}: {}", a.stderr);
+        assert_eq!(b.code, a.code, "{args:?}: {}", b.stderr);
+        assert_eq!(b.stdout, a.stdout, "{args:?}");
+        assert_eq!(b.document, a.document, "{args:?}");
+        assert_eq!(b.stderr, a.stderr, "{args:?}");
+    }
+    // The estimate's folder is not an item report, and the message says
+    // folder without naming it.
+    let items = run(dir.path(), &["--json", "parse", "items", folder]).await;
+    assert_eq!(items.code, 1);
+    let error = &items.document.as_ref().unwrap()["error"];
+    assert_eq!(error["code"], "NotAReportZip");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("the folder has no Items_N_"),
+        "{message}"
+    );
+    assert!(!message.contains("unzipped"), "{message}");
+}
+
+#[tokio::test]
+async fn a_folder_with_more_entries_than_the_limit_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = unzipped(&report(dir.path()));
+    with_config(dir.path(), r#"{"limits": {"report_zip_entries": 3}}"#);
+    let folder_text = folder.to_str().unwrap();
+    // Three files: at the limit.
+    let at = run(dir.path(), &["parse", "items", folder_text]).await;
+    assert_eq!(at.code, 0, "{}", at.stderr);
+    // A fourth entry of any kind, a subfolder here, is past it.
+    std::fs::create_dir(folder.join("more")).unwrap();
+    for command in ["items", "profile", "locations"] {
+        let past = run(dir.path(), &["--json", "parse", command, folder_text]).await;
+        assert_eq!(past.code, 1, "{command}");
+        let error = &past.document.as_ref().unwrap()["error"];
+        assert_eq!(error["code"], "ReportFolderRefused", "{command}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.starts_with("refusing the folder: "), "{message}");
+        assert!(!message.contains("unzipped"), "{message}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_report_file_that_is_a_link_refuses_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = unzipped(&report(dir.path()));
+    let outside = dir.path().join("outside.csv");
+    std::fs::write(&outside, format!("{HEADER}\n")).unwrap();
+    // A link under another name is skipped.
+    std::os::unix::fs::symlink(&outside, folder.join("notes.csv")).unwrap();
+    let folder_text = folder.to_str().unwrap();
+    let run_ok = run(dir.path(), &["parse", "items", folder_text]).await;
+    assert_eq!(run_ok.code, 0, "{}", run_ok.stderr);
+    assert!(
+        run_ok.stderr.contains("from 2 Items files"),
+        "{}",
+        run_ok.stderr
+    );
+
+    std::os::unix::fs::symlink(&outside, folder.join("Items_3_x.csv")).unwrap();
+    let refused = run(dir.path(), &["--json", "parse", "items", folder_text]).await;
+    assert_eq!(refused.code, 1);
+    let error = &refused.document.as_ref().unwrap()["error"];
+    assert_eq!(error["code"], "ReportFolderRefused");
+    assert!(!error["message"].as_str().unwrap().contains("Items_3"));
+}
+
+#[tokio::test]
+async fn an_empty_folder_and_a_missing_path_are_refused_without_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("empty-folder");
+    std::fs::create_dir(&folder).unwrap();
+    let empty = run(
+        dir.path(),
+        &["--json", "parse", "locations", folder.to_str().unwrap()],
+    )
+    .await;
+    assert_eq!(empty.code, 1);
+    let error = &empty.document.as_ref().unwrap()["error"];
+    assert_eq!(error["code"], "NotAReportZip");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("the folder has no Locations-"),
+        "{message}"
+    );
+    assert!(!message.contains("empty-folder"), "{message}");
+
+    let missing = dir.path().join("missing-path");
+    let gone = run(
+        dir.path(),
+        &["--json", "parse", "locations", missing.to_str().unwrap()],
+    )
+    .await;
+    assert_eq!(gone.code, 1);
+    let message = gone.document.as_ref().unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        message.starts_with("the zip given cannot be read"),
+        "{message}"
+    );
+    assert!(!message.contains("missing-path"), "{message}");
+}

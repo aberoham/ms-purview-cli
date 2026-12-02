@@ -16,9 +16,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::csvread::{byte_field, Table};
+use super::source::Source;
 use super::{Kind, ReportLimits};
 use crate::error::{PurviewError, Result};
-use crate::zipread::ZipReader;
 
 /// `--max-unique` by default.
 pub const DEFAULT_MAX_UNIQUE: usize = 2_000_000;
@@ -447,15 +447,41 @@ pub fn read(
     path: &Path,
     limits: ReportLimits,
     filters: &Filters,
+    each: impl FnMut(ItemRow) -> Result<()>,
+) -> Result<Tally> {
+    read_source(Source::zip(path, limits)?, "zip", limits, filters, each)
+}
+
+/// As `read`, or the same files from the folder at `path` when it is one
+/// (`source`), for `purview parse`.
+pub fn read_any(
+    path: &Path,
+    limits: ReportLimits,
+    filters: &Filters,
+    each: impl FnMut(ItemRow) -> Result<()>,
+) -> Result<Tally> {
+    let noun = super::source::noun(path);
+    read_source(
+        Source::zip_or_folder(path, limits)?,
+        noun,
+        limits,
+        filters,
+        each,
+    )
+}
+
+fn read_source(
+    mut zip: Source,
+    noun: &str,
+    limits: ReportLimits,
+    filters: &Filters,
     mut each: impl FnMut(ItemRow) -> Result<()>,
 ) -> Result<Tally> {
-    let mut zip = ZipReader::open(path, limits.zip)?;
     if Kind::of(zip.names()) != Kind::ItemReport {
-        return Err(PurviewError::NotAReportZip(
-            "the zip has no Items_N_*.csv, or is an export package, so it is not an item report \
-             zip"
-            .into(),
-        ));
+        return Err(PurviewError::NotAReportZip(format!(
+            "the {noun} has no Items_N_*.csv, or is an export package, so it is not an item \
+             report {noun}"
+        )));
     }
     let mut tally = Tally::default();
     for index in item_files(zip.names()) {

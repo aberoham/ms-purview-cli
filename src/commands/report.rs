@@ -181,6 +181,7 @@ impl Report {
         };
         match profile::read(
             path,
+            false,
             limits,
             &Filters::default(),
             DEFAULT_MAX_UNIQUE,

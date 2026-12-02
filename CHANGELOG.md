@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `contrib/install.sh` records the checkout's commit in the build, so `purview version` prints it instead of `unknown`, with `-dirty` appended when the working tree has changes. A `PURVIEW_BUILD_COMMIT` already set is kept. Nothing is recorded when git cannot identify the checkout (#84).
+- `parse locations`, `parse failures`, `parse summary`, `parse items` and `parse profile` also read a folder that holds the files of an unzipped report, with the output of the zip of the same files. The folder's own regular files are read under the limits of a report zip: at most `limits.report_zip_entries` entries of any kind, and the same bytes per file and in total. No subfolder is read and no link is followed; a folder past a limit, or with a report file that is a link, is refused with the new error code `ReportFolderRefused` (#74).
 - The note after an unclear site add in `search source add` now says that Graph refused a duplicate site source (Observed), so the add may be sent again. The refusal was observed with and without a trailing slash; a duplicate OneDrive source is still not observed.
 - `docs/auth.md` records that, with `Group.ReadBasic.All` alone, the two group reads returned an empty `resourceProvisioningOptions` for a known team (Observed), so that permission cannot support the team check and the lookup keeps `GroupMember.Read.All` (Derived); `docs/api-notes.md` records that check and the acceptance run of a search over a dozen people, their OneDrives and a site.
 

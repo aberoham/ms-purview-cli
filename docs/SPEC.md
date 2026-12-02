@@ -3024,7 +3024,8 @@ with `--no-teams-context` (Observed, one pair). The plan does not quote this pai
 its warning gives rows per estimated item; the plan's rows per estimated item without Teams
 context were not worked out for this pair, so its "one report observed" wording stands.
 Another report with Teams context on held about 1.1 rows per estimated item (Observed,
-`docs/api-notes.md`), so the rows depend on the query as well as on the choice (Derived).
+`docs/api-notes.md`), so the rows per estimated item depend on the query as well as on the
+choice (Derived).
 
 The estimate seems to count a Teams conversation once, while the report lists each message
 and each mailbox copy (Derived).

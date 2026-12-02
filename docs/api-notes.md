@@ -131,6 +131,11 @@ From the queries sampled in one tenant (Observed):
 - An item report has 162 columns and no body text, with one row per copy of an item in each
   mailbox. A large report held about 37 rows per estimated item and about 12.6 rows per
   unique item. (Observed, one report)
+- Two item reports of one search, one with Teams context on and one with
+  `--no-teams-context`: the report with context held about 14 times the rows and about 12
+  times the unique items of the report without. (Observed, one pair, in field use) This
+  compares the two choices; it is not a count of rows per estimated item, which the `report`
+  plan quotes.
 - A large item report was tens of megabytes compressed and about eleven times larger
   uncompressed, split into items files of about 200 MB each. (Observed)
 - `Subject/Title` is empty for Teams messages; `Conversation name` labels them. `Sender`

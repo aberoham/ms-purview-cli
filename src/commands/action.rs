@@ -528,6 +528,221 @@ pub async fn active_operations(
     Ok(active)
 }
 
+impl Active {
+    /// Whether the entry is an operation that can be seen to finish: one
+    /// with a valid id and a status read as not started or running. Any
+    /// other entry may never leave the list, so waiting for it would only
+    /// reach the deadline.
+    pub fn waitable(&self) -> bool {
+        self.id != "?" && matches!(self.status.as_str(), "notStarted" | "running")
+    }
+}
+
+/// How the wait of `--after-running` ended.
+pub enum Waited {
+    /// Nothing to wait for (an empty list), or entries that cannot be
+    /// waited for, which then block the plan as without the flag. The
+    /// list is the one read, so that the plan is made from it and not
+    /// from a later read that could differ.
+    Clear(Vec<Active>),
+    /// Operations were waited for and have finished; what was read before
+    /// the wait may be out of date.
+    Finished,
+    /// The deadline or Ctrl-C came first: nothing is sent.
+    Stopped(Box<crate::safety::Planned>),
+}
+
+/// The stop of an `--after-running` wait: exit 5 at the deadline
+/// (`WaitTimeout`), 130 on Ctrl-C, nothing sent. `ids` are the operations
+/// last seen unfinished; the commands that wait for them name the
+/// account, as every resume command does.
+pub fn stopped_wait(
+    account: &str,
+    case: CaseId,
+    noun: &str,
+    interrupted: bool,
+    waited: std::time::Duration,
+    ids: &[String],
+) -> crate::safety::Planned {
+    let account = super::operation::shell_word(account);
+    let (exit_code, code, what) = if interrupted {
+        (130, "Interrupted", "interrupted")
+    } else {
+        (5, "WaitTimeout", "stopped waiting")
+    };
+    let resume: Vec<String> = ids
+        .iter()
+        .map(|id| format!("purview --account={account} operation get {case} {id} --wait"))
+        .collect();
+    let found = if ids.is_empty() {
+        format!("for the unfinished {noun}s of case {case}")
+    } else {
+        format!(
+            "for {} unfinished {noun}{} of case {case}",
+            ids.len(),
+            if ids.len() == 1 { "" } else { "s" },
+        )
+    };
+    let next = if resume.is_empty() {
+        "Run the command again".to_owned()
+    } else {
+        format!(
+            "Wait with: {} ; then run the command again",
+            resume.join(" ; ")
+        )
+    };
+    let message = format!(
+        "{what} after {} {found}; nothing was sent. {next}",
+        crate::poll::elapsed_text(waited),
+    );
+    crate::safety::Planned::Stopped {
+        exit_code,
+        document: serde_json::json!({
+            "caseId": case.to_string(),
+            "waitingFor": ids,
+            "elapsedSeconds": waited.as_secs(),
+            "resume": resume,
+            "error": {"code": code, "status": 0, "message": message},
+        }),
+        message,
+    }
+}
+
+/// `read` under the deadline and Ctrl-C of an `--after-running` wait:
+/// `Err(true)` when interrupted, `Err(false)` when `deadline` (on the
+/// clock's `elapsed`) passes first or has passed when the read ends.
+pub async fn bounded<T>(
+    interrupt: &dyn crate::env::Interrupt,
+    clock: &dyn crate::env::Clock,
+    deadline: std::time::Duration,
+    read: impl std::future::Future<Output = T>,
+) -> std::result::Result<T, bool> {
+    let Some(remaining) = deadline
+        .checked_sub(clock.elapsed())
+        .filter(|left| !left.is_zero())
+    else {
+        return Err(false);
+    };
+    let read = tokio::select! {
+        biased;
+        () = interrupt.wait() => return Err(true),
+        read = tokio::time::timeout(remaining, read) => read,
+    };
+    match read {
+        Ok(value) if clock.elapsed() < deadline => Ok(value),
+        _ => Err(false),
+    }
+}
+
+/// `--after-running` (#48): waits until the case has no unfinished
+/// operation with one of `actions`, listing its operations at the
+/// interval of `timing` until `started` plus its timeout, the one
+/// `--wait-timeout` gives the wait for the command's own operation.
+/// `started` is the clock's `elapsed` when the command began to wait, so
+/// that one deadline covers every call a command makes. Nothing is sent
+/// while it waits or when it stops: the deadline is exit 5
+/// (`WaitTimeout`), Ctrl-C exit 130, and a list read that ends after
+/// either does not count, whatever it says, a failed one included. `noun`
+/// names the kind of operation, in the singular. Progress goes to a
+/// terminal only, as for an operation wait.
+pub async fn wait_for_active(
+    preflight: &mut crate::safety::Preflight<'_>,
+    case: CaseId,
+    actions: &[&str],
+    noun: &str,
+    timing: crate::poll::Timing,
+    started: std::time::Duration,
+) -> Result<Waited> {
+    let deadline = started + timing.timeout;
+    let show_progress = preflight.stderr_is_terminal && !preflight.verbose;
+    let (interrupt, clock) = (preflight.interrupt, preflight.clock);
+    let email = preflight.account.email.clone();
+    // The operations last seen unfinished, for the document of a stop.
+    let mut last: Vec<String> = Vec::new();
+    let stopped = |interrupted: bool, ids: &[String]| {
+        let waited = clock.elapsed().saturating_sub(started);
+        Waited::Stopped(Box::new(stopped_wait(
+            &email,
+            case,
+            noun,
+            interrupted,
+            waited,
+            ids,
+        )))
+    };
+    loop {
+        let read = bounded(
+            interrupt,
+            clock,
+            deadline,
+            active_operations(preflight.graph, case, actions, preflight.log),
+        )
+        .await;
+        let active = match read {
+            Err(interrupted) => return Ok(stopped(interrupted, &last)),
+            Ok(read) => read.map_err(|error| {
+                if last.is_empty() {
+                    error
+                } else {
+                    error.context(format!(
+                        "waiting for the unfinished operations of case {case}; nothing was sent"
+                    ))
+                }
+            })?,
+        };
+        let waited = clock.elapsed().saturating_sub(started);
+        if active.is_empty() {
+            if last.is_empty() {
+                return Ok(Waited::Clear(active));
+            }
+            if show_progress {
+                let _ = writeln!(
+                    preflight.log,
+                    "no {noun} of case {case} is unfinished after {}; reading the search again",
+                    crate::poll::elapsed_text(waited)
+                );
+            }
+            return Ok(Waited::Finished);
+        }
+        // The plan is then blocked, and its error names the entry.
+        if !active.iter().all(Active::waitable) {
+            return Ok(Waited::Clear(active));
+        }
+        last = active
+            .iter()
+            .map(|operation| operation.id.clone())
+            .collect();
+        if show_progress {
+            let _ = writeln!(
+                preflight.log,
+                "waiting for {} unfinished {noun}{} of case {case}: {} · {}",
+                active.len(),
+                if active.len() == 1 { "" } else { "s" },
+                active
+                    .iter()
+                    .map(Active::describe)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                crate::poll::elapsed_text(waited)
+            );
+        }
+        let interval = timing
+            .interval
+            .unwrap_or_else(|| crate::poll::scheduled_interval(waited));
+        let Some(remaining) = deadline
+            .checked_sub(clock.elapsed())
+            .filter(|left| !left.is_zero())
+        else {
+            return Ok(stopped(false, &last));
+        };
+        tokio::select! {
+            biased;
+            () = interrupt.wait() => return Ok(stopped(true, &last)),
+            () = clock.sleep(interval.min(remaining)) => {}
+        }
+    }
+}
+
 /// The operations with one of `actions` that the signed-in account may
 /// have started at or after `since`, for reconciliation (`docs/SPEC.md`
 /// section 6.7): by `createdBy` when the record has it, else every one

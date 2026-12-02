@@ -191,7 +191,9 @@ run with `python3`.
   `zipread::Bounded`.
   `commands/estimate.rs` is `estimate`: a plan that a duplicate blocks
   without `--allow-concurrent` (`safety::Blocked::Concurrent`,
-  `ConcurrentOperation`), then `after_send` and the volume warning (`report::volume`, the `volume`
+  `ConcurrentOperation`), or that `--after-running` waits out before the
+  plan (`action::wait_for_active`, through `Preflight`'s `interrupt`; the
+  deadline and Ctrl-C are `Planned::Stopped`, exit 5 or 130, nothing sent), then `after_send` and the volume warning (`report::volume`, the `volume`
   limits of `config.json`, read only as far as a command's `volume_use()`
   is true); `--strict` adds `FailedLocations` or `EvidenceMissing`, never
   a volume reason. `commands/report.rs` is `report`: the same preflight

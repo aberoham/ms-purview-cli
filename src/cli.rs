@@ -242,7 +242,8 @@ list in its description ('search create' with --person or --team); and its query
 the guard against generic tenant-wide searches (--allow-generic with --reason \
 overrides a query that is not narrowed; on a named search the generic-term \
 rule does not apply). An estimate of the case not yet \
-finished may be a duplicate, and needs --allow-concurrent.
+finished may be a duplicate, and needs --allow-concurrent, or --after-running \
+to wait for it.
 
 After approval, the estimate is polled to its end, then its report zip is \
 downloaded and read: collection is complete when every location was \
@@ -292,7 +293,8 @@ many per estimated item with Teams context on. Teams context is the \
 messages around each Teams hit; choose it for each run with exactly one of \
 --teams-context and --no-teams-context, which is checked before sign-in. \
 defaults.teams_context in config.json no longer decides. An item report or \
-export of the case not yet finished may be a duplicate, and needs --allow-concurrent. The reasons of the overrides \
+export of the case not yet finished may be a duplicate, and needs --allow-concurrent, \
+or --after-running to wait for it. The reasons of the overrides \
 go into the operation's description.
 
 After approval, the report is polled to its end, then its zip is \
@@ -1458,6 +1460,12 @@ struct EstimateArgs {
     allow_concurrent: bool,
     #[arg(
         long,
+        conflicts_with_all = ["allow_concurrent", "no_wait"],
+        help = "Wait for the case's unfinished estimates to finish, then plan and ask as usual"
+    )]
+    after_running: bool,
+    #[arg(
+        long,
         help = "Submit the estimate and stop, printing the commands that carry on"
     )]
     no_wait: bool,
@@ -1555,6 +1563,13 @@ be a duplicate"
     allow_concurrent: bool,
     #[arg(
         long,
+        conflicts_with_all = ["allow_concurrent", "no_wait"],
+        help = "Wait for the case's unfinished item reports and exports to finish, then plan and \
+ask as usual"
+    )]
+    after_running: bool,
+    #[arg(
+        long,
         help = "Submit the report and stop, printing the commands that carry on"
     )]
     no_wait: bool,
@@ -1625,7 +1640,7 @@ download is large. Choose Teams context for each run with exactly one of \
 defaults.teams_context in config.json no longer decides, and an export \
 without context is experimental. An item \
 report or export of the case not yet finished may be a duplicate, and \
-needs --allow-concurrent.
+needs --allow-concurrent, or --after-running to wait for it.
 
 After approval, the export is polled to its end, then its report part is \
 downloaded into the data directory (or --out). Its items are counted, and \
@@ -1978,6 +1993,13 @@ compared with it; needs --reason"
 be a duplicate"
     )]
     allow_concurrent: bool,
+    #[arg(
+        long,
+        conflicts_with_all = ["allow_concurrent", "no_wait"],
+        help = "Wait for the case's unfinished item reports and exports to finish, then plan and \
+ask as usual"
+    )]
+    after_running: bool,
     #[arg(
         long,
         help = "Submit the export and stop, printing the command that carries on"
@@ -2680,6 +2702,7 @@ async fn run(
                     override_reason,
                     agreed_terms: args.agreed.checked()?,
                     allow_concurrent: args.allow_concurrent,
+                    after_running: args.after_running,
                     no_wait: args.no_wait,
                     no_download: args.no_download,
                     strict: args.strict,
@@ -2720,6 +2743,7 @@ async fn run(
                     .map(|digest| safety::expected_digest("--expect-digest", &digest))
                     .transpose()?,
                 allow_concurrent: args.allow_concurrent,
+                after_running: args.after_running,
                 no_wait: args.no_wait,
                 no_download: args.no_download,
                 strict: args.strict,
@@ -2765,6 +2789,7 @@ async fn run(
                     .map(|digest| safety::expected_digest("--expect-digest", &digest))
                     .transpose()?,
                 allow_concurrent: args.allow_concurrent,
+                after_running: args.after_running,
                 no_wait: args.no_wait,
                 no_download: args.no_download,
                 strict: args.strict,
@@ -3712,6 +3737,8 @@ async fn run_write(
         interactive: env.stdin_is_terminal && env.stderr_is_terminal,
     };
     let input = env.input.clone();
+    let interrupt = env.interrupt.clone();
+    let stderr_is_terminal = env.stderr_is_terminal;
     let redactor = env.redactor.clone();
     let planned = command
         .plan(&mut Preflight {
@@ -3720,10 +3747,32 @@ async fn run_write(
             log: &mut env.stderr,
             verbose: globals.verbose,
             clock: clock.as_ref(),
+            interrupt: interrupt.as_ref(),
+            dry_run: globals.dry_run,
+            stderr_is_terminal,
         })
         .await?;
     let plan = match planned {
         Planned::Write(plan) => plan,
+        Planned::Stopped {
+            exit_code,
+            document,
+            message,
+        } => {
+            // The whole document, whatever --results-only says: it is not
+            // a success envelope.
+            if json {
+                return Ok(Outcome {
+                    exit_code,
+                    stdout_value: Some(redactor.redact_value(&document)),
+                });
+            }
+            writeln!(env.stderr, "{}", sanitize(&message))?;
+            return Ok(Outcome {
+                exit_code,
+                stdout_value: None,
+            });
+        }
         Planned::Existing { result, notice } => {
             if json {
                 let value =
@@ -3829,6 +3878,9 @@ async fn run_write(
                     log: &mut env.stderr,
                     verbose: globals.verbose,
                     clock: clock.as_ref(),
+                    interrupt: interrupt.as_ref(),
+                    dry_run: globals.dry_run,
+                    stderr_is_terminal,
                 })
                 .await?;
             // A series sends its create, then each source request bound to
@@ -3967,6 +4019,8 @@ async fn unclear_write(
     globals: &Globals,
 ) -> PurviewError {
     let clock = env.clock.clone();
+    let interrupt = env.interrupt.clone();
+    let stderr_is_terminal = env.stderr_is_terminal;
     let PurviewError::WriteOutcomeUnknown { reason, .. } = error else {
         return error;
     };
@@ -3977,6 +4031,9 @@ async fn unclear_write(
             log: &mut env.stderr,
             verbose: globals.verbose,
             clock: clock.as_ref(),
+            interrupt: interrupt.as_ref(),
+            dry_run: globals.dry_run,
+            stderr_is_terminal,
         })
         .await;
     // The error's code and status only: its message can hold text Graph

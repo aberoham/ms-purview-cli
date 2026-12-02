@@ -2217,3 +2217,57 @@ async fn a_blocked_plan_is_refused_ahead_of_a_digest_that_differs() {
     assert!(warnings.contains("--expect-digest"), "{warnings}");
     assert!(setup.posts().await.is_empty());
 }
+
+#[tokio::test]
+async fn after_running_waits_for_an_unfinished_export_before_the_report() {
+    let mut setup = Setup::new().await;
+    setup.ready(false).await;
+    // The first two reads of the case's operations show an export that is
+    // still running; an unfinished estimate would not be waited for.
+    Mock::given(method("GET"))
+        .and(path(format!("{CASES}/{CASE}/operations")))
+        .respond_with(json_response(
+            200,
+            json!({"value": [
+                {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003", "action": "exportResult", "status": "running", "createdDateTime": "2026-01-05T08:00:00Z"},
+                {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004", "action": "estimateStatistics", "status": "running"},
+            ]}),
+        ))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&setup.harness.graph)
+        .await;
+    let run = setup
+        .harness
+        .run_with(
+            &[
+                "--json",
+                "report",
+                CASE,
+                SEARCH,
+                "--teams-context",
+                "--yes",
+                "--no-download",
+                "--after-running",
+            ],
+            |env, _| {
+                setup.configure(env);
+                env.stderr_is_terminal = true;
+            },
+        )
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(setup.posts().await.len(), 1);
+    let stderr = run.stderr();
+    assert_eq!(
+        stderr
+            .matches("waiting for 1 unfinished item report or export of case")
+            .count(),
+        2,
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004"),
+        "{stderr}"
+    );
+}

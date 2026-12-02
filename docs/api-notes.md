@@ -711,7 +711,8 @@ are recorded here.
   standard-channel posts, since it does not list group mailboxes (Derived). One-to-
   one and group chat messages were found by other searches in the same field use.
   (Observed)
-- **Not checked:** private and shared channels.
+- **Not checked here:** private and shared channels (see "#89: private and shared
+  channels" below).
 
 ### #89: a team's group mailbox as an additional source
 
@@ -758,7 +759,8 @@ recorded here.
 - **So** a team's standard-channel posts can be searched by adding its group mailbox as a
   `userSource` by address, which, like any mailbox source, replaces the tenant-wide mailbox
   scope (PR 7.0). (Derived)
-- **Not checked:** private and shared channels.
+- **Not checked here:** private and shared channels (see "#89: private and shared
+  channels" below).
 
 ### PR 7.1: `--team` with the tool's own build
 
@@ -796,7 +798,8 @@ recorded here.
 - **Not checked in this run:** a search with a dozen people, a duplicate site source,
   another permission for the group read, such as `Group.ReadBasic.All`, and a group that
   is not a team (see "PR 7.1: acceptance leftovers" and "`Group.ReadBasic.All` for the
-  team lookup" below); private and shared channels.
+  team lookup" below); private and shared channels (see "#89: private and shared
+  channels" below).
 
 ### PR 7.1: acceptance leftovers
 
@@ -850,3 +853,79 @@ permission, with the OpenID Connect scopes `openid`, `profile` and `email`. (Obs
   and the tool keeps `GroupMember.Read.All`. (Derived)
 - **Not checked:** `Team.ReadBasic.All` and `GET /teams/{id}` as the team check beside
   `Group.ReadBasic.All`; any other permission the group read's table lists.
+
+### #89: private and shared channels
+
+Status: **run in field use of v0.6.0**, on new searches created for the check in an open
+test case. One existing root post was used from a private channel, about two years old,
+and one from a shared channel, each in a team that hosts the channel; then one new root
+post was written for the check in a new private channel with a single member. Each query
+was a quoted phrase or token from the post's plain text, limited to Teams messages and to
+the post's day or later. Outputs stayed outside the repository; only shapes are recorded
+here. An older and a new private-channel post and one shared-channel post, in one tenant,
+are a small sample.
+
+- **Where the documentation puts them.** The eDiscovery page says private-channel
+  messages "are stored in the Exchange Online mailboxes of all members of the private
+  channel", and shared-channel messages in "a system mailbox associated with the shared
+  channel", for which "you need to search the mailbox for the parent team". (Docs:
+  "eDiscovery search for Microsoft Teams" on Microsoft Learn) The Teams page on private
+  channels says otherwise: "Compliance copies of messages sent in a private channel are
+  now delivered to the group mailbox (instead of mailbox of all private channel
+  members)", and names a tenant migration to that model. (Docs: "Private channels in
+  Microsoft Teams" on Microsoft Learn) It does not say which group mailbox, or what
+  happens to copies made before the migration. Whether this tenant has been migrated was
+  not read.
+- **Shared channel, the host team's group mailbox.** A search created with `--team` of
+  the team that hosts the channel found the post, in a `PrimaryMailBox` location
+  labelled with the group mailbox's address. An item report listed it as `Item class`
+  `IPM.SkypeTeams.Message` with `Conversation type` `Channel`. (Observed)
+- **Shared channel, every mailbox.** A tenant-wide search found nothing. A few of its
+  locations were not searched in full, and what they were was not checked. (Observed)
+- **Shared channel, a member's mailbox.** A search created with `--person` of a current
+  member of the channel found nothing, with every location searched. (Observed)
+- **An older private-channel post, the parent team's group mailbox.** A search created with `--team`
+  of the parent team found the post, in a `PrimaryMailBox` location of the group
+  mailbox, listed by an item report as `IPM.SkypeTeams.Message` with `Conversation type`
+  `Channel`. (Observed) This fits the Teams page's "the group mailbox" if that means
+  the parent team's (Derived).
+- **An older private-channel post, every mailbox.** A tenant-wide search returned the post from the
+  `PrimaryMailBox` locations of several people's mailboxes; the item report listed it
+  with `Conversation type` `Channel` and as many copies as those locations. (Observed)
+  The group mailbox was not among the locations with hits, as for standard channels.
+  Whether those people were the channel's members on the day of the post is not known:
+  the channel's membership could not be read.
+- **An older private-channel post, named mailboxes.** A search created with `--person`
+  of the post's author and of one current member found nothing, with every location
+  searched. (Observed)
+- **A new private-channel post.** A search created with `--team` of the parent team
+  found it in a `PrimaryMailBox` location of the group mailbox, and an item report listed
+  it as `IPM.SkypeTeams.Message` with `Conversation type` `Channel`. (Observed) A search
+  created with `--person` of its author, the channel's only member, found nothing, and
+  neither did a tenant-wide search, each with every location searched. (Observed) These
+  results are consistent with the change the Teams page describes. (Derived) When and
+  why the older post's copies were delivered to people's mailboxes could not be
+  determined.
+- **Which team hosts the shared channel** was Derived: the channel was listed by
+  `GET /teams/{id}/channels`, which returns the channels in a team, while channels shared
+  into a team are listed by `incomingChannels` (Docs). Its `membershipType` read
+  `unknownFutureValue` (Observed), the sentinel that Graph returns in place of `shared`
+  unless the request carries `Prefer: include-unknown-enum-members` (Docs); reading it as
+  `shared` is Derived. That the private channel was private on the day of the post is
+  Derived from its own member events, which began before the post.
+- **So** a search of the group mailbox of the team that hosts the channel found a post
+  of each kind of channel: standard (above), private, old and new, and shared.
+  (Observed) A search over every mailbox found none of the standard-channel, the
+  shared-channel and the new private-channel posts, and returned the older
+  private-channel post only from some people's mailboxes. (Observed) To search a team's
+  channel posts, name the team with `--team`. (Derived)
+- **A report request that timed out had started.** One item report's request got no
+  answer before the timeout, and the command exited with `WriteOutcomeUnknown`, having
+  found no new operation. Listing the operations again showed an operation of that
+  report, which finished; `operation get --wait --check` downloaded it. (Observed) So the
+  advice in that error, to list the operations again before sending again, is needed in
+  practice.
+- **Not checked:** replies in private and shared channels; a shared channel searched
+  through a team it is only shared into; whether a new private-channel post is copied
+  to a member's mailbox later; the dedicated
+  private-channel mailbox that the eDiscovery page also names.

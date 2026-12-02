@@ -685,6 +685,41 @@ async fn thread_dedup_keeps_an_unjoined_copy_and_counts_it_as_seen() {
     assert_eq!(copies(&records), [None, Some(1)]);
 }
 
+/// A message in two items zips: the copy in the second part is dropped and
+/// counted on the record kept from the first, which is written before the
+/// second part is read.
+#[tokio::test]
+async fn thread_dedup_counts_a_copy_in_a_later_part() {
+    let harness = Harness::new().await;
+    let copy = |body: &str| {
+        note("Receipt", body)
+            .with(MESSAGE_ID, P::Unicode("<r1@contoso.example>".into()))
+            .build()
+    };
+    let part = |name: &str, n: u32, bytes: Vec<u8>| {
+        write(&harness, name, items_zip(&[(entry(n).as_str(), bytes)]))
+    };
+    let first = part(PART, 1, copy("First"));
+    let second = part("Items.1.002.export_2026_07_01_0900Z.zip", 2, copy("Second"));
+    let run = harness
+        .run(&["export", "read", &first, &second, "--thread-dedup"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["body"], "First");
+    assert_eq!(records[0]["copies"], 2);
+    // Without the flag both are written and the summary counts the repeat.
+    let run = harness.run(&["export", "read", &first, &second]).await;
+    assert_eq!(lines(&run).len(), 2);
+    assert!(
+        run.stderr()
+            .contains("records that repeat an earlier one: 1;"),
+        "{}",
+        run.stderr()
+    );
+}
+
 /// Two records with Internet message IDs repeat only when the IDs do; a
 /// record with neither an ID nor a full key is never dropped.
 #[tokio::test]
@@ -942,6 +977,40 @@ async fn json_past_10000_items_needs_force_buffer() {
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     let document: Value = serde_json::from_str(&run.stdout()).unwrap();
     assert_eq!(document["count"], 1);
+    assert_eq!(document["results"][0]["copies"], 10_001);
+    // 10,001 messages that are not copies stay past the limit: refused
+    // while they are counted, with nothing written.
+    let distinct: Vec<(u32, Vec<u8>)> = (1..=10_001)
+        .map(|n| {
+            let id = format!("<m{n}@contoso.example>");
+            let message = self::note("One", "Text").with(MESSAGE_ID, P::Unicode(id));
+            (n, message.build())
+        })
+        .collect();
+    let distinct = items(&harness, &distinct);
+    let run = harness
+        .run(&["--json", "export", "read", &distinct, "--thread-dedup"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert!(run.stderr().is_empty(), "{}", run.stderr());
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert!(document["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--force-buffer"));
+    let run = harness
+        .run(&[
+            "--json",
+            "export",
+            "read",
+            &distinct,
+            "--thread-dedup",
+            "--force-buffer",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0);
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert_eq!(document["count"], 10_001);
     // With a filter the limit is met while reading; the report's warning
     // about a missing column waits for the document, so stderr stays
     // empty when the run fails.

@@ -1286,8 +1286,12 @@ Settled in PR 5.2b (the join, the selection and the thread options):
   record is written before its later copies are read, so the items are read twice (Abe's
   decision, 2 December 2026): a first pass with the same options, the same open files and
   its own copy of the report's rows counts the repeats by the digest of the ID or key and
-  writes nothing, then the second pass writes. Memory stays bounded by the window and the
-  digests; the run takes about twice as long. Without `--thread-dedup` there is one pass
+  writes nothing, then the second pass writes. Memory is the window, the digests and, in
+  the first pass, a second copy of the rows; the run takes about twice as long. A zip that
+  cannot be read in the first pass ends the run before anything is written, since counts
+  from a part of the items would be wrong, and so does a `--json` document that the first
+  pass finds past 10,000 records. The first pass takes a second handle on each part only
+  when it reaches it. Without `--thread-dedup` there is one pass
   and no `copies`, stdout is unchanged, and the summary says how many records the flag
   would drop and names it. On the private export it kept 10 of 31 items, one for each distinct
   Internet message ID (Observed); with `--body html` every body there kept its markup to the
@@ -2014,6 +2018,9 @@ Every sink (stdout, stderr, trace, manifest) writes through the `Redactor` (sect
 
 **Peak memory** is about `W × (max-entry-bytes + parsed item)` for the window, plus the CSV
 join map. The join map is roughly 1 KB per report row (Assumption), held for the whole run.
+Every run also keeps two 32-byte digests for each distinct message it has seen, for the
+summary's count of repeats. Under `--thread-dedup` the first pass holds its own copy of the
+join map, so the peak is two of them, and one count for each message that has copies.
 An entry over the cap gets
 `error: "entryTooLarge"` without parsing.
 

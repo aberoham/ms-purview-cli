@@ -359,10 +359,11 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     // reads the same open files and its own copy of the report's rows,
     // and runs no test hook.
     let copies = if request.thread_dedup {
-        let mut parts = Vec::with_capacity(inputs.parts.len());
-        for (file, part) in &inputs.parts {
-            parts.push((file.try_clone().map_err(unreadable_zip)?, part.clone()));
-        }
+        let parts = inputs
+            .parts
+            .iter()
+            .map(|(file, part)| (Opened::Shared(file), part.clone()))
+            .collect();
         let source = (limits, parts, inputs.join.clone());
         let quiet = ReadProbe::default();
         pipeline(
@@ -371,13 +372,18 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
             &redactor,
             &quiet,
             jobs,
-            |events, permits| Ok(count_copies(request, events, permits)),
+            |events, permits| count_copies(request, events, permits),
         )?
     } else {
         Copies::default()
     };
     let mut buffered: Vec<Value> = Vec::new();
-    let source = (limits, inputs.parts, inputs.join);
+    let parts = inputs
+        .parts
+        .into_iter()
+        .map(|(file, part)| (Opened::Owned(file), part))
+        .collect();
+    let source = (limits, parts, inputs.join);
     let written = pipeline(
         request,
         source,
@@ -434,14 +440,31 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
 
 /// What a pass reads: the zip limits, each items zip's open file and part
 /// name, and the report's rows.
-type Source = (ZipLimits, Vec<(File, Arc<str>)>, Option<Join>);
+type Source<'a> = (ZipLimits, Vec<(Opened<'a>, Arc<str>)>, Option<Join>);
+
+/// An items zip's open file: the pass's own, or the one the next pass
+/// will read, which gets a second handle only when its part is reached,
+/// so that the counting pass never holds two handles for every part.
+enum Opened<'a> {
+    Owned(File),
+    Shared(&'a File),
+}
+
+impl Opened<'_> {
+    fn file(self) -> std::io::Result<File> {
+        match self {
+            Self::Owned(file) => Ok(file),
+            Self::Shared(file) => file.try_clone(),
+        }
+    }
+}
 
 /// One pass over the items: the reader thread and `jobs` workers, with
 /// `consume` on the calling thread taking the events and returning each
 /// permit. The window is `2 × jobs` items.
 fn pipeline<T>(
     request: &ReadRequest,
-    (limits, parts, join): Source,
+    (limits, parts, join): Source<'_>,
     redactor: &Redactor,
     probe: &ReadProbe,
     jobs: usize,
@@ -535,37 +558,56 @@ impl Copies {
 
 /// The first pass of `--thread-dedup`: the records in zip order, as the
 /// second pass will see them, with the repeats counted and nothing
-/// written. It stops at a zip that cannot be read; the second pass
-/// reports that.
-fn count_copies(request: &ReadRequest, events: Receiver<Event>, permits: Sender<()>) -> Copies {
+/// written. A zip that cannot be read ends the run here, before anything
+/// is written: counts from a part of the items would be wrong. So does a
+/// `--json` document already past its limit, which the second pass would
+/// refuse only after every item had been read twice.
+fn count_copies(
+    request: &ReadRequest,
+    events: Receiver<Event>,
+    permits: Sender<()>,
+) -> Result<Copies> {
     let mut copies = Copies::default();
     let mut next = 0;
-    let mut waiting: BTreeMap<usize, Option<Value>> = BTreeMap::new();
+    let mut kept = 0usize;
+    let mut waiting: BTreeMap<usize, Result<Value>> = BTreeMap::new();
     let mut threads = Threads::default();
     for event in events.iter() {
         match event {
             Event::Walked(_) => {}
             Event::Record(index, record, _) => {
-                waiting.insert(index, Some(record));
+                waiting.insert(index, Ok(record));
             }
-            Event::Failed(index, _) => {
-                waiting.insert(index, None);
+            Event::Failed(index, error) => {
+                waiting.insert(index, Err(error));
             }
         }
         while let Some(record) = waiting.remove(&next) {
-            let Some(record) = record else {
-                return copies;
-            };
+            let record = record?;
             let copilot = !request.filters.include_copilot
                 && record["class"].as_str().is_some_and(is_copilot_class);
             if !copilot {
-                copies.note(&threads.see(&record));
+                let seen = threads.see(&record);
+                if seen.dropped.is_none() {
+                    kept += 1;
+                    if request.json && !request.force_buffer && kept > JSON_MAX_ITEMS {
+                        return Err(too_many());
+                    }
+                }
+                copies.note(&seen);
             }
             let _ = permits.send(());
             next += 1;
         }
     }
-    copies
+    if waiting.is_empty() {
+        Ok(copies)
+    } else {
+        // As in the writing pass: not expected.
+        Err(PurviewError::message(
+            "export read lost track of an item; nothing was written",
+        ))
+    }
 }
 
 fn too_many() -> PurviewError {
@@ -626,7 +668,7 @@ type Channels<'a> = (&'a Receiver<()>, &'a Sender<Job>, &'a Sender<Event>);
 fn read_zips(
     request: &ReadRequest,
     limits: ZipLimits,
-    parts: Vec<(File, Arc<str>)>,
+    parts: Vec<(Opened<'_>, Arc<str>)>,
     mut join: Option<Join>,
     probe: &ReadProbe,
     stopped: &AtomicBool,
@@ -641,7 +683,8 @@ fn read_zips(
         if stopped.load(Ordering::Relaxed) {
             return;
         }
-        let mut zip = match ZipReader::from_file(file, limits) {
+        let opened = file.file().map_err(PurviewError::Io);
+        let mut zip = match opened.and_then(|file| ZipReader::from_file(file, limits)) {
             Ok(zip) => zip,
             Err(error) => {
                 let error = match error {

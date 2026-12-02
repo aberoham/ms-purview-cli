@@ -148,6 +148,36 @@ async fn a_query_outside_the_grammar_is_an_error_naming_only_the_column() {
     assert!(!stdout.contains("secretword"));
 }
 
+/// Issue 81: the table warns when a Teams query is held only by several
+/// participants; the verdict, the exit code and the JSON are unchanged.
+#[tokio::test]
+async fn participants_alone_on_a_teams_query_get_a_warning_line() {
+    let kql = "participants:alex@contoso.example AND participants:sam@contoso.example AND \
+               kind:microsoftteams";
+    let (code, stdout, stderr, _) = run(None, &["kql", "--kql", kql]).await;
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("verdict: narrowed"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "warning: the query can match Teams messages and a branch of it is held only by \
+             two or more participants: restrictions"
+        ),
+        "{stdout}"
+    );
+    let (code, _, _, value) = run(None, &["--json", "kql", "--kql", kql]).await;
+    assert_eq!(code, 0);
+    assert!(!value.unwrap().to_string().contains("one-to-one"));
+    let (code, plain, _, _) = run(None, &["--plain", "kql", "--kql", kql]).await;
+    assert_eq!(code, 0);
+    assert!(!plain.contains("warning"), "{plain}");
+    let with_sender = format!("{kql} AND from:alex@contoso.example");
+    let (_, stdout, _, _) = run(None, &["kql", "--kql", &with_sender]).await;
+    assert!(
+        !stdout.contains("warning: the query can match Teams"),
+        "{stdout}"
+    );
+}
+
 /// Issue 72: the forms the Purview portal writes are read, and a query
 /// with several refused constructs lists every one in one message.
 #[tokio::test]

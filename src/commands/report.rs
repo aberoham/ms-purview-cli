@@ -818,6 +818,7 @@ impl WriteCommand for Report {
             },
         ));
         warnings.extend(super::action::copilot_warning(&query));
+        warnings.extend(crate::kql::guard::participants_warning(&query, &guard));
         warnings.extend(super::action::channel_warning(
             &query,
             checked.sources.as_ref(),

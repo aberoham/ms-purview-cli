@@ -319,7 +319,8 @@ run with `python3`.
   licence is in NOTICE), the address pattern and
   `BUILT_IN_GENERIC`, which `docs/safety.md` and `docs/SPEC.md` reproduce
   between `built-in-generic-list` markers (a test compares the three);
-  `guard.rs` holds `GuardConfig`, the verdict (`analyse`) and `enforce`,
+  `guard.rs` holds `GuardConfig`, the verdict (`analyse`), `participants_warning`
+  (a Teams query held only by several participants, for `kql` and the plans) and `enforce`,
   the entry point for write commands, whose `--allow-generic` needs a
   non-blank reason and never covers a parse error; `build.rs` turns the
   query flags into KQL that goes through the same parser. A refusal names

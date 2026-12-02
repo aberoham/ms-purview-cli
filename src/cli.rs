@@ -1477,6 +1477,12 @@ compared with it; needs --reason"
         help = "Why the override is needed; shown in the plan and sent as the report's description"
     )]
     reason: Option<String>,
+    #[arg(
+        long,
+        value_name = "SHA256",
+        help = "Send only if the plan's digest is this one, from an earlier plan; otherwise exit 3 (a dry run warns)"
+    )]
+    expect_digest: Option<String>,
     #[command(flatten)]
     agreed: AgreedArgs,
     #[arg(
@@ -1895,6 +1901,12 @@ compared with it; needs --reason"
         help = "Why the override is needed; shown in the plan and sent as the export's description"
     )]
     reason: Option<String>,
+    #[arg(
+        long,
+        value_name = "SHA256",
+        help = "Send only if the plan's digest is this one, from an earlier plan; otherwise exit 3 (a dry run warns)"
+    )]
+    expect_digest: Option<String>,
     #[command(flatten)]
     agreed: AgreedArgs,
     #[arg(
@@ -2620,6 +2632,10 @@ async fn run(
                 allow_large: args.allow_large,
                 reason,
                 agreed_terms: args.agreed.checked()?,
+                expect_digest: args
+                    .expect_digest
+                    .map(|digest| safety::expected_digest("--expect-digest", &digest))
+                    .transpose()?,
                 allow_concurrent: args.allow_concurrent,
                 no_wait: args.no_wait,
                 no_download: args.no_download,
@@ -2661,6 +2677,10 @@ async fn run(
                 allow_large: args.allow_large,
                 reason,
                 agreed_terms: args.agreed.checked()?,
+                expect_digest: args
+                    .expect_digest
+                    .map(|digest| safety::expected_digest("--expect-digest", &digest))
+                    .transpose()?,
                 allow_concurrent: args.allow_concurrent,
                 no_wait: args.no_wait,
                 no_download: args.no_download,
@@ -3601,8 +3621,25 @@ async fn run_write(
     if let (Some(blocked), false) = (plan.blocked(), settings.dry_run) {
         return Err(blocked.error());
     }
-    let decision =
-        safety::decide(plan, settings, input.as_ref(), &mut env.stderr, &redactor).await?;
+    // A plan that is not the one --expect-digest names is never sent, and
+    // no one is asked. A dry run shows it, as it shows a blocked plan, with
+    // a warning.
+    let mismatch = command
+        .expected_digest()
+        .is_some_and(|expected| expected != plan.digest());
+    let decision = match (mismatch, settings.dry_run) {
+        (true, false) => Decision::NotApplied(plan, NotApplied::DigestMismatch),
+        (true, true) => Decision::DryRun(
+            plan.with_warning(
+                "the digest of this plan is not the one given with --expect-digest: a run would \
+                 send nothing"
+                    .into(),
+            ),
+        ),
+        (false, _) => {
+            safety::decide(plan, settings, input.as_ref(), &mut env.stderr, &redactor).await?
+        }
+    };
     match decision {
         Decision::DryRun(plan) => {
             if json {
@@ -3643,7 +3680,7 @@ async fn run_write(
                 });
             }
             // A declined plan was shown with the question.
-            if reason == NotApplied::ConfirmationRequired {
+            if reason != NotApplied::Declined {
                 plan.write_text(&mut env.stderr, &redactor)?;
             }
             writeln!(env.stderr, "{}", reason.message())?;

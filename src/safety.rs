@@ -53,6 +53,20 @@ pub struct WritePlan {
     /// The bodies of the `AddSource` requests that follow a search create,
     /// in send order; empty for a single request.
     sources: Vec<Vec<u8>>,
+    /// Whether the plan for a person says how a later run is held to this
+    /// request: `--name` with the body's `displayName`, and
+    /// `--expect-digest`.
+    reuse_hint: Option<ReuseName>,
+}
+
+/// Where the name of a plan with a reuse hint came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReuseName {
+    /// Rendered from a template, so a later run must be given it with
+    /// `--name`.
+    Rendered,
+    /// Given with `--name`, which a later run repeats as it is.
+    Given,
 }
 
 /// The path of a source request before the create answers: the case's
@@ -138,6 +152,7 @@ impl WritePlan {
             warnings: input.warnings,
             preflight: input.preflight,
             blocked: input.blocked,
+            reuse_hint: None,
             typed: None,
             sources: Vec::new(),
         })
@@ -188,6 +203,22 @@ impl WritePlan {
     /// still approves it.
     pub fn with_typed_confirmation(mut self, text: String) -> Self {
         self.typed = Some(text);
+        self
+    }
+
+    /// The plan, with a line for a person that says how a later run is
+    /// held to this request (`--name` and `--expect-digest`). For a plan
+    /// whose default name holds the time, so that a run after a dry run
+    /// would otherwise plan another body.
+    pub fn with_reuse_hint(mut self, name: ReuseName) -> Self {
+        self.reuse_hint = Some(name);
+        self
+    }
+
+    /// The plan with one more warning. The digest covers method, path and
+    /// body, so a warning does not change it.
+    pub fn with_warning(mut self, warning: String) -> Self {
+        self.warnings.push(warning);
         self
     }
 
@@ -299,6 +330,46 @@ impl WritePlan {
             }
         }
         writeln!(out, "  digest:  sha256:{}", text("digest"))?;
+        match self.reuse_hint {
+            None => {}
+            Some(ReuseName::Given) => writeln!(
+                out,
+                "  to send this request in a later run, add: --expect-digest {}",
+                text("digest")
+            )?,
+            Some(ReuseName::Rendered) => {
+                // The name that will be sent, not the one shown: a name the
+                // display changed could not reproduce the digest. It is
+                // printed for pasting only when it is letters, digits,
+                // spaces and `.`, `_`, `:` or `-`, which no shell reads as
+                // more than text inside quotes; any other name is pointed
+                // at instead.
+                let sent = serde_json::from_slice::<Value>(&self.body).unwrap_or(Value::Null);
+                let name = sent["displayName"].as_str().unwrap_or_default();
+                let plain = !name.is_empty()
+                    && shown["body"]["displayName"].as_str() == Some(name)
+                    && !name.starts_with('-')
+                    && name.chars().all(|character| {
+                        character.is_ascii_alphanumeric() || " ._:-".contains(character)
+                    });
+                if plain {
+                    writeln!(
+                        out,
+                        "  to send this request in a later run, add: --name \"{name}\" \
+                         --expect-digest {}",
+                        text("digest")
+                    )?;
+                } else {
+                    writeln!(
+                        out,
+                        "  to send this request in a later run, add --name with the exact \
+                         displayName of the body (in JSON, plan.body.displayName) and \
+                         --expect-digest {}",
+                        text("digest")
+                    )?;
+                }
+            }
+        }
         writeln!(out, "  effects:")?;
         for effect in list("effects") {
             writeln!(
@@ -486,6 +557,7 @@ impl PendingSources {
                     warnings: Vec::new(),
                     preflight: Vec::new(),
                     blocked: None,
+                    reuse_hint: None,
                     typed: None,
                     sources: Vec::new(),
                 },
@@ -524,6 +596,8 @@ pub enum NotApplied {
     ConfirmationRequired,
     /// The person at the terminal did not answer yes.
     Declined,
+    /// The plan's digest is not the one given with `--expect-digest`.
+    DigestMismatch,
 }
 
 impl NotApplied {
@@ -531,6 +605,7 @@ impl NotApplied {
         match self {
             Self::ConfirmationRequired => "ConfirmationRequired",
             Self::Declined => "Declined",
+            Self::DigestMismatch => "DigestMismatch",
         }
     }
 
@@ -541,8 +616,32 @@ impl NotApplied {
                  terminal without --no-input to be asked"
             }
             Self::Declined => "the write was not sent: it was declined",
+            Self::DigestMismatch => {
+                "the write was not sent: the plan's digest is not the one given with \
+                 --expect-digest, so this is not the request that was approved. Compare the \
+                 plan with the approved one; a default name holds the time, so give the \
+                 approved plan's displayName with --name"
+            }
         }
     }
+}
+
+/// A digest given with `flag` (`--expect-digest`): 64 hexadecimal
+/// characters, with or without the `sha256:` the plan prints before them,
+/// in lowercase as a plan's digest is. The error names the flag, never
+/// the value.
+pub fn expected_digest(flag: &str, value: &str) -> Result<String> {
+    let hex = match value.get(..7) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("sha256:") => &value[7..],
+        _ => value,
+    };
+    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(PurviewError::message(format!(
+            "{flag} takes the digest a plan prints: 64 hexadecimal characters, with or without \
+             sha256: before them"
+        )));
+    }
+    Ok(hex.to_ascii_lowercase())
 }
 
 /// What happens to a plan.
@@ -791,6 +890,13 @@ pub trait WriteCommand: Send {
     /// commands that use them.
     fn profiles(&self) -> bool {
         false
+    }
+
+    /// The digest given with `--expect-digest`, which the plan's must
+    /// equal: otherwise the runner sends nothing and exits 3
+    /// (`DigestMismatch`); a dry run shows the plan with a warning.
+    fn expected_digest(&self) -> Option<&str> {
+        None
     }
 
     /// The result shown after Graph accepted the write.

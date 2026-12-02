@@ -1711,3 +1711,40 @@ async fn the_resume_check_gives_the_size_when_there_is_no_report_part() {
     );
     assert!(setup.downloaded_keys().await.is_empty());
 }
+
+#[tokio::test]
+async fn expect_digest_holds_an_export_to_the_dry_run_s_request() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(json!({"value": []}), estimate(json!(GIB)))
+        .await;
+    setup.accept().await;
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let plan = run.json()["results"]["plan"].clone();
+    let digest = plan["digest"].as_str().unwrap();
+    let name = plan["body"]["displayName"].as_str().unwrap();
+    setup
+        .harness
+        .clock
+        .advance(std::time::Duration::from_secs(60));
+    let run = setup
+        .run(&["--json", "--yes", "--no-wait", "--expect-digest", digest])
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "DigestMismatch");
+    assert!(setup.posts().await.is_empty());
+    let run = setup
+        .run(&[
+            "--json",
+            "--yes",
+            "--no-wait",
+            "--name",
+            name,
+            "--expect-digest",
+            digest,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(setup.posts().await.len(), 1);
+}

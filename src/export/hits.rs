@@ -307,7 +307,6 @@ fn query_terms(query: &str) -> Result<(Vec<Term>, bool)> {
                 },
                 listed.join("; ")
             )
-            )
         };
         PurviewError::message(format!(
             "--match-query could not be read as KQL {places}; the guard's parser reads \

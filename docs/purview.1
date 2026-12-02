@@ -399,6 +399,21 @@ or
 .Li unknown
 .Pq any other read error ,
 each exiting 0; a broken sign-in or failed refresh exits 1.
+JSON
+.Li access
+is the kind of session the stored credential records:
+.Li read-write ,
+.Li read-only ,
+or
+.Li null
+when it records none.
+When a read-only session's Graph scope still lists
+.Li eDiscovery.ReadWrite.All ,
+which a read-only sign-in was given when the app was consented for it
+.Pq Observed ,
+the text form adds a
+.Li Session: read-only
+line under the scope; every write is refused in such a session.
 Reads the download token expiry from the stored credential without sending
 that token.
 Accepts no subcommand-specific flags.
@@ -1105,6 +1120,20 @@ falling back to plain-text bodies, and marks unread items with
 .Li cfbInvalid ,
 or
 .Li unsupportedClass .
+The fields
+.Li date , workload , conversationName , immutableId , locationId
+and
+.Li exportStatus
+come from the report row and are
+.Li null
+in every record without
+.Fl -report ;
+.Li sent
+and
+.Li received
+are the message's own times, read from the
+.Pa .msg .
+The summary says so when no report was given.
 Exits 4 when any item has an error, an item read has no report row under
 .Fl -report ,
 or an
@@ -1445,6 +1474,22 @@ downloads.
 .El
 .It Cm parse locations Ar ZIP
 Local command.
+For every
+.Cm parse
+command,
+.Ar ZIP
+may also be a folder that holds the files of an unzipped report.
+Its own regular files are read, under the limits of a report zip on their
+number
+.Pq every entry of the folder counts
+and on their bytes.
+No subfolder is read and no link is followed.
+A folder past a limit, a path that is a link to a folder, a report file that
+is a link or not a regular file, or a file that changes while the folder is
+read, refuses the folder with
+.Li ReportFolderRefused .
+The output is that of the zip of the same files.
+Of two files of one kind, which is a warning, the first by name is read.
 List rows of
 .Pa Locations-*.csv
 from an estimate or item report zip, sorted by

@@ -5,6 +5,7 @@ pub mod csvread;
 pub mod estimate;
 pub mod items;
 pub mod profile;
+pub mod source;
 pub mod summary;
 pub mod volume;
 
@@ -14,7 +15,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::error::{PurviewError, Result};
-use crate::zipread::{config_limit, ZipLimits, ZipReader};
+use crate::zipread::{config_limit, ZipLimits};
 use estimate::{Collection, FailedLocation, Locations, StatisticsErrors};
 use summary::{Setting, SummaryFile};
 
@@ -111,21 +112,31 @@ pub struct ReportFiles {
     /// Missing columns, as `File: Column`.
     pub missing_columns: Vec<String>,
     /// The kinds of file the zip holds more than one of, such as
-    /// `Locations`; only the first is read.
+    /// `Locations`; only the first by name is read.
     pub duplicates: Vec<&'static str>,
 }
 
 impl ReportFiles {
     /// Reads the files of the zip at `path` that this release parses.
     pub fn read(path: &Path, limits: ReportLimits) -> Result<Self> {
-        Self::read_inner(path, limits, true)
+        Self::read_inner(source::Source::zip(path, limits)?, limits, true)
+    }
+
+    /// As `read`, or the same files from the folder at `path` when it is
+    /// one (`source`), for `purview parse`.
+    pub fn read_any(path: &Path, limits: ReportLimits) -> Result<Self> {
+        Self::read_inner(source::Source::zip_or_folder(path, limits)?, limits, true)
     }
 
     /// Reads the files an action's evidence needs: every file for an
     /// estimate; for a report, `Locations-*.csv` alone, so that no other
     /// file can make its Locations unreadable.
     pub fn read_for(path: &Path, limits: ReportLimits, action: EvidenceOf) -> Result<Self> {
-        Self::read_inner(path, limits, action == EvidenceOf::Estimate)
+        Self::read_inner(
+            source::Source::zip(path, limits)?,
+            limits,
+            action == EvidenceOf::Estimate,
+        )
     }
 
     /// Whether the zip holds the evidence `action` reads.
@@ -138,8 +149,7 @@ impl ReportFiles {
 
     /// `all` reads every file this release parses; otherwise Locations
     /// alone.
-    fn read_inner(path: &Path, limits: ReportLimits, all: bool) -> Result<Self> {
-        let mut zip = ZipReader::open(path, limits.zip)?;
+    fn read_inner(mut zip: source::Source, limits: ReportLimits, all: bool) -> Result<Self> {
         let kind = Kind::of(zip.names());
         let record = limits.record_bytes;
         let mut missing_columns = Vec::new();

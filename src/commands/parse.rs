@@ -68,7 +68,8 @@ impl What {
     }
 }
 
-/// Reads the zip at `path` and prints what `what` asks for.
+/// Reads the zip at `path`, or the folder of an unzipped report's files
+/// there, and prints what `what` asks for.
 pub fn run(
     env: &mut Env,
     output: &OutputOptions,
@@ -77,34 +78,46 @@ pub fn run(
     what: What,
 ) -> Result<Produced> {
     // The path is the user's own argument and is not repeated.
-    let files = ReportFiles::read(path, limits).map_err(|error| match error {
+    let noun = crate::report::source::noun(path);
+    let files = ReportFiles::read_any(path, limits).map_err(|error| unreadable(error, noun))?;
+    warn_missing_columns_of(&mut env.stderr, &files, noun);
+    match what {
+        What::Locations(filters) => locations(env, output, &files, filters, noun),
+        What::Failures => failures(env, output, &files, noun),
+        What::Summary => summary(env, output, &files, noun),
+    }
+}
+
+/// An I/O error as a message that names the kind of path given (`noun`:
+/// `zip` or `folder`) and never the path.
+fn unreadable(error: PurviewError, noun: &str) -> PurviewError {
+    match error {
         PurviewError::Io(io) => {
-            PurviewError::message(format!("the zip given cannot be read: {}", io.kind()))
+            PurviewError::message(format!("the {noun} given cannot be read: {}", io.kind()))
         }
         other => other,
-    })?;
-    warn_missing_columns(&mut env.stderr, &files);
-    match what {
-        What::Locations(filters) => locations(env, output, &files, filters),
-        What::Failures => failures(env, output, &files),
-        What::Summary => summary(env, output, &files),
     }
 }
 
 /// A warning for each column the parser looked for and did not find.
 pub fn warn_missing_columns(log: &mut dyn Write, files: &ReportFiles) {
+    warn_missing_columns_of(log, files, "zip");
+}
+
+/// `warn_missing_columns` for a `noun` of `zip` or `folder`.
+fn warn_missing_columns_of(log: &mut dyn Write, files: &ReportFiles, noun: &str) {
     if !files.missing_columns.is_empty() {
         let _ = writeln!(
             log,
-            "warning: columns missing from the zip's files: {}",
+            "warning: columns missing from the {noun}'s files: {}",
             files.missing_columns.join(", ")
         );
     }
     if !files.duplicates.is_empty() {
         let _ = writeln!(
             log,
-            "warning: the zip holds more than one file of these kinds, and only the first of \
-             each was read: {}",
+            "warning: the {noun} holds more than one file of these kinds, and only the first \
+             of each was read: {}",
             files.duplicates.join(", ")
         );
     }
@@ -135,11 +148,12 @@ fn locations(
     output: &OutputOptions,
     files: &ReportFiles,
     filters: LocationFilters,
+    noun: &str,
 ) -> Result<Produced> {
     let Some(locations) = &files.locations else {
-        return Err(PurviewError::NotAReportZip(
-            "the zip has no Locations-*.csv, so it is not an estimate or report zip".into(),
-        ));
+        return Err(PurviewError::NotAReportZip(format!(
+            "the {noun} has no Locations-*.csv, so it is not an estimate or report {noun}"
+        )));
     };
     let mut rows: Vec<LocationRow> = locations
         .rows
@@ -199,18 +213,22 @@ pub fn failure_cells(failure: &FailedLocation, env: &Env) -> Vec<String> {
     ]
 }
 
-fn failures(env: &mut Env, output: &OutputOptions, files: &ReportFiles) -> Result<Produced> {
+fn failures(
+    env: &mut Env,
+    output: &OutputOptions,
+    files: &ReportFiles,
+    noun: &str,
+) -> Result<Produced> {
     if files.locations.is_none() && files.statistics_errors.is_none() {
-        return Err(PurviewError::NotAReportZip(
-            "the zip has neither Locations-*.csv nor Statistics-*.csv, so it is not an estimate \
-             or report zip"
-                .into(),
-        ));
+        return Err(PurviewError::NotAReportZip(format!(
+            "the {noun} has neither Locations-*.csv nor Statistics-*.csv, so it is not an \
+             estimate or report {noun}"
+        )));
     }
     if files.kind == crate::report::Kind::Estimate && files.locations.is_none() {
         let _ = writeln!(
             env.stderr,
-            "warning: the estimate zip has no Locations-*.csv; only Statistics errors are shown"
+            "warning: the estimate {noun} has no Locations-*.csv; only Statistics errors are shown"
         );
     }
     let failed = files.failed_locations();
@@ -230,11 +248,16 @@ fn failures(env: &mut Env, output: &OutputOptions, files: &ReportFiles) -> Resul
     Ok(Produced::success(None))
 }
 
-fn summary(env: &mut Env, output: &OutputOptions, files: &ReportFiles) -> Result<Produced> {
+fn summary(
+    env: &mut Env,
+    output: &OutputOptions,
+    files: &ReportFiles,
+    noun: &str,
+) -> Result<Produced> {
     if files.summary.is_none() && files.settings.is_none() {
-        return Err(PurviewError::NotAReportZip(
-            "the zip has neither Summary-*.csv nor Settings-*.csv".into(),
-        ));
+        return Err(PurviewError::NotAReportZip(format!(
+            "the {noun} has neither Summary-*.csv nor Settings-*.csv"
+        )));
     }
     if output.format == OutputFormat::Json {
         let value = json!({
@@ -316,7 +339,7 @@ pub fn items(
     let read = {
         let stdout = &mut env.stdout;
         let redactor = env.redactor.clone();
-        items::read(&request.zip, limits, &request.filters, |row| {
+        items::read_any(&request.zip, limits, &request.filters, |row| {
             if !request.all_rows {
                 dedup.add(row)?;
                 // A document past the limit is certain to be refused: stop
@@ -349,8 +372,8 @@ pub fn items(
     // The path is the user's own argument and is not repeated. A failed
     // stdout under --all-rows keeps its own error, for cli to report.
     let tally = read.map_err(|error| match error {
-        PurviewError::Io(io) if !env.stdout.has_failed() => {
-            PurviewError::message(format!("the zip given cannot be read: {}", io.kind()))
+        PurviewError::Io(_) if !env.stdout.has_failed() => {
+            unreadable(error, crate::report::source::noun(&request.zip))
         }
         other => other,
     })?;
@@ -431,6 +454,7 @@ pub fn profile(
 ) -> Result<Produced> {
     let read = profile::read(
         &request.zip,
+        true,
         limits,
         &request.filters,
         request.max_unique,
@@ -438,12 +462,7 @@ pub fn profile(
         request.options,
     )
     // The path is the user's own argument and is not repeated.
-    .map_err(|error| match error {
-        PurviewError::Io(io) => {
-            PurviewError::message(format!("the zip given cannot be read: {}", io.kind()))
-        }
-        other => other,
-    })?;
+    .map_err(|error| unreadable(error, crate::report::source::noun(&request.zip)))?;
     items_summary(
         &mut env.stderr,
         "parse profile",

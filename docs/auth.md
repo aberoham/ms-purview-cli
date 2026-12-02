@@ -31,7 +31,10 @@ The token cannot say which kind of session it is: the identity platform grants
 every permission consented for the app, whatever the sign-in asked for
 (Observed). So `auth login` records the kind in the stored credential, as
 `"access": "read-write"` or `"read-only"`, and the write commands go by that
-record. A credential stored by v0.1, which has no record, can read and download
+record. `purview auth status` shows it: `--json` has the same `access` field,
+and when a read-only session's Graph scope lists `eDiscovery.ReadWrite.All`,
+the text form adds a `Session: read-only` line under the scope that says the
+tool refuses every write in this session. A credential stored by v0.1, which has no record, can read and download
 as before, but every write refuses it with `ReadOnlySession` until you run
 `purview auth login` again. A refresh keeps the record as it was. Each sign-in
 also gets a random id that its refreshes keep: if you sign in again while

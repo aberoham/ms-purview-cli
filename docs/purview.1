@@ -102,6 +102,7 @@
 .Op Fl -reason Ar TEXT
 .Op Fl -agreed-term Ar TEXT
 .No ...
+.Op Fl -expect-digest Ar SHA256
 .Op Fl -allow-concurrent
 .Op Fl -no-wait
 .Op Fl -no-download
@@ -120,6 +121,7 @@
 .Op Fl -reason Ar TEXT
 .Op Fl -agreed-term Ar TEXT
 .No ...
+.Op Fl -expect-digest Ar SHA256
 .Op Fl -allow-concurrent
 .Op Fl -no-wait
 .Op Fl -no-download
@@ -874,6 +876,24 @@ Word or phrase agreed as a specific name for this command and recorded in the
 report description, unless
 .Li guard.generic_terms
 lists it, in which case it is dropped.
+.It Fl -expect-digest Ar SHA256
+Send only if the plan's digest is
+.Ar SHA256 ,
+the digest an earlier plan printed, with or without
+.Li sha256\&:
+before it.
+Otherwise nothing is sent and the command exits 3 with
+.Li DigestMismatch ;
+a dry run prints the plan with a warning and exits 0.
+The default name holds the time, so give the earlier plan's
+.Li displayName
+with
+.Fl -name
+as well, unless the earlier run was given
+.Fl -name ;
+the plan for a person says which options to add.
+The digest covers the request's method, path and body, not the search's query,
+which the command checks itself before it sends.
 .It Fl -allow-concurrent
 Proceed even if an unfinished item report or export in the case may be a
 duplicate.
@@ -998,6 +1018,24 @@ Word or phrase agreed as a specific name for this command and recorded in the
 export description, unless
 .Li guard.generic_terms
 lists it, in which case it is dropped.
+.It Fl -expect-digest Ar SHA256
+Send only if the plan's digest is
+.Ar SHA256 ,
+the digest an earlier plan printed, with or without
+.Li sha256\&:
+before it.
+Otherwise nothing is sent and the command exits 3 with
+.Li DigestMismatch ;
+a dry run prints the plan with a warning and exits 0.
+The default name holds the time, so give the earlier plan's
+.Li displayName
+with
+.Fl -name
+as well, unless the earlier run was given
+.Fl -name ;
+the plan for a person says which options to add.
+The digest covers the request's method, path and body, not the search's query,
+which the command checks itself before it sends.
 .It Fl -allow-concurrent
 Proceed even if an unfinished item report or export in the case may be a
 duplicate.
@@ -2057,6 +2095,13 @@ is not set, the plan is printed to standard error followed by
 otherwise no Purview write is sent and the command exits 3 with
 .Li ConfirmationRequired
 .Pq or Li Declined No if refused at the prompt .
+A plan whose digest is not the one given with
+.Fl -expect-digest
+is never sent and no one is asked: the command exits 3 with
+.Li DigestMismatch ,
+or under
+.Fl -dry-run
+prints the plan with a warning and exits 0.
 .It
 For
 .Cm case close , estimate , report ,
@@ -2465,9 +2510,12 @@ prints
 .It 3
 Write not applied: approval required without
 .Fl -yes
-.Pq Li ConfirmationRequired
-or operator declined the interactive prompt
-.Pq Li Declined .
+.Pq Li ConfirmationRequired ,
+operator declined the interactive prompt
+.Pq Li Declined ,
+or the plan's digest is not the one given with
+.Fl -expect-digest
+.Pq Li DigestMismatch .
 No Purview write was sent.
 Under
 .Fl -json ,

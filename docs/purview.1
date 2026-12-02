@@ -1672,10 +1672,14 @@ Print
 .Li purview <version> <commit> <target> ,
 or the same fields under
 .Fl -json .
-Source builds report
+A release, and a build installed by
+.Pa contrib/install.sh
+from a git checkout, report the commit; any other source build reports
 .Li unknown
 .Pq JSON Li null
-for the commit.
+unless
+.Ev PURVIEW_BUILD_COMMIT
+was set when it was compiled.
 Accepts no subcommand-specific flags.
 .El
 .Sh GLOBAL OPTIONS

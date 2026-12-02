@@ -2017,3 +2017,124 @@ async fn profile_needs_the_download_and_good_settings_before_any_request() {
     let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
     assert!(message.contains("identity.domain_aliases"), "{message}");
 }
+
+/// A dry run's digest and the name it resolved.
+async fn dry_run_plan(setup: &Setup) -> (String, String) {
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let plan = &run.json()["results"]["plan"];
+    (
+        plan["digest"].as_str().unwrap().to_owned(),
+        plan["body"]["displayName"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn expect_digest_holds_a_later_run_to_the_dry_run_s_request() {
+    let mut setup = Setup::new().await;
+    setup.ready(false).await;
+    let (digest, name) = dry_run_plan(&setup).await;
+    // The approval comes a minute later: the default name has changed.
+    setup.harness.clock.advance(Duration::from_secs(60));
+    let run = setup
+        .run(&[
+            "--json",
+            "--yes",
+            "--no-download",
+            "--expect-digest",
+            &digest,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    let document = run.json();
+    assert_eq!(document["applied"], false);
+    assert_eq!(document["error"]["code"], "DigestMismatch");
+    assert_ne!(document["plan"]["digest"], digest.as_str());
+    assert_ne!(document["plan"]["body"]["displayName"], name.as_str());
+    assert!(setup.posts().await.is_empty());
+    assert!(run.stderr().is_empty(), "{}", run.stderr());
+    // With the dry run's name the request is the same one, and is sent.
+    // The digest is taken as the plan prints it, too.
+    let printed = format!("sha256:{}", digest.to_ascii_uppercase());
+    let run = setup
+        .run(&[
+            "--json",
+            "--yes",
+            "--no-download",
+            "--name",
+            &name,
+            "--expect-digest",
+            &printed,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.json()["results"]["plan"]["digest"], digest.as_str());
+    assert_eq!(setup.post_body().await["displayName"], name.as_str());
+}
+
+#[tokio::test]
+async fn a_digest_that_differs_stops_a_dry_run_and_a_human_run_too() {
+    let mut setup = Setup::new().await;
+    setup.ready(false).await;
+    let other = "0".repeat(64);
+    let run = setup
+        .run(&["--json", "--dry-run", "--expect-digest", &other])
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "DigestMismatch");
+    // A person sees the plan that was made, then why it was not sent, and
+    // is not asked.
+    let run = setup.run(&["--yes", "--expect-digest", &other]).await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stderr());
+    let stderr = run.stderr();
+    assert!(stderr.contains("Plan: purview report"), "{stderr}");
+    assert!(stderr.contains("--expect-digest"), "{stderr}");
+    assert!(!stderr.contains("Apply?"), "{stderr}");
+    assert!(!stderr.contains("in a later run"), "{stderr}");
+    assert!(run.stdout().is_empty(), "{}", run.stdout());
+    assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn the_plan_for_a_person_says_how_a_later_run_is_held_to_it() {
+    let mut setup = Setup::new().await;
+    setup.ready(false).await;
+    let (digest, name) = dry_run_plan(&setup).await;
+    let run = setup.run(&["--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let line = format!(
+        "  to send this request in a later run, add: --name '{name}' --expect-digest {digest}\n"
+    );
+    assert!(run.stdout().contains(&line), "{}", run.stdout());
+    // A name a shell would not take in single quotes is pointed at.
+    let run = setup.run(&["--dry-run", "--name", "Alex's report"]).await;
+    let stdout = run.stdout();
+    assert!(
+        stdout.contains("add --name with the displayName above and --expect-digest "),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("--name 'Alex"), "{stdout}");
+    // The JSON plan has no key for it.
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    assert!(!run.stdout().contains("later run"), "{}", run.stdout());
+}
+
+#[tokio::test]
+async fn expect_digest_is_checked_before_any_request_and_never_repeated() {
+    let setup = Setup::new().await;
+    for value in [
+        "",
+        "abc123",
+        &"g".repeat(64),
+        &format!("md5:{}", "a".repeat(64)),
+    ] {
+        let run = setup
+            .run(&["--json", "--yes", "--expect-digest", value])
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{value}: {}", run.stdout());
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(message.contains("--expect-digest"), "{message}");
+        assert!(value.is_empty() || !message.contains(value), "{message}");
+    }
+    assert!(setup.graph_requests().await.is_empty());
+}

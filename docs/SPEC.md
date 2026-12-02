@@ -161,7 +161,7 @@ nothing else on stdout, whatever the exit code; their summary and any reasons go
 |---|---|---|
 | 0 | Success, including a write applied or a `--dry-run` | `{"results": …, "count": …}`. For a write, `results` is `{"applied": true|false, "plan": {…}, "result": {…}|null}` and `count` is 1. `--results-only` prints that inner object |
 | 1 | Failure, including argument errors, guard refusals and `WriteRefused` | `{"error": {"code", "status", "message"}}` |
-| 3 | Write not applied: no `--yes` in a non-interactive run, or the user declined | `{"plan": {…}, "applied": false, "error": {"code": "ConfirmationRequired" or "Declined", "status": 0, "message"}}` |
+| 3 | Write not applied: no `--yes` in a non-interactive run, the user declined, or the plan's digest is not the one given with `--expect-digest` | `{"plan": {…}, "applied": false, "error": {"code": "ConfirmationRequired", "Declined" or "DigestMismatch", "status": 0, "message"}}` |
 | 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, or items that failed to parse or join | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, with `resultInfo` in the message. The envelope is printed whole even under `--results-only` |
 | 5 | Wait deadline reached | Operation waits: `{"caseId", "operationId", "status", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`. Case-close waits: `{"caseId", "caseStatus", "elapsedSeconds", "resume": ["purview case get <case>"], "error": {"code": "WaitTimeout", …}}` |
 | 130 | Interrupted (Ctrl-C) while waiting or downloading (`download`, `operation get --check`, and the download of `estimate`, `report` and `export create`) | As exit 5, with code `Interrupted`. `download` alone prints `results` and `count` for the files already published, with `error` beside them, whole even under `--results-only` (section 3.5) |
@@ -781,7 +781,8 @@ Settled in PR 4.1:
 - `export create` runs the preflight, the size limit, the recheck and the reconciliation of
   `report`, with the same flags (`--name`, the Teams context choice, `--allow-generic`,
   `--allow-large`, `--reason`, `--allow-concurrent`, `--no-wait`, `--no-download`,
-  `--strict`, the timing flags and `--out`). `naming.export_name` is rendered with
+  `--strict`, the timing flags and `--out`, and `--expect-digest` of section 6.2).
+  `naming.export_name` is rendered with
   `{action}` `export`.
 - The answer must be 202, and the operation the `Location` header names must be an
   `exportResult` operation with export detail before any file is fetched; anything else is
@@ -2602,6 +2603,14 @@ audit log, not to a log inside the case (Docs).
     asks for the case name instead (PR 2.7).
   - `--yes`: approve.
   - Non-interactive or `--no-input` without `--yes`: exit 3.
+  - `--expect-digest <sha256>` on `report` and `export create` (#82): the value is 64
+    hexadecimal characters, with or without `sha256:` before them, checked before sign-in.
+    When the plan's digest differs, nothing is sent and no one is asked: exit 3 with
+    `DigestMismatch` and the plan, under `--dry-run` and `--yes` too. The preflight reads
+    still run. A blocked plan is refused first. The default `naming.export_name` holds the
+    time, so the human plan of a run without the flag ends its digest line with the
+    `--name` and `--expect-digest` to give a later run; the JSON plan has no key for it.
+    The digest does not cover the search's query, which the recheck reads before the send.
 - **`ApprovedWrite`** can only be built by `safety::approve(plan, Approval)`, which only
   `safety::decide` calls, and only the write runner in `cli` calls `decide` and
   `GraphClient::send_write` (a source scan checks both). `send_write` takes it by value, so

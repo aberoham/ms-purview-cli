@@ -146,6 +146,10 @@ way:
 2. Show the plan to the requester: the effects, the warnings and the
    preflight results.
 3. After the requester approves, run the same command with `--yes`.
+   For `report` and `export create`, also add the `--name` and
+   `--expect-digest` that the plan printed after its digest: their default
+   name holds the time, and with both the run sends the request that was
+   approved or exits 3 (`DigestMismatch`) without sending.
 
 Never add `--yes` to a command whose plan the requester has not seen. A
 write is sent once and never retried. If it fails with

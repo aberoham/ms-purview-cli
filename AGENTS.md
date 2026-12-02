@@ -448,7 +448,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   method, path and body, effects, warnings, preflight), `decide` (dry run,
   `--yes`, the `Apply? [y/N]` prompt, or the typed name a plan asks for,
   through `Env`'s `Input`, exit 3 as
-  `ConfirmationRequired` or `Declined`), `ApprovedWrite`, which only
+  `ConfirmationRequired` or `Declined`), `expected_digest` (the check of an
+  `--expect-digest` value; a command returns it from
+  `WriteCommand::expected_digest`, and `cli`'s runner exits 3 with
+  `DigestMismatch` instead of calling `decide` when the plan's digest
+  differs, on a dry run too), `ApprovedWrite`, which only
   `approve` builds from an `Approval` only this module makes, and the
   `WriteCommand` trait (`check`, `plan`, `applied`, `reconcile`, which
   returns `Reconciled`: candidates by id, and notes). `check`

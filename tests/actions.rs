@@ -2195,3 +2195,29 @@ async fn after_running_sends_nothing_when_the_reread_of_the_search_ends_after_th
     assert_eq!(document["waitingFor"], json!([]));
     assert!(setup.posts().await.is_empty());
 }
+
+#[tokio::test]
+async fn the_plan_warns_that_an_estimate_cannot_split_its_total_between_ored_terms() {
+    let setup = Setup::new().await;
+    let mut search = fixture_value(&setup.harness, "search-get-mailboxes.json");
+    search["contentQuery"] =
+        json!("participants:alex@contoso.example AND (\"orders-api\" OR \"billing-api\")");
+    setup.preflight(search, json!({"value": []})).await;
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(warnings.contains("the query ORs 2 terms"), "{warnings}");
+    assert!(!warnings.contains("billing-api"), "{warnings}");
+    // The fixture's query has one term, and no such warning.
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            fixture_value(&setup.harness, "search-get-mailboxes.json"),
+            json!({"value": []}),
+        )
+        .await;
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(!warnings.contains("ORs"), "{warnings}");
+}

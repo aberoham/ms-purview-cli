@@ -207,6 +207,7 @@ impl WriteCommand for Estimate {
                 operation.describe()
             ));
         }
+        warnings.extend(super::action::or_terms_warning(&query));
         warnings.extend(crate::kql::guard::agreed_line(&self.flags.agreed_terms));
         warnings.extend(crate::kql::guard::overridden_agreed_warning(
             &self.overridden_agreed,

@@ -68,6 +68,68 @@ pub fn copilot_warning(query: &str) -> Option<String> {
     })
 }
 
+/// The plan warning of an estimate whose query ORs several text terms: an
+/// estimate gives one total for the whole query, and its files hold no
+/// count for each term (Observed, `docs/api-notes.md`), so a term that
+/// brings most of the hits cannot be told from the total (#47). `None`
+/// for a query with no such OR, or one that cannot be parsed (the guard
+/// refuses those). Words, phrases and `subject:` values count as terms, and an OR
+/// inside a NOT is left out, since it removes hits.
+pub fn or_terms_warning(query: &str) -> Option<String> {
+    use crate::kql::lexer::Restriction;
+    use crate::kql::parser::{LeafKind, Node};
+    fn has_text(node: &Node) -> bool {
+        match node {
+            Node::Leaf(leaf) => matches!(
+                leaf.kind,
+                LeafKind::Word(_)
+                    | LeafKind::Phrase(_)
+                    | LeafKind::Restriction(Restriction::Subject { .. })
+            ),
+            Node::Not { .. } => false,
+            Node::Group { inner, .. } => has_text(inner),
+            Node::And(children) | Node::Or(children) => children.iter().any(has_text),
+        }
+    }
+    // The alternatives with text of the OR at `node`, an OR in brackets
+    // inside it counted by its own alternatives: `(a OR b) OR c` is three.
+    fn alternatives(node: &Node) -> usize {
+        match node {
+            Node::Group { inner, .. } => alternatives(inner),
+            Node::Or(children) => children.iter().map(alternatives).sum(),
+            other => usize::from(has_text(other)),
+        }
+    }
+    // The most alternatives that any one OR of the query has.
+    fn widest(node: &Node) -> usize {
+        match node {
+            Node::Leaf(_) | Node::Not { .. } => 0,
+            Node::Group { inner, .. } => widest(inner),
+            Node::And(children) => children.iter().map(widest).max().unwrap_or(0),
+            Node::Or(children) => children
+                .iter()
+                .map(widest)
+                .max()
+                .unwrap_or(0)
+                .max(alternatives(node)),
+        }
+    }
+    let node = crate::kql::parser::parse(query).ok()?;
+    let terms = widest(&node);
+    (terms >= 2).then(|| or_terms_text(terms))
+}
+
+/// The text of `or_terms_warning` for an OR of `terms` alternatives. It
+/// holds no word of the query, which is tenant text.
+fn or_terms_text(terms: usize) -> String {
+    format!(
+        "the query ORs {terms} terms or groups of terms: the estimate gives one total for the \
+         whole query and no count for each, so which of them brings the hits cannot be read \
+         from it. To test one, estimate a search whose query keeps the rest of this one and \
+         holds that alternative alone"
+    )
+}
+
 /// The plan warning for a search with OneDrive or site sources whose query
 /// restricts by an address property: documents have authors, not
 /// participants, so such a restriction may leave them out (Assumption).
@@ -1538,6 +1600,62 @@ pub fn resume_check(after: &After<'_>, case: CaseId, operation: &OperationId) ->
     vec![format!(
         "purview --account={account} operation get {case} {operation} --wait --check"
     )]
+}
+
+#[cfg(test)]
+mod or_terms_tests {
+    use super::{or_terms_text, or_terms_warning};
+
+    #[test]
+    fn a_query_that_ors_several_terms_is_warned_about_with_their_count() {
+        // The whole text is compared, so that no word of a query can be
+        // added to it unseen.
+        for (query, terms) in [
+            (
+                "participants:alex@contoso.example AND (orders-api OR \"billing run\")",
+                2,
+            ),
+            (
+                "orders-api OR billing-api OR (ledger AND sent>=2026-01-01)",
+                3,
+            ),
+            // An OR in brackets inside an OR adds its alternatives.
+            ("(orders-api OR billing-api) OR ledger", 3),
+            ("orders-api OR (billing-api OR (ledger OR invoices))", 4),
+            // Each alternative may be a group of terms.
+            ("(orders-api AND billing-api) OR (ledger AND invoices)", 2),
+            // A subject: value is a text term, as in the guard.
+            ("subject:orders-api OR subject:billing-api", 2),
+            ("subject:\"orders api\" OR subject:\"billing run\"", 2),
+            ("orders-api OR billing-api OR subject:ledger", 3),
+            ("orders* OR billing*", 2),
+            // Two ORs joined by AND: the widest is counted.
+            (
+                "(orders-api OR billing-api) AND (ledger OR invoices OR payroll)",
+                3,
+            ),
+        ] {
+            assert_eq!(
+                or_terms_warning(query),
+                Some(or_terms_text(terms)),
+                "{query}"
+            );
+        }
+        let text = or_terms_text(2);
+        assert!(text.starts_with("the query ORs 2 terms or groups of terms:"));
+        // One term, an OR of restrictions that hold no text, and an OR inside a NOT
+        // are not several terms whose hits add up.
+        for query in [
+            "orders-api AND participants:alex@contoso.example",
+            "orders-api AND (kind:email OR kind:microsoftteams)",
+            "orders-api AND NOT (draft OR test)",
+            "orders-api OR kind:email",
+            "orders-api AND (participants:alex@contoso.example OR participants:sam@contoso.example)",
+            "not ( a query",
+        ] {
+            assert_eq!(or_terms_warning(query), None, "{query}");
+        }
+    }
 }
 
 #[cfg(test)]

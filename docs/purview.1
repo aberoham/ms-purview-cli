@@ -1540,6 +1540,22 @@ Fetch each candidate operation individually
 for its true action, counts, and files.
 A candidate with a missing or invalid operation identifier is not fetched; a
 warning says so, and its list record is shown as it came.
+A candidate that cannot be fetched, or has no valid identifier, keeps its list
+record and is marked: its
+.Li ACTION
+ends in
+.Li "(not read)" ,
+and its JSON record has
+.Li resolveError ,
+the error's
+.Li code
+and
+.Li status .
+It is kept whatever
+.Fl -action
+says, the other candidates are still fetched, and the command exits 4 with
+the list.
+A sign-in that fails still ends the command with exit 1.
 .El
 .It Cm operation get Ar CASE Ar OP
 Show one operation: status, counts, result info, and files
@@ -2699,6 +2715,10 @@ Occurs on:
 operation finished with
 .Li partiallySucceeded , failed , submissionFailed ,
 or an unknown terminal status.
+.It
+.Cm operation list Fl -resolve :
+an operation could not be read
+.Pq Li OperationNotRead .
 .It
 .Cm download :
 a file the operation lists cannot be downloaded

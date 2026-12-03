@@ -1328,7 +1328,10 @@ enum OperationCommand {
 List a case's operations. The list shows both item reports and exports as \
 exportResult, so their ACTION reads exportResult?, and --action report or \
 --action export needs --resolve, which reads each operation on its own (four \
-at a time) for its true action, counts and files.",
+at a time) for its true action, counts and files. An operation that cannot \
+be read keeps its list record, marked \"(not read)\" in ACTION and with \
+resolveError in JSON, is kept whatever --action says, and the command exits \
+4 with the list; a sign-in that fails still ends it.",
         after_help = "\
 Examples:
   purview operation list <case>

@@ -162,7 +162,7 @@ nothing else on stdout, whatever the exit code; their summary and any reasons go
 | 0 | Success, including a write applied or a `--dry-run` | `{"results": …, "count": …}`. For a write, `results` is `{"applied": true|false, "plan": {…}, "result": {…}|null}` and `count` is 1. `--results-only` prints that inner object |
 | 1 | Failure, including argument errors, guard refusals and `WriteRefused` | `{"error": {"code", "status", "message"}}` |
 | 3 | Write not applied: no `--yes` in a non-interactive run, the user declined, or the plan's digest is not the one given with `--expect-digest` | `{"plan": {…}, "applied": false, "error": {"code": "ConfirmationRequired", "Declined" or "DigestMismatch", "status": 0, "message"}}` |
-| 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, or items that failed to parse or join | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, with `resultInfo` in the message. The envelope is printed whole even under `--results-only` |
+| 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, items that failed to parse or join, or an operation `operation list --resolve` could not read | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, with `resultInfo` in the message. The envelope is printed whole even under `--results-only` |
 | 5 | Wait deadline reached | The wait of `--after-running`: `{"caseId", "waitingFor", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`, with nothing sent. Operation waits: `{"caseId", "operationId", "status", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`. Case-close waits: `{"caseId", "caseStatus", "elapsedSeconds", "resume": ["purview case get <case>"], "error": {"code": "WaitTimeout", …}}` |
 | 130 | Interrupted (Ctrl-C) while waiting or downloading (`download`, `operation get --check`, and the download of `estimate`, `report` and `export create`) | As exit 5, with code `Interrupted`. `download` alone prints `results` and `count` for the files already published, with `error` beside them, whole even under `--results-only` (section 3.5) |
 
@@ -856,7 +856,15 @@ The list response has base fields only, and it shows an `exportReport` operation
 `--resolve` fetches each operation individually, at most 4 at a time, and reports the true
 action, the counts and the files. Only entries that could pass `--action` and `--status` on
 their list record are fetched, and both filters apply again to the fetched record. JSON
-marks `actionSource: "list" | "get"` on each record. Any failed fetch fails the command.
+marks `actionSource: "list" | "get"` on each record.
+
+A fetch that fails, or an entry with no valid id, does not end the command (#116). The
+entry keeps its list record: its `ACTION` ends in ` (not read)`, and its JSON record has
+`resolveError: {"code", "status"}` (`InvalidOperationId` with status 0 for a missing id).
+It is kept whatever `--action` says, because its list record cannot tell a report from an
+export. The other fetches go on, and the command exits 4 with the whole envelope and an
+`Incomplete` outcome whose reasons are `OperationNotRead`, one per such entry, naming the
+operation id. A token that cannot be had (`TokenUnavailable`) still fails the command.
 
 `--status` takes `notStarted`, `running`, `succeeded`, `partiallySucceeded`, `failed` or
 `submissionFailed`, ignoring case. Columns: `ID`, `ACTION`, `STATUS`, `CREATED`, `COMPLETED`,

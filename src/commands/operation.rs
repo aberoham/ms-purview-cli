@@ -164,17 +164,19 @@ pub async fn list(
         .iter()
         .filter_map(|entry| {
             let (code, status) = entry.not_read.as_ref()?;
-            let id = sanitize(&crate::redact::shown(
-                entry.record.id.as_deref().unwrap_or("?"),
-                &session.env.redactor,
-            ));
+            // Only an id that passes the check is repeated: any other
+            // string is tenant text.
+            let which = match entry.record.id.as_deref().and_then(OperationId::parse) {
+                Some(id) => format!("operation {id}"),
+                None => "an operation with no valid id".to_owned(),
+            };
             let why = match status {
                 0 => code.clone(),
                 status => format!("{code}, HTTP {status}"),
             };
             Some(json!({
                 "code": "OperationNotRead",
-                "message": format!("operation {id} could not be read ({why})"),
+                "message": format!("{which} could not be read ({why})"),
             }))
         })
         .collect();
@@ -265,9 +267,12 @@ pub async fn list(
         .collect();
     let rows = shown_rows(session, rows);
     write_rows(&mut session.env.stdout, session.output, LIST_COLUMNS, &rows)?;
-    if entries
-        .iter()
-        .any(|entry| entry.record.action(entry.source) == Action::ExportReportOrResult)
+    // With --resolve, an exportResult? row is one that could not be read,
+    // which the warning above explains.
+    if !filters.resolve
+        && entries
+            .iter()
+            .any(|entry| entry.record.action(entry.source) == Action::ExportReportOrResult)
     {
         let _ = writeln!(
             session.env.stderr,
@@ -330,10 +335,23 @@ async fn resolve(session: &mut Session<'_>, case: CaseId, entries: &mut [Entry])
             entries[index].not_read = Some(("NotSent".to_owned(), 0));
             continue;
         };
+        let requested = entries[index]
+            .record
+            .id
+            .as_deref()
+            .and_then(OperationId::parse);
         match read.and_then(|body| {
-            OperationRecord::from_value(body).ok_or_else(|| {
+            let record = OperationRecord::from_value(body).ok_or_else(|| {
                 PurviewError::message("Graph returned an operation that is not an object")
-            })
+            })?;
+            // The record must be the operation asked for, or the row would
+            // lose the id the list gave.
+            if record.id.as_deref().and_then(OperationId::parse) != requested {
+                return Err(PurviewError::message(
+                    "Graph returned an operation without the id asked for",
+                ));
+            }
+            Ok(record)
         }) {
             Ok(record) => {
                 entries[index] = Entry {
@@ -347,6 +365,12 @@ async fn resolve(session: &mut Session<'_>, case: CaseId, entries: &mut [Entry])
             }
             Err(error) => {
                 let (code, status) = error.metadata();
+                // A record Graph answered but the tool cannot use has no
+                // code of its own.
+                let code = match code {
+                    "CommandFailed" => "UnusableRecord",
+                    code => code,
+                };
                 entries[index].not_read = Some((code.to_owned(), status));
             }
         }

@@ -858,13 +858,16 @@ action, the counts and the files. Only entries that could pass `--action` and `-
 their list record are fetched, and both filters apply again to the fetched record. JSON
 marks `actionSource: "list" | "get"` on each record.
 
-A fetch that fails, or an entry with no valid id, does not end the command (#116). The
-entry keeps its list record: its `ACTION` ends in ` (not read)`, and its JSON record has
-`resolveError: {"code", "status"}` (`InvalidOperationId` with status 0 for a missing id).
+A fetch that fails, a fetched record without the id asked for, or an entry with no valid
+id, does not end the command (#116). The entry keeps its list record: its `ACTION` ends in
+` (not read)`, and its JSON record has `resolveError: {"code", "status"}`: Graph's code and
+status, `UnusableRecord` with status 0 for a record that is not an object or has another
+id, or `InvalidOperationId` with status 0 for a missing or invalid id.
 It is kept whatever `--action` says, because its list record cannot tell a report from an
 export. The other fetches go on, and the command exits 4 with the whole envelope and an
 `Incomplete` outcome whose reasons are `OperationNotRead`, one per such entry, naming the
-operation id. A token that cannot be had (`TokenUnavailable`) still fails the command.
+operation id when it is valid and never repeating one that is not. The table's footer
+about `exportResult?` is left out under `--resolve`. A token that cannot be had (`TokenUnavailable`) still fails the command.
 
 `--status` takes `notStarted`, `running`, `succeeded`, `partiallySucceeded`, `failed` or
 `submissionFailed`, ignoring case. Columns: `ID`, `ACTION`, `STATUS`, `CREATED`, `COMPLETED`,

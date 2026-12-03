@@ -1538,10 +1538,10 @@ or
 Fetch each candidate operation individually
 .Pq up to 4 concurrently
 for its true action, counts, and files.
-A candidate with a missing or invalid operation identifier is not fetched; a
-warning says so, and its list record is shown as it came.
-A candidate that cannot be fetched, or has no valid identifier, keeps its list
-record and is marked: its
+A candidate with a missing or invalid operation identifier is not fetched, and
+a warning says so.
+Such a candidate, and one whose fetch fails or returns a record without the
+identifier asked for, keeps its list record and is marked: its
 .Li ACTION
 ends in
 .Li "(not read)" ,

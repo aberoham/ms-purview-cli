@@ -1808,7 +1808,8 @@ async fn a_failed_resolve_read_with_trace_and_verbose_leaks_no_secret() {
         }
         argv.extend_from_slice(&["operation", "list", CASE, "--resolve"]);
         let run = harness.run(&argv).await;
-        assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
+        // The failed read leaves that entry unread and the list incomplete.
+        assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
         let mut values: Vec<&str> = CANARIES.to_vec();
         values.extend(["canary-sig-0001", "canary-sig-0002", "canary-sig-0007"]);
         harness.assert_absent(&run, &values);
@@ -1825,8 +1826,8 @@ async fn a_failed_resolve_read_with_trace_and_verbose_leaks_no_secret() {
             traced.iter().any(|text| text.contains("\"status\": 403")),
             "{traced:?}"
         );
-        // A failed run ends with the trace summary too, under --json as
-        // well, where stdout still holds exactly the error document.
+        // An incomplete run ends with the trace summary too, under --json
+        // as well, where stdout still holds exactly one document.
         let stderr = run.stderr();
         let last = stderr.lines().last().unwrap();
         assert!(
@@ -1835,8 +1836,127 @@ async fn a_failed_resolve_read_with_trace_and_verbose_leaks_no_secret() {
             "{last}"
         );
         if json {
-            assert!(run.json()["error"]["code"].is_string());
+            assert_eq!(run.json()["outcome"]["code"], "Incomplete");
         }
+    }
+}
+
+/// The operation list, with the read of operation 0002 (an exportResult
+/// in the list) answered with `status`, and the others with records.
+async fn resolve_with_one_failure(status: u16) -> Harness {
+    let harness = signed_in().await;
+    mount(
+        &harness,
+        &case_path("/operations"),
+        200,
+        "operations-list.json",
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path(operation_path("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002")))
+        .respond_with(json_response(
+            status,
+            json!({"error": {"code": "InternalServerError", "message": "failed"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    mount(
+        &harness,
+        &case_path("/operations/aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003"),
+        200,
+        "operation-exportresult-running.json",
+    )
+    .await;
+    for id in ["0001", "0004"] {
+        let mut body = fixture_value(&harness, "operation-estimate-succeeded.json");
+        body["id"] = json!(format!("aaaaaaaaaaaaaaaaaaaaaaaaaaaa{id}"));
+        Mock::given(method("GET"))
+            .and(path(operation_path(&format!(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaa{id}"
+            ))))
+            .respond_with(json_response(200, body))
+            .mount(&harness.graph)
+            .await;
+    }
+    harness
+}
+
+#[tokio::test]
+async fn a_failed_resolve_read_keeps_the_others_marks_the_entry_and_exits_4() {
+    let harness = resolve_with_one_failure(500).await;
+    let run = harness
+        .run(&[
+            "--json",
+            "--results-only",
+            "operation",
+            "list",
+            CASE,
+            "--resolve",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let document = run.json();
+    // The whole envelope, even under --results-only.
+    assert_eq!(document["count"], 4);
+    let results = document["results"].as_array().unwrap();
+    let unread: Vec<&Value> = results
+        .iter()
+        .filter(|entry| entry.get("resolveError").is_some())
+        .collect();
+    assert_eq!(unread.len(), 1, "{results:?}");
+    assert_eq!(unread[0]["id"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002");
+    assert_eq!(unread[0]["actionSource"], "list");
+    assert_eq!(
+        unread[0]["resolveError"],
+        json!({"code": "InternalServerError", "status": 500})
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|entry| entry["actionSource"] == "get")
+            .count(),
+        3
+    );
+    assert_eq!(document["outcome"]["code"], "Incomplete");
+    let reasons = document["outcome"]["reasons"].as_array().unwrap();
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(reasons[0]["code"], "OperationNotRead");
+    assert!(reasons[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002"));
+    assert!(run.stderr().contains("1 operations could not be read"));
+}
+
+#[tokio::test]
+async fn an_action_filter_keeps_an_entry_that_could_not_be_read_marked() {
+    let harness = resolve_with_one_failure(500).await;
+    for (action, rows, exit, marked) in [
+        ("report", 1, 4, 1),
+        ("export", 2, 4, 1),
+        // Not a candidate under --action estimate, so never read.
+        ("estimate", 1, 0, 0),
+    ] {
+        let run = harness
+            .run(&[
+                "--plain",
+                "operation",
+                "list",
+                CASE,
+                "--resolve",
+                "--action",
+                action,
+            ])
+            .await;
+        assert_eq!(run.outcome.exit_code, exit, "{action}: {}", run.stderr());
+        let stdout = run.stdout();
+        assert_eq!(stdout.lines().count(), rows, "{action}: {stdout}");
+        // The unread exportResult? entry is kept under report and export.
+        let found = stdout
+            .lines()
+            .filter(|line| line.contains("\texportResult? (not read)\t"))
+            .count();
+        assert_eq!(found, marked, "{action}: {stdout}");
     }
 }
 
@@ -1868,4 +1988,230 @@ async fn mine_warns_when_graph_names_no_creator() {
         .await;
     let empty = harness.run(&["--plain", "case", "list", "--mine"]).await;
     assert!(empty.stderr().is_empty(), "{}", empty.stderr());
+}
+
+const OP_PREFIX: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// A list entry: an `exportResult` with this id and status.
+fn listed(id: &str, status: &str) -> Value {
+    json!({
+        "id": id,
+        "action": "exportResult",
+        "status": status,
+        "createdDateTime": "2026-01-02T10:30:00Z",
+    })
+}
+
+/// A single GET's record: an item report with this id and status.
+fn report_record(id: &str, status: &str) -> Value {
+    json!({
+        "@odata.type": "#microsoft.graph.security.ediscoverySearchExportOperation",
+        "id": id,
+        "action": "exportReport",
+        "status": status,
+        "createdDateTime": "2026-01-02T10:30:00Z",
+        "exportFileMetadata": [],
+    })
+}
+
+async fn mount_list(harness: &Harness, entries: Vec<Value>) {
+    Mock::given(method("GET"))
+        .and(path(case_path("/operations")))
+        .respond_with(json_response(200, json!({"value": entries})))
+        .mount(&harness.graph)
+        .await;
+}
+
+async fn mount_record(harness: &Harness, id: &str, status: u16, body: Value) {
+    Mock::given(method("GET"))
+        .and(path(operation_path(id)))
+        .respond_with(json_response(status, body))
+        .mount(&harness.graph)
+        .await;
+}
+
+fn op(n: u32) -> String {
+    format!("{OP_PREFIX}{n:04}")
+}
+
+#[tokio::test]
+async fn reads_past_the_concurrency_limit_go_on_after_a_failed_read() {
+    let harness = signed_in().await;
+    mount_list(
+        &harness,
+        (1..=7).map(|n| listed(&op(n), "succeeded")).collect(),
+    )
+    .await;
+    // 0001 fails at once with a status that is not retried; the others
+    // answer later, so the failure comes before any of them, and 0005 to
+    // 0007 wait for a permit until after it.
+    mount_record(
+        &harness,
+        &op(1),
+        404,
+        json!({"error": {"code": "NotFound", "message": "failed"}}),
+    )
+    .await;
+    for n in 2..=7 {
+        Mock::given(method("GET"))
+            .and(path(operation_path(&op(n))))
+            .respond_with(
+                json_response(200, report_record(&op(n), "succeeded"))
+                    .set_delay(Duration::from_millis(200)),
+            )
+            .mount(&harness.graph)
+            .await;
+    }
+    let run = harness
+        .run(&["--json", "operation", "list", CASE, "--resolve"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let results = run.json()["results"].as_array().unwrap().clone();
+    assert_eq!(results.len(), 7);
+    assert_eq!(
+        results[0]["resolveError"],
+        json!({"code": "NotFound", "status": 404})
+    );
+    for entry in &results[1..] {
+        assert_eq!(entry["actionSource"], "get", "{entry}");
+        assert!(entry.get("resolveError").is_none(), "{entry}");
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_that_fails_ends_resolve_even_after_an_ordinary_failure() {
+    let harness = signed_in().await;
+    mount_list(
+        &harness,
+        (1..=7).map(|n| listed(&op(n), "succeeded")).collect(),
+    )
+    .await;
+    // 0001 fails at once with a status that is not retried.
+    mount_record(
+        &harness,
+        &op(1),
+        404,
+        json!({"error": {"code": "NotFound", "message": "failed"}}),
+    )
+    .await;
+    // Every other read says, later, that the token is no longer valid, and
+    // the refresh that follows is refused.
+    Mock::given(method("GET"))
+        .respond_with(
+            json_response(
+                401,
+                json!({"error": {"code": "InvalidAuthenticationToken"}}),
+            )
+            .set_delay(Duration::from_millis(200)),
+        )
+        .with_priority(10)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(token_path("token")))
+        .respond_with(json_response(
+            400,
+            json!({"error": "invalid_grant", "error_description": "AADSTS70008: expired"}),
+        ))
+        .mount(&harness.identity)
+        .await;
+    let run = harness
+        .run(&["--json", "operation", "list", CASE, "--resolve"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "invalid_grant");
+}
+
+#[tokio::test]
+async fn an_invalid_or_mismatched_id_is_marked_and_never_repeated() {
+    let harness = signed_in().await;
+    let pasted = "private words 0001";
+    mount_list(
+        &harness,
+        vec![
+            listed(pasted, "succeeded"),
+            listed(&op(2), "succeeded"),
+            listed(&op(3), "succeeded"),
+        ],
+    )
+    .await;
+    // 0002 answers with a record that has no id, 0003 with another one's.
+    let mut no_id = report_record(&op(2), "succeeded");
+    no_id.as_object_mut().unwrap().remove("id");
+    mount_record(&harness, &op(2), 200, no_id).await;
+    mount_record(&harness, &op(3), 200, report_record(&op(9), "succeeded")).await;
+    let run = harness
+        .run(&["--json", "operation", "list", CASE, "--resolve"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let document = run.json();
+    let results = document["results"].as_array().unwrap();
+    assert_eq!(
+        results[0]["resolveError"],
+        json!({"code": "InvalidOperationId", "status": 0})
+    );
+    for entry in &results[1..] {
+        assert_eq!(entry["actionSource"], "list", "{entry}");
+        assert_eq!(
+            entry["resolveError"],
+            json!({"code": "UnusableRecord", "status": 0})
+        );
+    }
+    assert_eq!(results[1]["id"], op(2));
+    assert_eq!(results[2]["id"], op(3));
+    let reasons = document["outcome"]["reasons"].to_string();
+    assert!(!reasons.contains("private words"), "{reasons}");
+    assert!(
+        reasons.contains("an operation with no valid id"),
+        "{reasons}"
+    );
+    // The invalid id was never read.
+    let paths: Vec<String> = requests(&harness)
+        .await
+        .iter()
+        .map(|request| request.url.path().to_owned())
+        .collect();
+    assert!(!paths.iter().any(|p| p.contains("private")), "{paths:?}");
+}
+
+#[tokio::test]
+async fn status_is_checked_on_the_list_before_any_read_and_again_after() {
+    let harness = signed_in().await;
+    mount_list(
+        &harness,
+        vec![
+            listed(&op(1), "running"),
+            listed(&op(2), "succeeded"),
+            listed(&op(3), "running"),
+        ],
+    )
+    .await;
+    // 0003 has finished by the time it is read.
+    mount_record(&harness, &op(1), 200, report_record(&op(1), "running")).await;
+    mount_record(&harness, &op(3), 200, report_record(&op(3), "succeeded")).await;
+    let run = harness
+        .run(&[
+            "--json",
+            "operation",
+            "list",
+            CASE,
+            "--resolve",
+            "--status",
+            "running",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let ids: Vec<String> = run.json()["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, vec![op(1)]);
+    let paths: Vec<String> = requests(&harness)
+        .await
+        .iter()
+        .map(|request| request.url.path().to_owned())
+        .collect();
+    assert!(!paths.iter().any(|p| p.ends_with(&op(2))), "{paths:?}");
 }

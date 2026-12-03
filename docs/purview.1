@@ -1,4 +1,4 @@
-.Dd November 30, 2026
+.Dd December 3, 2026
 .Dt PURVIEW 1
 .Os
 .Sh NAME
@@ -78,7 +78,11 @@
 .Ar CASE
 .Nm
 .Cm search source add
-.Fl -person Ar ADDRESS Oo Fl -onedrive Oc | Fl -team Ar TEAM | Fl -site Ar URL
+.Bro
+.Fl -person Ar ADDRESS Op Fl -onedrive
+.No \&|
+.Fl -team Ar TEAM | Fl -site Ar URL
+.Brc
 .Ar CASE Ar SEARCH
 .Nm
 .Cm estimate
@@ -96,7 +100,9 @@
 .Nm
 .Cm report
 .Op Fl -name Ar NAME
+.Bro
 .Fl -teams-context | Fl -no-teams-context
+.Brc
 .Op Fl -allow-generic
 .Op Fl -allow-large
 .Op Fl -reason Ar TEXT
@@ -115,7 +121,9 @@
 .Nm
 .Cm export create
 .Op Fl -name Ar NAME
+.Bro
 .Fl -teams-context | Fl -no-teams-context
+.Brc
 .Op Fl -allow-generic
 .Op Fl -allow-large
 .Op Fl -reason Ar TEXT
@@ -282,12 +290,14 @@
 is a command-line interface (CLI) that drives Microsoft Purview eDiscovery
 (Premium) through Microsoft Graph v1.0.
 It lists, inspects, creates, and closes cases; creates tenant-wide mailbox
-searches covering email and Microsoft Teams chats, but not standard Teams
-channel posts, and not reliably private or shared channel posts (see
-.Sx CAVEATS ) ;
-runs
+searches and searches over named people, Microsoft Teams teams, OneDrive sites,
+and SharePoint sites using a subset of Keyword Query Language (KQL); runs
 estimates, item reports, and item exports; downloads the resulting zip
-archives; and reads report and export archives locally without signing in.
+archives; and reads report and item export archives locally without signing in.
+Tenant-wide searches cover email and Microsoft Teams chats, but not standard
+Teams channel posts, and not reliably private or shared channel posts; searches
+over named teams cover channel posts hosted by those teams
+.Pq see Sx CAVEATS .
 .Pp
 Every command accepts the global options described under
 .Sx GLOBAL OPTIONS ,
@@ -308,14 +318,15 @@ token refreshes when needed
 .Pq Cm auth status , case list , case get , search list , search get , operation list , operation get , download .
 .It Em write
 Runs read-only preflight checks, builds a plan, requires approval, and sends
-at most one HTTP POST to Microsoft Graph
-.Pq Cm case create , case close , search create , estimate , report , export create .
+one HTTP POST to Microsoft Graph
+.Pq or, for a named Cm search create , No an ordered series of POSTs under one approval
+.Pq Cm case create , case close , search create , search source add , estimate , report , export create .
 .El
 .Pp
 .Nm
-never places, changes, or releases a legal hold, never adds custodians or data
-sources, never deletes or reopens a case, and never prints authentication
-tokens.
+never places, changes, or releases a legal hold, never adds custodians or
+non-custodial data sources, never deletes or reopens a case, and never prints
+authentication tokens.
 .Pp
 Command operands use three key forms:
 .Bl -tag -width Ds -compact
@@ -325,6 +336,11 @@ exact case display name matched across all statuses after reading the full
 case list.
 Because case names are not unique, multiple matches fail with
 .Li AmbiguousCase .
+When passed to a
+.Cm parse
+subcommand as
+.Ar CASE OP ,
+only a case GUID is accepted because no network lookup runs.
 .It Ar SEARCH
 A search GUID, or an exact search display name within the case, with the same
 uniqueness check
@@ -333,12 +349,21 @@ uniqueness check
 An operation identifier consisting of 32 hexadecimal characters with no
 hyphens.
 .El
+.Pp
+Every
+.Cm parse
+subcommand accepts either a
+.Ar ZIP
+path
+.Pq a report zip or an unzipped report folder
+or
+.Ar CASE OP
+.Pq see Sx PARSE INPUTS .
 .Sh COMMANDS
 .Bl -tag -width Ds
 .It Cm auth login
 Sign in as a delegated user and store both the Microsoft Graph token and the
-Purview eDiscovery download token in the operating system (OS) credential
-store.
+Purview eDiscovery download token in the operating system credential store.
 .Nm
 ships with no application registration of its own; the first sign-in requires
 .Fl -client-id
@@ -378,7 +403,7 @@ instead of
 and mark the stored credential read-only so every write command is refused
 before any network call.
 .It Fl -browser
-Use the OAuth 2.0 authorization code flow with Proof Key for Code Exchange
+Use the OAuth 2.0 authorisation code flow with Proof Key for Code Exchange
 (PKCE) in the system browser on this computer via a loopback listener on
 .Li localhost
 path
@@ -413,7 +438,8 @@ or
 .Li unknown
 .Pq any other read error ,
 each exiting 0; a broken sign-in or failed refresh exits 1.
-JSON
+.Pp
+In JavaScript Object Notation (JSON) output,
 .Li access
 is the kind of session the stored credential records:
 .Li read-write ,
@@ -428,8 +454,9 @@ which a read-only sign-in was given when the app was consented for it
 the text form adds a
 .Li Session: read-only
 line under the scope; every write is refused in such a session.
-Reads the download token expiry from the stored credential without sending
-that token.
+.Pp
+Reads the download token expiry from the stored credential without sending that
+token.
 Accepts no subcommand-specific flags.
 .It Cm auth list
 List signed-in accounts from the local account metadata files;
@@ -598,7 +625,7 @@ in an active case, with no custodians, data sources, or holds; or, with
 .Fl -person
 or
 .Fl -team ,
-a search over named people, teams and sites.
+a search over named people, teams, and sites.
 Creating a search runs nothing until
 .Cm estimate , report ,
 or
@@ -610,14 +637,13 @@ and refuses a name already used in the case
 .Pq Li SearchNameInUse .
 This is a write command; see
 .Sx WRITE SAFETY .
-Accepts:
+Accepts the query flags described under
+.Sx QUERY FLAGS
+and:
 .Bl -tag -width Ds -compact
 .It Fl -name Ar NAME
 Required.
 Display name of the search, unique within the case.
-.It Fl -term Ar TEXT , Fl -participant Ar ADDR , Fl -since Ar YYYY-MM-DD , Fl -until Ar YYYY-MM-DD , Fl -kind Cm email | teams , Fl -exclude-from Ar ADDR , Fl -agreed-term Ar TEXT , Fl -kql Ar KQL
-Query flags; see
-.Sx QUERY FLAGS .
 .It Fl -description Ar TEXT
 Explicit search description instead of
 .Li naming.search_description ;
@@ -675,7 +701,7 @@ topic terms only, and the other people's mailboxes for the name with the
 topic.
 .It Fl -team Ar TEAM
 Repeatable.
-Give a group object id or full mail address.
+Give a group object identifier or full mail address.
 The directory lookup requires
 .Li GroupMember.Read.All
 .Pq Docs .
@@ -705,8 +731,10 @@ source narrows it.
 .Pp
 A source cannot be removed from a search through Graph v1.0; a wrong source
 means a new search.
-When a source request fails or has an unclear outcome, nothing more is sent,
-the sources are read back, and the command exits 4 with one
+When a source request fails, is refused, or has an unclear outcome, nothing
+more is sent, the sources are read back, and the command exits 4 with
+.Li SourcesIncomplete
+and one
 .Li sourceOutcomes
 entry per intended source.
 .It Cm search source add Ar CASE Ar SEARCH
@@ -723,6 +751,10 @@ A source not in the list, or already present, is refused
 .Pq Li SourceRefused ;
 a search without a list is refused
 .Pq Li SourcesUnverified .
+After approval, rechecks the search and directory, sends one POST, reads the
+search's additional sources back, and exits 4 with
+.Li SourcesIncomplete
+if the source is not shown present.
 This is a write command; see
 .Sx WRITE SAFETY .
 Accepts:
@@ -730,7 +762,8 @@ Accepts:
 .It Fl -person Ar ADDRESS
 The person whose mailbox, or OneDrive, to add.
 .It Fl -team Ar TEAM
-Add the listed group mailbox after checking its group id and mail again.
+Add the listed group mailbox after checking its group object identifier and
+mail again.
 .It Fl -onedrive
 Add the person's OneDrive, looked up in the directory, instead of their
 mailbox.
@@ -757,22 +790,63 @@ the custodian and non-custodial source lists are empty, the additional sources
 are either none or exactly the intended list in the search's description
 .Pq otherwise Li SourcesUnverified ,
 the saved query passes the guard, and no unfinished estimate in the case is a
-possible duplicate.
+possible duplicate
+.Pq otherwise Li ConcurrentOperation .
+The plan warns when the query ORs two or more terms or groups of terms
+.Pq outside Li NOT ,
+because an estimate gives one total and no per-term count.
+.Pp
 Rechecks after approval, sends one POST, polls to completion, downloads the
-report zip, parses
+report zip, and parses
 .Pa Locations-*.csv
 and
 .Pa Statistics-*.csv
 to determine
 .Li collection
-.Pq Li complete , incomplete , No or Li unchecked ,
-and checks counts against
+.Pq Li complete , incomplete , No or Li unchecked .
+Checks counts against
 .Li volume
 limits in
-.Pa config.json .
+.Pa config.json :
+total items
+.Pq Li warn_hits ,
+hits in one location
+.Pq Li warn_hits_per_location ,
+indexed size
+.Pq Li max_export_size ,
+and one location holding more than
+.Li warn_location_share
+percent of the hits of two or more locations totalling at least
+.Li warn_location_share_min_hits .
+Exceeded limits warn on standard error without naming any location and appear
+in
+.Li result.volume.over ;
+for
+.Li warn_location_share ,
+that entry names
+.Li location
+.Pq wrapped by Fl -wrap-untrusted ,
+with
+.Li hits , totalHits , locations ,
+and
+.Li allCounted: false
+when some location's hits are unknown
+.Pq which also adds Li volume.warn_location_share No to Li volume.unchecked .
+Volume warnings never change the exit code.
+After an estimate of a named search, warns on standard error if
+.Pa Locations-*.csv
+lists a different number of
+.Li Site
+or
+.Li OneDriveSite
+locations than the intended list, or lists no mailbox location when the
+intended list holds one.
+.Pp
 This is a write command; see
 .Sx WRITE SAFETY .
-Accepts:
+Accepts the shared concurrency, wait, and download options described under
+.Sx ACTION OPTIONS
+and:
 .Bl -tag -width Ds -compact
 .It Fl -allow-generic
 Override a not-narrowed guard verdict on the search's query.
@@ -788,68 +862,6 @@ Repeatable.
 Word or phrase agreed by the requester as a specific name for this command;
 see
 .Sx THE GUARD .
-.It Fl -allow-concurrent
-Proceed even if an unfinished estimate in the case may be a duplicate.
-.It Fl -after-running
-Wait until the case has no unfinished estimate, then read the search again, show
-the plan and ask for approval as usual; a
-.Fl -yes
-given with it approves the plan made after the wait.
-The wait lists the case's operations at the interval of
-.Fl -poll-interval
-for at most
-.Fl -wait-timeout ,
-which also bound the wait for the command's own operation afterwards.
-At the deadline the command exits 5
-.Pq Li WaitTimeout ,
-and on Ctrl-C 130, with nothing sent.
-A dry run does not wait.
-An unfinished entry of the operation list that cannot be read, or whose
-status the tool does not know, is not waited for: the command is then refused
-as without the flag.
-Progress lines go to a terminal only.
-Conflicts with
-.Fl -allow-concurrent
-and
-.Fl -no-wait .
-.It Fl -no-wait
-Submit the estimate and stop, printing the resume commands.
-The command waits by default and takes no
-.Fl -wait .
-.It Fl -no-download
-Wait for completion without downloading or checking the report zip.
-.It Fl -strict
-Exit 4 if any location failed
-.Pq Li FailedLocations
-or the report zip could not be verified
-.Pq Li EvidenceMissing .
-Conflicts with
-.Fl -no-download
-and
-.Fl -no-wait .
-.It Fl -wait-timeout Ar DUR
-Wait deadline,
-.Li 1s
-to
-.Li 24h .
-Conflicts with
-.Fl -no-wait .
-Default:
-.Li 2h .
-.It Fl -poll-interval Ar DUR
-Fixed polling interval, at least
-.Li 5s .
-Conflicts with
-.Fl -no-wait .
-Default: 10s/30s/60s schedule.
-.It Fl -out Ar DIR
-Write the report zip into
-.Ar DIR
-instead of the default data directory.
-Conflicts with
-.Fl -no-download
-and
-.Fl -no-wait .
 .El
 .It Cm report Ar CASE Ar SEARCH
 Run an item report
@@ -860,8 +872,9 @@ to collect one row of metadata per item copy in each mailbox, with no message
 bodies or attachments.
 Runs the action preflight of
 .Cm estimate ,
-checks for unfinished item reports or exports in the case, and requires the
-search's latest estimate to be current, succeeded, and within
+checks for unfinished item reports or item exports in the case
+.Pq refusing with Li ConcurrentOperation ,
+and requires the search's latest estimate to be current, succeeded, and within
 .Li volume.max_export_size
 .Pq default 10GiB
 unless overridden with
@@ -872,7 +885,10 @@ for
 .Li collection .
 This is a write command; see
 .Sx WRITE SAFETY .
-Accepts:
+Accepts the shared concurrency, digest, wait, and download options described
+under
+.Sx ACTION OPTIONS
+and:
 .Bl -tag -width Ds -compact
 .It Fl -name Ar NAME
 Report display name in Purview.
@@ -881,8 +897,8 @@ Default:
 in
 .Pa config.json .
 .It Fl -teams-context
-Include the messages around each Microsoft Teams hit
-.Pq Li additionalOptions: teamsAndYammerConversations .
+Include Teams context
+.Pq the surrounding messages around each Microsoft Teams hit, sending Li additionalOptions: teamsAndYammerConversations .
 Exactly one of
 .Fl -teams-context
 and
@@ -896,7 +912,7 @@ no longer decides and is ignored.
 When the search cannot match Teams items, the plan says so and gives no growth
 estimate.
 .It Fl -no-teams-context
-Omit contextual messages around each Microsoft Teams hit
+Omit Teams context
 .Pq omits Li additionalOptions .
 .It Fl -allow-generic
 Override a not-narrowed guard verdict.
@@ -924,90 +940,6 @@ Word or phrase agreed as a specific name for this command and recorded in the
 report description, unless
 .Li guard.generic_terms
 lists it, in which case it is dropped.
-.It Fl -expect-digest Ar SHA256
-Send only if the plan's digest is
-.Ar SHA256 ,
-the digest an earlier plan printed, with or without
-.Li sha256\&:
-before it.
-Otherwise nothing is sent and the command exits 3 with
-.Li DigestMismatch ;
-a dry run prints the plan with a warning and exits 0.
-The default name holds the time, so give the earlier plan's
-.Li displayName
-with
-.Fl -name
-as well, unless the earlier run was given
-.Fl -name ;
-the plan for a person says which options to add.
-The digest covers the request's method, path and body, not the search's query,
-which the command checks itself before it sends.
-.It Fl -allow-concurrent
-Proceed even if an unfinished item report or export in the case may be a
-duplicate.
-.It Fl -after-running
-Wait until the case has no unfinished item report or export, then read the
-search again, show the plan and ask for approval as usual; a
-.Fl -yes
-given with it approves the plan made after the wait.
-The wait lists the case's operations at the interval of
-.Fl -poll-interval
-for at most
-.Fl -wait-timeout ,
-which also bound the wait for the command's own operation afterwards.
-At the deadline the command exits 5
-.Pq Li WaitTimeout ,
-and on Ctrl-C 130, with nothing sent.
-A dry run does not wait.
-An unfinished entry of the operation list that cannot be read, or whose
-status the tool does not know, is not waited for: the command is then refused
-as without the flag.
-Progress lines go to a terminal only.
-Conflicts with
-.Fl -allow-concurrent
-and
-.Fl -no-wait .
-.It Fl -no-wait
-Submit the report and stop, printing the resume command.
-The command waits by default and takes no
-.Fl -wait .
-.It Fl -no-download
-Wait for completion without downloading or reading the report zip.
-Download the files within about two weeks:
-older item report files have been refused with HTTP 400
-.Pq Li DownloadLinkExpired .
-.It Fl -strict
-Exit 4 on
-.Li FailedLocations
-or
-.Li EvidenceMissing .
-Conflicts with
-.Fl -no-download
-and
-.Fl -no-wait .
-.It Fl -wait-timeout Ar DUR
-Wait deadline,
-.Li 1s
-to
-.Li 24h .
-Conflicts with
-.Fl -no-wait .
-Default:
-.Li 2h .
-.It Fl -poll-interval Ar DUR
-Fixed polling interval, at least
-.Li 5s .
-Conflicts with
-.Fl -no-wait .
-Default: 10s/30s/60s schedule.
-.It Fl -out Ar DIR
-Write the report zip into
-.Ar DIR
-instead of the data directory.
-Conflicts with
-.Fl -no-download
-and
-.Fl -no-wait .
 .It Fl -profile
 Attach the output of
 .Cm parse profile
@@ -1032,7 +964,9 @@ archives containing
 files plus a
 .Pa Reports-*.zip
 item report.
-Runs the same preflight, size limit, concurrency check, and recheck as
+Runs the same preflight, size limit, concurrency check
+.Pq Li ConcurrentOperation ,
+and recheck as
 .Cm report .
 After polling, downloads the
 .Pa Reports-*.zip
@@ -1047,15 +981,18 @@ command to fetch them after review.
 Never prints item content.
 This is a write command; see
 .Sx WRITE SAFETY .
-Accepts:
+Accepts the shared concurrency, digest, wait, and download options described
+under
+.Sx ACTION OPTIONS
+and:
 .Bl -tag -width Ds -compact
 .It Fl -name Ar NAME
-Export display name in Purview.
+Item export display name in Purview.
 Default:
 .Li naming.export_name .
 .It Fl -teams-context
-Send
-.Li additionalOptions: teamsAndYammerConversations,includeReport .
+Include Teams context
+.Pq sends Li additionalOptions: teamsAndYammerConversations,includeReport .
 Exactly one of
 .Fl -teams-context
 and
@@ -1063,10 +1000,8 @@ and
 is required, as for
 .Cm report .
 .It Fl -no-teams-context
-Send
-.Li additionalOptions: includeReport
-without Teams contextual conversations
-.Pq experimental: not yet observed on export .
+Omit Teams context
+.Pq sends Li additionalOptions: includeReport ; No experimental: not yet observed on an item export .
 .It Fl -allow-generic
 Override a not-narrowed guard verdict.
 Requires
@@ -1079,7 +1014,7 @@ or
 Requires
 .Fl -reason .
 .It Fl -reason Ar TEXT
-Non-blank justification shown in the plan and sent as the export's
+Non-blank justification shown in the plan and sent as the item export's
 .Li description .
 Requires
 .Fl -allow-generic
@@ -1088,93 +1023,9 @@ or
 .It Fl -agreed-term Ar TEXT
 Repeatable.
 Word or phrase agreed as a specific name for this command and recorded in the
-export description, unless
+item export description, unless
 .Li guard.generic_terms
 lists it, in which case it is dropped.
-.It Fl -expect-digest Ar SHA256
-Send only if the plan's digest is
-.Ar SHA256 ,
-the digest an earlier plan printed, with or without
-.Li sha256\&:
-before it.
-Otherwise nothing is sent and the command exits 3 with
-.Li DigestMismatch ;
-a dry run prints the plan with a warning and exits 0.
-The default name holds the time, so give the earlier plan's
-.Li displayName
-with
-.Fl -name
-as well, unless the earlier run was given
-.Fl -name ;
-the plan for a person says which options to add.
-The digest covers the request's method, path and body, not the search's query,
-which the command checks itself before it sends.
-.It Fl -allow-concurrent
-Proceed even if an unfinished item report or export in the case may be a
-duplicate.
-.It Fl -after-running
-Wait until the case has no unfinished item report or export, then read the
-search again, show the plan and ask for approval as usual; a
-.Fl -yes
-given with it approves the plan made after the wait.
-The wait lists the case's operations at the interval of
-.Fl -poll-interval
-for at most
-.Fl -wait-timeout ,
-which also bound the wait for the command's own operation afterwards.
-At the deadline the command exits 5
-.Pq Li WaitTimeout ,
-and on Ctrl-C 130, with nothing sent.
-A dry run does not wait.
-An unfinished entry of the operation list that cannot be read, or whose
-status the tool does not know, is not waited for: the command is then refused
-as without the flag.
-Progress lines go to a terminal only.
-Conflicts with
-.Fl -allow-concurrent
-and
-.Fl -no-wait .
-.It Fl -no-wait
-Submit the export and stop, printing the resume command.
-The command waits by default and takes no
-.Fl -wait .
-.It Fl -no-download
-Wait for completion without downloading any files.
-Download the files within about two weeks:
-older export files have been refused with HTTP 400
-.Pq Li DownloadLinkExpired .
-.It Fl -strict
-Exit 4 on
-.Li FailedLocations
-or
-.Li EvidenceMissing .
-Conflicts with
-.Fl -no-download
-and
-.Fl -no-wait .
-.It Fl -wait-timeout Ar DUR
-Wait deadline,
-.Li 1s
-to
-.Li 24h .
-Conflicts with
-.Fl -no-wait .
-Default:
-.Li 2h .
-.It Fl -poll-interval Ar DUR
-Fixed polling interval, at least
-.Li 5s .
-Conflicts with
-.Fl -no-wait .
-Default: 10s/30s/60s schedule.
-.It Fl -out Ar DIR
-Write downloaded files into
-.Ar DIR
-instead of the data directory.
-Conflicts with
-.Fl -no-download
-and
-.Fl -no-wait .
 .It Fl -max-items Ar N
 Download items parts only if the report lists at most
 .Ar N
@@ -1201,10 +1052,10 @@ and
 Local command.
 List every
 .Pa Exchange/Items/<32 hex>.msg
-entry in one or more export items zips from their central directories alone,
-without decompressing any entry, writing JavaScript Object Notation Lines
-(JSONL) to standard output and a summary to standard error.
-A part of a PST export, a zip with no
+entry in one or more item export items zips from their central directories
+alone, without decompressing any entry, writing JSON Lines (JSONL) to standard
+output and a summary to standard error.
+A part of a Personal Storage Table (PST) export, a zip with no
 .Pa .msg
 entry and an entry whose name ends in
 .Pa .pst ,
@@ -1232,7 +1083,7 @@ and exits 4 if any entry or row is unjoined or a part is missing.
 Accepts:
 .Bl -tag -width Ds -compact
 .It Fl -report Ar REPORT
-The export's
+The item export's
 .Pa Reports-*.zip
 part, or an
 .Pa Items_N_*.csv
@@ -1247,8 +1098,7 @@ or
 .It Fl -force-buffer
 With
 .Fl -json ,
-allow buffering more than 10,000 records into one JavaScript Object Notation
-(JSON) document in memory.
+allow buffering more than 10,000 records into one JSON document in memory.
 The limit is checked against every candidate item entry of the zips, before
 Copilot conversations are left out.
 .It Fl -include-copilot
@@ -1260,8 +1110,8 @@ which are omitted and counted by default.
 Local command; reads no configuration file.
 Parse each
 .Pa .msg
-in one or more export items zips in memory using a bounded pipeline and write
-one JSONL record per item
+in one or more item export items zips in memory using a bounded pipeline and
+write one JSONL record per item
 .Pq or one document with Fl -json
 with a summary on standard error.
 Refuses to write when standard output is a terminal; redirect output to a file
@@ -1378,10 +1228,11 @@ Keep only items whose report sender's address is at
 .Ar DOMAIN ,
 ignoring case, such as
 .Li contoso.example .
-The value is ASCII letters, digits and hyphens in at least two labels, and is
-matched as the report gives it, before
-.Li identity.domain_aliases .
+The value is ASCII letters, digits, and hyphens in at least two labels, matched
+as the report gives it.
 A Teams thread identifier or a list of addresses never matches.
+Requires
+.Fl -report .
 .It Fl -workload Ar W
 Keep items whose report
 .Li Workload
@@ -1423,17 +1274,14 @@ else the normalised subject; the date is the report's, else the sent time.
 An item with an error, or one that did not join a row of the given
 .Fl -report ,
 is always kept.
-Each record kept has
+.Pp
+Each record kept without an error carries
 .Li copies :
-itself and every record dropped as a repeat of it, counted on the first
-record kept with that Internet message ID or that conversation, date and
-sender.
-A record with an error has no
-.Li copies .
-To count them the items are read twice, so a run with this option takes about
-twice as long.
-Without it, the summary on standard error says how many records repeat an
-earlier one and names this option.
+itself plus every record dropped as a repeat of it, counted on the first kept
+record with that key.
+Counting repeats reads the items twice, so a run takes about twice as long.
+Without this option, the summary on standard error reports how many records
+repeat an earlier one and names this option.
 .It Fl -match Ar TERM
 Repeatable.
 Mark each record's
@@ -1496,7 +1344,7 @@ Write one attachment from one
 .Pa .msg
 in
 .Ar ITEMS_ZIP
-into an existing, non-link directory so an unread
+into an existing directory that is not a symbolic link so an unread
 .Li attachmentOnly
 item can be inspected.
 Only images
@@ -1537,14 +1385,14 @@ Default:
 .It Fl -out Ar DIR
 Required.
 Existing directory
-.Pq not a symlink or Windows reparse point
+.Pq not a symbolic link or Windows reparse point
 to write the attachment into.
 .El
 .It Cm operation list Ar CASE
 List operations in
 .Ar CASE .
-Because Microsoft Graph's operation list reports both item reports and exports
-as
+Because Microsoft Graph's operation list reports both item reports and item
+exports as
 .Li exportResult
 .Pq Observed ,
 unresolved entries display
@@ -1594,8 +1442,10 @@ and
 .Li status .
 It is kept whatever
 .Fl -action
-says, the other candidates are still fetched, and the command exits 4 with
-the list.
+says, the other candidates are still fetched, and the command exits 4 with an
+.Li Incomplete
+outcome whose reasons are
+.Li OperationNotRead .
 A sign-in that fails still ends the command with exit 1.
 .El
 .It Cm operation get Ar CASE Ar OP
@@ -1624,12 +1474,20 @@ Requires
 .Fl -wait .
 Default: 10s/30s/60s schedule.
 .It Fl -check
-Download the evidence file for an estimate, item report, or export
+Download the evidence file for an estimate, item report, or item export
 .Pq never an Pa Items.*.zip No part
 into the data directory and report
 .Li collection .
-For an export, also prints the report item count and items parts' combined
+For an item export, also prints the report item count and items parts' combined
 size on standard error.
+If the download service answers HTTP 400 on an item report or item export at
+least two weeks old
+.Pq or of unknown age ,
+fails with
+.Li DownloadLinkExpired
+.Pq Observed two to three weeks after the operation; cut-off Derived ;
+any other HTTP 400 fails with
+.Li DownloadBadRequest .
 .El
 .It Cm download Ar CASE Ar OP
 Re-read
@@ -1642,6 +1500,14 @@ Algorithm 256 (SHA-256) digest in
 Already verified files are skipped unless
 .Fl -overwrite
 is given.
+If the download service answers HTTP 400 on a file of an item report or item
+export at least two weeks old
+.Pq or of unknown age ,
+fails with
+.Li DownloadLinkExpired
+.Pq advising to rerun Cm report No or Cm export create ;
+any other HTTP 400 fails with
+.Li DownloadBadRequest .
 Table columns:
 .Li STATUS , SIZE , PATH .
 Accepts:
@@ -1663,55 +1529,15 @@ Re-download and replace existing files, including previously verified
 downloads.
 .El
 .It Cm parse locations Ar ZIP | CASE OP
-Local command.
-For every
-.Cm parse
-command,
+Local command; see
+.Sx PARSE INPUTS
+for
 .Ar ZIP
-may also be a folder that holds the files of an unzipped report.
-Its own regular files are read, under the limits of a report zip on their
-number
-.Pq every entry of the folder counts
-and on their bytes.
-No subfolder is read and no link is followed.
-A folder past a limit, a path that is a link to a folder, a report file that
-is a link or not a regular file, or a file that changes while the folder is
-read, refuses the folder with
-.Li ReportFolderRefused .
-The output is that of the zip of the same files.
-Of two files of one kind, which is a warning, the first by name is read.
-.Pp
-Every
-.Cm parse
-command also takes
-.Ar CASE OP
-in place of
-.Ar ZIP :
-a case id and an operation id, as
-.Cm operation get
-takes them.
-It then reads that operation's downloaded report from the data directory
-.Pq Pa cases/CASE/OP ,
-found through the directory's
-.Pa manifest.json :
-an export's
-.Li Reports-
-file, else an estimate's or item report's file that is not an items part.
-Of several such files, the first that reads as a report is read.
-Nothing is looked up on the network, so a case name cannot be used.
-When no such file is downloaded, when its size is not the one recorded and no
-other file is the report, when the directory is a link or its
-.Pa manifest.json
-is not a manifest this release reads, or when several files could be the
-report and none reads as one, the command fails with
-.Li ReportNotDownloaded ;
-download the report with
-.Cm operation get Ar CASE OP Fl -check ,
-or give its path.
-.Pp
+and
+.Ar CASE OP .
 List rows of
 .Pa Locations-*.csv
-from an estimate or item report zip, sorted by
+from an estimate or item report, sorted by
 .Li Count
 descending, then location and subtype.
 Table columns:
@@ -1728,7 +1554,8 @@ Show only locations with at least one hit.
 Keep only primary, archive, or system mailboxes.
 .El
 .It Cm parse failures Ar ZIP | CASE OP
-Local command.
+Local command; see
+.Sx PARSE INPUTS .
 List failed locations: the union of
 .Pa Locations-*.csv
 rows with
@@ -1742,29 +1569,32 @@ Table columns:
 .Li LOCATION , SUBTYPE , SOURCES , MESSAGE .
 Accepts no subcommand-specific flags.
 .It Cm parse coverage Ar ZIP | CASE OP
-Local command.
+Local command; see
+.Sx PARSE INPUTS .
 Read several estimates of one query, the first given as
 .Ar ZIP
+.Pq or Ar CASE OP
 and each other with
 .Fl -also ,
-and list each location that failed in at least one of them, with whether
+and list each location that failed in at least one of them, showing whether
 another run searched it in full.
 A run shows a location searched in full only when its
 .Pa Locations-*.csv
-has a row for it with the status
+has a row with status
 .Li Succeeded ,
 its
 .Pa Statistics-*.csv
-has no error for it, and both files could be read in full; a location that is
-absent from a run's failures is not thereby shown to be searched.
+has no error for it, and both files could be read in full; absence from a run's
+failures shows nothing.
 .Li COVERAGE
 is
 .Li searchedInFull
 when at least one run shows it so,
 .Li failed
-when a run records a failure and no run shows it searched in full, and
+when a run records a failure and none shows it searched in full, and
 .Li notEstablished
 when no run records a failure and none shows it searched in full.
+.Pp
 Rows are sorted
 .Li failed ,
 .Li notEstablished ,
@@ -1772,13 +1602,12 @@ Rows are sorted
 then by location and subtype.
 Locations and subtypes are joined without regard to case, and a failure that
 names no subtype counts against every subtype of its location in that run.
-Every path must be an estimate, and the
+Every input must be an estimate, and the
 .Li Query
-that each Locations file repeats must be the same in every row of every run,
-or the command fails,
-while a run that gives no query is read with a warning; a zip
-does not say which search it is of, so two searches with the same query are
-not told apart.
+repeated in each Locations file must match across every row of every run or the
+command fails; a run that gives no query is read with a warning, and two
+searches with the same query are not told apart.
+.Pp
 Table columns:
 .Li LOCATION , SUBTYPE , COVERAGE , FULL , FAILED , RUNS , MESSAGE ,
 where
@@ -1787,15 +1616,16 @@ and
 .Li FAILED
 count runs.
 JSON entries have
-.Li location , subType , coverage , runsSearchedInFull , runsFailed , runs
+.Li location , subType , coverage , runsSearchedInFull , runsFailed , runs ,
 and
 .Li failureMessage .
 Without
 .Fl -json ,
-a last line on standard error counts the locations that failed in
-at least one run, and those that no run shows searched in full.
+a last line on standard error counts the locations that failed in at least one
+run and those that no run shows searched in full.
 Exits 0 whatever is found.
-.Bl -tag -width Ds
+Accepts:
+.Bl -tag -width Ds -compact
 .It Fl -also Ar ZIP
 Repeatable.
 Another estimate of the same query, as a zip or a folder of its files.
@@ -1808,20 +1638,22 @@ regard to case; an address that no run lists is shown once as
 List every location, not only those that failed in a run.
 .El
 .It Cm parse summary Ar ZIP | CASE OP
-Local command.
+Local command; see
+.Sx PARSE INPUTS .
 Display parsed
 .Pa Summary-*.csv
 groups and
 .Pa Settings-*.csv
-rows from an estimate or item report zip.
+rows from an estimate or item report.
 Table columns:
 .Li FILE , KEY , VALUE .
 Accepts no subcommand-specific flags.
 .It Cm parse items Ar ZIP | CASE OP
-Local command.
+Local command; see
+.Sx PARSE INPUTS .
 Read the
 .Pa Items_N_*.csv
-files of an item report zip in numeric order of
+files of an item report in numeric order of
 .Ar N ,
 deduplicate copies across mailboxes
 .Pq by Internet message ID, else Immutable ID, else SHA-256 of five fields ,
@@ -1914,8 +1746,9 @@ Has no effect with
 which does not deduplicate.
 .El
 .It Cm parse profile Ar ZIP | CASE OP
-Local command.
-Deduplicate an item report zip as
+Local command; see
+.Sx PARSE INPUTS .
+Deduplicate an item report as
 .Cm parse items
 does and count unique items by class, workload, normalised sender, sender
 domain, Microsoft Teams conversation, and UTC time bucket, with mean and
@@ -1928,11 +1761,10 @@ Prints one document under
 .Fl -json ,
 otherwise a table with columns
 .Li SECTION , NAME , COUNT .
-Accepts:
+Accepts the row filter flags of
+.Cm parse items
+and:
 .Bl -tag -width Ds -compact
-.It Fl -since Ar DATE , Fl -until Ar DATE , Fl -subject-regex Ar RE , Fl -class Ar PREFIX , Fl -sender Ar ADDR , Fl -exclude-sender Ar ADDR , Fl -sender-domain Ar DOMAIN , Fl -workload Ar W , Fl -include-copilot
-Row filters identical to
-.Cm parse items .
 .It Fl -top Ar N
 List the top
 .Ar N
@@ -1974,13 +1806,16 @@ Default:
 .El
 .It Cm kql
 Local command.
-Build a Keyword Query Language (KQL) query from query flags or accept one via
+Build a KQL query from query flags or accept one via
 .Fl -kql ,
 classify every leaf against the guard
 .Pq reading Li guard No from Pa config.json ,
 and print the query, leaf table
 .Pq columns Li COLUMN , FIELD , VALUE , NEGATED , CLASS , RULE ,
-and verdict.
+verdict, and any rule-7 or Teams
+.Li participants\&:
+warnings
+.Pq see Sx THE GUARD .
 Exits 0 if narrowed, or 1 with
 .Li GenericQuery
 or
@@ -1988,12 +1823,8 @@ or
 Accepts no
 .Fl -allow-generic
 override.
-Accepts:
-.Bl -tag -width Ds -compact
-.It Fl -term Ar TEXT , Fl -participant Ar ADDR , Fl -since Ar YYYY-MM-DD , Fl -until Ar YYYY-MM-DD , Fl -kind Cm email | teams , Fl -exclude-from Ar ADDR , Fl -agreed-term Ar TEXT , Fl -kql Ar KQL
-Query flags; see
+Accepts the query flags described under
 .Sx QUERY FLAGS .
-.El
 .It Cm version
 Local command.
 Print
@@ -2029,7 +1860,7 @@ With
 and exit 0, print the
 .Li results
 value without the outer envelope.
-Ignored on exit 3, exit 4, and
+Ignored on exits 3, 4, 5, and 130, and on
 .Cm kql
 guard refusals so error or outcome fields are preserved.
 Environment:
@@ -2110,9 +1941,18 @@ Record each Microsoft Graph and download exchange as a JSON file in
 omitting request headers, token exchanges, and downloaded file bodies, with
 URL query values redacted except Open Data Protocol (OData) options and
 .Li downloadType .
+Refuses a symbolic link
+.Pq or Windows reparse point
+at
+.Ar DIR .
 Trace files hold tenant data; keep
 .Ar DIR
 outside version control.
+If
+.Ar DIR
+lies inside a git work tree
+.Pq any ancestor directory holding Pa .git ,
+prints a warning on standard error.
 A traced run ends with one line on standard error that gives the number of
 exchanges recorded and the directory, so that the files can be removed
 afterwards.
@@ -2245,6 +2085,166 @@ Conflicts with
 and
 .Fl -exclude-from .
 .El
+.Sh ACTION OPTIONS
+.Cm estimate , report ,
+and
+.Cm export create
+share the concurrency, wait, and download options below;
+.Cm report
+and
+.Cm export create
+also share
+.Fl -expect-digest .
+.Bl -tag -width Ds
+.It Fl -allow-concurrent
+Proceed even if an unfinished operation of the same kind in the case may be a
+duplicate
+.Pq unfinished estimates for Cm estimate ; No unfinished item reports or item exports for Cm report No and Cm export create ,
+which otherwise fails with
+.Li ConcurrentOperation .
+.It Fl -after-running
+Wait until the case has no unfinished operation of the same kind
+.Pq estimates for Cm estimate ; No item reports or item exports for Cm report No and Cm export create ,
+then read the search again, show the plan, and ask for approval as usual;
+.Fl -yes
+given with it approves the plan made after the wait.
+The wait lists the case's operations using
+.Fl -poll-interval
+and
+.Fl -wait-timeout ,
+and those same options also govern waiting for the new operation once it is
+submitted.
+At the deadline the command exits 5
+.Pq Li WaitTimeout ,
+and on Ctrl-C 130
+.Pq Li Interrupted ,
+with nothing sent.
+A dry run does not wait.
+An unfinished entry of the operation list that cannot be read, or whose status
+the tool does not know, is not waited for: the command is then refused with
+.Li ConcurrentOperation
+as without the flag.
+Progress lines go to a terminal only.
+Conflicts with
+.Fl -allow-concurrent
+and
+.Fl -no-wait .
+.It Fl -expect-digest Ar SHA256
+.Pq Cm report No and Cm export create No only .
+Send only if the plan's SHA-256 digest matches
+.Ar SHA256 ,
+the digest an earlier plan printed, with or without
+.Li sha256\&:
+before it.
+Otherwise nothing is sent and the command exits 3 with
+.Li DigestMismatch ;
+a dry run prints the plan with a warning and exits 0.
+Because the default name holds the time, pass the earlier plan's
+.Li displayName
+with
+.Fl -name
+as well unless the earlier run already gave
+.Fl -name ;
+the plan for a person prints the exact options to add.
+The digest covers the request's method, path, and body, not the search's query,
+which the command checks itself before sending.
+.It Fl -no-wait
+Submit the operation and stop, printing the resume command.
+These commands wait by default and refuse
+.Fl -wait .
+.It Fl -no-download
+Wait for completion without downloading or checking any files.
+For
+.Cm report
+and
+.Cm export create ,
+download the files within about two weeks: older files have been refused with
+HTTP 400
+.Pq Li DownloadLinkExpired .
+.It Fl -strict
+Exit 4 if any location failed
+.Pq Li FailedLocations
+or the report zip could not be verified
+.Pq Li EvidenceMissing .
+Conflicts with
+.Fl -no-download
+and
+.Fl -no-wait .
+.It Fl -wait-timeout Ar DUR
+Wait deadline,
+.Li 1s
+to
+.Li 24h .
+Conflicts with
+.Fl -no-wait .
+Default:
+.Li 2h .
+.It Fl -poll-interval Ar DUR
+Fixed polling interval, at least
+.Li 5s .
+Conflicts with
+.Fl -no-wait .
+Default: 10s/30s/60s schedule.
+.It Fl -out Ar DIR
+Write downloaded files into
+.Ar DIR
+instead of the default data directory.
+Conflicts with
+.Fl -no-download
+and
+.Fl -no-wait .
+.El
+.Sh PARSE INPUTS
+Every
+.Cm parse
+subcommand accepts either a
+.Ar ZIP
+path or
+.Ar CASE OP .
+.Pp
+When given
+.Ar ZIP ,
+the path may be a report zip or a folder holding the files of an unzipped
+report.
+For a folder, only its own regular files are read, under the same limits as a
+report zip on entry count
+.Pq every entry in the folder counts
+and on bytes read.
+No subfolder is read and no symbolic link
+.Pq or Windows reparse point
+is followed.
+A folder past a limit, a path that is a symbolic link to a folder, a report
+file that is a symbolic link or not a regular file, or a file that changes
+while the folder is read fails with
+.Li ReportFolderRefused .
+The output matches that of a zip containing the same files.
+If two files of one kind are present, a warning is printed and the first by
+name is read.
+.Pp
+When given
+.Ar CASE OP ,
+.Ar CASE
+must be a case GUID and
+.Ar OP
+an operation identifier.
+The command reads that operation's downloaded report from the data directory
+.Pq Pa cases/CASE/OP ,
+found through its
+.Pa manifest.json :
+an item export's
+.Li Reports-
+file, or an estimate's or item report's file that is not an items part.
+Of several such files, the first that reads as a report is read.
+Nothing is looked up on the network, so a case display name cannot be used.
+If no such file is downloaded, its size differs from the manifest and no other
+file is the report, the directory is a symbolic link, its
+.Pa manifest.json
+cannot be read by this release, or several candidate files exist and none reads
+as a report, the command fails with
+.Li ReportNotDownloaded ;
+download the report with
+.Cm operation get Ar CASE OP Fl -check ,
+or pass its file path.
 .Sh WRITE SAFETY
 Seven commands modify Microsoft Purview:
 .Cm case create ,
@@ -2259,7 +2259,12 @@ and
 never places, changes, or releases a legal hold, never adds custodians or
 non-custodial data sources, and never deletes or reopens a case; it adds a
 search's additional sources only through
-.Cm search create Fl -person
+.Cm search create
+with
+.Fl -person
+or
+.Fl -team
+.Pq plus optional Fl -with-onedrive No and Fl -site
 and
 .Cm search source add .
 No HTTP PATCH, PUT, or DELETE request exists in the binary.
@@ -2275,8 +2280,9 @@ and
 loads relevant
 .Pa config.json
 settings, checks command-line queries with the guard, and verifies the stored
-credential records a read-write sign-in
-.Pq a Fl -read-only No or v0.1 credential fails with Li ReadOnlySession .
+credential records a read-write sign-in whose Microsoft Graph scope includes
+.Li eDiscovery.ReadWrite.All
+.Pq a Fl -read-only No sign-in, a credential from an earlier release that records no access mode, or a read-write credential whose Graph scope lacks Li eDiscovery.ReadWrite.All No fails with Li ReadOnlySession .
 .It
 Read-only preflight sends only HTTP GET requests to Microsoft Graph
 .Pq plus token refreshes to the identity platform
@@ -2318,7 +2324,7 @@ or under
 prints the plan with a warning and exits 0.
 .It
 For
-.Cm case close , estimate , report ,
+.Cm case close , search source add , estimate , report ,
 and
 .Cm export create ,
 key preflight checks run again after approval and before sending; changes
@@ -2327,17 +2333,26 @@ fail with the check's error or
 .It
 One-POST rule: an approved plan is sent as a single HTTP POST with the exact
 planned bytes and is never retried automatically.
-A search with sources is one plan holding an ordered series: the create, then
-one POST per source, whose path holds
+A search with named sources is one plan holding an ordered series: the create,
+then one POST per source whose path holds
 .Li {search}
-until the create answers; one approval covers the series, each request is
-sent once, and the first that does not succeed stops it.
-A 4xx response other than 408 or 429 is a clean refusal.
-Any unclear outcome
+until the create answers; one approval covers the series, and each request is
+sent once.
+For a single request
+.Pq and for the initial create POST of a named search ,
+a refused connection means nothing was sent, a 4xx response other than 408 or
+429 is a clean refusal, and any unclear outcome
 .Pq no answer, timeout, HTTP 408, 429, 5xx, redirect, or unreadable 2xx
-runs read-only reconciliation to list candidate objects or operations and
-exits 1 with
+runs read-only reconciliation to list candidate objects or operations and exits
+1 with
 .Li WriteOutcomeUnknown .
+For the follow-up source requests of a named search, the search itself has
+already been created: the first source request that fails, is refused, or has
+an unclear outcome stops the remaining requests, reads back the search's
+additional sources, and exits 4 with
+.Li SourcesIncomplete
+and
+.Li sourceOutcomes .
 .El
 .Sh THE GUARD
 Every search created or run by
@@ -2487,6 +2502,59 @@ and
 .Li guard.generic_terms
 in
 .Pa config.json .
+.Pp
+In addition to rule-7 words,
+.Cm kql
+and write plans emit warnings without changing the verdict:
+.Bl -bullet -compact
+.It
+.Cm kql
+and the plans of
+.Cm search create , estimate , report ,
+and
+.Cm export create
+warn when a query can match Teams messages and a branch is narrowed only by two
+or more
+.Li participants\&:
+restrictions with no
+.Li from\&:
+and no specific text, because group chats or channels with those participants
+may match too.
+.It
+The plans of
+.Cm search create , estimate , report ,
+and
+.Cm export create
+warn when a query can match Teams messages about Teams channel coverage for the
+search's scope and about Microsoft 365 Copilot conversations
+.Pq Li IPM.SkypeTeams.Message.Copilot.* , No Observed .
+.It
+The plan of
+.Cm search create
+warns when the query has no end date
+.Pq no Li sent<= No or Li date<= No on every branch ,
+and for
+.Fl -person
+when a query word or phrase under no
+.Li NOT
+matches a named person's own name.
+.It
+The plan of
+.Cm estimate
+warns when the query ORs two or more terms or groups of terms
+.Pq outside Li NOT ,
+and after an estimate of a named search, standard error warns if
+.Pa Locations-*.csv
+counts of
+.Li Site , OneDriveSite ,
+or mailbox locations differ from the intended list.
+.It
+Plans for a named search with OneDrive or SharePoint site sources warn when the
+query restricts by an address property
+.Pq Li participants\&: , from\&: , to\&: , cc\&: , bcc\&: ,
+because documents have authors rather than participants
+.Pq Assumption .
+.El
 .Sh ENVIRONMENT
 Boolean variables accept only
 .Li true ,
@@ -2563,12 +2631,27 @@ Default for
 .Fl -yes
 .Pq Li true No or Li false .
 .El
+.Pp
+When
+.Ev PURVIEW_CONFIG_DIR
+or
+.Li defaults.data_dir
+is not set, platform directory variables determine the default locations:
+.Ev XDG_CONFIG_HOME
+and
+.Ev XDG_DATA_HOME
+on Linux, and
+.Ev APPDATA
+and
+.Ev LOCALAPPDATA
+on Windows
+.Pq see Sx FILES .
 .Sh FILES
 On Unix, managed directories are created with mode 0700 and files with mode
 0600, and looser modes on configuration files are tightened with a warning.
 On Windows, files rely on the user profile directory's default access control
 list (ACL).
-Symlinks
+Symbolic links
 .Pq and Windows reparse points
 are refused at the configuration directory,
 .Pa accounts/ ,
@@ -2635,12 +2718,29 @@ and
 .Pq default Li 1GiB .
 .It Li limits
 .Li report_zip_entries
-.Pq default Li 1000 ,
-.Li export_zip_entries
-.Pq default Li 1000000 ,
+.Pq default Li 1000
 and
 .Li csv_max_record_bytes
-.Pq default Li 64MiB .
+.Pq default Li 64MiB ,
+read by every
+.Cm parse
+command,
+.Cm export index ,
+.Cm operation get Fl -check ,
+and by
+.Cm estimate , report ,
+and
+.Cm export create
+when they download; and
+.Li export_zip_entries
+.Pq default Li 1000000 ,
+read by
+.Cm export index
+only.
+.Cm export read
+and
+.Cm export attachment
+read no configuration file and use the built-in limits.
 .It Li volume
 .Li warn_hits
 .Pq default Li 5000 ,
@@ -2658,7 +2758,7 @@ and
 .El
 .It Pa accounts/<email>.json
 Per-account metadata
-.Pq address, UPN, object ID, display name, tenant ID, client ID, sign-in time
+.Pq address, UPN, object identifier, display name, tenant identifier, client identifier, sign-in time
 stored beside
 .Pa config.json .
 Holds no tokens.
@@ -2720,7 +2820,10 @@ Failure: argument or configuration error, invalid
 value,
 .Fl -no-write
 .Pq Li WriteRefused ,
-read-only or v0.1 credential on a write
+a read-only sign-in, an unrecorded-access credential from an earlier release,
+or a Graph scope lacking
+.Li eDiscovery.ReadWrite.All
+on a write
 .Pq Li ReadOnlySession ,
 guard refusal
 .Pq Li GenericQuery , KqlNotUnderstood ,
@@ -2733,6 +2836,9 @@ Under
 prints
 .Li "{\(dqerror\(dq: {\(dqcode\(dq, \(dqstatus\(dq, \(dqmessage\(dq}}"
 .Pq Cm kql No on Li GenericQuery No includes Li analysis No alongside Li error .
+See
+.Sx DIAGNOSTICS
+for error codes.
 .It 3
 Write not applied: approval required without
 .Fl -yes
@@ -2756,10 +2862,22 @@ prints the full envelope with
 Occurs on:
 .Bl -bullet -compact
 .It
+.Cm search create
+and
+.Cm search source add :
+an intended source was not added or not shown present when read back
+.Pq Li SourcesIncomplete .
+.It
 .Cm operation get :
 operation finished with
-.Li partiallySucceeded , failed , submissionFailed ,
-or an unknown terminal status.
+.Li partiallySucceeded
+.Pq Li OperationPartiallySucceeded ,
+.Li failed
+.Pq Li OperationFailed ,
+.Li submissionFailed
+.Pq Li OperationSubmissionFailed ,
+or an unknown terminal status
+.Pq Li UnknownStatus .
 .It
 .Cm operation list Fl -resolve :
 an operation could not be read
@@ -2813,8 +2931,10 @@ with or without it, a record holding a secret that could not be removed
 .It
 .Cm parse items
 with JSONL output: a record holding a secret that could not be removed,
-written as its key and an error, or as the error alone when the key also
-holds one.
+written with
+.Li "error: \(dqredactionFailed\(dq"
+and its key
+.Pq or the error alone when the key also holds a secret .
 .It
 .Cm export read :
 per-item errors
@@ -2841,6 +2961,15 @@ including the wait of
 which ends before anything is sent.
 The service continues running the operation; prints resume commands naming the
 same account.
+Under
+.Fl -json ,
+prints a top-level status document
+.Pq with Li error , elapsedSeconds , resume , No and command-specific identifiers
+rather than the
+.Li "{results, count}"
+envelope, and
+.Fl -results-only
+does not apply.
 .It 130
 Interrupted by Ctrl-C
 .Pq Li Interrupted
@@ -2849,6 +2978,13 @@ during a wait or download
 The service continues running any operation; already published downloads
 remain recorded in
 .Pa manifest.json .
+Under
+.Fl -json ,
+prints the same top-level status document as exit 5 rather than the
+.Li "{results, count}"
+envelope, and
+.Fl -results-only
+does not apply.
 .El
 .Sh EXAMPLES
 Check a narrow query locally before signing in:
@@ -2878,17 +3014,33 @@ purview search create 00000000-0000-4000-8000-000000000001 \e
   --since 2026-01-01 --until 2026-06-30 --yes
 .Ed
 .Pp
-Run an estimate and verify that every location was searched:
+Create a search over named people, their OneDrives, a team, and a SharePoint
+site, and add a missing listed source if a follow-up source request exited 4:
+.Bd -literal -offset indent
+purview search create 00000000-0000-4000-8000-000000000001 \e
+  --name orders-named --term orders-api \e
+  --person alex@contoso.example --with-onedrive \e
+  --team orders@contoso.example \e
+  --site https://contoso.sharepoint.example/sites/orders --dry-run
+purview search source add 00000000-0000-4000-8000-000000000001 \e
+  orders-named --site https://contoso.sharepoint.example/sites/orders --yes
+.Ed
+.Pp
+Run an estimate and verify that every location was searched, or wait behind an
+unfinished estimate in the same case with
+.Fl -after-running :
 .Bd -literal -offset indent
 purview estimate 00000000-0000-4000-8000-000000000001 \e
   orders-api-mail --dry-run
 purview estimate 00000000-0000-4000-8000-000000000001 \e
   orders-api-mail --yes --strict
+purview estimate 00000000-0000-4000-8000-000000000001 \e
+  orders-named --after-running --yes --strict
 .Ed
 .Pp
 A script runs the estimate, checks
 .Li collection ,
-and then runs the report or export.
+and then runs the report or item export.
 Under
 .Fl -strict ,
 an exit 4 from
@@ -2908,23 +3060,28 @@ is
 .Li FailedLocations
 or
 .Li EvidenceMissing ,
-the estimate exists, and a report or export may go on with the caveat that a
-location was not searched in full or that the collection could not be
+the estimate exists, and a report or item export may go on with the caveat that
+a location was not searched in full or that the collection could not be
 checked.
 Treat any other exit 4 as a failure.
-The report or export still checks the size and age of the search's latest
+The report or item export still checks the size and age of the search's latest
 estimate itself.
 After the search changes, run
 .Cm estimate
-again before a report or export, which by default refuse an estimate older
+again before a report or item export, which by default refuse an estimate older
 than the search's last change.
 .Pp
-Collect a metadata-only item report with a profile:
+Preview a metadata-only item report, then send the exact planned request using
+.Fl -name
+and
+.Fl -expect-digest
+with a profile:
 .Bd -literal -offset indent
 purview report 00000000-0000-4000-8000-000000000001 \e
-  orders-api-mail --no-teams-context --dry-run
+  orders-api-mail --name orders-api-report --no-teams-context --dry-run
 purview report 00000000-0000-4000-8000-000000000001 \e
-  orders-api-mail --no-teams-context --yes --strict --profile
+  orders-api-mail --name orders-api-report --no-teams-context \e
+  --expect-digest <sha256-from-dry-run> --yes --strict --profile
 .Ed
 .Pp
 Export items as
@@ -2932,16 +3089,38 @@ Export items as
 files once the report confirms the scope:
 .Bd -literal -offset indent
 purview export create 00000000-0000-4000-8000-000000000001 \e
-  orders-api-mail --teams-context --dry-run
+  orders-api-mail --name orders-api --teams-context --dry-run
 purview export create 00000000-0000-4000-8000-000000000001 \e
-  orders-api-mail --teams-context --yes --strict
+  orders-api-mail --name orders-api --teams-context --yes --strict
 .Ed
 .Pp
-Read exported items into a file beside the downloaded archive with untrusted
-text markers, quote trimming, and deduplication:
+Resume a stopped operation to check its collection, and download all of its
+files:
 .Bd -literal -offset indent
-purview --wrap-untrusted export read Items.1.001.export.zip \e
-  --report Reports-export.zip --cut-quoted --thread-dedup \e
+purview operation get 00000000-0000-4000-8000-000000000001 \e
+  aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001 --wait --check
+purview download 00000000-0000-4000-8000-000000000001 \e
+  aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001
+.Ed
+.Pp
+Read a downloaded report by case GUID and operation identifier, pool two item
+reports with
+.Fl -also ,
+and compare failed locations across estimate reruns:
+.Bd -literal -offset indent
+purview parse locations 00000000-0000-4000-8000-000000000001 \e
+  aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001 --top 10 --with-hits
+purview parse items report-part-1.zip --also report-part-2.zip > items.jsonl
+purview parse coverage estimate-1.zip --also estimate-2.zip \e
+  --mailbox alex@contoso.example
+.Ed
+.Pp
+From the operation's download directory, read exported items into
+.Pa items.jsonl
+with untrusted text markers, quote trimming, and deduplication:
+.Bd -literal -offset indent
+purview --wrap-untrusted export read Items.1.001.orders-api.zip \e
+  --report Reports-orders-api.zip --cut-quoted --thread-dedup \e
   > items.jsonl
 .Ed
 .Pp
@@ -2950,13 +3129,345 @@ Close the case when the review is complete:
 purview case close 00000000-0000-4000-8000-000000000001 --dry-run
 purview case close 00000000-0000-4000-8000-000000000001 --yes --wait
 .Ed
+.Sh DIAGNOSTICS
+Under
+.Fl -json ,
+every exit-1 failure writes
+.Li "{\(dqerror\(dq: {\(dqcode\(dq, \(dqstatus\(dq, \(dqmessage\(dq}}" ,
+and exit-3 write refusals include the same
+.Li error
+object alongside
+.Li plan .
+Errors from the Microsoft identity platform pass through their OAuth 2.0
+.Li error
+code
+.Pq such as Li invalid_grant No when a refresh token expired or was revoked, or Li access_denied
+and HTTP status, with any Microsoft Entra ID error code in the message
+.Pq such as Li AADSTS50105 No when the user is not assigned to the enterprise application, or Li AADSTS65001 No when consent is missing ;
+fix app assignment or consent and sign in again with
+.Cm auth login .
+Errors from Microsoft Graph pass through Graph's own
+.Li error.code
+and HTTP status
+.Pq or Li GraphError No when Graph omits Li error.code .
+Exit-4 incomplete reason codes and exit-5/130 codes
+.Pq Li WaitTimeout , Interrupted
+are listed under
+.Sx EXIT STATUS .
+.Pp
+Error codes emitted by
+.Nm :
+.Bl -tag -width Ds -compact
+.It Li AmbiguousCase
+More than one case matches the display name; pass the case GUID from the error
+message or
+.Cm case list .
+.It Li AmbiguousSearch
+More than one search in the case matches the display name; pass the search GUID
+from the error message or
+.Cm search list .
+.It Li CaseHasHolds
+.Cm case close
+found custodians, non-custodial data sources, or legal holds on the case;
+review or remove them in the Purview portal first.
+.It Li CaseNameInUse
+A case in any status already uses the planned display name; choose another
+.Fl -name
+or pass
+.Fl -reuse-existing
+if one active case matches.
+.It Li CaseNotActive
+A write requiring an active case found it
+.Li closing , closed ,
+or in another status; select an active case or create a new one.
+.It Li CaseNotFound
+No visible case matches the GUID or exact display name; check
+.Cm case list
+and
+.Fl -account .
+.It Li ClosePrecheckFailed
+.Cm case close
+could not verify the case is eligible to close
+.Pq not active, lacks Li naming.marker No without Fl -any-case , No or a hold read failed ;
+pass
+.Fl -any-case
+if intentional or retry once reads succeed.
+.It Li CommandFailed
+General failure without a narrower code: invalid arguments, configuration, or
+environment variable; network, I/O, JSON, or credential-store error; non-object
+Graph body; or a refresh whose Graph permission set changed
+.Pq run Cm auth login No again .
+.It Li ConcurrentOperation
+An unfinished estimate
+.Pq or, for Cm report No and Cm export create , No an unfinished item report or item export
+in the case may be a duplicate; wait with
+.Cm operation get ,
+rerun with
+.Fl -after-running ,
+or override with
+.Fl -allow-concurrent .
+.It Li ConfirmationRequired
+Exit 3: a write lacked
+.Fl -yes
+and could not prompt
+.Pq non-terminal or Fl -no-input ;
+review the plan and rerun with
+.Fl -yes
+or approve interactively.
+.It Li CredentialLockBusy
+Another
+.Nm
+process held the per-account credential lock past the timeout; wait for it to
+finish and retry.
+.It Li CredentialLockFailed
+Could not create, open, or lock the credential lock file; check permissions on
+the local data directory and ensure the lock directory is not a symbolic link.
+.It Li CrossOriginRedirect
+The download service redirected to a different origin and was refused without
+contacting it; check for proxy interference or retry later.
+.It Li Declined
+Exit 3: the operator declined the interactive prompt
+.Pq or did not type the case name for Cm case close ;
+nothing was sent.
+.It Li DigestMismatch
+Exit 3: the plan's SHA-256 digest differed from
+.Fl -expect-digest ;
+inspect the new plan, pass the earlier plan's
+.Fl -name
+if the default name holds the time, and re-verify before approving.
+.It Li DownloadBadRequest
+HTTP 400 from the download service on a recent or non-expiring operation; check
+.Cm operation get
+and retry
+.Cm download .
+.It Li DownloadLinkExpired
+HTTP 400 from the download service on an item report or item export at least
+two weeks old
+.Pq or of unknown age ,
+indicating the link has probably expired
+.Pq Observed two to three weeks after the operation; cut-off Derived ;
+rerun
+.Cm report
+or
+.Cm export create
+and download the new operation's files.
+.It Li DownloadNotConsented
+No download token is stored because the app lacks consent for
+.Li eDiscovery.Download.Read ;
+grant consent and retry the download or run
+.Cm auth refresh .
+.It Li DownloadRefused
+HTTP 401 or 403 from the download service; confirm consent for
+.Li eDiscovery.Download.Read
+and a Purview eDiscovery role, then run
+.Cm auth refresh .
+.It Li FileNotDownloadable
+Exit 4 reason: an operation listed a file with no name, no
+.Li downloadUrl ,
+or a disallowed host; inspect with
+.Cm operation get Fl -json .
+.It Li ForeignOrigin
+Microsoft Graph returned a paging or follow-up URL outside
+.Li https://graph.microsoft.com:443/v1.0/ ;
+refused automatically; inspect with
+.Fl -verbose
+or
+.Fl -trace .
+.It Li GenericQuery
+The guard found a branch of a tenant-wide query that is not narrowed; add a
+specific term or full-address
+.Li participants\&: ,
+pass
+.Fl -agreed-term ,
+configure
+.Li guard.specific_terms ,
+or override with
+.Fl -allow-generic Fl -reason .
+.It Li GraphError
+Microsoft Graph returned an HTTP error without an
+.Li error.code
+field; check the status and message, and retry transient 5xx responses.
+.It Li HostileZip
+A zip archive failed validation
+.Pq invalid zip, too many entries, path traversal name, size over limit, or compression ratio over 1,000:1 past 1 MiB ;
+verify the archive or raise
+.Li limits.report_zip_entries
+or
+.Li limits.export_zip_entries
+if legitimate.
+.It Li KqlNotUnderstood
+The query uses syntax outside the guard's KQL subset
+.Pq lists up to 10 constructs with columns ;
+rewrite it in the supported subset
+.Pq Fl -allow-generic No never overrides it .
+.It Li ManifestWriteFailed
+A downloaded file was verified and published, but
+.Pa manifest.json
+could not be updated; check directory permissions or disk space and rerun
+.Cm download
+to record it.
+.It Li NoAccountClaim
+The sign-in ID token lacked
+.Li preferred_username , upn ,
+and
+.Li email ;
+check the app registration's token claims in Microsoft Entra ID.
+.It Li NotAReportZip
+A zip or folder lacks the CSV files expected by the
+.Cm parse
+subcommand; pass the report archive of the matching operation kind.
+.It Li PstPart
+.Cm export index
+or
+.Cm export read
+received a part or report of a PST export; use
+.Cm export create
+to create a
+.Pa .msg
+item export instead.
+.It Li PublishUnsupported
+The file system does not support hard links needed to publish a download
+without replacement; pass
+.Fl -overwrite
+or choose a local directory with
+.Fl -out .
+.It Li ReadOnlySession
+A write was refused before any network call because the account signed in with
+.Fl -read-only ,
+its credential records no access mode
+.Pq from an earlier release ,
+or its Graph scope lacks
+.Li eDiscovery.ReadWrite.All ;
+grant the permission if needed and run
+.Cm auth login
+without
+.Fl -read-only .
+.It Li RecordTooLarge
+A CSV record exceeded
+.Li limits.csv_max_record_bytes ;
+raise that setting in
+.Pa config.json
+if the record is expected.
+.It Li ReportFolderRefused
+A folder passed to
+.Cm parse
+exceeded entry or byte limits, was a symbolic link, held a symbolic link or
+non-regular report file, or changed while being read; pass a clean local copy
+or the original zip.
+.It Li ReportNotDownloaded
+.Cm parse Ar CASE OP
+found no valid downloaded report in the data directory; run
+.Cm operation get Ar CASE OP Fl -check
+or pass the report file path.
+.It Li ResolveRequired
+.Cm operation list
+received
+.Fl -action Cm report
+or
+.Fl -action Cm export
+without
+.Fl -resolve ;
+add
+.Fl -resolve .
+.It Li ScopeNotAllowed
+An action's search has a
+.Li dataSourceScopes
+value other than
+.Li allTenantMailboxes ;
+create a new search with
+.Cm search create .
+.It Li ScopeUnverified
+An action could not verify the search's scope because
+.Li dataSourceScopes
+was absent or a source list did not read to its last page; check with
+.Cm search get
+and retry once reads succeed.
+.It Li SearchChanged
+The search's query, guard verdict, or sources changed between approval and
+submission; rerun the command to inspect a fresh plan.
+.It Li SearchHasSources
+An action's search has custodian, non-custodial, or unlisted additional sources
+without a matching intended list; run actions only on searches made with
+.Cm search create .
+.It Li SearchNameInUse
+Another search in the case already uses the planned display name; pass a
+different
+.Fl -name .
+.It Li SearchNotFound
+No search in the case matches the GUID or exact display name; check
+.Cm search list .
+.It Li SourceRefused
+A
+.Fl -person , Fl -team ,
+or
+.Fl -site
+argument was invalid, repeated, not found, ambiguous, lacked a OneDrive, or
+.Pq for Cm search source add
+was absent from the intended list or already present; check the flagged
+position and directory entry.
+.It Li SourcesUnverified
+A search's additional sources do not match the intended list in its description
+.Pq missing or malformed list, missing or extra sources, site-only list, source on hold, or unreadable list ;
+add missing sources with
+.Cm search source add
+or create a new search.
+.It Li TargetAppeared
+Another process created the destination file while a download ran
+.Pq existing file kept ;
+inspect the directory or rerun with
+.Fl -overwrite .
+.It Li TargetExists
+The destination file already exists and is not a verified download in
+.Pa manifest.json ;
+move it aside or rerun with
+.Fl -overwrite .
+.It Li TooLarge
+The search's latest estimate exceeds
+.Li volume.max_export_size ;
+narrow the query and re-estimate, raise
+.Li volume.max_export_size ,
+or override with
+.Fl -allow-large Fl -reason .
+.It Li TooManyUnique
+.Cm parse items
+or
+.Cm parse profile
+exceeded
+.Fl -max-unique
+unique items; narrow the filters, raise
+.Fl -max-unique ,
+or use
+.Cm parse items Fl -all-rows .
+.It Li UnexpectedLocation
+Microsoft Graph returned HTTP 202 with an unrecognised
+.Li Location
+header; check
+.Cm operation list
+before submitting again.
+.It Li VolumeUnchecked
+.Cm report
+or
+.Cm export create
+found no current, succeeded estimate with a readable size; run
+.Cm estimate
+first or override with
+.Fl -allow-large Fl -reason .
+.It Li WriteOutcomeUnknown
+A write POST received no clear answer and was not retried; check the listed
+candidates or list the case, searches, or operations again before retrying.
+.It Li WriteRefused
+.Fl -no-write
+or
+.Ev PURVIEW_NO_WRITE Ns = Ns Li true
+blocked a write command before sign-in; unset it to run writes.
+.El
 .Sh SEE ALSO
 .Xr file 1 ,
-.Xr pdftotext 1 ,
-.Xr strings 1 ,
 .Xr xxd 1
 .Pp
-Repository documentation:
+Documentation shipped under
+.Pa share/doc/purview/
+in the release archive and in the repository:
 .Pa docs/auth.md ,
 .Pa docs/safety.md ,
 .Pa docs/SPEC.md ,
@@ -3008,8 +3519,8 @@ RFC 3339 timestamps in UTC and ISO 8601 weeks starting Monday in UTC.
 .It
 Standard Teams channel posts are stored in the team's group mailbox
 .Pq Docs ,
-and a search over every mailbox does not find them
-.Pq Derived from a field test .
+and in field checks a search over every mailbox missed them
+.Pq Observed .
 A named search searches channel posts in the group mailboxes of teams
 selected with
 .Fl -team
@@ -3036,7 +3547,7 @@ may match nothing and
 relies on
 .Li naming.marker .
 .It
-Microsoft Graph's operation list reports both item reports and exports as
+Microsoft Graph's operation list reports both item reports and item exports as
 .Li exportResult
 .Pq Observed ;
 filtering by
@@ -3046,7 +3557,7 @@ or
 requires
 .Fl -resolve .
 .It
-An estimate, item report, or export can report
+An estimate, item report, or item export can report
 .Li succeeded
 while some mailboxes failed
 .Pq Observed ;
@@ -3055,8 +3566,8 @@ inspect
 or pass
 .Fl -strict .
 .It
-With Teams context enabled, item reports and exports can contain many times
-the estimated item count
+With Teams context enabled, item reports and item exports can contain many
+times the estimated item count
 .Pq Observed ,
 because context covers whole days of matching conversations
 .Pq Derived .
@@ -3071,7 +3582,7 @@ conversations
 .Pq Li IPM.SkypeTeams.Message.Copilot.* ; No Observed ;
 local readers omit them unless
 .Fl -include-copilot
-is passed, but an export still downloads them.
+is passed, but an item export still downloads them.
 .It
 .Cm export read
 does not decompress Rich Text Format (RTF) bodies
@@ -3094,8 +3605,8 @@ list or
 and is absent from the bundled English word list passes rule 7 as a name,
 including ordinary words in other languages.
 .It
-National clouds, SharePoint and OneDrive scopes
-.Pq Li allTenantSites ,
+National clouds, the tenant-wide SharePoint and OneDrive scope
+.Pq Li allTenantSites ; No individual OneDrives and SharePoint sites are supported via named searches ,
 review sets, legal holds, and deleting or reopening cases are not supported.
 .El
 .Sh BUGS
@@ -3106,7 +3617,7 @@ search names, or download URLs in public issue reports.
 .Sh SECURITY CONSIDERATIONS
 .Bl -tag -width Ds
 .It Em Credential storage and redaction
-Tokens persist only in the OS credential store
+Tokens persist only in the operating system credential store
 .Pq macOS Keychain, Windows Credential Manager, or Linux kernel keyring
 under service
 .Li purview
@@ -3166,8 +3677,11 @@ Downloaded zips,
 files, and
 .Cm export read
 outputs hold tenant and third-party correspondence.
-Default directories are mode 0700 outside repositories; encryption at rest is
-left to the operating system.
+Managed configuration and default download directories are created with mode
+0700 on Unix, and
+.Fl -trace
+creates a missing trace directory with mode 0700 and warns if it lies inside a
+git work tree; encryption at rest is left to the operating system.
 .Cm case close
 does not remove downloaded files; delete or move them to the Trash once the
 work is complete.

@@ -1,8 +1,9 @@
 # Troubleshooting
 
-This page covers installing and checking the `purview` binary, then signing
-in, reading cases and downloading files. Entries for the write commands
-(`ScopeUnverified`, `WriteOutcomeUnknown`, closing a case) are at the end.
+This page covers installing and checking the `purview` binary, signing in,
+reading cases and operations, downloading and parsing files, and errors from
+write commands. It covers the error codes people meet in normal use; for the
+complete list of error codes, see `man purview` (`DIAGNOSTICS`).
 
 ## Which binary is running
 
@@ -31,7 +32,8 @@ shasum -a 256 -c checksums-sha256.txt --ignore-missing
 
 Every archive also carries a build provenance attestation, which shows that
 this repository's release workflow built it from the tagged commit. With the
-GitHub CLI:
+GitHub command-line interface (CLI) (for Unix archives; Windows archives end
+in `.zip`):
 
 ```bash
 TAG=v<version>
@@ -49,7 +51,7 @@ PowerShell.
 ## Check the macOS signature
 
 Release binaries for macOS are Developer ID signed with the identifier
-`com.aberoham.purview` and notarized by Apple:
+`com.aberoham.purview` and notarised by Apple:
 
 ```bash
 b="$(realpath "$(command -v purview)")"
@@ -59,10 +61,10 @@ codesign --verify --strict --check-notarization "$b"
 ```
 
 A release shows `Identifier=com.aberoham.purview` and
-`TeamIdentifier=2VLHJGU477`. The notarization check needs network access.
+`TeamIdentifier=2VLHJGU477`. The notarisation check needs network access.
 
 A copy downloaded with a browser carries the quarantine flag. Gatekeeper
-then checks Apple's notarization ticket online the first time it runs,
+then checks Apple's notarisation ticket online the first time it runs,
 because a bare binary cannot carry a stapled ticket. Without network access
 that first run fails; run it again once the network is back. Homebrew
 installs are not quarantined.
@@ -124,8 +126,10 @@ A prompt after an upgrade means the binary changed identity:
 - a release binary was re-signed locally. Do not re-sign release binaries.
 
 Windows Credential Manager and the Linux kernel keyring do not prompt per
-program. If the stored credential cannot be read at all, sign in again with
-`purview auth login`.
+program. On Linux, the kernel keyring is held in memory, so a reboot clears
+it and Linux users sign in again with `purview auth login` after each reboot.
+If a stored credential cannot be read at all on any platform, sign in again
+with `purview auth login`.
 
 ## The device code is refused by Conditional Access
 
@@ -146,18 +150,88 @@ because the sign-in returns to a loopback address. Over a remote shell,
 ask the tenant administrator whether the policy can exclude the app
 registration.
 
+## Sign-in and credential errors
+
+- **Open Authorization (OAuth) errors such as `invalid_grant`**: Microsoft
+  Entra ID refused the sign-in or token refresh, for example because the
+  refresh token expired or was revoked, the password changed, or a
+  Conditional Access policy blocked it. Sign in again with `purview auth
+  login` (add `--browser` if Conditional Access blocks the device code, or
+  `--read-only` to keep a read-only session).
+- **`AADSTS50105`** (in the OAuth error description): the account is not
+  assigned to the app registration (Observed). With `auth login --browser`,
+  the default browser profile may be signed in to another account; open the
+  printed sign-in address in the right profile, or ask an administrator to
+  assign the account to the enterprise application.
+- **Refresh refused because the permission set changed** (JavaScript Object
+  Notation (JSON) code `CommandFailed`): the app registration's permissions
+  or consent changed since sign-in, and `purview` refuses to widen or narrow
+  a stored session during refresh. Run `purview auth login` (or `purview auth
+  login --read-only` for a read-only session, as the error prints).
+- **`NoAccountClaim`**: the identity token returned by sign-in carried none
+  of `preferred_username`, `upn` or `email`, so `purview` cannot name the
+  account. Check the account and the app registration's token configuration
+  in Microsoft Entra ID, then sign in again.
+- **`CredentialLockBusy`**: another `purview` process held the per-account
+  credential lock (or `credentials.lock` on Windows) for over 10 seconds.
+  Wait for that process to finish and run the command again.
+- **`CredentialLockFailed`**: `purview` could not create the lock folder,
+  open or lock the credential lock file, for example because of permissions
+  or a lock folder that is a link. Check permissions on the local data
+  directory (see `man purview`, `FILES`), ensure the lock folder is a real
+  directory, and try again.
+- **`WriteRefused`**: `--no-write` or `PURVIEW_NO_WRITE` is set, which
+  refuses every write command before sign-in; nothing was sent. Omit
+  `--no-write` and unset `PURVIEW_NO_WRITE` when you intend to run a write.
+- **`ReadOnlySession`**: the stored session cannot write for one of three
+  reasons: the account signed in with `--read-only`; the stored credential
+  predates the access record (made by an earlier release); or it is a
+  read-write sign-in whose stored Graph token lacks
+  `eDiscovery.ReadWrite.All`. Nothing was sent. Run `purview auth login`
+  without `--read-only` (granting `eDiscovery.ReadWrite.All` to the app
+  registration first if the token lacked it).
+
 ## 403 without the Purview role
 
-`purview auth status` reports `purviewRole: denied` when Graph answers its
-case read with HTTP 403. The likely cause is that the account holds no
-eDiscovery role: it needs the eDiscovery Manager or eDiscovery
-Administrator subgroup of the eDiscovery Manager role group, assigned in the
-Microsoft Purview portal (Docs). That a missing role gives 403 has not been
-observed yet (Assumption).
+`purview auth status` prints `Purview role: denied` (`purviewRole: "denied"`
+under `--json`) when Graph answers its case read with HTTP 403. The likely
+cause is that the account holds no eDiscovery role: it needs the eDiscovery
+Manager or eDiscovery Administrator subgroup of the eDiscovery Manager role
+group, assigned in the Microsoft Purview portal (Docs). That a missing role
+gives 403 has not been observed yet (Assumption).
 
-`purviewRole: unknown` means the read failed another way, such as a network
-error or a Graph outage; `purview auth status --verbose` logs the
-request on stderr.
+`Purview role: unknown` (`purviewRole: "unknown"` under `--json`) means the
+read failed another way, such as a network error or a Graph outage; `purview
+auth status --verbose` logs the request on standard error.
+
+## Reads and operations
+
+- **`AmbiguousCase` and `AmbiguousSearch`**: more than one case, or more than
+  one search in the case, has that exact display name; the message lists each
+  match's id, status (for cases) and creation date. Pass the id instead of
+  the display name.
+- **`CaseNotFound` and `SearchNotFound`**: no case, or no search in the case,
+  has that exact display name. Check the spelling or find the id with
+  `purview case list --name <text>` or `purview search list <case>`.
+- **`ResolveRequired`**: `purview operation list` was given `--action report`
+  or `--action export` without `--resolve`. The operation list shows both
+  item reports and exports as `exportResult` (Observed), so `purview` needs
+  `--resolve` to read each operation individually and tell them apart.
+- **`OperationNotRead`** (exit 4, `Incomplete`): `purview operation list
+  --resolve` could not read one or more operations (or an entry had no valid
+  id or returned another id). The remaining operations are still listed,
+  unreadable rows keep their list `ACTION` marked ` (not read)`, and under
+  `--json` each carries `resolveError`. Retry, or inspect an affected
+  operation with `purview operation get <case> <op>`.
+- **`ForeignOrigin`**: Microsoft Graph returned a paging link outside
+  `https://graph.microsoft.com:443/v1.0/`, which `purview` refuses to follow
+  so the Graph token never leaves that origin. Retry the command; if it
+  persists, check for a proxy rewriting responses.
+- **`CommandFailed`**: catch-all JSON error code (`status: 0`) for failures
+  without a dedicated code, including bad arguments or configuration values,
+  input/output errors, unreachable endpoints, credential-store failures and a
+  refresh whose permission set changed. Read the `message`, and re-run with
+  `--verbose` for network or Graph calls.
 
 ## 401 or 403 on a download
 
@@ -169,8 +243,7 @@ Purview download host. Two errors mean the token is missing or refused:
   app. Grant the consent (see `docs/auth.md`, "`AADSTS65001` and
   `AADSTS65002`"), then run `purview auth refresh`.
 - **`DownloadRefused`** with status 401 or 403: the download service refused
-  the token. The command stops there and exits 1; files after that one are
-  not tried. Run `purview auth refresh` and run the download again. If it is
+  the token. Run `purview auth refresh` and run the download again. If it is
   refused again, check that the consent above exists and that the account
   holds an eDiscovery role. A Graph token sent to the download host is
   answered with 401 (Observed), so a tool or script that uses a Graph token
@@ -182,10 +255,10 @@ fetched. The command writes the other files, then exits 4 with
 `FileNotDownloadable` for that one.
 
 Either error, `DownloadNotConsented` or `DownloadRefused`, stops the
-download with exit 1. Files already written stay recorded in
-`manifest.json` in the output directory, and running the same command again
-fetches only what is still missing. With `--overwrite` it fetches every file
-again.
+download with exit 1; files after the refused one are not tried. Files
+already written stay recorded in `manifest.json` in the output directory,
+and running the same command again fetches only what is still missing. With
+`--overwrite` it fetches every file again.
 
 ## 400 on a download: `DownloadLinkExpired`
 
@@ -193,8 +266,8 @@ The download service answered a file of an item report or an export,
 created at least two weeks before or at a time Graph did not give, with
 HTTP 400. In field use, such files were refused this way two to three
 weeks after the operation, while newer ones downloaded (Observed; the
-cut-off is not documented). The link has probably expired, though a 400
-can have other causes.
+two-week cut-off is Derived and not documented). The link has probably
+expired, though a 400 can have other causes.
 
 Run the item report or export again (`purview report` or `purview export
 create`) and download the new operation's files within about two weeks.
@@ -227,14 +300,33 @@ that carries a user name. Do not paste download
 addresses or `--verbose` output into a public issue: their paths encode the
 case, the job and the file name.
 
+## Other download errors
+
+- **`TargetExists`**: the output path already holds a file that is not a
+  verified download of this file, detected before any download starts. Pass
+  `--overwrite` to replace it, move the file aside, or pick another `--out`
+  directory.
+- **`TargetAppeared`**: another writer created the target file while the
+  download ran; `purview` keeps that file and discards its temporary file.
+  Inspect the file there, or re-run with `--overwrite` to replace it.
+- **`PublishUnsupported`**: the file system does not support hard links,
+  which publishing without `--overwrite` uses to avoid replacing a file
+  created concurrently. Pass `--overwrite` (which publishes by renaming) or
+  download to a file system that supports hard links.
+- **`ManifestWriteFailed`**: the file was downloaded, verified and published,
+  but `manifest.json` could not be updated. Fix the file-system or permission
+  problem in the output directory and run the download again; the next run
+  verifies the existing file and records it in `manifest.json` without
+  fetching it again.
+
 ## An operation that succeeded but missed some locations
 
-An estimate or report can end with status `succeeded` and still have
-failed to search some mailboxes (Observed). The operation's status alone does
-not show this; the evidence is in the report files. `purview operation get
-<case> <op> --check` downloads them and reports `collection`; to check by
-hand, download the files with `purview download <case> <op>` and look,
-inside the zip, at:
+An estimate can end with status `succeeded` and still have failed to search
+some mailboxes (Observed), and a report is taken to do the same (Assumption).
+The operation's status alone does not show this; the evidence is in the
+report files. `purview operation get <case> <op> --check` downloads them and
+reports `collection`; to check by hand, download the files with `purview
+download <case> <op>` and look, inside the zip, at:
 
 - for an estimate: `Locations-*.csv` rows with `Status=Failed`, and
   `Statistics-*.csv` rows with `StatType=Error`;
@@ -242,12 +334,57 @@ inside the zip, at:
   report has no `Statistics-*.csv`).
 
 `purview parse failures <zip>` lists both, `purview parse coverage <zip>
---also <zip>` compares the failures of several estimates of one query, and `estimate`, `report` and
-`export create` take `--strict`, which exits 4 when a run has failed
-locations or its evidence cannot be read.
+--also <zip>` compares the failures of several estimates of one query, and
+`estimate`, `report` and `export create` take `--strict`, which exits 4 when
+a run has failed locations or its evidence cannot be read. Every `parse`
+subcommand also accepts `<case-id> <op-id>` (reading the operation's
+downloaded report from the data directory) or an unzipped report folder in
+place of `<zip>`, and `parse items` and `parse profile` take `--also` to
+de-duplicate across several item reports together.
 
 `purview operation get` exits 4 when the operation itself did not succeed
 (`partiallySucceeded`, `failed` or `submissionFailed`), with the reasons.
+
+## Parsing and export errors
+
+- **`ReportNotDownloaded`**: `purview parse <subcommand> <case-id> <op-id>`
+  found no single verified report of that operation in the data directory (or
+  the directory or `manifest.json` is a link or unreadable, or the file size
+  no longer matches `manifest.json`). Download it with `purview operation get
+  <case-id> <op-id> --check` (moving any altered file aside first), or pass
+  the path of the zip or folder directly.
+- **`ReportFolderRefused`**: a folder passed to `purview parse` exceeded
+  `limits.report_zip_entries` or the byte limits, is a link to a folder, or
+  contains a report file that is a link or not a regular file. Pass the real
+  folder path holding only the unzipped report's regular files, read the
+  original `.zip`, or raise `limits.report_zip_entries` in `config.json`.
+- **`HostileZip`**: a zip failed safety checks before or during reading: it
+  is not a valid zip, has more entries than `limits.report_zip_entries`
+  (default 1,000) or `limits.export_zip_entries` (default 1,000,000), holds
+  an unsafe entry path, or exceeds the decompressed byte limits (4 GiB per
+  entry or 64 GiB total for a report zip) or the 1,000:1 compression ratio
+  past 1 MiB. Confirm the archive is an unmodified Purview download; for a
+  legitimate archive above the entry cap, raise `limits.report_zip_entries`
+  or `limits.export_zip_entries` in `config.json`.
+- **`NotAReportZip`**: the zip or folder does not hold the report files the
+  command needs (for example `Locations-*.csv` for `parse locations`,
+  `Statistics-*.csv` for `parse coverage`, or `Items_N_*.csv` for `parse
+  items` and `parse profile`). Pass an estimate zip for `parse coverage`, or
+  an item report zip (or an export's `Reports-*.zip` part) for `parse items`
+  and `parse profile`.
+- **`RecordTooLarge`**: a comma-separated values (CSV) record exceeded
+  `limits.csv_max_record_bytes` in `config.json` (default 64 MiB). Raise
+  `limits.csv_max_record_bytes` in `config.json` if the record is genuinely
+  that large, or check the file for an unclosed quote.
+- **`TooManyUnique`**: `parse items` or `parse profile` found more unique
+  items than `--max-unique` allows (default 2,000,000). Raise `--max-unique`,
+  narrow the filters, or use `parse items --all-rows` to stream without
+  de-duplicating.
+- **`PstPart`**: an items zip or report given to `export index` or `export
+  read` belongs to a Personal Storage Table (PST) export (it holds `.pst`
+  files instead of `.msg`, its `manifest.json` lists a `PSTs.*.zip` part, or
+  its report rows point to a `PSTs.*.zip` part). Neither command reads PST
+  exports; create a `.msg` export with `purview export create`.
 
 ## A case in `closing` status
 
@@ -260,23 +397,130 @@ within seconds without showing `closing` (Observed). `purview case close
 
 ## Write commands
 
-These errors come from the write commands:
+These errors come from the write commands (`case create`, `case close`,
+`search create`, `search source add`, `estimate`, `report` and `export
+create`):
 
-- **`ScopeUnverified`**: an action on an existing search was refused because
-  the search's read did not show that it covers every tenant mailbox.
+- **`ConfirmationRequired`, `Declined` and `DigestMismatch`** (exit 3;
+  nothing was sent):
+  - `ConfirmationRequired`: `--yes` was not passed and the command could not
+    prompt (standard input or standard error is not a terminal, or
+    `--no-input` is set). Review a `--dry-run` plan and pass `--yes`, or run
+    at a terminal without `--no-input`.
+  - `Declined`: the interactive prompt (`Apply? [y/N]` or the typed case name
+    for `case close`) was declined. Re-run and confirm when ready.
+  - `DigestMismatch`: on `report` or `export create` with `--expect-digest`,
+    the plan's digest differed from the approved one. Because the default
+    name (`naming.export_name`) includes the time, running again a minute
+    after a dry run produces another request; pass the exact `--name` and
+    `--expect-digest` printed on the dry run's plan.
+- **`GenericQuery` and `KqlNotUnderstood`**:
+  - `GenericQuery`: the query guard found a branch of the Keyword Query
+    Language (KQL) query that can match messages without a specific term or a
+    full-address `participants:` restriction. Run `purview kql` to see how
+    each term is classified, then add a specific term, pass `--agreed-term`,
+    add a `participants:` address, narrow to named sources (`--person` or
+    `--team`), or override with `--allow-generic --reason`.
+  - `KqlNotUnderstood`: the query uses a construct the guard's parser does
+    not accept, or contains a URL; up to 10 problems are numbered with column
+    positions. Rewrite the query using supported KQL (see `docs/safety.md`);
+    no override bypasses this error.
+- **`CaseNameInUse` and `SearchNameInUse`**: a case (in any status) or a
+  search in the case already has the planned display name; the message lists
+  each matching id. Choose another `--topic` or `--name`, or pass
+  `--reuse-existing` to `case create` to reuse a single active case with that
+  name.
+- **`CaseNotActive`**: `search create` found the case in a status other than
+  `active`. Choose an active case or create a new one with `purview case
+  create`.
+- **`CaseHasHolds` and `ClosePrecheckFailed`**:
+  - `CaseHasHolds`: `case close` found custodians, non-custodial data sources
+    or legal holds on the case. `purview` never changes holds, custodians or
+    data sources; remove them in the Microsoft Purview portal first if the
+    case should be closed.
+  - `ClosePrecheckFailed`: `case close` could not confirm that the case may
+    be closed: it is not `active`, it lacks `naming.marker` and was not
+    created by the signed-in account (pass `--any-case` to close a case made
+    another way), or reading the case or its hold lists failed or stopped
+    before the last page (retry or check with `purview case get <case>`).
+- **`ScopeUnverified`, `ScopeNotAllowed` and `SearchHasSources`**:
+  - `ScopeUnverified`: an action on an existing search was refused because
+    the search had no `dataSourceScopes`, or one of its source lists could
+    not be read to its last page. Check the search with `purview search get
+    <case> <search>`; retry if a read failed transiently, or create a new
+    search with `purview search create`.
+  - `ScopeNotAllowed`: the search's `dataSourceScopes` is not
+    `allTenantMailboxes`. Actions run only on searches with that scope (over
+    every tenant mailbox or a verified intended list of named sources);
+    create a new search with `purview search create`.
+  - `SearchHasSources`: the search has custodian or non-custodial data
+    sources, or has additional sources with no intended list written in its
+    description by `purview search create`. Inspect it with `purview search
+    get <case> <search>` and create a new search with `purview search
+    create`.
 - **`SourcesUnverified`**: an action, or `search source add`, was refused
   because a search's additional sources do not equal the intended list in its
   description: a source is missing or extra, a mailbox source includes more
   than the mailbox, a source is on hold, or the list is missing or not of the
   tool's form. `purview search get <case> <search>` shows the sources; add a
   missing one with `purview search source add`, or create a new search.
-- **`SourceRefused`**: a `--person`, `--team` or `--site` was refused before
-  anything was sent. The message names the flag and its position
-  (`--person #2`), not the value. A message naming `User.Read.All` (for a
-  person) or `GroupMember.Read.All` (for a team) means the app registration
-  lacks the directory permission: run `contrib/create-purview-app.sh` again
-  with the registration's `CLIENT_ID`, then `purview auth login`.
+- **`SourceRefused`**: a `--person`, `--team`, `--site`, `--with-onedrive`,
+  or reserved marker in the description was refused before anything was sent.
+  The message names the flag and its position (`--person #2`), not the value.
+  A message naming `User.Read.All` (for a person) or `GroupMember.Read.All`
+  (for a team) means the app registration lacks that directory permission:
+  run `contrib/create-purview-app.sh` again with `TENANT_ID`, the
+  registration's `CLIENT_ID` and an assignment (`ASSIGN_USERS`,
+  `GROUP_OBJECT_ID` with `CONSENT=tenant`, or `ALLOW_ALL_TENANT_USERS=1` with
+  `CONSENT=tenant`), without `READ_ONLY=1`, review the dry-run plan, and run
+  the same command with `--apply`; then run `purview auth login`.
+- **`SourcesIncomplete`** (exit 4 on `search create` or `search source add`):
+  the search was created, but one or more planned additional sources were
+  refused, unclear, not sent, or absent when read back (listed in
+  `sourceOutcomes`). Add any missing source with `purview search source add`,
+  or create a new search if Graph returned no valid search id.
+- **`ConcurrentOperation`**: `estimate`, `report` or `export create` found an
+  unfinished operation of its kind in the case that may be a duplicate
+  (estimates for `estimate`; item reports or exports for `report` and `export
+  create`). Wait for it with `purview operation get <case> <op> --wait`, pass
+  `--after-running` to wait before planning (dry runs do not wait, and
+  `--after-running` conflicts with `--no-wait`), or pass `--allow-concurrent`
+  to start another.
+- **`TooLarge` and `VolumeUnchecked`**: run `purview estimate <case>
+  <search>`, check `collection` and any volume warnings, then run `purview
+  report` or `purview export create`.
+  - `TooLarge`: the search's latest estimate exceeds `volume.max_export_size`
+    in `config.json` (default 10 GiB). Narrow the query and estimate again,
+    or override with `--allow-large --reason`.
+  - `VolumeUnchecked`: `report` or `export create` found no current,
+    succeeded estimate with an `indexedItemsSize` to compare against
+    `volume.max_export_size` (for example no estimate yet, an unfinished or
+    failed estimate, a `partiallySucceeded` estimate within the limit, or a
+    search changed after its latest estimate). Run `purview estimate <case>
+    <search>` first, or override with `--allow-large --reason`.
+- **`SearchChanged`**: the search (its query, the guard's verdict, its named
+  sources, or its latest estimate for `report` or `export create`) changed
+  between planning and the recheck after approval; nothing was sent. Run the
+  command again to review a new plan.
+- **`UnexpectedLocation`**: Graph answered an action request with a status
+  other than 202, a `Location` header that did not name an operation of the
+  case in a known form, or an operation whose action or detail did not match
+  what was sent. The operation may still be running, and nothing was
+  downloaded; run the `purview operation list` command printed in the error
+  (with `--resolve` for reports or exports) before retrying.
+- **`ItemsNotDownloaded`** (exit 4 on `export create`): the export's report
+  part was downloaded and counted, but its items parts were not downloaded
+  because the item count exceeded `--max-items` (or
+  `volume.export_items_per_estimated_item`, default 10 times the latest
+  estimate), the items parts exceeded `--max-size`, or no limit could be set.
+  Review the printed item count and total size with the requester, then run
+  the `purview download` command printed in the message to fetch the items
+  parts.
 - **`WriteOutcomeUnknown`**: a write was sent but its outcome is not known,
-  for example because the connection dropped; the command lists what to
-  check before trying again, because writes are never retried
-  automatically.
+  for example because the connection dropped or Graph answered 429 or 5xx;
+  the command lists what to check before trying again, because writes are
+  never retried automatically. Purview may not list a new operation at once,
+  so run `purview operation list` again before sending another request.
+
+For the complete list of error codes and exit-4 reason codes, see `man
+purview` (`DIAGNOSTICS`).

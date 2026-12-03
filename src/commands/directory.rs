@@ -202,7 +202,6 @@ pub async fn find_person(
     let mut names: Vec<String> = fields
         .iter()
         .copied()
-        .into_iter()
         .filter_map(name)
         .map(str::to_owned)
         .collect();

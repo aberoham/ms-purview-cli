@@ -127,7 +127,7 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 - `--team` is how a search reaches posts in a team's standard channels: a search over every mailbox does not find them. The plans of `search create`, `estimate`, `report` and `export create` say so when the query can match Teams messages, and so do the `parse profile` and `export read` summaries.
 - To use the named sources with an existing read/write app registration, run `contrib/create-purview-app.sh --apply` once more with its `CLIENT_ID` set: it adds the delegated permissions `User.Read.All` and `GroupMember.Read.All`. Each user whose grant changed then signs in again ([docs/auth.md](docs/auth.md)). A `READ_ONLY=1` registration gets neither.
 
-**Changed in `v0.7.0` (2026-12-02):**
+**Changed in `v0.7.0` (2026-12-03):**
 
 - `estimate`, `report` and `export create` take `--after-running`, which waits for the case's unfinished operations that would block the action (estimates for `estimate`, item reports and exports for the other two) instead of refusing; `report` and `export create` take `--expect-digest`, which sends nothing unless the planned request (method, path and body) has the digest an earlier plan printed.
 - `purview parse coverage` compares the failed locations of several estimates of one query. `parse items` and `parse profile` pool several item reports with `--also`. The `parse` commands read an unzipped report folder, or a downloaded report named by its case id and operation id.

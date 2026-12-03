@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.7.0 - 2026-12-02
+## v0.7.0 - 2026-12-03
 
 - The `estimate` plan warns when the search's query ORs several terms or groups of terms, with their number: the estimate gives one total for the whole query and no count for each, so which of them brings the hits cannot be read from it. One is tested with an estimate of a search whose query keeps the rest and holds that alternative alone (part of #47).
 - `docs/api-notes.md` and `docs/SPEC.md` record a pair of item reports of one search: with Teams context on, the report held about 14 times the rows and about 12 times the unique items of the one with `--no-teams-context`. The `report` plan already warns, with Teams context on and a query that can match Teams messages, that reports held about 10 to 37 rows per estimated item; its wording is unchanged (#66).

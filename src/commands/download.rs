@@ -28,7 +28,7 @@ use crate::download::{
 };
 use crate::error::{PurviewError, Result};
 use crate::model::valid::CaseKey;
-use crate::model::wire::{FileRecord, Source};
+use crate::model::wire::{Action, FileRecord, Source};
 use crate::output::{sanitize, write_rows, OutputFormat};
 use crate::routes::{CaseId, OperationId, Query, ReadRoute};
 
@@ -263,7 +263,14 @@ pub async fn fetch(
     };
     let _lock = DirLock::acquire(&dir, session.env.clock.as_ref()).await?;
     let mut manifest = Manifest::load(&dir)?;
-    let action = record.action(Source::Single).label().to_owned();
+    let action = record.action(Source::Single);
+    // The command that makes new files when this operation's have expired.
+    let rerun = match action {
+        Action::ExportReport => Some("purview report"),
+        Action::ExportResult => Some("purview export create"),
+        _ => None,
+    };
+    let action = action.label().to_owned();
     let ids = Ids {
         case,
         operation: request.operation.clone(),
@@ -316,7 +323,15 @@ pub async fn fetch(
         fetch += 1;
         // Files are named by position: a server name is tenant text.
         let what = format!("downloading file {fetch} of {fetches}");
-        let context_for = |error: PurviewError| error.context(what.clone());
+        let context_for = |error: PurviewError| {
+            let error = match error {
+                PurviewError::DownloadBadRequest { .. } => {
+                    PurviewError::DownloadBadRequest { rerun }
+                }
+                other => other,
+            };
+            error.context(what.clone())
+        };
         let staged = download::stage(
             &context.client,
             &file,

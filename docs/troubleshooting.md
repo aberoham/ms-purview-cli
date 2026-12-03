@@ -187,6 +187,23 @@ download with exit 1. Files already written stay recorded in
 fetches only what is still missing. With `--overwrite` it fetches every file
 again.
 
+## 400 on a download: `DownloadLinkExpired`
+
+The download service answered a file of an item report or an export with
+HTTP 400. In field use, such files were refused this way two to three
+weeks after the operation, while newer ones downloaded (Observed; the
+cut-off is not documented). The link has probably expired, though a 400
+can have other causes.
+
+Run the item report or export again (`purview report` or `purview export
+create`) and download the new operation's files within about two weeks.
+The command stops at the refused file and exits 1; files already written
+stay recorded, as above.
+
+A 400 on a file of any other operation, such as an estimate, is
+`DownloadBadRequest`. Estimate files have downloaded at every age seen, so
+expiry is not the likely cause there.
+
 ## `CrossOriginRedirect` on a download
 
 The download service answered with a redirect whose target has a different

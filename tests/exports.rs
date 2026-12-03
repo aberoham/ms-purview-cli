@@ -341,6 +341,10 @@ async fn an_export_posts_the_observed_body_downloads_every_part_and_checks_the_r
     assert!(warnings.contains("the download is large"), "{warnings}");
     assert!(!warnings.contains("rows per estimated item"), "{warnings}");
     assert!(
+        warnings.contains("Download the files within about two weeks"),
+        "{warnings}"
+    );
+    assert!(
         warnings.contains("does not search posts in standard Teams channels"),
         "{warnings}"
     );

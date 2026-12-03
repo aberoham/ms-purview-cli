@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A download refused with HTTP 400 now has its own error. On a file of an item report or an export it is `DownloadLinkExpired`, which says the link has probably expired and names the command that makes new files, `purview report` or `purview export create`: in field use such files were refused this way two to three weeks after the operation (Observed; the cut-off is Derived). On any other operation's file it is `DownloadBadRequest`. Both keep the status 400 in the JSON error; before, the error was `CommandFailed`. The `report` and `export create` plans now say to download the files within about two weeks. This covers `download`, `operation get --check` and the downloads of `report` and `export create` (#115).
+
 ## v0.7.0 - 2026-12-03
 
 - The `estimate` plan warns when the search's query ORs several terms or groups of terms, with their number: the estimate gives one total for the whole query and no count for each, so which of them brings the hits cannot be read from it. One is tested with an estimate of a search whose query keeps the rest and holds that alternative alone (part of #47).

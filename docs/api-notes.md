@@ -950,3 +950,20 @@ v0.5 and v0.6. Local reads only; nothing was sent.
 - **Estimates of different queries** were refused, as designed. (Observed)
 - **Not checked:** a Locations file with a status other than those two; estimates of a
   search over named sources; whether Graph can estimate only some locations of a search.
+
+### #115: old item report and export files refused with HTTP 400
+
+Downloads from field use, through `download` and `operation get --check`.
+
+- **Old files refused.** The download service answered the files of older item reports
+  and exports with HTTP 400, while the files of newer ones downloaded. (Observed) The
+  refusals began between two and three weeks after the operation; the cut-off is
+  Derived from those ages and is not documented.
+- **Estimates.** Estimate zips downloaded at every age seen. (Observed)
+- **What the tool does.** A 400 on a file of an item report or an export is
+  `DownloadLinkExpired`, whose message says the link has probably expired and names
+  `purview report` or `purview export create`; on any other operation it is
+  `DownloadBadRequest`. Both keep the status 400. The `report` and `export create` plans
+  say to download within about two weeks.
+- **Not checked:** the exact cut-off; whether a 400 can mean something else on a file
+  that has not expired; whether reading the operation again gives a link that works.

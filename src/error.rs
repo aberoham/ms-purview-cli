@@ -114,6 +114,16 @@ pub enum PurviewError {
     )]
     DownloadRefused { status: u16 },
 
+    /// The download service answered a file's request with HTTP 400.
+    /// `rerun` is the command that makes new files when the operation is
+    /// an item report or an export: their files have been refused with 400
+    /// two to three weeks after the operation, in field use (Observed; the
+    /// cut-off is Derived and not documented). A 400 can have other
+    /// causes, so the message says "probably". `None` for any other
+    /// operation, whose files have not been seen to expire.
+    #[error("{}", bad_request_message(*.rerun))]
+    DownloadBadRequest { rerun: Option<&'static str> },
+
     /// A download redirected to another origin. `target` is that origin
     /// alone (scheme, host and port), never its path or query.
     #[error("the download service redirected to another origin ({target}); refusing to follow it")]
@@ -435,6 +445,19 @@ impl std::fmt::Display for OAuthDetails {
     }
 }
 
+/// The message of `DownloadBadRequest`.
+fn bad_request_message(rerun: Option<&str>) -> String {
+    match rerun {
+        Some(command) => format!(
+            "the download service answered HTTP 400: the download link has probably expired \
+             (the files of item reports and exports have been refused this way two to three \
+             weeks after the operation); run '{command}' again and download the new \
+             operation's files"
+        ),
+        None => "the download service answered HTTP 400".to_owned(),
+    }
+}
+
 impl PurviewError {
     pub fn message(value: impl Into<String>) -> Self {
         Self::Message(value.into())
@@ -472,6 +495,8 @@ impl PurviewError {
             Self::SearchNotFound(_) => ("SearchNotFound", 0),
             Self::ResolveRequired(_) => ("ResolveRequired", 0),
             Self::DownloadRefused { status } => ("DownloadRefused", *status),
+            Self::DownloadBadRequest { rerun: Some(_) } => ("DownloadLinkExpired", 400),
+            Self::DownloadBadRequest { rerun: None } => ("DownloadBadRequest", 400),
             Self::CrossOriginRedirect { .. } => ("CrossOriginRedirect", 0),
             Self::FileNotDownloadable(_) => ("FileNotDownloadable", 0),
             Self::TargetExists { .. } => ("TargetExists", 0),

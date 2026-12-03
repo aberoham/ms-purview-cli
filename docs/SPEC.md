@@ -1744,6 +1744,12 @@ through `Env`.
 (Observed: 200). A Graph token gets 401 (Observed). The two token types are distinct, so a
 Graph token cannot be given to the download client by mistake. A 401 or 403 is
 `DownloadRefused`, and its remedy names `eDiscovery.Download.Read` and `auth refresh`.
+A 400 on a file of an item report or an export is `DownloadLinkExpired`: such files have
+been refused with 400 two to three weeks after the operation (Observed; the cut-off is
+Derived), so its message says the link has probably expired and names `purview report` or
+`purview export create`. A 400 on any other operation's file is `DownloadBadRequest`. Both
+keep the status 400, and the `report` and `export create` plans say to download within
+about two weeks (`docs/api-notes.md`, #115).
 
 **Redirects.** These are handled by the tool, not by `reqwest`:
 - A redirect to the same origin is followed, at most 3 times, with the same headers.

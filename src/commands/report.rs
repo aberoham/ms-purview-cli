@@ -519,6 +519,15 @@ fn unknown_verdict(
     }
 }
 
+/// The download window of an item report's or export's files. The
+/// download service has refused them with HTTP 400 two to three weeks
+/// after the operation, in field use (Observed); the cut-off is Derived
+/// from those ages and not documented.
+const EXPIRY_WARNING: &str =
+    "Download the files within about two weeks: the download service has refused older item \
+     report and export files with HTTP 400 (the cut-off is Derived from field use and not \
+     documented)";
+
 /// The row-count warning of section 6.6, with the estimate's count when
 /// there is one. `growth` is whether Teams context can add rows: it is on
 /// and the search can match Teams items.
@@ -835,6 +844,7 @@ impl WriteCommand for Report {
             Collect::Report => warnings.push(row_warning(&basis, growth)),
             Collect::Export => warnings.extend(export_warnings(&basis, teams_context, growth)),
         }
+        warnings.push(EXPIRY_WARNING.into());
         self.gate = (collect == Collect::Export && self.downloads()).then(|| {
             items_gate(
                 &basis,

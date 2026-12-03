@@ -133,9 +133,10 @@ error.
   or `--description`, with the marker added as for a case.
 - The plan warns when the query has no end date, because an estimate,
   report or export run later also finds items sent after today.
-- On a search with `--person`, the plan warns when a term of the query
-  is a person's own name in the directory (display name, given name,
-  surname, or the two together, ignoring case), because a search of a
+- On a search with `--person`, the plan warns when a word or phrase of
+  the query, under no `NOT` and without a wildcard, is a person's own
+  name in the directory (display name, given name, surname, or the two
+  together, ignoring case), because a search of a
   mailbox for its owner's name finds nearly every item in it. The warning
   names `--term #N` or `--kql` and `--person #N`, never the term or the
   name.

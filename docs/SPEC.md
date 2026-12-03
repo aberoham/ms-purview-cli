@@ -469,7 +469,7 @@ Settled in PR 2.2:
   `participants:` and `from:` match on Teams items has not been observed (Assumption); the
   warning gives no sender guidance until a controlled test does.
 - On a search with `--person`, the plan warns when a word or phrase of the query under no
-  `NOT` is, ignoring case (folded, so `ß` and `SS` agree) and runs of white space, a person's `displayName`, `givenName`,
+  `NOT` is, ignoring case (folded, so `ß`, `ẞ` and `SS` agree) and runs of white space, a person's `displayName`, `givenName`,
   `surname`, or given name and surname together, from the directory lookup below (#118,
   `own_name_warnings`). A search of a person's mailbox for their own name finds nearly every
   item in it: in field use, one returned about a hundred times the items of the two
@@ -510,8 +510,9 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   `--site`. Only a person qualifies for `--with-onedrive`.
 - **Directory lookup, in preflight** (`commands/directory.rs`). Each `--person` is resolved
   to one user: `GET /users?$filter=mail eq
-  '<address>'&$select=id,userPrincipalName,mail,displayName,givenName,surname`, with a
-  single quote in the address doubled as OData requires; on no match, `GET
+  '<address>'&$select=id,userPrincipalName,mail,displayName,givenName,surname` (the three
+  names only for `search create`'s own-name warning; `search source add` selects
+  `id,userPrincipalName,mail`), with a single quote in the address doubled as OData requires; on no match, `GET
   /users/{address}?$select=…`, which reads a sign-in name (Observed, 1 December 2026: a
   primary address that is not the sign-in name answers 404 there, and the `mail` filter
   finds it). Neither needs `ConsistencyLevel` (Observed). An alias (`proxyAddresses`) is not

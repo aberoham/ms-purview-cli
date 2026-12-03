@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use super::directory::{find_person, find_team};
+use super::directory::{find_person, find_team, PersonReads};
 use crate::safety::{SeriesOutcome, SourceSend};
 use crate::sources::{Intended, IntendedList, SiteUrl};
 
@@ -512,7 +512,10 @@ impl SearchCreate {
                 preflight.graph,
                 address,
                 &flag,
-                self.with_onedrive,
+                PersonReads {
+                    onedrive: self.with_onedrive,
+                    names: true,
+                },
                 preflight.log,
             )
             .await?;
@@ -578,13 +581,15 @@ impl SearchCreate {
 }
 
 /// Text compared as a name: white space runs as one space, and case
-/// folded through upper case then lower case, so that `ß` and `SS` agree.
+/// folded through upper case then lower case, with `ß` as `ss`, so that
+/// `ß`, `ẞ` and `SS` agree.
 fn name_key(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_uppercase()
         .to_lowercase()
+        .replace('ß', "ss")
 }
 
 /// The words and phrases of the query under no NOT at all, as
@@ -593,7 +598,13 @@ fn query_texts(node: &crate::kql::parser::Node, texts: &mut Vec<String>) {
     use crate::kql::parser::{LeafKind, Node};
     match node {
         Node::Leaf(leaf) => {
-            if let LeafKind::Word(text) | LeafKind::Phrase(text) = &leaf.kind {
+            let text = match &leaf.kind {
+                // A wildcard word is a prefix, not a name.
+                LeafKind::Word(text) if !text.contains('*') => Some(text),
+                LeafKind::Phrase(text) => Some(text),
+                _ => None,
+            };
+            if let Some(text) = text {
                 let key = name_key(text);
                 if !key.is_empty() && !texts.contains(&key) {
                     texts.push(key);
@@ -1167,7 +1178,10 @@ impl SourceAdd {
                     preflight.graph,
                     address,
                     "--person",
-                    *onedrive,
+                    PersonReads {
+                        onedrive: *onedrive,
+                        names: false,
+                    },
                     preflight.log,
                 )
                 .await?;

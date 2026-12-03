@@ -438,6 +438,8 @@ async fn a_term_that_is_a_persons_own_name_is_warned_about_by_position() {
         "Alex",
         "--term",
         "aLEX",
+        "--term",
+        "WEIẞ",
     ])
     .await;
     assert_eq!(warnings.len(), 2, "{warnings:?}");
@@ -450,14 +452,14 @@ async fn a_term_that_is_a_persons_own_name_is_warned_about_by_position() {
     );
     assert!(warnings[0].contains("consider two searches, --person #1's mailbox"));
     assert!(
-        warnings[1].starts_with("--term #3 holds the name of --person #2"),
+        warnings[1].starts_with("--term #3 and --term #6 hold the name of --person #2"),
         "{}",
         warnings[1]
     );
     // The warning repeats neither the term nor the name.
     for warning in &warnings {
         for word in [
-            "Alex", "alex", "aLEX", "Wilber", "WILBER", "Weiß", "WEISS", "Okafor",
+            "Alex", "alex", "aLEX", "Wilber", "WILBER", "Weiß", "WEISS", "WEIẞ", "Okafor",
         ] {
             assert!(!warning.contains(word), "{warning}");
         }
@@ -1190,6 +1192,17 @@ async fn source_add_refuses_a_person_whose_mail_changed() {
         "{error}"
     );
     assert!(writes(&harness).await.is_empty());
+    // Only search create reads a person's names.
+    for request in graph_requests(&harness).await {
+        if request.url.path().starts_with("/v1.0/users") {
+            let select = request
+                .url
+                .query_pairs()
+                .find(|(key, _)| key == "$select")
+                .map(|(_, value)| value.into_owned());
+            assert_eq!(select.as_deref(), Some("id,userPrincipalName,mail"));
+        }
+    }
 }
 
 #[tokio::test]

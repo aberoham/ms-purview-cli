@@ -133,6 +133,12 @@ error.
   or `--description`, with the marker added as for a case.
 - The plan warns when the query has no end date, because an estimate,
   report or export run later also finds items sent after today.
+- On a search with `--person`, the plan warns when a term of the query
+  is a person's own name in the directory (display name, given name,
+  surname, or the two together, ignoring case), because a search of a
+  mailbox for its owner's name finds nearly every item in it. The warning
+  names `--term #N` or `--kql` and `--person #N`, never the term or the
+  name.
 - After a 201, the echoed `contentQuery` and `dataSourceScopes` are
   compared with what was sent; a difference is a warning on standard
   error. Check the search with `purview search get` before running an

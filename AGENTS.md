@@ -138,7 +138,9 @@ run with `python3`.
   each address and `--site` before sign-in (`checked_persons`,
   `checked_sites`), looks each person up through `commands/directory.rs`
   (`find_person`: `GET /users?$filter=mail eq …`, then `GET
-  /users/{address}`, and with `--with-onedrive` the user's `mySite`; every
+  /users/{address}`, each with the user's names for the own-name plan
+  warning (`own_name_warnings`, never shown), and with `--with-onedrive`
+  the user's `mySite`; every
   refusal is `SourceRefused` naming the flag's position, never the value),
   looks up each validated `--team` by group id or mail with `find_team`
   (`GroupMember.Read.All`, Docs), then

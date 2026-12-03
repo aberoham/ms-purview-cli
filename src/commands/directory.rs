@@ -1,6 +1,6 @@
 //! The directory lookup behind `--person` (`docs/SPEC.md` section 3.5):
-//! a person's object id and `mail`, and, for a OneDrive, the URL in their
-//! `mySite`. Each needs the delegated permission `User.Read.All`.
+//! a person's object id, `mail` and names, and, for a OneDrive, the URL in
+//! their `mySite`. Each needs the delegated permission `User.Read.All`.
 //!
 //! An address is looked up by `mail` first, then as a sign-in name: `GET
 //! /users/{address}` answers 404 for a primary address that is not the
@@ -27,6 +27,10 @@ pub struct Person {
     pub mail: String,
     /// Their OneDrive, when it was asked for.
     pub onedrive: Option<SiteUrl>,
+    /// Their `displayName`, `givenName` and `surname`, each that is not
+    /// blank, and the given name and surname together, for the own-name
+    /// warning of `search create`. Never shown.
+    pub names: Vec<String>,
 }
 
 /// `$filter=mail eq '<address>'`, with a single quote doubled as OData
@@ -78,7 +82,7 @@ pub async fn find_person(
 ) -> Result<Person> {
     let refused =
         |what: &str| PurviewError::SourceRefused(format!("{flag} {what}; nothing was sent"));
-    let select = "id,userPrincipalName,mail";
+    let select = "id,userPrincipalName,mail,displayName,givenName,surname";
     // Paging links must stay on the users collection, and only a row whose
     // `mail` is the address counts as a match.
     let by_mail: Vec<Value> = graph
@@ -169,7 +173,26 @@ pub async fn find_person(
         } else {
             None
         };
-    Ok(Person { id, mail, onedrive })
+    let name = |key: &str| {
+        user[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    };
+    let mut names: Vec<String> = ["displayName", "givenName", "surname"]
+        .into_iter()
+        .filter_map(name)
+        .map(str::to_owned)
+        .collect();
+    if let (Some(given), Some(surname)) = (name("givenName"), name("surname")) {
+        names.push(format!("{given} {surname}"));
+    }
+    Ok(Person {
+        id,
+        mail,
+        onedrive,
+        names,
+    })
 }
 
 /// A team and its group mailbox from the directory.

@@ -264,6 +264,8 @@ pub struct SearchCreate {
     participants: Option<String>,
     /// The case the plan writes to, for reconciliation.
     planned_case: Option<CaseId>,
+    /// `--term`, as given, to name a term by its flag.
+    terms: Vec<String>,
     /// `--person`, each a full address, none repeated.
     persons: Vec<String>,
     teams: Vec<String>,
@@ -286,6 +288,8 @@ pub struct SearchCreateFlags {
     pub override_reason: Option<String>,
     /// `--agreed-term`, checked.
     pub agreed_terms: Vec<String>,
+    /// `--term`, as given; empty when the query came from `--kql`.
+    pub terms: Vec<String>,
     /// `--person ADDRESS`, as given.
     pub persons: Vec<String>,
     pub teams: Vec<String>,
@@ -386,6 +390,7 @@ impl SearchCreate {
             ));
         }
         Ok(Self {
+            terms: flags.terms,
             persons,
             teams,
             with_onedrive: flags.with_onedrive,
@@ -490,8 +495,14 @@ impl SearchCreate {
     /// with `--with-onedrive` their OneDrive, then each `--site`. Two
     /// people who are one user, and a site that is a looked-up OneDrive,
     /// are refused by position.
-    async fn intended(&self, preflight: &mut Preflight<'_>) -> Result<IntendedList> {
+    /// Also returns each person's names from the directory, in `--person`
+    /// order.
+    async fn intended(
+        &self,
+        preflight: &mut Preflight<'_>,
+    ) -> Result<(IntendedList, Vec<Vec<String>>)> {
         let mut sources = Vec::new();
+        let mut names = Vec::new();
         let mut people: Vec<String> = Vec::new();
         let mut drives: Vec<SiteUrl> = Vec::new();
         let mut drive_owners: Vec<usize> = Vec::new();
@@ -512,6 +523,7 @@ impl SearchCreate {
                 )));
             }
             people.push(person.id.clone());
+            names.push(person.names);
             sources.push(Intended::Mailbox {
                 id: person.id.clone(),
                 mail: person.mail,
@@ -559,9 +571,86 @@ impl SearchCreate {
             sources.push(Intended::Site { url: url.clone() });
         }
         // Every repeat is refused above by position; this cannot fail.
-        IntendedList::new(sources)
-            .ok_or_else(|| PurviewError::message("the intended sources could not be listed"))
+        let list = IntendedList::new(sources)
+            .ok_or_else(|| PurviewError::message("the intended sources could not be listed"))?;
+        Ok((list, names))
     }
+}
+
+/// Text compared as a name: lower case, white space runs as one space.
+fn name_key(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// The words and phrases of the query outside a NOT, as `name_key`s.
+fn query_texts(node: &crate::kql::parser::Node, negated: bool, texts: &mut Vec<String>) {
+    use crate::kql::parser::{LeafKind, Node};
+    match node {
+        Node::Leaf(leaf) => {
+            if let (false, LeafKind::Word(text) | LeafKind::Phrase(text)) = (negated, &leaf.kind) {
+                let key = name_key(text);
+                if !key.is_empty() && !texts.contains(&key) {
+                    texts.push(key);
+                }
+            }
+        }
+        Node::Not { inner, .. } => query_texts(inner, !negated, texts),
+        Node::Group { inner, .. } => query_texts(inner, negated, texts),
+        Node::And(children) | Node::Or(children) => {
+            for child in children {
+                query_texts(child, negated, texts);
+            }
+        }
+    }
+}
+
+/// One warning per `--person` whose display name, given name, surname,
+/// or given name and surname together, is a word or phrase of the query
+/// outside a NOT, ignoring case (#118). Such a search finds nearly every
+/// item in that person's mailbox (Observed, field use). The warning names
+/// the term's flag (`--term #N`, or `--kql`) and the person's position,
+/// never the term or the name.
+fn own_name_warnings(kql: &str, terms: &[String], names: &[Vec<String>]) -> Vec<String> {
+    let Ok(node) = crate::kql::parser::parse(kql) else {
+        return Vec::new();
+    };
+    let mut texts = Vec::new();
+    query_texts(&node, false, &mut texts);
+    let term_keys: Vec<String> = terms.iter().map(|term| name_key(term)).collect();
+    let mut warnings = Vec::new();
+    for (index, person) in names.iter().enumerate() {
+        let keys: Vec<String> = person.iter().map(|name| name_key(name)).collect();
+        let mut flags: Vec<String> = Vec::new();
+        for text in &texts {
+            if !keys.contains(text) {
+                continue;
+            }
+            let flag = match term_keys.iter().position(|term| term == text) {
+                Some(at) => format!("--term #{}", at + 1),
+                None => "--kql".to_owned(),
+            };
+            if !flags.contains(&flag) {
+                flags.push(flag);
+            }
+        }
+        if flags.is_empty() {
+            continue;
+        }
+        let person = format!("--person #{}", index + 1);
+        warnings.push(format!(
+            "{} {} the name of {person} in the directory, and a search of a person's mailbox \
+             for their own name finds nearly every item in it (in field use, about a hundred \
+             times the items of a split search): consider two searches, {person}'s mailbox \
+             with the topic terms only, and the other people's mailboxes for the name with the \
+             topic",
+            flags.join(" and "),
+            if flags.len() == 1 { "holds" } else { "hold" }
+        ));
+    }
+    warnings
 }
 
 /// The result of a series: Graph's search record with `sourceOutcomes`,
@@ -747,10 +836,11 @@ impl WriteCommand for SearchCreate {
                 search_candidates(&matches),
             )));
         }
-        let list = if named {
-            Some(self.intended(preflight).await?)
+        let (list, names) = if named {
+            let (list, names) = self.intended(preflight).await?;
+            (Some(list), names)
         } else {
-            None
+            (None, Vec::new())
         };
         let description =
             self.description(&naming, &preflight.account.email, overridden, list.as_ref())?;
@@ -783,6 +873,7 @@ impl WriteCommand for SearchCreate {
         ));
         warnings.extend(super::action::copilot_warning(&self.kql));
         warnings.extend(self.participants.clone());
+        warnings.extend(own_name_warnings(&self.kql, &self.terms, &names));
         warnings.extend(super::action::channel_warning(&self.kql, list.as_ref()));
         if !crate::kql::parser::parse(&self.kql)
             .is_ok_and(|node| crate::kql::parser::has_end_date(&node))

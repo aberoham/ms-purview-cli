@@ -794,8 +794,27 @@ async fn the_items_part_of_a_pst_export_is_refused_by_its_manifest_or_report() {
         assert_eq!(code, 0);
     }
 
-    // A part with `.msg` items is read whatever the manifest beside it
-    // lists.
+    // A part of PST files of another operation of the same case does not
+    // count either.
+    manifest_of(
+        dir.path(),
+        &[
+            (CASE, OP, PART, PART, size),
+            (
+                CASE,
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002",
+                PST_PART,
+                PST_PART,
+                10,
+            ),
+        ],
+    );
+    for (code, _, _) in both(dir.path(), &[path(&part)]).await {
+        assert_eq!(code, 0);
+    }
+
+    // A part with `.msg` items is never refused for the manifest beside it
+    // (its synthetic items do not parse in `export read`, which exits 4).
     let msgs = tempfile::tempdir().unwrap();
     let part_of_msgs = items_zip(msgs.path(), PART, &[1]);
     let size = std::fs::metadata(&part_of_msgs).unwrap().len();
@@ -806,12 +825,10 @@ async fn the_items_part_of_a_pst_export_is_refused_by_its_manifest_or_report() {
             (CASE, OP, PST_PART, PST_PART, 10),
         ],
     );
-    let out = run(
-        msgs.path(),
-        &["--json", "export", "index", path(&part_of_msgs)],
-    )
-    .await;
-    assert_eq!(out.code, 0, "{}", out.stderr);
+    for (code, error, _) in both(msgs.path(), &[path(&part_of_msgs)]).await {
+        assert_ne!(code, 1);
+        assert_ne!(error, Value::from("PstPart"));
+    }
 
     // Without a manifest, the report's rows in the part of PST files tell.
     let alone = tempfile::tempdir().unwrap();

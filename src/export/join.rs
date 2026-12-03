@@ -24,7 +24,10 @@ pub fn is_item_entry(name: &str) -> bool {
 /// that holds its `.pst` files: `PSTs.001.<export name>.zip` (Observed).
 pub fn is_pst_part_name(part: &str) -> bool {
     let lower = part.to_ascii_lowercase();
-    lower.starts_with("psts.") && lower.ends_with(".zip")
+    lower
+        .strip_prefix("psts.")
+        .and_then(|rest| rest.strip_suffix(".zip"))
+        .is_some_and(|middle| !middle.is_empty())
 }
 
 /// A `Target path` split into the part name (its first component) and the
@@ -113,6 +116,15 @@ impl Join {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_of_pst_files_is_named_psts_then_more_then_zip() {
+        assert!(is_pst_part_name("PSTs.001.export.zip"));
+        assert!(is_pst_part_name("psts.001.EXPORT.ZIP"));
+        assert!(!is_pst_part_name("PSTs.zip"));
+        assert!(!is_pst_part_name("Items.1.001.export.zip"));
+        assert!(!is_pst_part_name("PSTs.001.export.zip.part"));
+    }
 
     #[test]
     fn target_paths_split_into_part_and_entry() {

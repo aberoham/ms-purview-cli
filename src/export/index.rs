@@ -209,13 +209,13 @@ fn open_parts(
     let mut listings: Vec<Listing> = Vec::with_capacity(zips.len());
     let mut parts = Parts::default();
     for given in zips {
-        let (file, _part) = parts.open(given)?;
+        let (file, _part, in_pst_export) = parts.open(given)?;
         let zip = ZipReader::from_file(file, limits).map_err(|error| match error {
             PurviewError::Io(io) => unreadable_zip(io),
             other => other,
         })?;
         refuse_report_files(zip.names())?;
-        refuse_pst_part(zip.names())?;
+        refuse_pst_part(zip.names(), in_pst_export)?;
         let mut items = Vec::new();
         let mut skipped = 0;
         for (index, name) in zip.names().iter().enumerate() {
@@ -276,7 +276,11 @@ impl Parts {
     /// whatever is read next all come from the one open file, so that a
     /// replacement written meanwhile cannot lend another file's entries to
     /// the part.
-    pub fn open(&mut self, given: &Path) -> Result<(std::fs::File, String)> {
+    /// The third value says whether the `manifest.json` beside it lists a
+    /// part of PST files of the same case and operation; the caller
+    /// refuses the zip for it only after the zip's own checks
+    /// (`refuse_pst_part`).
+    pub fn open(&mut self, given: &Path) -> Result<(std::fs::File, String, bool)> {
         use crate::commands::download::entry_for;
         // The file itself, through any link: its manifest is the one
         // beside it, and a link to a part given too is that part again.
@@ -297,6 +301,7 @@ impl Parts {
             Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
             _ => PathBuf::from("."),
         };
+        let mut in_pst_export = false;
         let part = match Manifest::load(&dir) {
             Err(_) => {
                 self.unreadable = true;
@@ -313,13 +318,11 @@ impl Parts {
                 Some(entry) => {
                     // Its operation's own files, as downloaded beside it:
                     // a part of PST files among them makes it a PST export.
-                    let pst = manifest.files.iter().any(|other| {
-                        other.operation_id == entry.operation_id
+                    in_pst_export = manifest.files.iter().any(|other| {
+                        other.case_id == entry.case_id
+                            && other.operation_id == entry.operation_id
                             && is_pst_part_name(&other.server_file_name)
                     });
-                    if pst {
-                        return Err(pst_export());
-                    }
                     entry.server_file_name.clone()
                 }
             },
@@ -331,7 +334,7 @@ impl Parts {
         }
         self.names.push(part.clone());
         self.seen.push(identity);
-        Ok((file, part))
+        Ok((file, part, in_pst_export))
     }
 
     /// The warnings for manifests that could not be used.
@@ -375,10 +378,11 @@ fn identity(path: &Path, _metadata: &std::fs::Metadata) -> Identity {
     path.to_path_buf()
 }
 
-/// Refuses an items zip that is a part of a PST export: it holds no
-/// `.msg` entry and an entry whose name ends in `.pst`, in any ASCII case.
-/// Only the names are read, so nothing is decompressed.
-pub(crate) fn refuse_pst_part(names: &[String]) -> Result<()> {
+/// Refuses an items zip that belongs to a PST export: it holds no `.msg`
+/// entry, and either an entry whose name ends in `.pst`, in any ASCII
+/// case, or `in_pst_export`, which `Parts::open` reads from the manifest
+/// beside it. Only the names are read, so nothing is decompressed.
+pub(crate) fn refuse_pst_part(names: &[String], in_pst_export: bool) -> Result<()> {
     let ends_with = |name: &str, suffix: &str| {
         name.len() >= suffix.len()
             && name.as_bytes()[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
@@ -386,7 +390,7 @@ pub(crate) fn refuse_pst_part(names: &[String]) -> Result<()> {
     if names.iter().any(|name| ends_with(name, ".msg")) {
         return Ok(());
     }
-    if names.iter().any(|name| ends_with(name, ".pst")) {
+    if in_pst_export || names.iter().any(|name| ends_with(name, ".pst")) {
         return Err(pst_export());
     }
     Ok(())

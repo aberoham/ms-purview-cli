@@ -627,7 +627,7 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
     let mut parts = Vec::with_capacity(request.zips.len());
     let mut items = 0;
     for given in &request.zips {
-        let (file, part) = names.open(given)?;
+        let (file, part, in_pst_export) = names.open(given)?;
         // The listing is read from a second handle on the same open file;
         // the reader thread reads the entries through the first.
         let listing = file.try_clone().map_err(unreadable_zip)?;
@@ -636,7 +636,7 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
             other => other,
         })?;
         refuse_report_files(zip.names())?;
-        refuse_pst_part(zip.names())?;
+        refuse_pst_part(zip.names(), in_pst_export)?;
         items += zip.names().iter().filter(|name| is_msg(name)).count();
         parts.push((file, Arc::from(part)));
     }

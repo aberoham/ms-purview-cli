@@ -1113,9 +1113,10 @@ Settled in PR 4.2:
   `Exchange/<mailbox>/TeamsMessagesData/item.html`; and the report's `Target path` puts
   each mail item inside a `.pst` in the `PSTs.` part (Observed, one export). So a zip is
   refused when it has no `.msg` entry and an entry whose name ends in `.pst` (any ASCII
-  case; only the names are read); when the `manifest.json` beside it lists a `PSTs.*.zip`
-  file of the same operation; and a report is refused when a row's `Target path` is in a
-  `PSTs.*.zip` part. An items part given alone, with no manifest beside it and no report,
+  case; only the names are read), or when it has no `.msg` entry and the `manifest.json`
+  beside it lists a `PSTs.*.zip` file of the same case and operation; and a report is
+  refused when a row's `Target path` is in a `PSTs.*.zip` part. A zip with a `.msg` entry
+  is never refused for its manifest. An items part given alone, with no manifest beside it and no report,
   cannot be told from an export's part that holds no items, and is listed as before.
 - A part's name is the `serverFileName` that the `manifest.json` beside the zip gives its
   file, under the name given or another name for the same file (as `download` finds it),

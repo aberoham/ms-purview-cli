@@ -3202,15 +3202,18 @@ write.
 
 A value above its limit, not equal to it, passes it. Each limit passed is a line on stderr
 starting `warning: VOLUME:`, then one line on what to do; the lines give counts, never a
-location's name. `warn_location_share` (#117) is checked only when every location's hits are known (the
-conditions under which `warn_hits_per_location` is checked), there are two or more
-locations, and their hits total at least `warn_location_share_min_hits`; otherwise it is
-`unchecked` or quiet, never passed. The largest location passes it when its hits are more
-than that percentage of the total, compared exactly. Its entry in `over` has `value`, the
-share in percent to one decimal place, rounded up (51 of 101 hits is 50.5), and names the
-location as `location`, with its `hits`, the `totalHits` and the number of `locations`:
-`location` is wrapped by `--wrap-untrusted`, and the stderr line names `parse locations`
-instead. `result.volume` carries the same (section 3.5). A count Graph did not give
+location's name. `warn_location_share` (#117) is checked over the locations with a count, when there are two
+or more and their hits total at least `warn_location_share_min_hits`. The largest passes it
+when its hits are more than that percentage of the total, compared exactly. When some
+location's hits are not known (the conditions that leave `warn_hits_per_location`
+`unchecked`), the share is of the hits counted: it is still warned about, the stderr line
+says the true share may be smaller, its entry has `allCounted: false`, and the key is also
+in `unchecked`. Estimates often succeed with some failed locations (Observed), so a check
+that waited for every count would seldom run. A total too large for a count leaves it
+`unchecked`. Its entry in `over` has `value`, the share in percent to one decimal place,
+rounded up (51 of 101 hits is 50.5), and names the location as `location`, with its
+`hits`, the `totalHits`, the number of `locations` counted and `allCounted`: `location` is
+wrapped by `--wrap-untrusted`, and the stderr line names `parse locations` instead. `result.volume` carries the same (section 3.5). A count Graph did not give
 or gave as something other than a count (which also gets the warning of section 7.1) leaves
 that limit in `unchecked`. `warn_hits_per_location` is `unchecked`, and still in `over` when a
 readable row passed it, unless the estimate `succeeded`, the zip was read, `collection` is

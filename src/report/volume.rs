@@ -11,6 +11,13 @@
 //! - `warn_hits_per_location`, 1,000 hits in one location: one mailbox
 //!   holding that many hits usually means the query matches a person's
 //!   own name or address (Assumption).
+//! - `warn_location_share`, 50 percent, and `warn_location_share_min_hits`,
+//!   100: one location holding more than half of the hits of two or more
+//!   locations, once they total at least 100, is warned about whatever its
+//!   count. In field use `warn_hits_per_location` fired for a requester's
+//!   own mailbox searched by their name and for busy shared mailboxes
+//!   (Observed, #15); a fixed count misses the same pattern in a modest
+//!   search. Both numbers are Assumptions.
 //! - `max_export_size`, 10 GiB of `indexedItemsSize`: the size threshold
 //!   of the same report. An export held items on the order of gigabytes
 //!   for a few thousand items (Observed), and, with Teams context on,
@@ -32,6 +39,8 @@ use crate::error::{PurviewError, Result};
 
 pub const DEFAULT_WARN_HITS: u64 = 5_000;
 pub const DEFAULT_WARN_HITS_PER_LOCATION: u64 = 1_000;
+pub const DEFAULT_WARN_LOCATION_SHARE: u64 = 50;
+pub const DEFAULT_WARN_LOCATION_SHARE_MIN_HITS: u64 = 100;
 pub const DEFAULT_MAX_EXPORT_SIZE: u64 = 10 << 30;
 pub const DEFAULT_EXPORT_ITEMS_PER_ESTIMATED_ITEM: u64 = 10;
 
@@ -40,6 +49,12 @@ pub const DEFAULT_EXPORT_ITEMS_PER_ESTIMATED_ITEM: u64 = 10;
 pub struct VolumeLimits {
     pub warn_hits: u64,
     pub warn_hits_per_location: u64,
+    /// A percentage, 1 to 100: one location with more than this share of
+    /// the hits is warned about.
+    pub warn_location_share: u64,
+    /// The hits the locations must total, at least, for the share to be
+    /// checked.
+    pub warn_location_share_min_hits: u64,
     pub max_export_size: u64,
     pub export_items_per_estimated_item: u64,
 }
@@ -49,6 +64,8 @@ impl Default for VolumeLimits {
         Self {
             warn_hits: DEFAULT_WARN_HITS,
             warn_hits_per_location: DEFAULT_WARN_HITS_PER_LOCATION,
+            warn_location_share: DEFAULT_WARN_LOCATION_SHARE,
+            warn_location_share_min_hits: DEFAULT_WARN_LOCATION_SHARE_MIN_HITS,
             max_export_size: DEFAULT_MAX_EXPORT_SIZE,
             export_items_per_estimated_item: DEFAULT_EXPORT_ITEMS_PER_ESTIMATED_ITEM,
         }
@@ -125,6 +142,19 @@ impl VolumeLimits {
                 "warn_hits_per_location",
                 DEFAULT_WARN_HITS_PER_LOCATION,
             )?,
+            warn_location_share: match count("warn_location_share", DEFAULT_WARN_LOCATION_SHARE)? {
+                share if share <= 100 => share,
+                _ => {
+                    return Err(PurviewError::message(
+                        "config.json: volume.warn_location_share must be a whole number from 1 \
+                         to 100",
+                    ))
+                }
+            },
+            warn_location_share_min_hits: count(
+                "warn_location_share_min_hits",
+                DEFAULT_WARN_LOCATION_SHARE_MIN_HITS,
+            )?,
             max_export_size,
             ..Self::default()
         })
@@ -155,6 +185,20 @@ pub struct Over {
     pub limit: u64,
     /// For `warn_hits_per_location`, how many locations passed it.
     pub locations: Option<usize>,
+    /// For `warn_location_share`, whose `value` is the share in whole
+    /// percent: the location, its hits, and the hits of every location.
+    pub share: Option<Share>,
+}
+
+/// The location that holds more than `warn_location_share` of the hits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Share {
+    /// Tenant text: it goes in `result.volume`, never in a stderr line.
+    pub location: String,
+    pub hits: u64,
+    pub total: u64,
+    /// The locations with a count.
+    pub of: usize,
 }
 
 /// What the volume check found.
@@ -191,6 +235,7 @@ impl Volume {
                 value: items,
                 limit: limits.warn_hits,
                 locations: None,
+                share: None,
             }),
             Some(_) => {}
             None => volume.unchecked.push("warn_hits"),
@@ -209,18 +254,29 @@ impl Volume {
                         value: *largest,
                         limit: limits.warn_hits_per_location,
                         locations: Some(over.len()),
+                        share: None,
                     });
                 }
                 // A location whose hits are not known may pass the limit
                 // unseen.
-                if !all_searched
+                let partial = !all_searched
                     || locations.missing_columns.contains(&"Count")
-                    || locations.rows.iter().any(|row| row.count.is_none())
-                {
+                    || locations.rows.iter().any(|row| row.count.is_none());
+                if partial {
                     volume.unchecked.push("warn_hits_per_location");
                 }
+                if let Some(over) = share_over(limits, locations) {
+                    volume.over.push(over);
+                }
+                // The total, and so the share, is not known either.
+                if partial {
+                    volume.unchecked.push("warn_location_share");
+                }
             }
-            None => volume.unchecked.push("warn_hits_per_location"),
+            None => {
+                volume.unchecked.push("warn_hits_per_location");
+                volume.unchecked.push("warn_location_share");
+            }
         }
         match size {
             Some(size) if size > limits.max_export_size => volume.over.push(Over {
@@ -228,6 +284,7 @@ impl Volume {
                 value: size,
                 limit: limits.max_export_size,
                 locations: None,
+                share: None,
             }),
             Some(_) => {}
             None => volume.unchecked.push("max_export_size"),
@@ -247,6 +304,8 @@ impl Volume {
             "limits": {
                 "warn_hits": limits.warn_hits,
                 "warn_hits_per_location": limits.warn_hits_per_location,
+                "warn_location_share": limits.warn_location_share,
+                "warn_location_share_min_hits": limits.warn_location_share_min_hits,
                 "max_export_size": limits.max_export_size,
             },
             "over": self.over.iter().map(|over| {
@@ -257,6 +316,12 @@ impl Volume {
                 });
                 if let Some(locations) = over.locations {
                     entry["locations"] = json!(locations);
+                }
+                if let Some(share) = &over.share {
+                    entry["location"] = json!(share.location);
+                    entry["hits"] = json!(share.hits);
+                    entry["totalHits"] = json!(share.total);
+                    entry["locations"] = json!(share.of);
                 }
                 entry
             }).collect::<Vec<_>>(),
@@ -289,6 +354,19 @@ impl Volume {
                         grouped(over.value)
                     )
                 }
+                "warn_location_share" => {
+                    let share = over.share.as_ref();
+                    format!(
+                        "warning: VOLUME: one location holds {} of the {} hits of {} locations \
+                         ({}%), more than volume.warn_location_share ({}%); 'purview parse \
+                         locations' on the estimate's zip, or result.volume under --json, names it",
+                        grouped(share.map_or(0, |share| share.hits)),
+                        grouped(share.map_or(0, |share| share.total)),
+                        share.map_or(0, |share| share.of),
+                        over.value,
+                        over.limit
+                    )
+                }
                 _ => {
                     let (value, limit) = size_texts(over.value, over.limit);
                     format!(
@@ -307,6 +385,46 @@ impl Volume {
         );
         lines
     }
+}
+
+/// The location holding more than `warn_location_share` of the hits of the
+/// rows with a count, when there are two or more such rows and their hits
+/// total at least `warn_location_share_min_hits`. Of two equal largest, the
+/// first is named.
+fn share_over(limits: VolumeLimits, locations: &Locations) -> Option<Over> {
+    let counted: Vec<(&str, u64)> = locations
+        .rows
+        .iter()
+        .filter_map(|row| Some((row.location.as_str(), row.count?)))
+        .collect();
+    if counted.len() < 2 {
+        return None;
+    }
+    let total = counted
+        .iter()
+        .fold(0u64, |total, (_, count)| total.saturating_add(*count));
+    if total < limits.warn_location_share_min_hits {
+        return None;
+    }
+    let (location, hits) =
+        counted
+            .iter()
+            .copied()
+            .reduce(|best, row| if row.1 > best.1 { row } else { best })?;
+    // More than the share, not equal to it, in whole numbers.
+    let over = u128::from(hits) * 100 > u128::from(limits.warn_location_share) * u128::from(total);
+    over.then(|| Over {
+        setting: "warn_location_share",
+        value: u64::try_from(u128::from(hits) * 100 / u128::from(total)).unwrap_or(100),
+        limit: limits.warn_location_share,
+        locations: None,
+        share: Some(Share {
+            location: location.to_owned(),
+            hits,
+            total,
+            of: counted.len(),
+        }),
+    })
 }
 
 /// `12345` as `12,345`.
@@ -406,6 +524,7 @@ mod tests {
                 warn_hits_per_location: 50,
                 max_export_size: 2 << 30,
                 export_items_per_estimated_item: 10,
+                ..VolumeLimits::default()
             }
         );
         for (bad, key) in [
@@ -470,6 +589,7 @@ mod tests {
             warn_hits_per_location: 5,
             max_export_size: 100,
             export_items_per_estimated_item: 10,
+            ..VolumeLimits::default()
         };
         let at = Locations {
             rows: vec![row(Some(5)), row(None)],
@@ -477,8 +597,11 @@ mod tests {
         };
         let quiet = Volume::check(limits, Some(10), Some(100), Some(&at), true);
         assert!(!quiet.exceeded());
-        // The row without a count leaves the per-location check unchecked.
-        assert_eq!(quiet.unchecked, vec!["warn_hits_per_location"]);
+        // The row without a count leaves the per-location checks unchecked.
+        assert_eq!(
+            quiet.unchecked,
+            vec!["warn_hits_per_location", "warn_location_share"]
+        );
         assert!(quiet.warnings().is_empty());
         let counted = Locations {
             rows: vec![row(Some(5))],
@@ -500,19 +623,22 @@ mod tests {
                     setting: "warn_hits",
                     value: 11,
                     limit: 10,
-                    locations: None
+                    locations: None,
+                    share: None,
                 },
                 Over {
                     setting: "warn_hits_per_location",
                     value: 9,
                     limit: 5,
                     locations: Some(2),
+                    share: None,
                 },
                 Over {
                     setting: "max_export_size",
                     value: 101,
                     limit: 100,
-                    locations: None
+                    locations: None,
+                    share: None,
                 },
             ]
         );
@@ -540,6 +666,7 @@ mod tests {
             json!([
                 "volume.warn_hits",
                 "volume.warn_hits_per_location",
+                "volume.warn_location_share",
                 "volume.max_export_size"
             ])
         );
@@ -552,6 +679,7 @@ mod tests {
             warn_hits_per_location: 5,
             max_export_size: 100,
             export_items_per_estimated_item: 10,
+            ..VolumeLimits::default()
         };
         let one_over = || Locations {
             rows: vec![row(Some(9))],
@@ -579,12 +707,99 @@ mod tests {
             let volume = Volume::check(limits, Some(1), Some(1), Some(&locations), all_searched);
             assert_eq!(
                 volume.unchecked,
-                vec!["warn_hits_per_location"],
+                vec!["warn_hits_per_location", "warn_location_share"],
                 "{locations:?}"
             );
             assert_eq!(volume.over.len(), 1);
             assert!(volume.warnings()[0].contains("1 location has more than"));
         }
+    }
+
+    fn named(location: &str, count: u64) -> LocationRow {
+        LocationRow {
+            location: location.into(),
+            ..row(Some(count))
+        }
+    }
+
+    #[test]
+    fn one_location_with_more_than_the_share_is_named_in_json_only() {
+        let limits = VolumeLimits::default();
+        let locations = Locations {
+            rows: vec![
+                named("a@contoso.example", 20),
+                named("b@contoso.example", 61),
+                named("c@contoso.example", 19),
+            ],
+            ..Locations::default()
+        };
+        let volume = Volume::check(limits, Some(100), Some(1), Some(&locations), true);
+        assert!(volume.exceeded());
+        assert!(volume.unchecked.is_empty());
+        let warnings = volume.warnings();
+        assert!(
+            warnings[0].contains(
+                "one location holds 61 of the 100 hits of 3 locations (61%), more than \
+                 volume.warn_location_share (50%)"
+            ),
+            "{}",
+            warnings[0]
+        );
+        assert!(warnings.iter().all(|line| !line.contains("contoso")));
+        let over = &volume.to_json()["over"][0];
+        assert_eq!(over["setting"], "volume.warn_location_share");
+        assert_eq!(over["value"], 61);
+        assert_eq!(over["limit"], 50);
+        assert_eq!(over["location"], "b@contoso.example");
+        assert_eq!(over["hits"], 61);
+        assert_eq!(over["totalHits"], 100);
+        assert_eq!(over["locations"], 3);
+    }
+
+    #[test]
+    fn the_share_needs_more_than_the_limit_two_locations_and_the_floor() {
+        let limits = VolumeLimits::default();
+        let check = |rows: Vec<LocationRow>| {
+            let locations = Locations {
+                rows,
+                ..Locations::default()
+            };
+            Volume::check(limits, Some(1), Some(1), Some(&locations), true)
+        };
+        // Exactly half is not more than half.
+        assert!(!check(vec![named("a", 50), named("b", 50)]).exceeded());
+        // One location searched: it holds every hit by definition.
+        assert!(!check(vec![named("a", 500)]).exceeded());
+        // Under the floor of 100 hits in all.
+        assert!(!check(vec![named("a", 90), named("b", 9)]).exceeded());
+        // At the floor.
+        assert!(check(vec![named("a", 91), named("b", 9)]).exceeded());
+        // Rows without a count are left out of the share.
+        assert!(check(vec![named("a", 91), named("b", 9), row(None)]).exceeded());
+    }
+
+    #[test]
+    fn the_share_settings_are_read_and_checked() {
+        let limits = VolumeLimits::from_config(&config(json!({
+            "warn_location_share": 80,
+            "warn_location_share_min_hits": 10,
+        })))
+        .unwrap();
+        assert_eq!(limits.warn_location_share, 80);
+        assert_eq!(limits.warn_location_share_min_hits, 10);
+        for bad in [json!(0), json!(101), json!(50.5), json!("secret-value")] {
+            let message = VolumeLimits::from_config(&config(json!({"warn_location_share": bad})))
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains("volume.warn_location_share"), "{message}");
+            assert!(!message.contains("secret-value"), "{message}");
+        }
+        assert!(
+            VolumeLimits::from_config(&config(json!({"warn_location_share_min_hits": 0}))).is_err()
+        );
+        // report and export create do not read them.
+        let bad = config(json!({"warn_location_share": 500}));
+        assert!(VolumeLimits::read(&bad, VolumeUse::Export).is_ok());
     }
 
     #[test]

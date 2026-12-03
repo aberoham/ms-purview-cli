@@ -33,7 +33,9 @@ use crate::commands::Produced;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
 use crate::export::hits::{Mark, Matcher, Unchecked};
-use crate::export::index::{read_report, refuse_report_files, unreadable_zip, Parts};
+use crate::export::index::{
+    read_report, refuse_pst_part, refuse_report_files, unreadable_zip, Parts,
+};
 use crate::export::join::{Join, Left};
 use crate::msg::body::Body;
 use crate::msg::{parse_msg_with, Mailbox, MsgItem, ParseOptions};
@@ -634,6 +636,7 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
             other => other,
         })?;
         refuse_report_files(zip.names())?;
+        refuse_pst_part(zip.names())?;
         items += zip.names().iter().filter(|name| is_msg(name)).count();
         parts.push((file, Arc::from(part)));
     }

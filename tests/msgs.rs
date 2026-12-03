@@ -800,6 +800,26 @@ async fn a_later_zip_that_cannot_be_opened_fails_before_any_record() {
     );
 }
 
+/// A part of a PST export, given after a part of `.msg` items, stops the
+/// run before any record, with `PstPart`.
+#[tokio::test]
+async fn a_pst_part_is_refused_before_any_record() {
+    let harness = Harness::new().await;
+    let first = write_zip(&harness, "Items.1.001.export.zip", zip_of(&many_notes(3)));
+    let pst = write_zip(
+        &harness,
+        "Items.1.002.export.zip",
+        items_zip(&[("Exchange/mailbox.pst", b"x".to_vec())]),
+    );
+    let run = harness
+        .run(&["--json", "export", "read", &first, &pst])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
+    assert!(run.stderr().is_empty(), "{}", run.stderr());
+    let document = run.outcome.stdout_value.unwrap();
+    assert_eq!(document["error"]["code"], "PstPart");
+}
+
 /// The memory test of `docs/SPEC.md` section 8.7: 20,000 items of about
 /// 300 KB over three items zips are read with a peak resident memory under
 /// 300 MB. Ignored by default; run it with

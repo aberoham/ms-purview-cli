@@ -215,6 +215,7 @@ fn open_parts(
             other => other,
         })?;
         refuse_report_files(zip.names())?;
+        refuse_pst_part(zip.names())?;
         let mut items = Vec::new();
         let mut skipped = 0;
         for (index, name) in zip.names().iter().enumerate() {
@@ -361,6 +362,28 @@ fn identity(_path: &Path, metadata: &std::fs::Metadata) -> Identity {
 #[cfg(not(unix))]
 fn identity(path: &Path, _metadata: &std::fs::Metadata) -> Identity {
     path.to_path_buf()
+}
+
+/// Refuses an items zip that is a part of a PST export: it holds no
+/// `.msg` entry and an entry whose name ends in `.pst`, in any ASCII case.
+/// Only the names are read, so nothing is decompressed.
+pub(crate) fn refuse_pst_part(names: &[String]) -> Result<()> {
+    let ends_with = |name: &str, suffix: &str| {
+        name.len() >= suffix.len()
+            && name.as_bytes()[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+    };
+    if names.iter().any(|name| ends_with(name, ".msg")) {
+        return Ok(());
+    }
+    if names.iter().any(|name| ends_with(name, ".pst")) {
+        return Err(PurviewError::PstPart(
+            "an items zip given is a part of a PST export: export index and export read \
+             read exports of .msg items only. Make one with purview export create, which \
+             always asks for .msg"
+                .to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Whether a zip's entries include report files (`Items_N_*.csv`,

@@ -2652,6 +2652,7 @@ async fn run(
         }) => {
             let case = CaseKey::parse(&args.case)?;
             let agreed_terms = args.query.agreed.checked()?;
+            let terms = args.query.terms.clone();
             let kql = crate::kql::build::build(&args.query.flags())?;
             let mut command = commands::search::SearchCreate::new(
                 commands::search::SearchCreateFlags {
@@ -2665,6 +2666,7 @@ async fn run(
                     } else {
                         None
                     },
+                    terms,
                     persons: args.persons,
                     teams: args.teams,
                     with_onedrive: args.with_onedrive,

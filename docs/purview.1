@@ -659,6 +659,20 @@ A person not found, matching more than one user, or repeated, is refused as
 naming
 .Fl -person No # Ns Ar N ,
 never the address.
+The plan warns when a word or phrase of the query, under no
+.Li NOT ,
+is a person's own display name, given name, surname, or given name and
+surname, ignoring case: such a search finds nearly every item in that
+person's mailbox.
+The warning names
+.Fl -term No # Ns Ar N
+or
+.Fl -kql
+and
+.Fl -person No # Ns Ar N ,
+never the term or the name, and suggests two searches: that mailbox with the
+topic terms only, and the other people's mailboxes for the name with the
+topic.
 .It Fl -team Ar TEAM
 Repeatable.
 Give a group object id or full mail address.

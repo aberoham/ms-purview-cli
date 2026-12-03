@@ -1,6 +1,6 @@
 //! The directory lookup behind `--person` (`docs/SPEC.md` section 3.5):
-//! a person's object id and `mail`, and, for a OneDrive, the URL in their
-//! `mySite`. Each needs the delegated permission `User.Read.All`.
+//! a person's object id, `mail` and names, and, for a OneDrive, the URL in
+//! their `mySite`. Each needs the delegated permission `User.Read.All`.
 //!
 //! An address is looked up by `mail` first, then as a sign-in name: `GET
 //! /users/{address}` answers 404 for a primary address that is not the
@@ -27,6 +27,10 @@ pub struct Person {
     pub mail: String,
     /// Their OneDrive, when it was asked for.
     pub onedrive: Option<SiteUrl>,
+    /// Their `displayName`, `givenName` and `surname`, each that is not
+    /// blank, and the given name and surname together, for the own-name
+    /// warning of `search create`, which never shows them.
+    pub names: Vec<String>,
 }
 
 /// `$filter=mail eq '<address>'`, with a single quote doubled as OData
@@ -67,18 +71,33 @@ fn read_failed(error: PurviewError, flag: &str, permission: &str) -> PurviewErro
     ))
 }
 
+/// What `find_person` reads beyond the user's id and mail.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PersonReads {
+    /// Their OneDrive URL.
+    pub onedrive: bool,
+    /// Their names, for `search create`'s own-name warning alone, so that
+    /// no other command reads (or traces) them.
+    pub names: bool,
+}
+
 /// Finds the person `address` names, for the flag `flag` (such as
-/// `--person #2`), and with `onedrive` their OneDrive URL.
+/// `--person #2`), with what `reads` asks for.
 pub async fn find_person(
     graph: &GraphClient,
     address: &str,
     flag: &str,
-    onedrive: bool,
+    reads: PersonReads,
     log: &mut (dyn Write + Send),
 ) -> Result<Person> {
+    let onedrive = reads.onedrive;
     let refused =
         |what: &str| PurviewError::SourceRefused(format!("{flag} {what}; nothing was sent"));
-    let select = "id,userPrincipalName,mail";
+    let select = if reads.names {
+        "id,userPrincipalName,mail,displayName,givenName,surname"
+    } else {
+        "id,userPrincipalName,mail"
+    };
     // Paging links must stay on the users collection, and only a row whose
     // `mail` is the address counts as a match.
     let by_mail: Vec<Value> = graph
@@ -169,7 +188,32 @@ pub async fn find_person(
         } else {
             None
         };
-    Ok(Person { id, mail, onedrive })
+    let name = |key: &str| {
+        user[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    };
+    let fields: &[&str] = if reads.names {
+        &["displayName", "givenName", "surname"]
+    } else {
+        &[]
+    };
+    let mut names: Vec<String> = fields
+        .iter()
+        .copied()
+        .filter_map(name)
+        .map(str::to_owned)
+        .collect();
+    if let (true, Some(given), Some(surname)) = (reads.names, name("givenName"), name("surname")) {
+        names.push(format!("{given} {surname}"));
+    }
+    Ok(Person {
+        id,
+        mail,
+        onedrive,
+        names,
+    })
 }
 
 /// A team and its group mailbox from the directory.

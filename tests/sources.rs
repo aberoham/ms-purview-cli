@@ -364,6 +364,149 @@ async fn a_source_that_fails_part_way_stops_the_rest() {
     );
 }
 
+/// A person whose directory record has names, found by `mail`.
+async fn named_person(harness: &Harness, address: &str, id: &str, names: [&str; 3]) {
+    let [display, given, surname] = names;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .and(query_param("$filter", format!("mail eq '{address}'")))
+        .respond_with(json_response(
+            200,
+            page(vec![json!({
+                "id": id,
+                "userPrincipalName": address,
+                "mail": address,
+                "displayName": display,
+                "givenName": given,
+                "surname": surname,
+            })]),
+        ))
+        .mount(&harness.graph)
+        .await;
+}
+
+/// The plan's warnings of a dry run of a search over Alex and Sam.
+async fn own_name_run(query: &[&str]) -> (Vec<String>, String) {
+    let harness = signed_in().await;
+    ready(&harness).await;
+    named_person(&harness, ALEX, ALEX_ID, ["Wilber, Alex", "Alex", "Wilber"]).await;
+    named_person(&harness, SAM, SAM_ID, ["Sam Okafor", "", "Weiß"]).await;
+    let mut args = vec!["search", "create", CASE, "--name", "named"];
+    args.extend_from_slice(query);
+    args.extend_from_slice(&["--person", ALEX, "--person", SAM, "--json", "--dry-run"]);
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert!(writes(&harness).await.is_empty());
+    let requests = graph_requests(&harness).await;
+    let select = requests
+        .iter()
+        .find(|request| request.url.path() == "/v1.0/users")
+        .and_then(|request| {
+            request
+                .url
+                .query_pairs()
+                .find(|(key, _)| key == "$select")
+                .map(|(_, value)| value.into_owned())
+        });
+    assert_eq!(
+        select.as_deref(),
+        Some("id,userPrincipalName,mail,displayName,givenName,surname")
+    );
+    let warnings = run.json()["results"]["plan"]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|warning| warning.as_str())
+        .filter(|warning| warning.contains("the name of --person"))
+        .map(str::to_owned)
+        .collect();
+    (warnings, run.stdout() + &run.stderr())
+}
+
+#[tokio::test]
+async fn a_term_that_is_a_persons_own_name_is_warned_about_by_position() {
+    // Given name and surname together, a surname folded (ß and SS), the
+    // given name alone, and a repeat of it.
+    let (warnings, output) = own_name_run(&[
+        "--term",
+        "retention",
+        "--term",
+        "  alex   WILBER ",
+        "--term",
+        "WEISS",
+        "--term",
+        "Alex",
+        "--term",
+        "aLEX",
+        "--term",
+        "WEIẞ",
+    ])
+    .await;
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with(
+            "--term #2 and --term #4 and --term #5 hold the name of --person #1 in the directory"
+        ),
+        "{}",
+        warnings[0]
+    );
+    assert!(warnings[0].contains("consider two searches, --person #1's mailbox"));
+    assert!(
+        warnings[1].starts_with("--term #3 and --term #6 hold the name of --person #2"),
+        "{}",
+        warnings[1]
+    );
+    // The warning repeats neither the term nor the name.
+    for warning in &warnings {
+        for word in [
+            "Alex", "alex", "aLEX", "Wilber", "WILBER", "Weiß", "WEISS", "WEIẞ", "Okafor",
+        ] {
+            assert!(!warning.contains(word), "{warning}");
+        }
+    }
+    // The directory's names reach no output.
+    for name in ["Wilber", "Weiß", "Okafor"] {
+        assert!(!output.contains(name), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn each_name_in_the_directory_is_compared_on_its_own() {
+    for (query, person) in [
+        (r#""wilber,  ALEX""#, 1),
+        ("budget AND sam AND okafor", 0),
+        (r#"budget AND "sam okafor""#, 2),
+        ("budget AND wilber", 1),
+        ("budget AND (alex OR invoice)", 1),
+    ] {
+        let (warnings, _) = own_name_run(&["--kql", query]).await;
+        if person == 0 {
+            assert!(warnings.is_empty(), "{query}: {warnings:?}");
+        } else {
+            assert_eq!(warnings.len(), 1, "{query}: {warnings:?}");
+            assert!(
+                warnings[0].starts_with(&format!("--kql holds the name of --person #{person}")),
+                "{query}: {}",
+                warnings[0]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_name_under_a_not_a_wildcard_a_subject_or_among_other_words_is_not_warned_about() {
+    for query in [
+        "budget AND NOT okafor AND NOT (alex OR wilber)",
+        "budget AND NOT (NOT alex)",
+        r#"budget AND (alex* OR subject:"Alex")"#,
+    ] {
+        let (warnings, _) = own_name_run(&["--kql", query]).await;
+        assert!(warnings.is_empty(), "{query}: {warnings:?}");
+    }
+    let (warnings, _) = own_name_run(&["--term", "wilber budget", "--term", "alexander"]).await;
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
 async fn refused(harness: &Harness, args: &[&str]) -> Value {
     let run = harness.run(args).await;
     assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
@@ -1049,6 +1192,17 @@ async fn source_add_refuses_a_person_whose_mail_changed() {
         "{error}"
     );
     assert!(writes(&harness).await.is_empty());
+    // Only search create reads a person's names.
+    for request in graph_requests(&harness).await {
+        if request.url.path().starts_with("/v1.0/users") {
+            let select = request
+                .url
+                .query_pairs()
+                .find(|(key, _)| key == "$select")
+                .map(|(_, value)| value.into_owned());
+            assert_eq!(select.as_deref(), Some("id,userPrincipalName,mail"));
+        }
+    }
 }
 
 #[tokio::test]

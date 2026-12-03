@@ -664,7 +664,8 @@ Settled in PR 2.3:
   does not record it yet.
 - After the wait, `result.volume` holds the volume check of section 6.9: `exceeded`,
   `limits`, `over` (each limit passed, as `{"setting", "value", "limit"}`, with
-  `locations` for the hits per location) and `unchecked`. `--no-wait` has no `volume`.
+  `locations` for the hits per location, and `location`, `hits`, `totalHits`,
+  `locations` and `allCounted` for the location share) and `unchecked`. `--no-wait` has no `volume`.
 - After approval and before the send, `WriteCommand::recheck` reads the search again
   through the same checks. A scope, sources or query that no longer pass refuse with the
   check's own code; a query or verdict that pass but differ from the plan refuse with
@@ -2593,7 +2594,8 @@ repository on purpose. Every command that writes a file prints its full path.
   "identity": { "internal_domains": [], "domain_aliases": {} },
   "download": { "max_size": "64GiB", "max_unknown_size": "1GiB" },
   "limits": { "report_zip_entries": 1000, "export_zip_entries": 1000000, "csv_max_record_bytes": "64MiB" },
-  "volume": { "warn_hits": 5000, "warn_hits_per_location": 1000, "max_export_size": "10GiB",
+  "volume": { "warn_hits": 5000, "warn_hits_per_location": 1000, "warn_location_share": 50,
+              "warn_location_share_min_hits": 100, "max_export_size": "10GiB",
               "export_items_per_estimated_item": 10 }
 }
 ```
@@ -3213,7 +3215,7 @@ person can work with, so that the query is narrowed or the scope confirmed befor
 or an export collects it. The limits are under `volume` in `config.json` (section 5.5), each
 read as `limits` is: `null` or missing keeps the default, any other value of the wrong type
 is an error before sign-in that names the key and not the value. `estimate` reads the first
-three keys, `report` only `max_export_size` (from PR 2.4), and `export create`
+five keys, `report` only `max_export_size` (from PR 2.4), and `export create`
 `max_export_size` and `export_items_per_estimated_item`, so a bad value there stops no other
 write.
 
@@ -3221,12 +3223,25 @@ write.
 |---|---|---|---|
 | `warn_hits` | 5,000 | `indexedItemCount` | A team running subject access requests stopped for a person above 5,000 items (issue #15; Assumption for other tenants) |
 | `warn_hits_per_location` | 1,000 | each `Locations-*.csv` row's `Count` | One mailbox with that many hits usually means the query matches a person's own name or address (Assumption) |
+| `warn_location_share` | 50 | the largest `Count` as a percentage of all rows' `Count`, a whole number from 1 to 100 | In field use `warn_hits_per_location` fired for a requester's own mailbox searched by their name and for busy shared mailboxes (Observed, #15); one location holding most of a modest total is the same pattern below that count (Assumption) |
+| `warn_location_share_min_hits` | 100 | the sum of the rows' `Count` | A floor, so that a search with a handful of hits does not warn (Assumption) |
 | `max_export_size` | `10GiB` | `indexedItemsSize` | The size threshold of the same team; an export held items on the order of gigabytes for a few thousand items (Observed) |
 | `export_items_per_estimated_item` | 10 | the export report's rows, against `indexedItemCount` | Exports with Teams context on held about 4 and 52 times the estimated count (Observed, two runs); 10 lets the first through and stops the second (section 3.5) |
 
 A value above its limit, not equal to it, passes it. Each limit passed is a line on stderr
 starting `warning: VOLUME:`, then one line on what to do; the lines give counts, never a
-location's name. `result.volume` carries the same (section 3.5). A count Graph did not give
+location's name. `warn_location_share` (#117) is checked over the locations with a count, when there are two
+or more and their hits total at least `warn_location_share_min_hits`. The largest passes it
+when its hits are more than that percentage of the total, compared exactly. When some
+location's hits are not known (the conditions that leave `warn_hits_per_location`
+`unchecked`), the share is of the hits counted: it is still warned about, the stderr line
+says the true share may be smaller, its entry has `allCounted: false`, and the key is also
+in `unchecked`. Estimates often succeed with some failed locations (Observed), so a check
+that waited for every count would seldom run. A total too large for a count leaves it
+`unchecked`. Its entry in `over` has `value`, the share in percent to one decimal place,
+rounded up (51 of 101 hits is 50.5), and names the location as `location`, with its
+`hits`, the `totalHits`, the number of `locations` counted and `allCounted`: `location` is
+wrapped by `--wrap-untrusted`, and the stderr line names `parse locations` instead. `result.volume` carries the same (section 3.5). A count Graph did not give
 or gave as something other than a count (which also gets the warning of section 7.1) leaves
 that limit in `unchecked`. `warn_hits_per_location` is `unchecked`, and still in `over` when a
 readable row passed it, unless the estimate `succeeded`, the zip was read, `collection` is

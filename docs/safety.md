@@ -281,12 +281,16 @@ then waits for the operation, downloads its report zip and reads it:
 - `volume` compares the estimate with the limits under `volume` in
   `config.json`: more than `warn_hits` estimated items (default 5,000), a
   location with more than `warn_hits_per_location` hits (default 1,000),
-  or an `indexedItemsSize` above `max_export_size` (default 10 GiB). Each
-  limit passed is a `warning: VOLUME:` line on stderr and an entry in
+  one location with more than `warn_location_share` percent of the hits
+  (default 50, once two or more locations total at least
+  `warn_location_share_min_hits`, default 100; `volume.over` names it, the
+  stderr line does not), or an `indexedItemsSize` above `max_export_size`
+  (default 10 GiB). Each limit passed is a `warning: VOLUME:` line on stderr and an entry in
   `volume.over`. A count that is missing or unreadable leaves its limit
-  in `volume.unchecked`. Hits per location are checked only when the
-  estimate `succeeded`, `collection` is `complete` and every location has
-  a count. An estimate
+  in `volume.unchecked`. Hits per location, and the share, are checked in
+  full only when the estimate `succeeded`, `collection` is `complete` and
+  every location has a count; otherwise both are checked on the counts
+  there are, are still warned about, and are listed as unchecked. An estimate
   whose status is neither `succeeded` nor `partiallySucceeded` has every
   limit there, with no warning. The warning does not change the exit code: it is
   there so that a person narrows the query or confirms the scope before a

@@ -894,7 +894,10 @@ async fn without_the_zip_hits_per_location_are_unchecked() {
     assert_eq!(volume["over"][0]["setting"], "volume.warn_hits");
     assert_eq!(
         volume["unchecked"],
-        json!(["volume.warn_hits_per_location"])
+        json!([
+            "volume.warn_hits_per_location",
+            "volume.warn_location_share"
+        ])
     );
     assert!(
         run.stderr().contains("warning: VOLUME:"),
@@ -905,6 +908,51 @@ async fn without_the_zip_hits_per_location_are_unchecked() {
     let run = setup.run(&["--json", "--yes", "--no-wait"]).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert!(run.json()["results"]["result"].get("volume").is_none());
+}
+
+#[tokio::test]
+async fn one_location_with_most_of_the_hits_is_warned_about_and_named_in_json_only() {
+    let setup = Setup::new().await;
+    setup.ready(0, false).await;
+    // The fixture's locations have 12, 3 and 0 hits: 80% in one, over a
+    // floor lowered to 10.
+    set_volume(&setup.harness, json!({"warn_location_share_min_hits": 10}));
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let volume = &run.json()["results"]["result"]["volume"];
+    assert_eq!(volume["exceeded"], true);
+    let over = &volume["over"][0];
+    assert_eq!(over["setting"], "volume.warn_location_share");
+    assert_eq!(over["value"], 80.0);
+    assert_eq!(over["limit"], 50);
+    assert_eq!(over["hits"], 12);
+    assert_eq!(over["totalHits"], 15);
+    assert_eq!(over["locations"], 3);
+    let location = over["location"].as_str().unwrap();
+    assert!(location.ends_with("@contoso.example"), "{location}");
+    assert_eq!(volume["limits"]["warn_location_share"], 50);
+    assert_eq!(volume["limits"]["warn_location_share_min_hits"], 10);
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains(
+            "warning: VOLUME: one location holds 12 of the 15 hits of 3 locations (80.0%), \
+             more than volume.warn_location_share (50%)"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(location), "{stderr}");
+    // --wrap-untrusted wraps the name, as it wraps every location.
+    let run = setup.run(&["--json", "--yes", "--wrap-untrusted"]).await;
+    let wrapped = run.json()["results"]["result"]["volume"]["over"][0]["location"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(wrapped, location);
+    assert!(wrapped.contains(location), "{wrapped}");
+    // At the default floor of 100 hits, 15 hits do not warn.
+    set_volume(&setup.harness, json!({}));
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.json()["results"]["result"]["volume"]["exceeded"], false);
 }
 
 #[tokio::test]
@@ -978,6 +1026,7 @@ async fn a_failed_estimate_uses_none_of_its_counts() {
         json!([
             "volume.warn_hits",
             "volume.warn_hits_per_location",
+            "volume.warn_location_share",
             "volume.max_export_size"
         ])
     );
@@ -1123,7 +1172,10 @@ async fn a_failed_location_with_a_count_leaves_hits_per_location_unchecked() {
         assert_eq!(result["collection"], "incomplete");
         assert_eq!(
             result["volume"]["unchecked"],
-            json!(["volume.warn_hits_per_location"])
+            json!([
+                "volume.warn_hits_per_location",
+                "volume.warn_location_share"
+            ])
         );
     }
 }
@@ -1150,7 +1202,10 @@ async fn a_partial_success_leaves_hits_per_location_unchecked() {
     assert_eq!(result["volume"]["over"][0]["setting"], "volume.warn_hits");
     assert_eq!(
         result["volume"]["unchecked"],
-        json!(["volume.warn_hits_per_location"])
+        json!([
+            "volume.warn_hits_per_location",
+            "volume.warn_location_share"
+        ])
     );
 }
 
@@ -1195,7 +1250,10 @@ async fn a_second_locations_file_leaves_hits_per_location_unchecked() {
     assert_eq!(volume["exceeded"], false);
     assert_eq!(
         volume["unchecked"],
-        json!(["volume.warn_hits_per_location"])
+        json!([
+            "volume.warn_hits_per_location",
+            "volume.warn_location_share"
+        ])
     );
 }
 

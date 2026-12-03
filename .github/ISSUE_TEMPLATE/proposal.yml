@@ -6,7 +6,8 @@ body:
     attributes:
       value: |
         **Do not paste secrets or real tenant data in this public issue.**
-        Remove access tokens, refresh tokens, device codes, tenant and application (client) identifiers, real email addresses, case names, search queries and exported content. Replace identifiers with placeholders such as `<tenant-id>` and `<application-client-id>`, and use synthetic addresses such as `alex@contoso.example`.
+        Remove access tokens, refresh tokens, device codes, tenant and application (client) identifiers, real email addresses, case names, search queries and exported content. Never attach `--trace` files (they hold tenant data), and check `--verbose` output before pasting it. Replace identifiers with placeholders such as `<tenant-id>` and `<application-client-id>`, and use synthetic addresses such as `alex@contoso.example`.
+        If you have a checkout, scan a draft file before posting with `PURVIEW_LINT_FILES=<file> cargo test --test fixture_lint -- --ignored` (see `CONTRIBUTING.md`).
 
   - type: textarea
     id: problem
@@ -29,7 +30,7 @@ body:
     attributes:
       label: "Related item in `docs/SPEC.md` section 11"
       description: Name the phased implementation plan item this relates to, if any.
-      placeholder: "e.g. PR 1.3: Transport, trace and auth status"
+      placeholder: "e.g. Phase 6: old-case inventory, or leave blank if new"
     validations:
       required: false
 
@@ -38,5 +39,5 @@ body:
     attributes:
       label: Data check
       options:
-        - label: I have removed tokens, device codes, tenant and client identifiers, real addresses, case names and search content.
+        - label: I have removed tokens, device codes, tenant and client identifiers, real addresses, case names and search content, and attached no trace files.
           required: true

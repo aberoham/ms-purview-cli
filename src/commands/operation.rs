@@ -589,6 +589,7 @@ async fn check_collection(
             file: Some(name),
             overwrite: false,
             keep,
+            just_submitted: false,
         };
         // Its reasons were reported with the listing above.
         let fetched =

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `export index` and `export read` refuse a part of a PST export with the new error code `PstPart`, which says that they read exports of `.msg` items only and that `purview export create` makes one. A part counts as PST when it holds no `.msg` entry and either an entry named `.pst` or, among its first eight files, one that starts with the PST signature; only those four bytes are read. Before, such a part gave no records and, with `--report`, a summary that read like a missing download (#114).
+- `export index` and `export read` refuse a part of a PST export with the new error code `PstPart`, which says that they read exports of `.msg` items only and that `purview export create` makes one. A part counts as PST when it holds no `.msg` entry and an entry whose name ends in `.pst`; only the names are read. That Purview names an export's PST files so is not yet observed. Before, such a part gave no records and, with `--report`, a summary that read like a missing download (#114).
 
 ## v0.7.0 - 2026-12-03
 

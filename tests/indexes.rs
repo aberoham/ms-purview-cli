@@ -665,20 +665,13 @@ async fn a_whole_export_package_is_refused_as_an_items_zip() {
 #[tokio::test]
 async fn a_part_of_a_pst_export_is_refused_as_pst() {
     let dir = tempfile::tempdir().unwrap();
-    let mut signed = b"!BDN".to_vec();
-    signed.extend_from_slice(&[0u8; 60]);
-    // A `.pst` entry by name, in any case, and a file of another name that
-    // starts with the PST signature, after a directory entry.
+    // A `.pst` entry, after a directory entry or alone, in any case.
     for (n, entries) in [
         vec![
             ("Exchange/".to_owned(), Vec::new()),
             ("Exchange/mailbox.pst".to_owned(), b"x".to_vec()),
         ],
         vec![("Exchange/MAILBOX.PST".to_owned(), b"x".to_vec())],
-        vec![
-            ("Exchange/".to_owned(), Vec::new()),
-            ("Exchange/mailbox".to_owned(), signed.clone()),
-        ],
     ]
     .into_iter()
     .enumerate()
@@ -704,13 +697,13 @@ async fn a_part_of_a_pst_export_is_refused_as_pst() {
 async fn a_zip_with_msg_items_or_without_pst_files_is_not_refused_as_pst() {
     let dir = tempfile::tempdir().unwrap();
     // A `.msg` item beside a `.pst` file is read as before, and so is a zip
-    // with neither, whose file does not start with the signature.
+    // with neither, even when a file starts with the PST signature.
     for (n, entries) in [
         vec![
             (entry(1), b"x".to_vec()),
             ("Exchange/mailbox.pst".to_owned(), b"!BDN".to_vec()),
         ],
-        vec![("Exchange/notes.txt".to_owned(), b"!BD".to_vec())],
+        vec![("Exchange/mailbox".to_owned(), b"!BDN".to_vec())],
     ]
     .into_iter()
     .enumerate()

@@ -210,12 +210,12 @@ fn open_parts(
     let mut parts = Parts::default();
     for given in zips {
         let (file, _part) = parts.open(given)?;
-        let mut zip = ZipReader::from_file(file, limits).map_err(|error| match error {
+        let zip = ZipReader::from_file(file, limits).map_err(|error| match error {
             PurviewError::Io(io) => unreadable_zip(io),
             other => other,
         })?;
         refuse_report_files(zip.names())?;
-        refuse_pst_part(&mut zip)?;
+        refuse_pst_part(zip.names())?;
         let mut items = Vec::new();
         let mut skipped = 0;
         for (index, name) in zip.names().iter().enumerate() {
@@ -364,24 +364,18 @@ fn identity(path: &Path, _metadata: &std::fs::Metadata) -> Identity {
     path.to_path_buf()
 }
 
-/// The first four bytes of every PST file (MS-PST section 2.2.2.6, Docs).
-const PST_SIGNATURE: &[u8; 4] = b"!BDN";
-/// How many entries of a zip with no `.msg` entry have their first bytes
-/// read for `PST_SIGNATURE`.
-const PST_PROBE_ENTRIES: usize = 8;
-
 /// Refuses an items zip that is a part of a PST export: it holds no
-/// `.msg` entry, and an entry is named `.pst` or, among its first
-/// `PST_PROBE_ENTRIES` files, starts with the PST signature. A zip with a
-/// `.msg` entry is never probed, so `export index` decompresses nothing
-/// from an export it can read.
-pub(crate) fn refuse_pst_part(zip: &mut ZipReader) -> Result<()> {
-    let lower: Vec<String> = zip.names().iter().map(|n| n.to_ascii_lowercase()).collect();
-    if lower.iter().any(|name| name.ends_with(".msg")) {
+/// `.msg` entry and an entry whose name ends in `.pst`, in any ASCII case.
+/// Only the names are read, so nothing is decompressed.
+pub(crate) fn refuse_pst_part(names: &[String]) -> Result<()> {
+    let ends_with = |name: &str, suffix: &str| {
+        name.len() >= suffix.len()
+            && name.as_bytes()[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+    };
+    if names.iter().any(|name| ends_with(name, ".msg")) {
         return Ok(());
     }
-    let named = lower.iter().any(|name| name.ends_with(".pst"));
-    if named || starts_with_pst_signature(zip, &lower) {
+    if names.iter().any(|name| ends_with(name, ".pst")) {
         return Err(PurviewError::PstPart(
             "an items zip given is a part of a PST export: export index and export read \
              read exports of .msg items only. Make one with purview export create, which \
@@ -390,16 +384,6 @@ pub(crate) fn refuse_pst_part(zip: &mut ZipReader) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-/// Whether one of the first `PST_PROBE_ENTRIES` files of `zip` starts
-/// with `PST_SIGNATURE`. An entry that cannot be read counts as not
-/// starting with it: the probe only chooses a clearer refusal.
-fn starts_with_pst_signature(zip: &mut ZipReader, lower: &[String]) -> bool {
-    (0..lower.len())
-        .filter(|&index| !lower[index].ends_with('/'))
-        .take(PST_PROBE_ENTRIES)
-        .any(|index| zip.starts_with(index, PST_SIGNATURE))
 }
 
 /// Whether a zip's entries include report files (`Items_N_*.csv`,

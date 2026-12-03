@@ -1184,14 +1184,13 @@ List every
 entry in one or more export items zips from their central directories alone,
 without decompressing any entry, writing JavaScript Object Notation Lines
 (JSONL) to standard output and a summary to standard error.
-A part of a PST export is refused with
-.Li PstPart
-before anything is written: a zip with no
+A part of a PST export, a zip with no
 .Pa .msg
-entry and an entry named
+entry and an entry whose name ends in
 .Pa .pst ,
-or one of whose first eight files starts with the PST signature, of which
-only those four bytes are read.
+is refused with
+.Li PstPart
+before anything is written.
 Part names come from an adjacent
 .Pa manifest.json
 when present and matching file size, otherwise the file name.

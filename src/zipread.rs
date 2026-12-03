@@ -221,23 +221,6 @@ impl ZipReader {
         self.sizes.get(index).copied()
     }
 
-    /// Whether entry `index` begins with `prefix`. At most `prefix.len()`
-    /// bytes are read, whatever `entry_bytes` allows, so that a reader kept
-    /// to the central directory (`export index`, whose `entry_bytes` is 0)
-    /// can still check a file's signature. An entry that cannot be read,
-    /// or is shorter than `prefix`, does not begin with it.
-    pub fn starts_with(&mut self, index: usize, prefix: &[u8]) -> bool {
-        let Ok(entry) = self.archive.by_index(index) else {
-            return false;
-        };
-        let mut head = vec![0u8; prefix.len()];
-        entry
-            .take(prefix.len() as u64)
-            .read_exact(&mut head)
-            .is_ok()
-            && head == prefix
-    }
-
     /// Reads entry `index` to its end through the limits, giving the
     /// reader to `read`.
     pub fn read_entry<T>(

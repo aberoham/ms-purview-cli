@@ -1107,10 +1107,9 @@ Settled in PR 4.2:
   digits), or a
   `.zip`, is refused: it is a report, an estimate or a whole export package.
 - A zip with no `.msg` entry is refused with `PstPart`, as a part of a PST export, when an
-  entry's name ends in `.pst` in any ASCII case, or one of its first eight files starts
-  with the PST signature `!BDN` (MS-PST, Docs); only those four bytes are read. Neither
-  `export index` nor `export read` reads PST. Purview's PST export packaging has not been
-  observed, so the name test is an Assumption and the signature test covers other names.
+  entry's name ends in `.pst` in any ASCII case; only the names are read. Neither `export
+  index` nor `export read` reads PST. That Purview names the PST files of an export so is
+  an Assumption: its PST export packaging has not been observed.
 - A part's name is the `serverFileName` that the `manifest.json` beside the zip gives its
   file, under the name given or another name for the same file (as `download` finds it),
   when the entry's `size` is the file's; else the file's own name, with a warning when the
@@ -1267,7 +1266,8 @@ Settled in PR 5.2a (the pipeline of section 4.11):
 Settled in PR 5.2b (the join, the selection and the thread options):
 - Every items zip is opened, named and checked, and the report read whole, before anything
   is written, as in `export index`: a zip that cannot be opened, that holds report files, or
-  that is a part of a PST export (`PstPart`), leaves stdout empty and stderr to its error. Parts are named as `export index` names them,
+  that is a part of a PST export (`PstPart`), writes no record: its error goes to stderr,
+  or as the one document on stdout under `--json`. Parts are named as `export index` names them,
   from the `manifest.json` beside the file; one file given twice, or two with one part name,
   are refused. Each zip's file stays open for the run.
 - `--report` is optional. The report is read under the built-in report limits, as the

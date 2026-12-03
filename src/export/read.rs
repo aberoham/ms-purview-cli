@@ -631,12 +631,12 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
         // The listing is read from a second handle on the same open file;
         // the reader thread reads the entries through the first.
         let listing = file.try_clone().map_err(unreadable_zip)?;
-        let mut zip = ZipReader::from_file(listing, limits).map_err(|error| match error {
+        let zip = ZipReader::from_file(listing, limits).map_err(|error| match error {
             PurviewError::Io(io) => unreadable_zip(io),
             other => other,
         })?;
         refuse_report_files(zip.names())?;
-        refuse_pst_part(&mut zip)?;
+        refuse_pst_part(zip.names())?;
         items += zip.names().iter().filter(|name| is_msg(name)).count();
         parts.push((file, Arc::from(part)));
     }

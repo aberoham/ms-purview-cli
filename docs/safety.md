@@ -58,7 +58,7 @@ Every write runs the same steps, in this order:
    never sent again automatically. A search with named sources is the one plan
    that holds several requests, sent in order under its one approval (see
    `search create` below). If the connection to Graph is refused before
-   sending, the command fails with `GraphUnreachable` and nothing was sent. For
+   sending, the command fails with `CommandFailed` (status 0) and nothing was sent. For
    a single-request write (or the create request of a source series), a refusal
    from Graph (a 4xx) fails with Graph's error and nothing changed, while an
    unclear outcome (no answer after connecting, a timeout, HTTP 429 or a 5xx,
@@ -184,8 +184,9 @@ Graph refuses a search create with `dataSourceScopes: "none"`, even with
 `additionalSources` inline (Observed). So a named search is still created with
 `dataSourceScopes: "allTenantMailboxes"`, and each source is added afterwards
 with one `POST …/additionalSources` (Observed). A mailbox source replaces the
-search of every mailbox, while a site source adds to it, and
-`dataSourceScopes` reads `allTenantMailboxes` either way (Observed). So:
+search of every mailbox, while a site source adds to it (Derived from
+observed hit counts), and `dataSourceScopes` reads `allTenantMailboxes`
+either way (Observed). So:
 
 - A named search needs a person or a team. OneDrives require a person.
 - `--team` looks up a Microsoft 365 group by id or mail, requires the Team
@@ -451,8 +452,8 @@ data directory; a later `download` reuses that file.
 
 If the POST gets no answer after connecting, times out, gets HTTP 429 or a
 5xx, or gets an answer that cannot be read, it is not sent again. (A refused
-connection before reaching Graph fails with `GraphUnreachable`, with nothing
-sent.) On an unclear outcome of a single-request write or a search create:
+connection before reaching Graph fails with `CommandFailed`, status 0, with
+nothing sent.) On an unclear outcome of a single-request write or a search create:
 
 - `case create` lists the cases with the planned name;
 - `search create` lists the case's searches with the planned name;

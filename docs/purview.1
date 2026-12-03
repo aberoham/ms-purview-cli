@@ -3014,14 +3014,20 @@ purview search create 00000000-0000-4000-8000-000000000001 \e
   --since 2026-01-01 --until 2026-06-30 --yes
 .Ed
 .Pp
-Create a search over named people, their OneDrives, a team, and a SharePoint
-site, and add a missing listed source if a follow-up source request exited 4:
+Preview a search over named people, their OneDrives, a team, and a SharePoint
+site, then create it; if the create exits 4 because a source is missing when
+read back, add that source:
 .Bd -literal -offset indent
 purview search create 00000000-0000-4000-8000-000000000001 \e
   --name orders-named --term orders-api \e
   --person alex@contoso.example --with-onedrive \e
   --team orders@contoso.example \e
   --site https://contoso.sharepoint.example/sites/orders --dry-run
+purview search create 00000000-0000-4000-8000-000000000001 \e
+  --name orders-named --term orders-api \e
+  --person alex@contoso.example --with-onedrive \e
+  --team orders@contoso.example \e
+  --site https://contoso.sharepoint.example/sites/orders --yes
 purview search source add 00000000-0000-4000-8000-000000000001 \e
   orders-named --site https://contoso.sharepoint.example/sites/orders --yes
 .Ed
@@ -3181,17 +3187,19 @@ A write requiring an active case found it
 .Li closing , closed ,
 or in another status; select an active case or create a new one.
 .It Li CaseNotFound
-No visible case matches the GUID or exact display name; check
+No case has that exact display name; a case GUID that Graph cannot find fails
+with Graph's own error instead.
+Check
 .Cm case list
 and
 .Fl -account .
 .It Li ClosePrecheckFailed
 .Cm case close
 could not verify the case is eligible to close
-.Pq not active, lacks Li naming.marker No without Fl -any-case , No or a hold read failed ;
-pass
+.Pq the case is not active, a hold list could not be read, or the case lacks Li naming.marker No and was not created by the signed-in account ;
 .Fl -any-case
-if intentional or retry once reads succeed.
+skips only the ownership check, so pass it only for a case you mean to close;
+otherwise retry once reads succeed.
 .It Li CommandFailed
 General failure without a narrower code: invalid arguments, configuration, or
 environment variable; network, I/O, JSON, or credential-store error; non-object
@@ -3236,7 +3244,8 @@ inspect the new plan, pass the earlier plan's
 .Fl -name
 if the default name holds the time, and re-verify before approving.
 .It Li DownloadBadRequest
-HTTP 400 from the download service on a recent or non-expiring operation; check
+HTTP 400 from the download service on an operation too recent to be an
+expired link; check
 .Cm operation get
 and retry
 .Cm download .
@@ -3307,10 +3316,11 @@ could not be updated; check directory permissions or disk space and rerun
 .Cm download
 to record it.
 .It Li NoAccountClaim
-The sign-in ID token lacked
+The sign-in ID token was missing or unreadable, or its
 .Li preferred_username , upn ,
 and
-.Li email ;
+.Li email
+claims were all absent or blank;
 check the app registration's token claims in Microsoft Entra ID.
 .It Li NotAReportZip
 A zip or folder lacks the CSV files expected by the
@@ -3383,8 +3393,12 @@ was absent or a source list did not read to its last page; check with
 .Cm search get
 and retry once reads succeed.
 .It Li SearchChanged
-The search's query, guard verdict, or sources changed between approval and
-submission; rerun the command to inspect a fresh plan.
+The search's query, guard verdict, or sources, or (for
+.Cm report
+and
+.Cm export create )
+its latest estimate, changed between approval and submission; rerun the
+command to inspect a fresh plan.
 .It Li SearchHasSources
 An action's search has custodian, non-custodial, or unlisted additional sources
 without a matching intended list; run actions only on searches made with
@@ -3394,7 +3408,9 @@ Another search in the case already uses the planned display name; pass a
 different
 .Fl -name .
 .It Li SearchNotFound
-No search in the case matches the GUID or exact display name; check
+No search in the case has that exact display name; a search GUID that Graph
+cannot find fails with Graph's own error instead.
+Check
 .Cm search list .
 .It Li SourceRefused
 A
@@ -3439,9 +3455,11 @@ unique items; narrow the filters, raise
 or use
 .Cm parse items Fl -all-rows .
 .It Li UnexpectedLocation
-Microsoft Graph returned HTTP 202 with an unrecognised
+Microsoft Graph answered an action request with a successful status other
+than 202, no
 .Li Location
-header; check
+header or one in an unknown form, or the operation it named was not of the
+action or detail sent; check
 .Cm operation list
 before submitting again.
 .It Li VolumeUnchecked
@@ -3557,10 +3575,12 @@ or
 requires
 .Fl -resolve .
 .It
-An estimate, item report, or item export can report
+An estimate can report
 .Li succeeded
 while some mailboxes failed
 .Pq Observed ;
+an item report or export may do the same
+.Pq Assumption ;
 inspect
 .Li collection
 or pass

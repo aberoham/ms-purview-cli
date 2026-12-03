@@ -168,9 +168,9 @@ registration.
   or consent changed since sign-in, and `purview` refuses to widen or narrow
   a stored session during refresh. Run `purview auth login` (or `purview auth
   login --read-only` for a read-only session, as the error prints).
-- **`NoAccountClaim`**: the identity token returned by sign-in carried none
-  of `preferred_username`, `upn` or `email`, so `purview` cannot name the
-  account. Check the account and the app registration's token configuration
+- **`NoAccountClaim`**: the identity token returned by sign-in was missing or
+  could not be read, or its `preferred_username`, `upn` and `email` claims
+  were all absent or blank, so `purview` cannot name the account. Check the account and the app registration's token configuration
   in Microsoft Entra ID, then sign in again.
 - **`CredentialLockBusy`**: another `purview` process held the per-account
   credential lock (or `credentials.lock` on Windows) for over 10 seconds.
@@ -348,9 +348,10 @@ de-duplicate across several item reports together.
 ## Parsing and export errors
 
 - **`ReportNotDownloaded`**: `purview parse <subcommand> <case-id> <op-id>`
-  found no single verified report of that operation in the data directory (or
-  the directory or `manifest.json` is a link or unreadable, or the file size
-  no longer matches `manifest.json`). Download it with `purview operation get
+  found no report of that operation in the data directory that the manifest
+  records as evidence (or the directory or `manifest.json` is a link, or the
+  file size no longer matches `manifest.json`; a file system error such as a
+  refused permission is `CommandFailed` instead). Download it with `purview operation get
   <case-id> <op-id> --check` (moving any altered file aside first), or pass
   the path of the zip or folder directly.
 - **`ReportFolderRefused`**: a folder passed to `purview parse` exceeded
@@ -365,7 +366,9 @@ de-duplicate across several item reports together.
   entry or 64 GiB total for a report zip) or the 1,000:1 compression ratio
   past 1 MiB. Confirm the archive is an unmodified Purview download; for a
   legitimate archive above the entry cap, raise `limits.report_zip_entries`
-  or `limits.export_zip_entries` in `config.json`.
+  (the `parse` commands) or `limits.export_zip_entries` (`export index`) in
+  `config.json`. `export read` and `export attachment` read no configuration
+  file, so their built-in limits cannot be raised.
 - **`NotAReportZip`**: the zip or folder does not hold the report files the
   command needs (for example `Locations-*.csv` for `parse locations`,
   `Statistics-*.csv` for `parse coverage`, or `Items_N_*.csv` for `parse
@@ -430,8 +433,8 @@ create`):
   each matching id. Choose another `--topic` or `--name`, or pass
   `--reuse-existing` to `case create` to reuse a single active case with that
   name.
-- **`CaseNotActive`**: `search create` found the case in a status other than
-  `active`. Choose an active case or create a new one with `purview case
+- **`CaseNotActive`**: `search create` or `search source add` found the case
+  in a status other than `active`. Choose an active case or create a new one with `purview case
   create`.
 - **`CaseHasHolds` and `ClosePrecheckFailed`**:
   - `CaseHasHolds`: `case close` found custodians, non-custodial data sources
@@ -468,17 +471,21 @@ create`):
   or reserved marker in the description was refused before anything was sent.
   The message names the flag and its position (`--person #2`), not the value.
   A message naming `User.Read.All` (for a person) or `GroupMember.Read.All`
-  (for a team) means the app registration lacks that directory permission:
-  run `contrib/create-purview-app.sh` again with `TENANT_ID`, the
+  (for a team) follows any HTTP 403 from the directory read, so first check
+  in Microsoft Entra ID whether the app registration holds that permission.
+  If it does not, run `contrib/create-purview-app.sh` again with `TENANT_ID`, the
   registration's `CLIENT_ID` and an assignment (`ASSIGN_USERS`,
   `GROUP_OBJECT_ID` with `CONSENT=tenant`, or `ALLOW_ALL_TENANT_USERS=1` with
   `CONSENT=tenant`), without `READ_ONLY=1`, review the dry-run plan, and run
   the same command with `--apply`; then run `purview auth login`.
-- **`SourcesIncomplete`** (exit 4 on `search create` or `search source add`):
-  the search was created, but one or more planned additional sources were
-  refused, unclear, not sent, or absent when read back (listed in
-  `sourceOutcomes`). Add any missing source with `purview search source add`,
-  or create a new search if Graph returned no valid search id.
+- **`SourcesIncomplete`** (exit 4): on `search create`, the search was
+  created, but one or more planned additional sources were refused, unclear,
+  not sent, or absent when read back (listed in `sourceOutcomes`). Add any
+  missing source with `purview search source add`, or create a new search if
+  Graph returned no valid search id. On `search source add`, Graph accepted
+  the source but the read-back (`result.readBack`) did not show it, or could
+  not be read; run `purview search get` to check before adding it again. A
+  refused or unclear `search source add` request fails like any other write.
 - **`ConcurrentOperation`**: `estimate`, `report` or `export create` found an
   unfinished operation of its kind in the case that may be a duplicate
   (estimates for `estimate`; item reports or exports for `report` and `export
@@ -502,18 +509,19 @@ create`):
   sources, or its latest estimate for `report` or `export create`) changed
   between planning and the recheck after approval; nothing was sent. Run the
   command again to review a new plan.
-- **`UnexpectedLocation`**: Graph answered an action request with a status
+- **`UnexpectedLocation`**: Graph answered an action request with a successful status
   other than 202, a `Location` header that did not name an operation of the
   case in a known form, or an operation whose action or detail did not match
   what was sent. The operation may still be running, and nothing was
   downloaded; run the `purview operation list` command printed in the error
   (with `--resolve` for reports or exports) before retrying.
-- **`ItemsNotDownloaded`** (exit 4 on `export create`): the export's report
-  part was downloaded and counted, but its items parts were not downloaded
-  because the item count exceeded `--max-items` (or
-  `volume.export_items_per_estimated_item`, default 10 times the latest
-  estimate), the items parts exceeded `--max-size`, or no limit could be set.
-  Review the printed item count and total size with the requester, then run
+- **`ItemsNotDownloaded`** (exit 4 on `export create`): the items parts were
+  not downloaded, because the report part's item count exceeded `--max-items`
+  (or `volume.export_items_per_estimated_item`, default 10 times the latest
+  estimate), the items parts exceeded `--max-size`, no limit could be set,
+  the report part was missing or could not be read (so nothing was counted),
+  or `--max-size` was given and Graph did not report a part's size. Read the
+  message for which applies. Review what was counted with the requester, then run
   the `purview download` command printed in the message to fetch the items
   parts.
 - **`WriteOutcomeUnknown`**: a write was sent but its outcome is not known,

@@ -122,7 +122,8 @@ When the requester names the people, search only them:
 - If a query term (not under `NOT`) is a named person's own display name,
   given name or surname, the `search create` plan warns by flag position
   (`--term #N` or `--kql` and `--person #N`): searching a person's mailbox
-  for their own name finds nearly every item in it (Observed). Split it into
+  for their own name finds far more items than the topic does (Observed: about
+  100 times the hits of narrower searches). Split it into
   two searches: that person's mailbox with the topic terms only, and the
   other people's mailboxes for the name with the topic.
 - Read every address and URL in the plan before approving. A source cannot
@@ -198,8 +199,9 @@ Follow the action order: run `estimate`, check its `collection` and volume,
 and then run `report` or `export create`. Run `estimate` again after any
 change to a search. `report` and `export create` check the search's latest
 estimate against `volume.max_export_size` (default `10GiB`): an estimate
-over the limit refuses with `TooLarge`, and a missing, failed, partial or
-stale estimate refuses with `VolumeUnchecked`. Narrow the search or run
+over the limit refuses with `TooLarge` (a partial estimate too), and a
+missing, failed or stale estimate, or a partial one under the limit, refuses
+with `VolumeUnchecked`. Narrow the search or run
 `estimate` first; pass `--allow-large --reason <text>` only when the
 requester approves.
 

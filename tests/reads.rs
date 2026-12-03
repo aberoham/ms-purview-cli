@@ -2042,18 +2042,25 @@ async fn reads_past_the_concurrency_limit_go_on_after_a_failed_read() {
         (1..=7).map(|n| listed(&op(n), "succeeded")).collect(),
     )
     .await;
-    for n in 1..=7 {
-        if n == 1 {
-            mount_record(
-                &harness,
-                &op(n),
-                500,
-                json!({"error": {"code": "InternalServerError", "message": "failed"}}),
+    // 0001 fails at once with a status that is not retried; the others
+    // answer later, so the failure comes before any of them, and 0005 to
+    // 0007 wait for a permit until after it.
+    mount_record(
+        &harness,
+        &op(1),
+        404,
+        json!({"error": {"code": "NotFound", "message": "failed"}}),
+    )
+    .await;
+    for n in 2..=7 {
+        Mock::given(method("GET"))
+            .and(path(operation_path(&op(n))))
+            .respond_with(
+                json_response(200, report_record(&op(n), "succeeded"))
+                    .set_delay(Duration::from_millis(200)),
             )
+            .mount(&harness.graph)
             .await;
-        } else {
-            mount_record(&harness, &op(n), 200, report_record(&op(n), "succeeded")).await;
-        }
     }
     let run = harness
         .run(&["--json", "operation", "list", CASE, "--resolve"])
@@ -2061,7 +2068,10 @@ async fn reads_past_the_concurrency_limit_go_on_after_a_failed_read() {
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
     let results = run.json()["results"].as_array().unwrap().clone();
     assert_eq!(results.len(), 7);
-    assert_eq!(results[0]["resolveError"]["status"], 500);
+    assert_eq!(
+        results[0]["resolveError"],
+        json!({"code": "NotFound", "status": 404})
+    );
     for entry in &results[1..] {
         assert_eq!(entry["actionSource"], "get", "{entry}");
         assert!(entry.get("resolveError").is_none(), "{entry}");
@@ -2076,20 +2086,24 @@ async fn a_sign_in_that_fails_ends_resolve_even_after_an_ordinary_failure() {
         (1..=7).map(|n| listed(&op(n), "succeeded")).collect(),
     )
     .await;
+    // 0001 fails at once with a status that is not retried.
     mount_record(
         &harness,
         &op(1),
-        500,
-        json!({"error": {"code": "InternalServerError", "message": "failed"}}),
+        404,
+        json!({"error": {"code": "NotFound", "message": "failed"}}),
     )
     .await;
-    // Every other read says the token is no longer valid, and the refresh
-    // that follows is refused.
+    // Every other read says, later, that the token is no longer valid, and
+    // the refresh that follows is refused.
     Mock::given(method("GET"))
-        .respond_with(json_response(
-            401,
-            json!({"error": {"code": "InvalidAuthenticationToken"}}),
-        ))
+        .respond_with(
+            json_response(
+                401,
+                json!({"error": {"code": "InvalidAuthenticationToken"}}),
+            )
+            .set_delay(Duration::from_millis(200)),
+        )
         .with_priority(10)
         .mount(&harness.graph)
         .await;

@@ -340,37 +340,30 @@ async fn resolve(session: &mut Session<'_>, case: CaseId, entries: &mut [Entry])
             .id
             .as_deref()
             .and_then(OperationId::parse);
-        match read.and_then(|body| {
-            let record = OperationRecord::from_value(body).ok_or_else(|| {
-                PurviewError::message("Graph returned an operation that is not an object")
-            })?;
-            // The record must be the operation asked for, or the row would
-            // lose the id the list gave.
-            if record.id.as_deref().and_then(OperationId::parse) != requested {
-                return Err(PurviewError::message(
-                    "Graph returned an operation without the id asked for",
-                ));
-            }
-            Ok(record)
-        }) {
-            Ok(record) => {
-                entries[index] = Entry {
-                    record,
-                    source: Source::Single,
-                    not_read: None,
-                };
+        match read {
+            Ok(body) => {
+                // The record must be an object and the operation asked for,
+                // or the row would lose the id the list gave.
+                match OperationRecord::from_value(body)
+                    .filter(|record| record.id.as_deref().and_then(OperationId::parse) == requested)
+                {
+                    Some(record) => {
+                        entries[index] = Entry {
+                            record,
+                            source: Source::Single,
+                            not_read: None,
+                        };
+                    }
+                    None => {
+                        entries[index].not_read = Some(("UnusableRecord".to_owned(), 0));
+                    }
+                }
             }
             Err(error) if error.is_token_unavailable() => {
                 failure.get_or_insert(error);
             }
             Err(error) => {
                 let (code, status) = error.metadata();
-                // A record Graph answered but the tool cannot use has no
-                // code of its own.
-                let code = match code {
-                    "CommandFailed" => "UnusableRecord",
-                    code => code,
-                };
                 entries[index].not_read = Some((code.to_owned(), status));
             }
         }

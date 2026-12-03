@@ -861,8 +861,9 @@ marks `actionSource: "list" | "get"` on each record.
 A fetch that fails, a fetched record without the id asked for, or an entry with no valid
 id, does not end the command (#116). The entry keeps its list record: its `ACTION` ends in
 ` (not read)`, and its JSON record has `resolveError: {"code", "status"}`: Graph's code and
-status, `UnusableRecord` with status 0 for a record that is not an object or has another
-id, or `InvalidOperationId` with status 0 for a missing or invalid id.
+status, `UnusableRecord` with status 0 when the fetched record is not an object or lacks
+the id asked for, or `InvalidOperationId` with status 0 when the list entry's own id is
+missing or invalid (that entry is not fetched).
 It is kept whatever `--action` says, because its list record cannot tell a report from an
 export. The other fetches go on, and the command exits 4 with the whole envelope and an
 `Incomplete` outcome whose reasons are `OperationNotRead`, one per such entry, naming the

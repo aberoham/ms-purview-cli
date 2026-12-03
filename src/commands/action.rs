@@ -1390,6 +1390,7 @@ impl ActionRun {
                     ("exportResult", None) => super::download::Keep::Every,
                     _ => super::download::Keep::NoItems,
                 },
+                just_submitted: true,
             };
             let mut fetched = fetch(&mut after.session, case, &record, &request, context).await?;
             if let (Some(gate), false) = (&self.gate, fetched.interrupted) {

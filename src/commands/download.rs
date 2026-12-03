@@ -28,9 +28,16 @@ use crate::download::{
 };
 use crate::error::{PurviewError, Result};
 use crate::model::valid::CaseKey;
-use crate::model::wire::{FileRecord, Source};
+use crate::model::wire::{Action, FileRecord, OperationDetail, Source};
 use crate::output::{sanitize, write_rows, OutputFormat};
 use crate::routes::{CaseId, OperationId, Query, ReadRoute};
+
+/// The age from which a 400 on an item report's or export's file gets the
+/// advice to make new files. Refusals were seen from two to three weeks
+/// after the operation, in field use (Observed); the exact cut-off is not
+/// known. Files younger than two weeks downloaded, so two weeks is the
+/// youngest age at which the advice matches what was seen (Derived).
+const EXPIRY_MIN_AGE: chrono::TimeDelta = chrono::TimeDelta::days(14);
 
 /// The table `download` prints.
 pub const COLUMNS: &[&str] = &["STATUS", "SIZE", "PATH"];
@@ -46,6 +53,9 @@ pub struct Request {
     pub overwrite: bool,
     /// Which named files may be fetched at all.
     pub keep: Keep,
+    /// The operation was submitted by this run, so a 400 on its files gets
+    /// no advice to run it again: its files are new.
+    pub just_submitted: bool,
 }
 
 /// Which of an operation's named files a fetch may download. A file with
@@ -177,8 +187,9 @@ pub async fn fetch(
     request: &Request,
     context: &Context,
 ) -> Result<Fetched> {
-    let files: Vec<FileRecord> = record
-        .detail()
+    let detail = record.detail();
+    let export_detail = matches!(detail, Some(OperationDetail::SearchExport(_)));
+    let files: Vec<FileRecord> = detail
         .map(|detail| detail.files().to_vec())
         .unwrap_or_default();
     if let Some(wanted) = &request.file {
@@ -263,7 +274,22 @@ pub async fn fetch(
     };
     let _lock = DirLock::acquire(&dir, session.env.clock.as_ref()).await?;
     let mut manifest = Manifest::load(&dir)?;
-    let action = record.action(Source::Single).label().to_owned();
+    let action = record.action(Source::Single);
+    // The command a 400 advises running again: only for an export's
+    // detail, so that an action contradicted by the record's type names no
+    // command, and only from the age at which refusals were seen (or an
+    // unknown age) and never on the download that follows the submission,
+    // so that a 400 on new files does not advise sending the write again.
+    let may_have_expired = !request.just_submitted
+        && record.created_date_time.is_none_or(|created| {
+            session.env.clock.now().signed_duration_since(created) >= EXPIRY_MIN_AGE
+        });
+    let rerun = match action {
+        Action::ExportReport if export_detail && may_have_expired => Some("purview report"),
+        Action::ExportResult if export_detail && may_have_expired => Some("purview export create"),
+        _ => None,
+    };
+    let action = action.label().to_owned();
     let ids = Ids {
         case,
         operation: request.operation.clone(),
@@ -316,7 +342,15 @@ pub async fn fetch(
         fetch += 1;
         // Files are named by position: a server name is tenant text.
         let what = format!("downloading file {fetch} of {fetches}");
-        let context_for = |error: PurviewError| error.context(what.clone());
+        let context_for = |error: PurviewError| {
+            let error = match error {
+                PurviewError::DownloadBadRequest { .. } => {
+                    PurviewError::DownloadBadRequest { rerun }
+                }
+                other => other,
+            };
+            error.context(what.clone())
+        };
         let staged = download::stage(
             &context.client,
             &file,

@@ -319,6 +319,137 @@ async fn a_401_is_download_refused_and_leaves_no_file() {
     assert_eq!(entries(&setup.target_dir()), Vec::<String>::new());
 }
 
+/// Mounts the operation as an item report or export, by `action`, created
+/// at `created`, whose one file is the default file at alpha.
+async fn mount_export(setup: &Setup, action: &str, created: &str) {
+    setup.harness.graph.reset().await;
+    let record = json!({
+        "@odata.type": "#microsoft.graph.security.ediscoverySearchExportOperation",
+        "id": OP,
+        "action": action,
+        "status": "succeeded",
+        "createdDateTime": created,
+        "exportFileMetadata": [file(NAME, 0, &setup.file_url())],
+    });
+    Mock::given(method("GET"))
+        .and(path(format!("{CASES}/{CASE}/operations/{OP}")))
+        .respond_with(json_response(200, record))
+        .mount(&setup.harness.graph)
+        .await;
+}
+
+#[tokio::test]
+async fn a_400_on_an_item_report_or_export_names_an_expired_link_and_the_command() {
+    for (action, command) in [
+        ("exportReport", "'purview report'"),
+        ("exportResult", "'purview export create'"),
+    ] {
+        let setup = Setup::new().await;
+        mount_export(&setup, action, "2025-12-15T09:00:00Z").await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&setup.alpha)
+            .await;
+        let run = setup.run(&["--json", "download", CASE, OP]).await;
+        assert_eq!(run.outcome.exit_code, 1, "{action}");
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "DownloadLinkExpired", "{action}");
+        assert_eq!(error["status"], 400, "{action}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("probably expired"), "{message}");
+        assert!(message.contains(command), "{message}");
+        assert_eq!(entries(&setup.target_dir()), Vec::<String>::new());
+
+        let human = setup.run(&["download", CASE, OP]).await;
+        assert_eq!(human.outcome.exit_code, 1);
+        assert!(human.stderr().contains(command), "{}", human.stderr());
+    }
+}
+
+#[tokio::test]
+async fn a_400_on_an_estimate_keeps_the_plain_message() {
+    let setup = Setup::new().await;
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&setup.alpha)
+        .await;
+    let run = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(run.outcome.exit_code, 1);
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "DownloadBadRequest");
+    assert_eq!(error["status"], 400);
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.ends_with("the download service answered HTTP 400"),
+        "{message}"
+    );
+    assert!(!message.contains("expired"), "{message}");
+}
+
+#[tokio::test]
+async fn a_400_on_an_export_under_two_weeks_old_names_no_expiry() {
+    // The test clock reads 2026-01-05T09:00:00Z: 13 days later.
+    let setup = Setup::new().await;
+    mount_export(&setup, "exportResult", "2025-12-23T09:00:00Z").await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&setup.alpha)
+        .await;
+    let run = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(run.outcome.exit_code, 1);
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "DownloadBadRequest");
+    assert_eq!(error["status"], 400);
+    assert!(!error["message"].as_str().unwrap().contains("expired"));
+}
+
+#[tokio::test]
+async fn a_400_on_an_export_action_with_an_estimate_s_detail_names_no_command() {
+    let setup = Setup::new().await;
+    setup.harness.graph.reset().await;
+    let mut record = estimate("succeeded", json!([file(NAME, 0, &setup.file_url())]));
+    record["action"] = json!("exportResult");
+    Mock::given(method("GET"))
+        .and(path(format!("{CASES}/{CASE}/operations/{OP}")))
+        .respond_with(json_response(200, record))
+        .mount(&setup.harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&setup.alpha)
+        .await;
+    let run = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(run.outcome.exit_code, 1);
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "DownloadBadRequest");
+    assert_eq!(error["status"], 400);
+    assert!(!error["message"].as_str().unwrap().contains("purview"));
+}
+
+#[tokio::test]
+async fn a_400_under_operation_get_check_names_the_report_command() {
+    let setup = Setup::new().await;
+    mount_export(&setup, "exportReport", "2025-12-15T09:00:00Z").await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&setup.alpha)
+        .await;
+    let run = setup
+        .run(&["--json", "operation", "get", CASE, OP, "--check"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "DownloadLinkExpired");
+    assert_eq!(error["status"], 400);
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("'purview report'"));
+}
+
 #[tokio::test]
 async fn a_same_origin_redirect_is_followed_with_the_same_headers() {
     let setup = Setup::new().await;

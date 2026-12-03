@@ -5,7 +5,8 @@
 //!   `<label>.proxyservice.ediscovery.svc.cloud.microsoft`. The token is then
 //!   bound to that one origin.
 //! - Requests carry the download token and `X-AllowWithAADToken: true`,
-//!   never the Graph token. 401 and 403 are `DownloadRefused`.
+//!   never the Graph token. 401 and 403 are `DownloadRefused`, and
+//!   400 is `DownloadBadRequest`.
 //! - Redirects are handled here, not by reqwest: one to the same origin is
 //!   followed, at most `MAX_REDIRECTS` times, with the same headers; one to
 //!   any other origin is refused with `CrossOriginRedirect` and never
@@ -367,6 +368,12 @@ impl DownloadClient {
             return Err(PurviewError::DownloadRefused {
                 status: status.as_u16(),
             });
+        }
+        if status == StatusCode::BAD_REQUEST {
+            self.record(&current, Some((status, &headers, 0)), None, log);
+            // The caller, which knows the operation's action, names the
+            // command that makes new files.
+            return Err(PurviewError::DownloadBadRequest { rerun: None });
         }
         if !status.is_success() {
             self.record(&current, Some((status, &headers, 0)), None, log);

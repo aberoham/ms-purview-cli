@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A download refused with HTTP 400 now has its own error. On a file of an item report or an export at least two weeks old (or of unknown age) it is `DownloadLinkExpired`, which says the link has probably expired and names the command that makes new files, `purview report` or `purview export create`: in field use such files were refused this way two to three weeks after the operation (Observed; the cut-off is Derived). On any other file, including a newer report's or export's and the files that `report` or `export create` downloads in the same run, it is `DownloadBadRequest`, so a 400 just after the write does not advise sending it again. Both keep the status 400 in the JSON error; before, the error was `CommandFailed`. The `report` and `export create` plans now say to download the files within about two weeks. This covers `download`, `operation get --check` and the downloads of `report` and `export create` (#115).
 - `export index` and `export read` refuse a part of a PST export with the new error code `PstPart`, which says that they read exports of `.msg` items only and that `purview export create` makes one. A part counts as PST when it holds no `.msg` entry and an entry whose name ends in `.pst`; only the names are read. That Purview names an export's PST files so is not yet observed. Before, such a part gave no records and, with `--report`, a summary that read like a missing download (#114).
 
 ## v0.7.0 - 2026-12-03

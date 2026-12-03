@@ -310,6 +310,10 @@ async fn a_report_posts_the_observed_body_waits_downloads_and_checks_locations()
     assert!(warnings.contains("counted 120 items"), "{warnings}");
     assert!(warnings.contains("1,200 to 4,440 rows"), "{warnings}");
     assert!(
+        warnings.contains("Download the files within about two weeks"),
+        "{warnings}"
+    );
+    assert!(
         warnings.contains("Microsoft 365 Copilot conversations"),
         "{warnings}"
     );
@@ -2294,4 +2298,33 @@ async fn after_running_waits_for_an_unfinished_export_before_the_report() {
         !stderr.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004"),
         "{stderr}"
     );
+}
+
+#[tokio::test]
+async fn a_400_on_the_new_report_s_download_does_not_advise_sending_it_again() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            setup.search(),
+            json!({"value": []}),
+            estimate("succeeded", json!(GIB)),
+        )
+        .await;
+    setup.accept().await;
+    // With no creation time, only the submission in this run shows that the
+    // files are new.
+    let mut record = setup.succeeded();
+    record.as_object_mut().unwrap().remove("createdDateTime");
+    setup.get(&operation_path(), record).await;
+    Mock::given(method("GET"))
+        .and(path(FILE_PATH))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&setup.alpha)
+        .await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    let stdout = run.stdout();
+    assert_ne!(run.outcome.exit_code, 0, "{stdout}");
+    assert!(stdout.contains("DownloadBadRequest"), "{stdout}");
+    assert!(!stdout.contains("expired"), "{stdout}");
+    assert!(!stdout.contains("'purview report'"), "{stdout}");
 }

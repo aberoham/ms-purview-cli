@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `operation list --resolve` keeps the list when an operation cannot be read: the entry keeps its list record, its `ACTION` ends in ` (not read)` and its JSON record has `resolveError` (the error's code and status), the other operations are still read, and the command exits 4 with an `Incomplete` outcome whose reasons are `OperationNotRead`. Under `--action report` or `--action export` such an entry is kept, marked, since its list record cannot say which it is. An entry with no valid id, or whose read returns a record without the id asked for, is marked the same way. A broken sign-in still ends the command with exit 1. Before, one failed read ended the command and the list was lost (#116).
+- `export index` and `export read` refuse a part of a PST export with the new error code `PstPart`, which says that they read exports of `.msg` items only and that `purview export create` makes one. A part counts as PST when it holds no `.msg` entry and an entry whose name ends in `.pst`; only the names are read. That Purview names an export's PST files so is not yet observed. Before, such a part gave no records and, with `--report`, a summary that read like a missing download (#114).
 
 ## v0.7.0 - 2026-12-03
 

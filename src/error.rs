@@ -323,6 +323,11 @@ pub enum PurviewError {
     #[error("refusing the folder: {0}")]
     ReportFolderRefused(String),
 
+    /// An items zip given to `export index` or `export read` that is a
+    /// part of a PST export, which neither reads. Never names a file.
+    #[error("{0}")]
+    PstPart(String),
+
     /// `parse <case> <op>` found no one downloaded report of the operation
     /// in the data directory. Never names a file or repeats an argument.
     #[error("{0}")]
@@ -499,6 +504,7 @@ impl PurviewError {
             Self::SearchChanged(_) => ("SearchChanged", 0),
             Self::HostileZip(_) => ("HostileZip", 0),
             Self::ReportFolderRefused(_) => ("ReportFolderRefused", 0),
+            Self::PstPart(_) => ("PstPart", 0),
             Self::ReportNotDownloaded(_) => ("ReportNotDownloaded", 0),
             Self::RecordTooLarge { .. } => ("RecordTooLarge", 0),
             Self::NotAReportZip(_) => ("NotAReportZip", 0),

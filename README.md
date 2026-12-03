@@ -6,8 +6,6 @@
 [![Continuous integration (CI)](https://img.shields.io/github/actions/workflow/status/aberoham/ms-purview-cli/ci.yml?branch=main&label=CI)](https://github.com/aberoham/ms-purview-cli/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/github/license/aberoham/ms-purview-cli)](LICENSE)
 
-Status: `v0.7.0`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `search source add`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read`/`export attachment` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
-
 Sibling project of [ms-entra-cli](https://github.com/aberoham/ms-entra-cli), sharing output, configuration and credential-storage conventions.
 
 ## What it does

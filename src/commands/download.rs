@@ -53,8 +53,8 @@ pub struct Request {
     pub overwrite: bool,
     /// Which named files may be fetched at all.
     pub keep: Keep,
-    /// The operation was submitted by this run, so its files cannot have
-    /// expired: a 400 names no command to run again.
+    /// The operation was submitted by this run, so a 400 on its files gets
+    /// no advice to run it again: its files are new.
     pub just_submitted: bool,
 }
 
@@ -187,8 +187,9 @@ pub async fn fetch(
     request: &Request,
     context: &Context,
 ) -> Result<Fetched> {
-    let files: Vec<FileRecord> = record
-        .detail()
+    let detail = record.detail();
+    let export_detail = matches!(detail, Some(OperationDetail::SearchExport(_)));
+    let files: Vec<FileRecord> = detail
         .map(|detail| detail.files().to_vec())
         .unwrap_or_default();
     if let Some(wanted) = &request.file {
@@ -274,12 +275,11 @@ pub async fn fetch(
     let _lock = DirLock::acquire(&dir, session.env.clock.as_ref()).await?;
     let mut manifest = Manifest::load(&dir)?;
     let action = record.action(Source::Single);
-    // The command that makes new files when this operation's have expired:
-    // only for an export's detail, so that an action contradicted by the
-    // record's type names no command, and only once the operation is old
-    // enough to have expired (or its age is unknown), so that a 400 just
-    // after the operation does not advise sending it again.
-    let export_detail = matches!(record.detail(), Some(OperationDetail::SearchExport(_)));
+    // The command a 400 advises running again: only for an export's
+    // detail, so that an action contradicted by the record's type names no
+    // command, and only from the age at which refusals were seen (or an
+    // unknown age) and never on the download that follows the submission,
+    // so that a 400 on new files does not advise sending the write again.
     let may_have_expired = !request.just_submitted
         && record.created_date_time.is_none_or(|created| {
             session.env.clock.now().signed_duration_since(created) >= EXPIRY_MIN_AGE

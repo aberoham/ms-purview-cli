@@ -809,7 +809,7 @@ async fn a_pst_part_is_refused_before_any_record() {
     let pst = write_zip(
         &harness,
         "Items.1.002.export.zip",
-        items_zip(&[("Exchange/mailbox.pst", b"!BDN".to_vec())]),
+        items_zip(&[("Exchange/mailbox.pst", b"x".to_vec())]),
     );
     let run = harness
         .run(&["--json", "export", "read", &first, &pst])

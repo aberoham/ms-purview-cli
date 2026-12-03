@@ -116,7 +116,7 @@ pub enum PurviewError {
 
     /// The download service answered a file's request with HTTP 400.
     /// `rerun` is the command that makes new files when the operation is
-    /// an item report or an export: their files have been refused with 400
+    /// an item report or an export at least a week old: their files have been refused with 400
     /// two to three weeks after the operation, in field use (Observed; the
     /// cut-off is Derived and not documented). A 400 can have other
     /// causes, so the message says "probably". `None` for any other

@@ -189,8 +189,8 @@ again.
 
 ## 400 on a download: `DownloadLinkExpired`
 
-The download service answered a file of an item report or an export with
-HTTP 400. In field use, such files were refused this way two to three
+The download service answered a file of an item report or an export,
+created at least a week before, with HTTP 400. In field use, such files were refused this way two to three
 weeks after the operation, while newer ones downloaded (Observed; the
 cut-off is not documented). The link has probably expired, though a 400
 can have other causes.
@@ -200,8 +200,8 @@ create`) and download the new operation's files within about two weeks.
 The command stops at the refused file and exits 1; files already written
 stay recorded, as above.
 
-A 400 on a file of any other operation, such as an estimate, is
-`DownloadBadRequest`, with no remedy named. Estimate files have downloaded
+A 400 on any other file, such as an estimate's or a report's made in the
+last week, is `DownloadBadRequest`, with no remedy named. Estimate files have downloaded
 at every age seen (Observed); the cause of a 400 on one is not known.
 
 ## `CrossOriginRedirect` on a download

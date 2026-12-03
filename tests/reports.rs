@@ -2299,3 +2299,28 @@ async fn after_running_waits_for_an_unfinished_export_before_the_report() {
         "{stderr}"
     );
 }
+
+#[tokio::test]
+async fn a_400_on_the_new_report_s_download_does_not_advise_sending_it_again() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            setup.search(),
+            json!({"value": []}),
+            estimate("succeeded", json!(GIB)),
+        )
+        .await;
+    setup.accept().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    Mock::given(method("GET"))
+        .and(path(FILE_PATH))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&setup.alpha)
+        .await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    let stdout = run.stdout();
+    assert_ne!(run.outcome.exit_code, 0, "{stdout}");
+    assert!(stdout.contains("DownloadBadRequest"), "{stdout}");
+    assert!(!stdout.contains("expired"), "{stdout}");
+    assert!(!stdout.contains("'purview report'"), "{stdout}");
+}

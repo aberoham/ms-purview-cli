@@ -32,6 +32,12 @@ use crate::model::wire::{Action, FileRecord, OperationDetail, Source};
 use crate::output::{sanitize, write_rows, OutputFormat};
 use crate::routes::{CaseId, OperationId, Query, ReadRoute};
 
+/// The age from which a 400 on an item report's or export's file is read
+/// as a probably expired link. Refusals began two to three weeks after the
+/// operation, in field use (Observed); a week leaves a margin under that,
+/// and a younger operation's 400 has some other cause (Derived).
+const EXPIRY_MIN_AGE: chrono::TimeDelta = chrono::TimeDelta::days(7);
+
 /// The table `download` prints.
 pub const COLUMNS: &[&str] = &["STATUS", "SIZE", "PATH"];
 
@@ -266,11 +272,16 @@ pub async fn fetch(
     let action = record.action(Source::Single);
     // The command that makes new files when this operation's have expired:
     // only for an export's detail, so that an action contradicted by the
-    // record's type names no command.
+    // record's type names no command, and only once the operation is old
+    // enough to have expired (or its age is unknown), so that a 400 just
+    // after the operation does not advise sending it again.
     let export_detail = matches!(record.detail(), Some(OperationDetail::SearchExport(_)));
+    let may_have_expired = record.created_date_time.is_none_or(|created| {
+        session.env.clock.now().signed_duration_since(created) >= EXPIRY_MIN_AGE
+    });
     let rerun = match action {
-        Action::ExportReport if export_detail => Some("purview report"),
-        Action::ExportResult if export_detail => Some("purview export create"),
+        Action::ExportReport if export_detail && may_have_expired => Some("purview report"),
+        Action::ExportResult if export_detail && may_have_expired => Some("purview export create"),
         _ => None,
     };
     let action = action.label().to_owned();

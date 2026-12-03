@@ -319,15 +319,16 @@ async fn a_401_is_download_refused_and_leaves_no_file() {
     assert_eq!(entries(&setup.target_dir()), Vec::<String>::new());
 }
 
-/// Mounts the operation as an item report or export, by `action`, whose
-/// one file is the default file at alpha.
-async fn mount_export(setup: &Setup, action: &str) {
+/// Mounts the operation as an item report or export, by `action`, created
+/// at `created`, whose one file is the default file at alpha.
+async fn mount_export(setup: &Setup, action: &str, created: &str) {
     setup.harness.graph.reset().await;
     let record = json!({
         "@odata.type": "#microsoft.graph.security.ediscoverySearchExportOperation",
         "id": OP,
         "action": action,
         "status": "succeeded",
+        "createdDateTime": created,
         "exportFileMetadata": [file(NAME, 0, &setup.file_url())],
     });
     Mock::given(method("GET"))
@@ -344,7 +345,7 @@ async fn a_400_on_an_item_report_or_export_names_an_expired_link_and_the_command
         ("exportResult", "'purview export create'"),
     ] {
         let setup = Setup::new().await;
-        mount_export(&setup, action).await;
+        mount_export(&setup, action, "2025-12-15T09:00:00Z").await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(400))
             .mount(&setup.alpha)
@@ -389,6 +390,23 @@ async fn a_400_on_an_estimate_keeps_the_plain_message() {
 }
 
 #[tokio::test]
+async fn a_400_on_an_export_under_a_week_old_names_no_expiry() {
+    // The test clock reads 2026-01-05T09:00:00Z.
+    let setup = Setup::new().await;
+    mount_export(&setup, "exportResult", "2026-01-04T09:00:00Z").await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&setup.alpha)
+        .await;
+    let run = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(run.outcome.exit_code, 1);
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "DownloadBadRequest");
+    assert_eq!(error["status"], 400);
+    assert!(!error["message"].as_str().unwrap().contains("expired"));
+}
+
+#[tokio::test]
 async fn a_400_on_an_export_action_with_an_estimate_s_detail_names_no_command() {
     let setup = Setup::new().await;
     setup.harness.graph.reset().await;
@@ -414,7 +432,7 @@ async fn a_400_on_an_export_action_with_an_estimate_s_detail_names_no_command() 
 #[tokio::test]
 async fn a_400_under_operation_get_check_names_the_report_command() {
     let setup = Setup::new().await;
-    mount_export(&setup, "exportReport").await;
+    mount_export(&setup, "exportReport", "2025-12-15T09:00:00Z").await;
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(400))
         .mount(&setup.alpha)

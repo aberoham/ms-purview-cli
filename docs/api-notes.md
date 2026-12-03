@@ -960,10 +960,10 @@ Downloads from field use, through `download` and `operation get --check`.
   refusals began between two and three weeks after the operation; the cut-off is
   Derived from those ages and is not documented.
 - **Estimates.** Estimate zips downloaded at every age seen. (Observed)
-- **What the tool does.** A 400 on a file of an item report or an export is
-  `DownloadLinkExpired`, whose message says the link has probably expired and names
-  `purview report` or `purview export create`; on any other operation it is
-  `DownloadBadRequest`. Both keep the status 400. The `report` and `export create` plans
+- **What the tool does.** A 400 on a file of an item report or an export created at
+  least a week before, or of unknown age, is `DownloadLinkExpired`, whose message says the
+  link has probably expired and names `purview report` or `purview export create`; on any
+  other file it is `DownloadBadRequest`. Both keep the status 400. The `report` and `export create` plans
   say to download within about two weeks.
 - **Not checked:** the exact cut-off; whether a 400 can mean something else on a file
   that has not expired; whether reading the operation again gives a link that works.

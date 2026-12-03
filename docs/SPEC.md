@@ -1748,8 +1748,9 @@ A 400 on a file of an item report or an export created at least a week before (o
 unknown age) is `DownloadLinkExpired`: such files have been refused with 400 two to three
 weeks after the operation (Observed; the cut-off is Derived), so its message says the link
 has probably expired and names `purview report` or `purview export create`. A 400 on any
-other file, a newer report's or export's included, is `DownloadBadRequest`; the week is a
-margin under the observed cut-off (Derived). Both keep the status 400, and the `report`
+other file, a newer report's or export's included, and on the download that follows a
+submission in the same run, is `DownloadBadRequest`; the week is a margin under the ages
+at which refusals were seen (Derived). Both keep the status 400, and the `report`
 and `export create` plans say to download within about two weeks (`docs/api-notes.md`,
 #115).
 

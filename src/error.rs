@@ -116,11 +116,12 @@ pub enum PurviewError {
 
     /// The download service answered a file's request with HTTP 400.
     /// `rerun` is the command that makes new files when the operation is
-    /// an item report or an export at least a week old: their files have been refused with 400
-    /// two to three weeks after the operation, in field use (Observed; the
-    /// cut-off is Derived and not documented). A 400 can have other
-    /// causes, so the message says "probably". `None` for any other
-    /// operation, whose files have not been seen to expire.
+    /// an item report or an export that this run did not submit and that
+    /// is at least a week old, or of unknown age: such files have been
+    /// refused with 400 two to three weeks after the operation, in field
+    /// use (Observed; the cut-off is Derived and not documented). A 400
+    /// can have other causes, so the message says "probably". `None` for
+    /// any other file.
     #[error("{}", bad_request_message(*.rerun))]
     DownloadBadRequest { rerun: Option<&'static str> },
 

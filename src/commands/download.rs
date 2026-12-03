@@ -32,10 +32,10 @@ use crate::model::wire::{Action, FileRecord, OperationDetail, Source};
 use crate::output::{sanitize, write_rows, OutputFormat};
 use crate::routes::{CaseId, OperationId, Query, ReadRoute};
 
-/// The age from which a 400 on an item report's or export's file is read
-/// as a probably expired link. Refusals began two to three weeks after the
-/// operation, in field use (Observed); a week leaves a margin under that,
-/// and a younger operation's 400 has some other cause (Derived).
+/// The age from which a 400 on an item report's or export's file gets the
+/// advice to make new files. Refusals were seen from two to three weeks
+/// after the operation, in field use (Observed); the exact cut-off is not
+/// known, and a week is a margin under the ages seen (Derived).
 const EXPIRY_MIN_AGE: chrono::TimeDelta = chrono::TimeDelta::days(7);
 
 /// The table `download` prints.
@@ -52,6 +52,9 @@ pub struct Request {
     pub overwrite: bool,
     /// Which named files may be fetched at all.
     pub keep: Keep,
+    /// The operation was submitted by this run, so its files cannot have
+    /// expired: a 400 names no command to run again.
+    pub just_submitted: bool,
 }
 
 /// Which of an operation's named files a fetch may download. A file with
@@ -276,9 +279,10 @@ pub async fn fetch(
     // enough to have expired (or its age is unknown), so that a 400 just
     // after the operation does not advise sending it again.
     let export_detail = matches!(record.detail(), Some(OperationDetail::SearchExport(_)));
-    let may_have_expired = record.created_date_time.is_none_or(|created| {
-        session.env.clock.now().signed_duration_since(created) >= EXPIRY_MIN_AGE
-    });
+    let may_have_expired = !request.just_submitted
+        && record.created_date_time.is_none_or(|created| {
+            session.env.clock.now().signed_duration_since(created) >= EXPIRY_MIN_AGE
+        });
     let rerun = match action {
         Action::ExportReport if export_detail && may_have_expired => Some("purview report"),
         Action::ExportResult if export_detail && may_have_expired => Some("purview export create"),

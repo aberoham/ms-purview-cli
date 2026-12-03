@@ -3450,6 +3450,7 @@ impl ReadCommand {
                 .transpose()?,
             overwrite: args.overwrite,
             keep: commands::download::Keep::Every,
+            just_submitted: false,
         }))
     }
 

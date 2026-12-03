@@ -2311,7 +2311,11 @@ async fn a_400_on_the_new_report_s_download_does_not_advise_sending_it_again() {
         )
         .await;
     setup.accept().await;
-    setup.get(&operation_path(), setup.succeeded()).await;
+    // With no creation time, only the submission in this run shows that the
+    // files are new.
+    let mut record = setup.succeeded();
+    record.as_object_mut().unwrap().remove("createdDateTime");
+    setup.get(&operation_path(), record).await;
     Mock::given(method("GET"))
         .and(path(FILE_PATH))
         .respond_with(ResponseTemplate::new(400))

@@ -102,7 +102,14 @@ pub fn status_filter(text: &str) -> Result<String> {
 struct Entry {
     record: OperationRecord,
     source: Source,
+    /// Why `--resolve` could not read it: the error's code and HTTP status.
+    /// The entry keeps its list record.
+    not_read: Option<(String, u16)>,
 }
+
+/// What a table's ACTION shows after the label of an entry `--resolve`
+/// could not read.
+const NOT_READ_MARK: &str = " (not read)";
 
 /// `operation list <case>`.
 pub async fn list(
@@ -140,13 +147,47 @@ pub async fn list(
         .map(|record| Entry {
             record,
             source: Source::List,
+            not_read: None,
         })
         .collect();
     if filters.resolve {
         resolve(session, case, &mut entries).await?;
         entries.retain(|entry| status_admits(&entry.record));
     }
-    entries.retain(|entry| filters.action.admits(&entry.record.action(entry.source)));
+    // An entry that could not be read passed the filter on its list
+    // record, which cannot say whether it is a report or an export; it is
+    // kept, marked, rather than dropped.
+    entries.retain(|entry| {
+        entry.not_read.is_some() || filters.action.admits(&entry.record.action(entry.source))
+    });
+    let reasons: Vec<Value> = entries
+        .iter()
+        .filter_map(|entry| {
+            let (code, status) = entry.not_read.as_ref()?;
+            let id = sanitize(&crate::redact::shown(
+                entry.record.id.as_deref().unwrap_or("?"),
+                &session.env.redactor,
+            ));
+            let why = match status {
+                0 => code.clone(),
+                status => format!("{code}, HTTP {status}"),
+            };
+            Some(json!({
+                "code": "OperationNotRead",
+                "message": format!("operation {id} could not be read ({why})"),
+            }))
+        })
+        .collect();
+    if !reasons.is_empty() {
+        let _ = writeln!(
+            session.env.stderr,
+            "warning: {} operations could not be read, so the list is incomplete: their \
+             ACTION is the list's and is marked not read, and they are kept whatever \
+             --action says",
+            reasons.len()
+        );
+    }
+    let exit_code = if reasons.is_empty() { 0 } else { 4 };
     warn_invalid_counts(
         &session.env.redactor.clone(),
         &mut session.env.stderr,
@@ -160,15 +201,36 @@ pub async fn list(
                 let mut raw = entry.record.raw;
                 if let Value::Object(object) = &mut raw {
                     object.insert("actionSource".into(), json!(entry.source.as_str()));
+                    if let Some((code, status)) = entry.not_read {
+                        object.insert(
+                            "resolveError".into(),
+                            json!({"code": code, "status": status}),
+                        );
+                    }
                 }
                 raw
             })
             .collect();
-        return Ok(Produced::success(Some(
-            session
-                .output
-                .untrusted_json_value(Value::Array(raw), count, &session.env.redactor)?,
-        )));
+        let mut output = session.output.clone();
+        if exit_code != 0 {
+            // Exit 4 prints the whole envelope, so that the outcome has
+            // somewhere to go.
+            output.results_only = false;
+        }
+        let mut document =
+            output.untrusted_json_value(Value::Array(raw), count, &session.env.redactor)?;
+        if let Value::Object(object) = &mut document {
+            if !reasons.is_empty() {
+                object.insert(
+                    "outcome".into(),
+                    json!({"code": "Incomplete", "reasons": reasons}),
+                );
+            }
+        }
+        return Ok(Produced {
+            exit_code,
+            document: Some(document),
+        });
     }
     let rows: Vec<Vec<String>> = entries
         .iter()
@@ -179,7 +241,10 @@ pub async fn list(
                 .flatten();
             vec![
                 record.id.clone().unwrap_or_else(|| "?".to_owned()),
-                record.action(entry.source).label().to_owned(),
+                match entry.not_read {
+                    Some(_) => format!("{}{NOT_READ_MARK}", record.action(entry.source).label()),
+                    None => record.action(entry.source).label().to_owned(),
+                },
                 record.status.as_str().to_owned(),
                 date_text(record.created_date_time),
                 date_text(record.completed_date_time),
@@ -210,22 +275,26 @@ pub async fn list(
              their ACTION reads exportResult?; --resolve reads each operation to tell them apart"
         );
     }
-    Ok(Produced::success(None))
+    Ok(Produced {
+        exit_code,
+        document: None,
+    })
 }
 
 /// Replaces each list entry with a single GET of the operation, at most
-/// `RESOLVE_CONCURRENCY` at a time. An entry without a valid id keeps its
-/// list record, with a warning. Any failed read fails the command: reads
-/// not yet sent are skipped, and a token that cannot be had is reported in
-/// preference to Graph's answers.
+/// `RESOLVE_CONCURRENCY` at a time. An entry whose read fails, or that has
+/// no valid id, keeps its list record and is marked `not_read`, and the
+/// other reads go on. A token that cannot be had fails the command: reads
+/// not yet sent are skipped, since each would fail the same way.
 async fn resolve(session: &mut Session<'_>, case: CaseId, entries: &mut [Entry]) -> Result<()> {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(RESOLVE_CONCURRENCY));
     let mut tasks = tokio::task::JoinSet::new();
     let mut unresolvable = 0;
     let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    for (index, entry) in entries.iter().enumerate() {
+    for (index, entry) in entries.iter_mut().enumerate() {
         let Some(id) = entry.record.id.as_deref().and_then(OperationId::parse) else {
             unresolvable += 1;
+            entry.not_read = Some(("InvalidOperationId".to_owned(), 0));
             continue;
         };
         let graph: Arc<GraphClient> = session.graph.clone();
@@ -240,7 +309,7 @@ async fn resolve(session: &mut Session<'_>, case: CaseId, entries: &mut [Entry])
             let read = graph
                 .get(&ReadRoute::Operation(case, id), &Query::new(), &mut log)
                 .await;
-            if read.is_err() {
+            if read.as_ref().is_err_and(PurviewError::is_token_unavailable) {
                 failed.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             (index, Some(read), log)
@@ -257,6 +326,8 @@ async fn resolve(session: &mut Session<'_>, case: CaseId, entries: &mut [Entry])
     for (index, read, log) in results {
         session.env.stderr.write_all(&log)?;
         let Some(read) = read else {
+            // Skipped after a token failure, which fails the command.
+            entries[index].not_read = Some(("NotSent".to_owned(), 0));
             continue;
         };
         match read.and_then(|body| {
@@ -268,15 +339,15 @@ async fn resolve(session: &mut Session<'_>, case: CaseId, entries: &mut [Entry])
                 entries[index] = Entry {
                     record,
                     source: Source::Single,
+                    not_read: None,
                 };
             }
+            Err(error) if error.is_token_unavailable() => {
+                failure.get_or_insert(error);
+            }
             Err(error) => {
-                let keep = failure
-                    .as_ref()
-                    .is_some_and(|kept| kept.is_token_unavailable());
-                if !keep {
-                    failure = Some(error);
-                }
+                let (code, status) = error.metadata();
+                entries[index].not_read = Some((code.to_owned(), status));
             }
         }
     }

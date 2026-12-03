@@ -1808,7 +1808,8 @@ async fn a_failed_resolve_read_with_trace_and_verbose_leaks_no_secret() {
         }
         argv.extend_from_slice(&["operation", "list", CASE, "--resolve"]);
         let run = harness.run(&argv).await;
-        assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
+        // The failed read leaves that entry unread and the list incomplete.
+        assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
         let mut values: Vec<&str> = CANARIES.to_vec();
         values.extend(["canary-sig-0001", "canary-sig-0002", "canary-sig-0007"]);
         harness.assert_absent(&run, &values);
@@ -1825,8 +1826,8 @@ async fn a_failed_resolve_read_with_trace_and_verbose_leaks_no_secret() {
             traced.iter().any(|text| text.contains("\"status\": 403")),
             "{traced:?}"
         );
-        // A failed run ends with the trace summary too, under --json as
-        // well, where stdout still holds exactly the error document.
+        // An incomplete run ends with the trace summary too, under --json
+        // as well, where stdout still holds exactly one document.
         let stderr = run.stderr();
         let last = stderr.lines().last().unwrap();
         assert!(
@@ -1835,8 +1836,127 @@ async fn a_failed_resolve_read_with_trace_and_verbose_leaks_no_secret() {
             "{last}"
         );
         if json {
-            assert!(run.json()["error"]["code"].is_string());
+            assert_eq!(run.json()["outcome"]["code"], "Incomplete");
         }
+    }
+}
+
+/// The operation list, with the read of operation 0002 (an exportResult
+/// in the list) answered with `status`, and the others with records.
+async fn resolve_with_one_failure(status: u16) -> Harness {
+    let harness = signed_in().await;
+    mount(
+        &harness,
+        &case_path("/operations"),
+        200,
+        "operations-list.json",
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path(operation_path("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002")))
+        .respond_with(json_response(
+            status,
+            json!({"error": {"code": "InternalServerError", "message": "failed"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    mount(
+        &harness,
+        &case_path("/operations/aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003"),
+        200,
+        "operation-exportresult-running.json",
+    )
+    .await;
+    for id in ["0001", "0004"] {
+        let mut body = fixture_value(&harness, "operation-estimate-succeeded.json");
+        body["id"] = json!(format!("aaaaaaaaaaaaaaaaaaaaaaaaaaaa{id}"));
+        Mock::given(method("GET"))
+            .and(path(operation_path(&format!(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaa{id}"
+            ))))
+            .respond_with(json_response(200, body))
+            .mount(&harness.graph)
+            .await;
+    }
+    harness
+}
+
+#[tokio::test]
+async fn a_failed_resolve_read_keeps_the_others_marks_the_entry_and_exits_4() {
+    let harness = resolve_with_one_failure(500).await;
+    let run = harness
+        .run(&[
+            "--json",
+            "--results-only",
+            "operation",
+            "list",
+            CASE,
+            "--resolve",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let document = run.json();
+    // The whole envelope, even under --results-only.
+    assert_eq!(document["count"], 4);
+    let results = document["results"].as_array().unwrap();
+    let unread: Vec<&Value> = results
+        .iter()
+        .filter(|entry| entry.get("resolveError").is_some())
+        .collect();
+    assert_eq!(unread.len(), 1, "{results:?}");
+    assert_eq!(unread[0]["id"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002");
+    assert_eq!(unread[0]["actionSource"], "list");
+    assert_eq!(
+        unread[0]["resolveError"],
+        json!({"code": "InternalServerError", "status": 500})
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|entry| entry["actionSource"] == "get")
+            .count(),
+        3
+    );
+    assert_eq!(document["outcome"]["code"], "Incomplete");
+    let reasons = document["outcome"]["reasons"].as_array().unwrap();
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(reasons[0]["code"], "OperationNotRead");
+    assert!(reasons[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002"));
+    assert!(run.stderr().contains("1 operations could not be read"));
+}
+
+#[tokio::test]
+async fn an_action_filter_keeps_an_entry_that_could_not_be_read_marked() {
+    let harness = resolve_with_one_failure(500).await;
+    for (action, rows, exit, marked) in [
+        ("report", 1, 4, 1),
+        ("export", 2, 4, 1),
+        // Not a candidate under --action estimate, so never read.
+        ("estimate", 1, 0, 0),
+    ] {
+        let run = harness
+            .run(&[
+                "--plain",
+                "operation",
+                "list",
+                CASE,
+                "--resolve",
+                "--action",
+                action,
+            ])
+            .await;
+        assert_eq!(run.outcome.exit_code, exit, "{action}: {}", run.stderr());
+        let stdout = run.stdout();
+        assert_eq!(stdout.lines().count(), rows, "{action}: {stdout}");
+        // The unread exportResult? entry is kept under report and export.
+        let found = stdout
+            .lines()
+            .filter(|line| line.contains("\texportResult? (not read)\t"))
+            .count();
+        assert_eq!(found, marked, "{action}: {stdout}");
     }
 }
 

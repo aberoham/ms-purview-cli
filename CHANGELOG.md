@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.1 - 2026-12-03
 
 - `search create --person` warns in the plan when a term of the query is a named person's own display name, given name or surname, which finds nearly every item in that person's mailbox, and suggests splitting it into two searches. The warning names the flags by position only. The directory lookup now also selects `displayName`, `givenName` and `surname` (#118).
 - `estimate` warns when one location holds more than half of the hits of two or more locations, once they total at least 100: the stderr line gives the hits, the total and the share, and `result.volume.over` names the location as `location` (wrapped by `--wrap-untrusted`), with `hits`, `totalHits` and `locations`. The stderr line names no location, as before. Two new settings under `volume` in `config.json` set the share and the floor: `warn_location_share` (percent, default 50) and `warn_location_share_min_hits` (default 100); both defaults are Assumptions. When some location's hits are not known, as after a failed location, the share is of the hits counted: the warning says the true share may be smaller, `over` has `allCounted: false`, and `volume.unchecked` also lists `volume.warn_location_share`. The exit code is unchanged (#117).

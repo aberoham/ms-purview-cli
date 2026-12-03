@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::join::{is_item_entry, Join, Left};
+use super::join::{is_item_entry, is_pst_part_name, Join, Left};
 use crate::commands::parse::JSON_MAX_RECORDS;
 use crate::commands::Produced;
 use crate::download::manifest::Manifest;
@@ -310,7 +310,18 @@ impl Parts {
                     self.mismatched = true;
                     file_name
                 }
-                Some(entry) => entry.server_file_name.clone(),
+                Some(entry) => {
+                    // Its operation's own files, as downloaded beside it:
+                    // a part of PST files among them makes it a PST export.
+                    let pst = manifest.files.iter().any(|other| {
+                        other.operation_id == entry.operation_id
+                            && is_pst_part_name(&other.server_file_name)
+                    });
+                    if pst {
+                        return Err(pst_export());
+                    }
+                    entry.server_file_name.clone()
+                }
             },
         };
         if self.names.contains(&part) {
@@ -376,14 +387,19 @@ pub(crate) fn refuse_pst_part(names: &[String]) -> Result<()> {
         return Ok(());
     }
     if names.iter().any(|name| ends_with(name, ".pst")) {
-        return Err(PurviewError::PstPart(
-            "an items zip given is a part of a PST export: export index and export read \
-             read exports of .msg items only. Make one with purview export create, which \
-             always asks for .msg"
-                .to_owned(),
-        ));
+        return Err(pst_export());
     }
     Ok(())
+}
+
+/// The refusal of a zip or report of a PST export. It names no file.
+pub(crate) fn pst_export() -> PurviewError {
+    PurviewError::PstPart(
+        "an items zip or report given belongs to a PST export: export index and export read \
+         read exports of .msg items only. Make one with purview export create, which always \
+         asks for .msg"
+            .to_owned(),
+    )
 }
 
 /// Whether a zip's entries include report files (`Items_N_*.csv`,
@@ -443,6 +459,9 @@ pub(crate) fn read_report(
         }
         other => other,
     })?;
+    if join.in_pst_part > 0 {
+        return Err(pst_export());
+    }
     if tally.missing_export_columns.contains("Target path") {
         return Err(PurviewError::NotAReportZip(
             "the report has no Target path column, so it is not an export's report".into(),

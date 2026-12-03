@@ -683,11 +683,11 @@ async fn a_part_of_a_pst_export_is_refused_as_pst() {
         let error = &run.document.unwrap()["error"];
         assert_eq!(error["code"], "PstPart", "{n}");
         let message = error["message"].as_str().unwrap();
-        assert!(message.contains("part of a PST export"), "{n}");
+        assert!(message.contains("belongs to a PST export"), "{n}");
         assert!(!message.contains(path(&part)), "{n}");
         let run = run_human(dir.path(), &part).await;
         assert!(
-            run.starts_with("Error: an items zip given is a part of a PST export"),
+            run.starts_with("Error: an items zip or report given belongs to a PST export"),
             "{run}"
         );
     }
@@ -712,6 +712,99 @@ async fn a_zip_with_msg_items_or_without_pst_files_is_not_refused_as_pst() {
         let run = run(dir.path(), &["--json", "export", "index", path(&part)]).await;
         assert_eq!(run.code, 0, "{n}: {}", run.stderr);
     }
+}
+
+/// The manifest of one export operation whose files are `files`, each
+/// `(file name, server name, size)`, with `operation` as its id.
+fn manifest_of(dir: &Path, operation: &str, files: &[(&str, &str, u64)]) {
+    let files: Vec<Value> = files
+        .iter()
+        .map(|(file_name, server_name, size)| {
+            serde_json::json!({
+                "caseId": "00000000-0000-4000-8000-000000000001",
+                "operationId": operation,
+                "action": "export",
+                "serverFileName": server_name,
+                "fileName": file_name,
+                "size": size,
+                "sha256": "00",
+                "downloadedAt": "2026-07-01T09:00:00Z"
+            })
+        })
+        .collect();
+    let manifest = serde_json::json!({"version": 1, "files": files});
+    std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+}
+
+/// The items part of a PST export holds no `.pst` file (Observed: a Teams
+/// transcript), so it is known by the part of PST files that its manifest
+/// lists beside it, or by report rows in that part.
+#[tokio::test]
+async fn the_items_part_of_a_pst_export_is_refused_by_its_manifest_or_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = (
+        "Exchange/alex@contoso.example/TeamsMessagesData/item.html".to_owned(),
+        b"<html></html>".to_vec(),
+    );
+    let part = zip_at(&dir.path().join(PART), std::slice::from_ref(&transcript));
+    let size = std::fs::metadata(&part).unwrap().len();
+    let pst_part = "PSTs.001.export_2026_07_01_0900Z.zip";
+    manifest_of(
+        dir.path(),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+        &[(PART, PART, size), (pst_part, pst_part, 10)],
+    );
+    let out = run(dir.path(), &["--json", "export", "index", path(&part)]).await;
+    assert_eq!(out.code, 1);
+    assert_eq!(out.document.unwrap()["error"]["code"], "PstPart");
+
+    // The part of PST files of another operation does not count.
+    manifest_of(
+        dir.path(),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+        &[(PART, PART, size)],
+    );
+    let manifest = std::fs::read_to_string(dir.path().join("manifest.json")).unwrap();
+    let mut manifest: Value = serde_json::from_str(&manifest).unwrap();
+    let mut other = manifest["files"][0].clone();
+    other["operationId"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002".into();
+    other["serverFileName"] = pst_part.into();
+    other["fileName"] = pst_part.into();
+    manifest["files"].as_array_mut().unwrap().push(other);
+    std::fs::write(dir.path().join("manifest.json"), manifest.to_string()).unwrap();
+    let out = run(dir.path(), &["--json", "export", "index", path(&part)]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+
+    // Without a manifest, the report's rows in the part of PST files tell.
+    let alone = tempfile::tempdir().unwrap();
+    let part = zip_at(&alone.path().join(PART), &[transcript]);
+    let pst_row = row(
+        1,
+        // The mailbox file is `<address>.001.pst`, joined here so that the
+        // public-data lint does not read `.001.pst` as part of a domain.
+        &format!(
+            "{pst_part}\\Exchange\\alex@contoso.example{}\\Inbox\\Orders 1",
+            ".001.pst"
+        ),
+    );
+    let report = report_zip(alone.path(), &[pst_row]);
+    let out = run(
+        alone.path(),
+        &[
+            "--json",
+            "export",
+            "index",
+            path(&part),
+            "--report",
+            path(&report),
+        ],
+    )
+    .await;
+    assert_eq!(out.code, 1);
+    assert_eq!(out.document.unwrap()["error"]["code"], "PstPart");
+    // Given alone, it is indistinguishable from another part with no items.
+    let out = run(alone.path(), &["--json", "export", "index", path(&part)]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
 }
 
 /// The stderr of `export index` on `part` without `--json`.

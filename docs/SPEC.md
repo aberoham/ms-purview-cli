@@ -648,8 +648,8 @@ Settled in PR 2.3:
   does not record it yet.
 - After the wait, `result.volume` holds the volume check of section 6.9: `exceeded`,
   `limits`, `over` (each limit passed, as `{"setting", "value", "limit"}`, with
-  `locations` for the hits per location, and `location`, `hits`, `totalHits` and
-  `locations` for the location share) and `unchecked`. `--no-wait` has no `volume`.
+  `locations` for the hits per location, and `location`, `hits`, `totalHits`,
+  `locations` and `allCounted` for the location share) and `unchecked`. `--no-wait` has no `volume`.
 - After approval and before the send, `WriteCommand::recheck` reads the search again
   through the same checks. A scope, sources or query that no longer pass refuse with the
   check's own code; a query or verdict that pass but differ from the plan refuse with

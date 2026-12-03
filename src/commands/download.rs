@@ -35,8 +35,9 @@ use crate::routes::{CaseId, OperationId, Query, ReadRoute};
 /// The age from which a 400 on an item report's or export's file gets the
 /// advice to make new files. Refusals were seen from two to three weeks
 /// after the operation, in field use (Observed); the exact cut-off is not
-/// known, and a week is a margin under the ages seen (Derived).
-const EXPIRY_MIN_AGE: chrono::TimeDelta = chrono::TimeDelta::days(7);
+/// known. Files younger than two weeks downloaded, so two weeks is the
+/// youngest age at which the advice matches what was seen (Derived).
+const EXPIRY_MIN_AGE: chrono::TimeDelta = chrono::TimeDelta::days(14);
 
 /// The table `download` prints.
 pub const COLUMNS: &[&str] = &["STATUS", "SIZE", "PATH"];

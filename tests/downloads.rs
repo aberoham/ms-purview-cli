@@ -390,10 +390,10 @@ async fn a_400_on_an_estimate_keeps_the_plain_message() {
 }
 
 #[tokio::test]
-async fn a_400_on_an_export_under_a_week_old_names_no_expiry() {
-    // The test clock reads 2026-01-05T09:00:00Z.
+async fn a_400_on_an_export_under_two_weeks_old_names_no_expiry() {
+    // The test clock reads 2026-01-05T09:00:00Z: 13 days later.
     let setup = Setup::new().await;
-    mount_export(&setup, "exportResult", "2026-01-04T09:00:00Z").await;
+    mount_export(&setup, "exportResult", "2025-12-23T09:00:00Z").await;
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(400))
         .mount(&setup.alpha)

@@ -6,7 +6,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/aberoham/ms-purview-cli/ci.yml?branch=main&label=CI)](https://github.com/aberoham/ms-purview-cli/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/github/license/aberoham/ms-purview-cli)](LICENSE)
 
-Status: `v0.6.0`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `search source add`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read`/`export attachment` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
+Status: `v0.7.0`. The binary implements authentication, the read commands for cases, searches and operations, the write commands (`case create`, `case close`, `search create`, `search source add`, `estimate`, `report`, `export create`), `download`, the local `parse` and `export index`/`export read`/`export attachment` commands, and `kql`. The read-only inventory of old cases and holds is planned in [docs/SPEC.md](docs/SPEC.md).
 
 Sibling project of [ms-entra-cli](https://github.com/aberoham/ms-entra-cli), sharing output, configuration and credential-storage conventions.
 
@@ -126,6 +126,14 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 - `search create --person`, `--with-onedrive`, `--site` and `--team` create a search over named people's mailboxes, their OneDrives, SharePoint sites and teams' group mailboxes instead of every mailbox; `search source add` adds one missing source. `estimate`, `report` and `export create` run on such a search only when its sources equal the list the tool wrote.
 - `--team` is how a search reaches posts in a team's standard channels: a search over every mailbox does not find them. The plans of `search create`, `estimate`, `report` and `export create` say so when the query can match Teams messages, and so do the `parse profile` and `export read` summaries.
 - To use the named sources with an existing read/write app registration, run `contrib/create-purview-app.sh --apply` once more with its `CLIENT_ID` set: it adds the delegated permissions `User.Read.All` and `GroupMember.Read.All`. Each user whose grant changed then signs in again ([docs/auth.md](docs/auth.md)). A `READ_ONLY=1` registration gets neither.
+
+**Changed in `v0.7.0` (2026-12-03):**
+
+- `estimate`, `report` and `export create` take `--after-running`, which waits for the case's unfinished operations that would block the action (estimates for `estimate`, item reports and exports for the other two) instead of refusing; `report` and `export create` take `--expect-digest`, which sends nothing unless the planned request (method, path and body) has the digest an earlier plan printed.
+- `purview parse coverage` compares the failed locations of several estimates of one query. `parse items` and `parse profile` pool several item reports with `--also`. The `parse` commands read an unzipped report folder, or a downloaded report named by its case id and operation id.
+- The query guard reads the forms the Purview portal writes (`date>=`, `kind:im`, a quoted address) and lists the refused constructs of a query in one message, up to 10.
+- New plan warnings: a query that ORs several terms (on `estimate`), and a Teams query held only by several `participants:` restrictions.
+- `export read --thread-dedup` gives each kept record without an error `copies`; `auth status` says when a read-only session's token carries the write permission; a run that opened a `--trace` directory ends with a summary line on stderr.
 
 **Planned roadmap (not yet built, no dates):**
 

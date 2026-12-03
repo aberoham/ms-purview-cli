@@ -1135,10 +1135,18 @@ Settled in PR 4.2:
   holds `Items_N_*.csv`, `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv` (in any ASCII case; `N` is
   digits), or a
   `.zip`, is refused: it is a report, an estimate or a whole export package.
-- A zip with no `.msg` entry is refused with `PstPart`, as a part of a PST export, when an
-  entry's name ends in `.pst` in any ASCII case; only the names are read. Neither `export
-  index` nor `export read` reads PST. That Purview names the PST files of an export so is
-  an Assumption: its PST export packaging has not been observed.
+- Neither `export index` nor `export read` reads PST, and each refuses a PST export's
+  inputs with `PstPart` before anything is written. A PST export's mail is in a part named
+  `PSTs.001.<export name>.zip`, holding `Exchange/<mailbox>.001.pst` files; the same
+  export's `Items.1.001.<export name>.zip` part held only a Teams transcript,
+  `Exchange/<mailbox>/TeamsMessagesData/item.html`; and the report's `Target path` puts
+  each mail item inside a `.pst` in the `PSTs.` part (Observed, one export). So a zip is
+  refused when it has no `.msg` entry and an entry whose name ends in `.pst` (any ASCII
+  case; only the names are read), or when it has no `.msg` entry and the `manifest.json`
+  beside it lists a `PSTs.*.zip` file of the same case and operation; and a report is
+  refused when a row's `Target path` is in a `PSTs.*.zip` part. A zip with a `.msg` entry
+  is never refused for its manifest. An items part given alone, with no manifest beside it and no report,
+  cannot be told from an export's part that holds no items, and is listed as before.
 - A part's name is the `serverFileName` that the `manifest.json` beside the zip gives its
   file, under the name given or another name for the same file (as `download` finds it),
   when the entry's `size` is the file's; else the file's own name, with a warning when the

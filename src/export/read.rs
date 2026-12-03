@@ -33,7 +33,9 @@ use crate::commands::Produced;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
 use crate::export::hits::{Mark, Matcher, Unchecked};
-use crate::export::index::{read_report, refuse_report_files, unreadable_zip, Parts};
+use crate::export::index::{
+    read_report, refuse_pst_part, refuse_report_files, unreadable_zip, Parts,
+};
 use crate::export::join::{Join, Left};
 use crate::msg::body::Body;
 use crate::msg::{parse_msg_with, Mailbox, MsgItem, ParseOptions};
@@ -629,11 +631,12 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
         // The listing is read from a second handle on the same open file;
         // the reader thread reads the entries through the first.
         let listing = file.try_clone().map_err(unreadable_zip)?;
-        let zip = ZipReader::from_file(listing, limits).map_err(|error| match error {
+        let mut zip = ZipReader::from_file(listing, limits).map_err(|error| match error {
             PurviewError::Io(io) => unreadable_zip(io),
             other => other,
         })?;
         refuse_report_files(zip.names())?;
+        refuse_pst_part(&mut zip)?;
         items += zip.names().iter().filter(|name| is_msg(name)).count();
         parts.push((file, Arc::from(part)));
     }

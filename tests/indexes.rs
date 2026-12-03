@@ -663,6 +663,70 @@ async fn a_whole_export_package_is_refused_as_an_items_zip() {
 }
 
 #[tokio::test]
+async fn a_part_of_a_pst_export_is_refused_as_pst() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut signed = b"!BDN".to_vec();
+    signed.extend_from_slice(&[0u8; 60]);
+    // A `.pst` entry by name, in any case, and a file of another name that
+    // starts with the PST signature, after a directory entry.
+    for (n, entries) in [
+        vec![
+            ("Exchange/".to_owned(), Vec::new()),
+            ("Exchange/mailbox.pst".to_owned(), b"x".to_vec()),
+        ],
+        vec![("Exchange/MAILBOX.PST".to_owned(), b"x".to_vec())],
+        vec![
+            ("Exchange/".to_owned(), Vec::new()),
+            ("Exchange/mailbox".to_owned(), signed.clone()),
+        ],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let part = zip_at(&dir.path().join(format!("pst{n}.zip")), &entries);
+        let run = run(dir.path(), &["--json", "export", "index", path(&part)]).await;
+        assert_eq!(run.code, 1, "{n}");
+        assert!(run.stderr.is_empty(), "{n}");
+        let error = &run.document.unwrap()["error"];
+        assert_eq!(error["code"], "PstPart", "{n}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("part of a PST export"), "{n}");
+        assert!(!message.contains(path(&part)), "{n}");
+        let run = run_human(dir.path(), &part).await;
+        assert!(
+            run.starts_with("Error: an items zip given is a part of a PST export"),
+            "{run}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_zip_with_msg_items_or_without_pst_files_is_not_refused_as_pst() {
+    let dir = tempfile::tempdir().unwrap();
+    // A `.msg` item beside a `.pst` file is read as before, and so is a zip
+    // with neither, whose file does not start with the signature.
+    for (n, entries) in [
+        vec![
+            (entry(1), b"x".to_vec()),
+            ("Exchange/mailbox.pst".to_owned(), b"!BDN".to_vec()),
+        ],
+        vec![("Exchange/notes.txt".to_owned(), b"!BD".to_vec())],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let part = zip_at(&dir.path().join(format!("other{n}.zip")), &entries);
+        let run = run(dir.path(), &["--json", "export", "index", path(&part)]).await;
+        assert_eq!(run.code, 0, "{n}: {}", run.stderr);
+    }
+}
+
+/// The stderr of `export index` on `part` without `--json`.
+async fn run_human(dir: &Path, part: &Path) -> String {
+    run(dir, &["export", "index", path(part)]).await.stderr
+}
+
+#[tokio::test]
 async fn columns_missing_from_the_report_are_named_in_a_warning() {
     let dir = tempfile::tempdir().unwrap();
     let zip = items_zip(dir.path(), PART, &[1]);

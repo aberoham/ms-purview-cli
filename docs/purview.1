@@ -1184,6 +1184,14 @@ List every
 entry in one or more export items zips from their central directories alone,
 without decompressing any entry, writing JavaScript Object Notation Lines
 (JSONL) to standard output and a summary to standard error.
+A part of a PST export is refused with
+.Li PstPart
+before anything is written: a zip with no
+.Pa .msg
+entry and an entry named
+.Pa .pst ,
+or one of whose first eight files starts with the PST signature, of which
+only those four bytes are read.
 Part names come from an adjacent
 .Pa manifest.json
 when present and matching file size, otherwise the file name.
@@ -1229,6 +1237,10 @@ one JSONL record per item
 with a summary on standard error.
 Refuses to write when standard output is a terminal; redirect output to a file
 in the data directory.
+A part of a PST export is refused with
+.Li PstPart ,
+as by
+.Cm export index .
 By default converts HyperText Markup Language (HTML) bodies to plain text
 .Pq stripping link targets and URL queries ,
 falling back to plain-text bodies, and marks unread items with

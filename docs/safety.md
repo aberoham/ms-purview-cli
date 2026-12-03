@@ -10,18 +10,27 @@ Every write runs the same steps, in this order:
 
 1. **Before sign-in.** The arguments are checked, and a query given with the
    query flags is built. Then `--no-write` (or `PURVIEW_NO_WRITE=true`)
-   refuses the command with `WriteRefused`. Then the naming templates and
-   the guard's lists in `config.json` are read, and the guard checks a query
-   given on the command line.
-2. **The session.** The stored credential must record a read-write sign-in.
-   A `--read-only` sign-in, or a credential from v0.1 that records neither,
-   is refused with `ReadOnlySession` before any request is sent. See
-   `docs/auth.md`.
+   refuses the command with `WriteRefused`, and `--select` (or
+   `PURVIEW_SELECT`) is refused because a write prints a plan and a result, not
+   a table with selectable columns. Next the command reads the sections of
+   `config.json` it uses: `naming` and `guard` on every write; `volume` for
+   the limits the command checks; `limits` on commands that download;
+   `identity` and `defaults.top` on `report --profile`; and
+   `defaults.data_dir` on commands that download or check local downloads
+   (`case close`). A bad value in any section the command reads stops it before
+   sign-in. Finally, the guard checks any query given on the command line.
+2. **The session.** The stored credential must record a read-write sign-in and
+   carry `eDiscovery.ReadWrite.All` in its stored Graph scope. A `--read-only`
+   sign-in, a credential that records no access (such as one stored by v0.1),
+   or a read-write credential whose stored Graph scope lacks
+   `eDiscovery.ReadWrite.All` is refused with `ReadOnlySession` before any
+   request is sent. See `docs/auth.md`.
 3. **Preflight.** The command reads what it needs from Graph. Only GET
    requests, and token refreshes from the identity platform, are sent.
 4. **The plan.** The account and tenant, the method and path, the body as
-   it will be sent, a SHA-256 digest of method, path and body, the effects as
-   plain sentences, warnings, and what the preflight found.
+   it will be sent, a Secure Hash Algorithm 256 (SHA-256) digest of method,
+   path and body, the effects as plain sentences, warnings, and what the
+   preflight found.
 5. **Approval.**
    - `--dry-run` prints the plan and sends nothing (exit 0). It wins over
      `--yes`.
@@ -38,38 +47,56 @@ Every write runs the same steps, in this order:
      digest an earlier plan printed. When the plan's digest differs,
      nothing is sent, no one is asked, and the command exits 3 with
      `DigestMismatch` and the plan it made; a dry run prints the plan with a
-     warning that a run would send nothing, and exits 0. Their default
-     name holds the time, so a run after a dry run plans another body
-     unless it is given the dry run's `displayName` with `--name`; the plan
-     for a person says which options to add. The digest covers method, path and
-     body. It does not cover the search's query, which the command reads
-     and checks again before it sends.
+     warning that a run would send nothing, and exits 0. Their default name
+     comes from `naming.export_name` (default `{action} {utc_date}
+     {utc_hhmm}Z`), which holds the time, so a run after a dry run plans
+     another body unless it is given the dry run's `displayName` with
+     `--name`; the plan for a person says which options to add. The digest
+     covers method, path and body. It does not cover the search's query, which
+     the command reads and checks again before it sends.
 6. **Send.** The approved request is sent once, exactly as planned. It is
-   never sent again automatically. A search with sources is the one plan
+   never sent again automatically. A search with named sources is the one plan
    that holds several requests, sent in order under its one approval (see
-   `search create` below). If Graph refuses it (a 4xx), the command
-   fails with Graph's error, and nothing changed. If the outcome is not clear
-   (no answer, a timeout, HTTP 429 or a 5xx, or an answer that cannot be
-   read), the command lists what the write may have created and fails with
-   `WriteOutcomeUnknown`. Check those before running the command again.
+   `search create` below). If the connection to Graph is refused before
+   sending, the command fails with `GraphUnreachable` and nothing was sent. For
+   a single-request write (or the create request of a source series), a refusal
+   from Graph (a 4xx) fails with Graph's error and nothing changed, while an
+   unclear outcome (no answer after connecting, a timeout, HTTP 429 or a 5xx,
+   or an answer that cannot be read) checks what the write may have created and
+   fails with `WriteOutcomeUnknown`. In a source series, once the create
+   succeeds, a source request that Graph refuses, that has an unclear outcome
+   or that fails to send stops the series, reads the sources back and exits 4
+   with `SourcesIncomplete` (the search already exists).
 
-The code makes the order hard to break: the only request method that can
-send a POST takes an approved plan, and only the approval step can make
-one. A test fails the build if a POST is built anywhere else.
+The code makes the order hard to break. The write allow list (`WriteRoute::ALL`
+in `src/routes.rs`) has exactly seven Microsoft Graph POST routes: creating a
+case (`POST /security/cases/ediscoveryCases`), closing a case
+(`POST …/{case}/close`), creating a search (`POST …/{case}/searches`), adding
+an additional source (`POST …/{case}/searches/{search}/additionalSources`),
+running an estimate (`POST …/{case}/searches/{search}/estimateStatistics`),
+running an item report (`POST …/{case}/searches/{search}/exportReport`) and
+creating an export (`POST …/{case}/searches/{search}/exportResult`). No
+`PATCH`, `PUT` or `DELETE` exists anywhere in the crate, and no route touches
+holds, custodians or non-custodial data sources. The only Graph method that can
+send a POST (`GraphClient::send_write`) takes an approved plan, and only the
+approval step can make one. A test (`tests/write_allow_list.rs`) fails the
+build if `PATCH`, `PUT` or `DELETE` appears anywhere in the crate, or if an
+HTTP POST is built anywhere outside `GraphClient::send_write` and the identity
+platform's token and device-code client (`src/auth.rs`).
 
-Under `--json`, exit 0 prints `{"results": {"applied", "plan", "result"},
-"count": 1}`, with `applied` false and `result` null after a dry run, and
-exit 3 prints `{"plan", "applied": false, "error": {"code", "status",
-"message"}}` whatever `--results-only` says. In a table, a dry run prints the
-plan on standard output; exit 3 puts the plan and the reason on standard
-error.
+Under JavaScript Object Notation (JSON) output (`--json`), exit 0 prints
+`{"results": {"applied", "plan", "result"}, "count": 1}`, with `applied` false
+and `result` null after a dry run, and exit 3 prints `{"plan", "applied":
+false, "error": {"code", "status", "message"}}` whatever `--results-only` says.
+In a table, a dry run prints the plan on standard output; exit 3 puts the plan
+and the reason on standard error.
 
 ## What each write changes
 
 | Command | What it changes |
 |---|---|
 | `case create` | A new case, visible to eDiscovery administrators. No custodians, data sources or holds. |
-| `case close` | The case's status, to `closing` then `closed`. Changes no hold, custodian or data source, since a case with any is refused. The tool never reopens a case; reopening is done by hand in the Purview portal. |
+| `case close` | The case's status to `closed` (possibly through `closing`, though one observed close read as `closed` within seconds without showing `closing`; Observed). Changes no hold, custodian or data source, since a case with any is refused. The tool never reopens a case; reopening is done by hand in the Purview portal. |
 | `search create` | A search over every tenant mailbox in an active case, or with `--person` or `--team` over named people's or teams' mailboxes, people's OneDrives with `--with-onedrive`, and `--site` sites, added as the search's additional sources. Nothing runs until an estimate, report or export is started. No custodians, non-custodial data sources or holds. |
 | `search source add` | One additional source of a search's intended list that is missing. Runs nothing and places no hold. |
 | `estimate` | Runs a search over every tenant mailbox, or over its named sources, adding an estimate operation and its report file to the case. Reads no item content and places no hold. |
@@ -81,13 +108,14 @@ error.
 - `naming.marker` must not be blank.
 - The name is `naming.case_name` rendered with `--topic` (by default
   `Records research - {topic} {yyyy_mm}`), or `--name`. The description is
-  `naming.case_description`, or `--description`; `naming.marker` is added
-  to it when it does not hold the marker already, so that a later
-  `case close` can tell the case was made by `purview`.
+  `naming.case_description` rendered with `--requester` (which fills
+  `{requester}` and defaults to the signed-in account), or `--description`;
+  `naming.marker` is added to it when it does not hold the marker already, so
+  that a later `case close` can tell the case was made by `purview`.
 - Preflight lists every case, to the last page. If any case has the name,
   whatever its status, nothing is sent and the command fails with
   `CaseNameInUse`, listing each match's id and status but not the name.
-  Two cases with one name would make every later lookup by that name
+  Two cases with one name would make every later lookup by name
   ambiguous. A list that stops before its last page refuses too, and so
   does an entry whose name cannot be read.
 - `--reuse-existing`: if exactly one case has the name and it is active,
@@ -133,13 +161,18 @@ error.
   or `--description`, with the marker added as for a case.
 - The plan warns when the query has no end date, because an estimate,
   report or export run later also finds items sent after today.
+- When the query can match Teams messages, the plan (like those of `estimate`,
+  `report` and `export create`) warns about Teams channel coverage (below) and
+  about Microsoft 365 Copilot conversations (`IPM.SkypeTeams.Message.Copilot.*`),
+  which a Teams search also finds (Observed): local readers leave them out
+  unless `--include-copilot` is given, but an export still downloads them.
 - On a search with `--person`, the plan warns when a word or phrase of
   the query, under no `NOT` and without a wildcard, is a person's own
   name in the directory (display name, given name, surname, or the two
-  together, ignoring case), because a search of a
-  mailbox for its owner's name finds nearly every item in it. The warning
-  names `--term #N` or `--kql` and `--person #N`, never the term or the
-  name.
+  together, ignoring case), because a search of a mailbox for its owner's
+  name finds nearly every item in it (Observed), and suggests splitting it
+  into two searches. The warning names `--term #N` or `--kql` and
+  `--person #N`, never the term or the name.
 - After a 201, the echoed `contentQuery` and `dataSourceScopes` are
   compared with what was sent; a difference is a warning on standard
   error. Check the search with `purview search get` before running an
@@ -147,21 +180,28 @@ error.
 
 #### Named sources: `--person`, `--team`, `--with-onedrive` and `--site`
 
-A search cannot be created without a source, and sources cannot be sent with
-the create; each is added afterwards with one `POST …/additionalSources`
-(Observed). A mailbox source replaces the search of every mailbox, while a
-site source adds to it, and `dataSourceScopes` reads `allTenantMailboxes`
-either way (Observed). So:
+Graph refuses a search create with `dataSourceScopes: "none"`, even with
+`additionalSources` inline (Observed). So a named search is still created with
+`dataSourceScopes: "allTenantMailboxes"`, and each source is added afterwards
+with one `POST …/additionalSources` (Observed). A mailbox source replaces the
+search of every mailbox, while a site source adds to it, and
+`dataSourceScopes` reads `allTenantMailboxes` either way (Observed). So:
 
 - A named search needs a person or a team. OneDrives require a person.
-- `--team` looks up a Microsoft 365 group by id or mail, requires the Team provisioning
-  option (Docs) and adds its group mailbox as a mailbox-only user source (Observed, #89).
-  Channel posts are searched in the group mailboxes of named teams (for a shared
-  channel, the team that hosts it), and chats only in the mailboxes of named people,
-  which may also hold copies of older private-channel posts (Derived). In field checks, private-channel posts
-  and a shared-channel post were each found through the group mailbox of the team that
-  hosts the channel; an older private-channel post was also returned from some people's
-  mailboxes, and a new one from none (Observed, `docs/api-notes.md`).
+- `--team` looks up a Microsoft 365 group by id or mail, requires the Team
+  provisioning option (Docs) and adds its group mailbox as a mailbox-only user
+  source (Observed, `docs/api-notes.md`). A search over every mailbox does not
+  find posts in standard Teams channels (Derived from a field test,
+  `docs/api-notes.md`), and in field checks it also missed a shared-channel
+  post and a new private-channel post, returning an older private-channel post
+  only from some people's mailboxes (Observed). Channel posts are searched in
+  the group mailboxes of named teams (for a shared channel, the team that hosts
+  it), and chats only in the mailboxes of named people, which may also hold
+  copies of older private-channel posts (Derived). In field checks,
+  private-channel posts and a shared-channel post were each found through the
+  group mailbox of the team that hosts the channel; an older private-channel
+  post was also returned from some people's mailboxes, and a new one from none
+  (Observed, `docs/api-notes.md`).
 - Each `--person` is looked up in the directory by `mail`, then as a
   sign-in name (`User.Read.All`, see `docs/auth.md`), and added by the
   user's `mail` as a mailbox only (`includedSources: mailbox`). With
@@ -177,31 +217,32 @@ either way (Observed). So:
   `[[purview-sources v1:` and `]]`. A description that holds that marker
   anywhere else is refused.
 - **One approval covers the series.** The plan lists the create and every
-  source request, in send order (people’s mailboxes, then teams, then OneDrives, then sites);
-  its digest covers them all, and JSON `plan.requests` lists them. The
-  source requests' path holds `{search}` until the create answers; only a
-  search id read from that answer can fill it. Each request is sent once.
+  source request, in send order (people's mailboxes, then teams, then
+  OneDrives, then sites); its digest covers them all, and JSON `plan.requests`
+  lists them. The source requests' path holds `{search}` until the create
+  answers; only a search id read from that answer can fill it. Each request is
+  sent once.
 - **Stopping part way.** A create whose answer has no search id sends no
   source. A source request that Graph refuses, that has an unclear outcome
   or that cannot get a token stops the series. The command then reads the
-  search's sources back and exits 4: `sourceOutcomes` gives each intended
-  source as `sent`, `refused`, `unclear` or `not sent`, and `present`,
-  `absent` or `unread`. Until its first mailbox source lands the search
-  covers every mailbox, and the action preflight refuses it until its
-  sources equal the list.
+  search's sources back and exits 4 with `SourcesIncomplete`: `sourceOutcomes`
+  gives each intended source as `sent`, `refused`, `unclear` or `not sent`,
+  and `present`, `absent` or `unread`. Until its first mailbox source lands
+  the search covers every mailbox, and the action preflight refuses it until
+  its sources equal the list.
 - A source cannot be removed from a search: Graph v1.0 documents listing and
   adding a search's additional sources, and removing only custodian and
   non-custodial sources (Docs). A wrong source means a new search.
 
 `search source add <case> <search>` adds one source of the list that a
 complete read shows missing, under its own approval: `--person` for the
-mailbox, `--team` for a team’s group mailbox, `--person --onedrive` for the OneDrive, or `--site`. A source not
-in the list, or present already, and a person whose mail address in the
-directory is no longer the one the list holds, are refused
-(`SourceRefused`); a search with no list, or a malformed one, is refused
-(`SourcesUnverified`). After approval the list and the source's absence
-are read again (`SearchChanged`). Graph's message about a refused source is
-not shown, because it can quote the address or URL. Graph
+mailbox, `--team` for a team's group mailbox, `--person --onedrive` for the
+OneDrive, or `--site`. A source not in the list, or present already, and a
+person whose mail address in the directory is no longer the one the list
+holds, are refused (`SourceRefused`); a search with no list, or a malformed
+one, is refused (`SourcesUnverified`). After approval the list and the
+source's absence are read again (`SearchChanged`). Graph's message about a
+refused source is not shown, because it can quote the address or URL. Graph
 refused a duplicate user source per source type (Observed), so sending a
 source the read shows absent is safe. Graph also refused a duplicate site
 source, with and without a trailing slash (Observed, `docs/api-notes.md`);
@@ -229,10 +270,10 @@ given, whoever created it:
     with the listed object id and mail and `includedSources` exactly
     `mailbox`, each OneDrive or site a site source with the listed URL, none
     missing, none extra, and each with a `holdStatus` of `0` or `notApplied`
-    (a missing one fails). A description Graph did not return refuses too. A list with no sources (they never landed), a malformed
-    or site-only list, or any difference refuses with `SourcesUnverified`.
-    The plan names every source and says the action runs over them, not
-    over every mailbox.
+    (a missing one fails). A description Graph did not return refuses too. A
+    list with no sources (they never landed), a malformed or site-only list,
+    or any difference refuses with `SourcesUnverified`. The plan names every
+    source and says the action runs over them, not over every mailbox.
 - Its current query goes through the guard below. A query outside the
   grammar is always refused; one that is not narrowed is refused unless
   `--allow-generic` gives a `--reason`, which the plan shows. A report
@@ -241,14 +282,23 @@ given, whoever created it:
 - An estimate of the case (for `estimate`), or an item report or export
   (for `report` and `export create`), that is not known to be finished may be a
   duplicate: the operation list does not say which search an operation
-  runs, and an entry whose action or status cannot be read counts too. The plan names each one, and the action is refused with
-  `ConcurrentOperation` unless `--allow-concurrent` is given; `--yes` alone
-  is not enough. A dry run shows the plan either way. `--after-running`
-  waits instead: the command lists the case's operations until none of that
-  kind is unfinished, reads the search again, and only then shows the plan
-  and asks, so the plan is of the case as it is when the request is sent.
-  A `--yes` given with it approves that plan. At the `--wait-timeout`
-  deadline it exits 5, and on Ctrl-C 130, with nothing sent.
+  runs, and an entry whose action or status cannot be read counts too. The
+  plan names each one, and the action is refused with `ConcurrentOperation`
+  unless `--allow-concurrent` is given; `--yes` alone is not enough. A dry run
+  shows the plan either way. `--after-running` waits instead: the command
+  lists the case's operations until none of that kind is unfinished, reads the
+  search again, and only then shows the plan and asks, so the plan is of the
+  case as it is when the request is sent. A `--yes` given with it approves
+  that plan. A dry run does not wait, and `--after-running` conflicts with
+  `--no-wait` and `--allow-concurrent`. At the `--wait-timeout` deadline it
+  exits 5, and on Ctrl-C 130, with nothing sent.
+
+The `estimate` plan also warns when the search's query ORs several terms or
+groups of terms, giving their count: an estimate returns one total for the
+whole query and no count for each alternative, so which term brings the hits
+cannot be read from it (Observed). Test a doubtful alternative with an
+estimate of a search whose query keeps the rest and holds that alternative
+alone.
 
 After approval, and before anything is sent, the search is read again
 with the same checks, and nothing is sent if it no longer passes them
@@ -257,90 +307,108 @@ with the same checks, and nothing is sent if it no longer passes them
 verdict or its named sources differ from the plan (`SearchChanged`). Without
 `--allow-concurrent`, the case's operations are listed again too, so an
 estimate (for `estimate`), or an item report or export (for `report`
-and `export create`),
-that someone else started while the prompt was open is refused as a
-possible duplicate. A change made after these reads is still possible. The action is then sent once.
-Its answer must be a 202 naming the new operation in the `Location`
-header, on the Graph origin and for the case posted to, and the operation
-must be of the action sent (an estimate, an item report or an export); anything
-else stops the command with `UnexpectedLocation` before any download, and
-the operation may still be running (`purview operation list <case>
---action estimate`, or `--action report --resolve` or `--action export
---resolve`, shows it). The command
-then waits for the operation, downloads its report zip and reads it:
+and `export create`), that someone else started while the prompt was open is
+refused as a possible duplicate. A change made after these reads is still
+possible. The action is then sent once. Its answer must be a 202 naming the
+new operation in the `Location` header, on the Graph origin and for the case
+posted to, and the operation must be of the action sent (an estimate, an item
+report or an export); anything else stops the command with
+`UnexpectedLocation` before any download, and the operation may still be
+running (`purview operation list <case> --action estimate`, or `--action
+report --resolve` or `--action export --resolve`, shows it). The command then
+waits for the operation, downloads its report zip and reads it:
 
 - `collection` is `complete` when no location failed, `incomplete` when
   `Locations-*.csv` has a `Status=Failed` row or, for an estimate,
-  `Statistics-*.csv` a `StatType=Error` row, and `unchecked` when the zip was not read
-  (`--no-download`), a file or a column it needs is missing, a row has no
-  location, status or `StatType`, or the zip holds two Locations or
+  `Statistics-*.csv` a `StatType=Error` row, and `unchecked` when the zip was
+  not read (`--no-download`), a file or a column it needs is missing, a row
+  has no location, status or `StatType`, or the zip holds two Locations or
   Statistics files. Failures found are listed either way.
 - An estimate can succeed while locations failed (Observed), and a report
-  is taken to do the same (Assumption); the command warns, and `--strict` makes it exit 4 (`FailedLocations`, or
-  `EvidenceMissing` when the collection is unchecked).
-- `volume` compares the estimate with the limits under `volume` in
-  `config.json`: more than `warn_hits` estimated items (default 5,000), a
-  location with more than `warn_hits_per_location` hits (default 1,000),
-  one location with more than `warn_location_share` percent of the hits
-  (default 50, once two or more locations total at least
-  `warn_location_share_min_hits`, default 100; `volume.over` names it, the
-  stderr line does not), or an `indexedItemsSize` above `max_export_size`
-  (default 10 GiB). Each limit passed is a `warning: VOLUME:` line on stderr and an entry in
-  `volume.over`. A count that is missing or unreadable leaves its limit
-  in `volume.unchecked`. Hits per location, and the share, are checked in
-  full only when the estimate `succeeded`, `collection` is `complete` and
-  every location has a count; otherwise both are checked on the counts
-  there are, are still warned about, and are listed as unchecked. An estimate
-  whose status is neither `succeeded` nor `partiallySucceeded` has every
-  limit there, with no warning. The warning does not change the exit code: it is
-  there so that a person narrows the query or confirms the scope before a
-  report or export. With Teams context on, an export held about four
-  times the estimated count (Observed, one run), so it can be several
-  times larger than the estimate's size.
+  is taken to do the same (Assumption); the command warns, and `--strict`
+  makes it exit 4 (`FailedLocations`, or `EvidenceMissing` when the collection
+  is unchecked).
+- On a named search, `estimate` compares the downloaded `Locations-*.csv` with
+  the intended list and warns if the counts of `Site` or `OneDriveSite`
+  locations differ, or if no mailbox location appears where the list holds one
+  (Observed: a named mailbox with no hits was still listed).
+- `estimate` checks the counts against the limits under `volume` in
+  `config.json`:
+  - `warn_hits` (positive whole number, default 5,000): estimated items;
+  - `warn_hits_per_location` (positive whole number, default 1,000): hits in
+    one location;
+  - `warn_location_share` (whole number from 1 to 100, percent, default 50)
+    and `warn_location_share_min_hits` (positive whole number, default 100):
+    one location holding more than that share of the hits of two or more
+    locations once they total at least the floor (`result.volume.over` names
+    the location; the stderr line does not);
+  - `max_export_size` (size string such as `10GiB`, default `10GiB`):
+    `indexedItemsSize`.
+
+  Each limit passed produces a `warning: VOLUME:` line on stderr and an entry
+  in `result.volume.over`. A count that is missing or unreadable leaves its
+  limit in `result.volume.unchecked`. Hits per location and location share are
+  checked in full only when the estimate `succeeded`, `collection` is
+  `complete` and every location has a count; otherwise both are checked on the
+  counts present, are still warned about (with `allCounted: false` on a share
+  entry), and are listed in `result.volume.unchecked`. An estimate whose
+  status is neither `succeeded` nor `partiallySucceeded` lists every limit in
+  `result.volume.unchecked`, with no warning. Volume warnings do not change
+  the exit code: they are there so that a person narrows the query or confirms
+  the scope before a report or export. With Teams context on, two exports held
+  about 4 and 52 times the estimated count (Observed, two runs), so an export
+  can be many times larger than the estimate's size.
 - At the wait deadline it exits 5, and on Ctrl-C (during the wait or the
   download) 130, with the command that resumes: `operation get --wait
   --check`, or `operation get --check` when Ctrl-C stopped the download of
   a finished operation. The check fetches only the evidence file of the
   operation's own action, and nothing when its detail is not that of its
-  action; it never fetches an `Items.*.zip` part. It is never `download`. `--wait-timeout` covers the wait; the download
-  has its own timeouts.
+  action; it never fetches an `Items.*.zip` part. It is never `download`.
+  `--wait-timeout` covers the wait; the download has its own timeouts.
 
 `report` also compares the search's latest estimate with
-`volume.max_export_size` in `config.json` (default 10 GiB) before its
-plan, read from the search's `lastEstimateStatisticsOperation` (Observed). It refuses with `TooLarge` when the estimate's
-`indexedItemsSize` is above the limit, and with `VolumeUnchecked` when no
-size can be compared: Graph has no estimate of the search or answers with
-no operation, the latest one
-is not finished or did not succeed, it only partly succeeded and its size
-is within the limit (a partial size is a lower bound), the search was
-changed after it ran, or a time or the size is missing. `--allow-large`
-with `--reason` overrides both, and the plan then warns `VOLUME:`; the
-reason goes into the report's `description` with any `--allow-generic`
-one, since one `--reason` serves both. `--allow-concurrent` does not cover
-the size, and no flag covers a token that cannot be refreshed. Only
-`volume.max_export_size` is read for a report. A dry run shows the plan either way. The latest estimate is read
-again after approval and must be the one the plan showed
-(`SearchChanged`). The estimate can undercount what a report collects: one
-tenant's reports held about 10 to 37 rows per estimated item with Teams
-context on (Observed), and the plan says so with the estimate's count.
-Without Teams context the one report observed held one row per estimated
-item (Observed), and that plan says so instead.
+`volume.max_export_size` in `config.json` (default `10GiB`) before its plan,
+read from the search's `lastEstimateStatisticsOperation` (Observed). It
+refuses with `TooLarge` when the estimate's `indexedItemsSize` is above the
+limit, and with `VolumeUnchecked` when no size can be compared: Graph has no
+estimate of the search or answers with no operation, the latest one is not
+finished or did not succeed, it only partly succeeded and its size is within
+the limit (a partial size is a lower bound), the search was changed after it
+ran, or a time or the size is missing. `--allow-large` with `--reason`
+overrides both, and the plan then warns `VOLUME:`; the reason goes into the
+report's `description` with any `--allow-generic` one, since one `--reason`
+serves both. `--allow-concurrent` does not cover the size, and no flag covers
+a token that cannot be refreshed. Only `volume.max_export_size` is read for a
+report. A dry run shows the plan either way. The latest estimate is read
+again after approval and must be the one the plan showed (`SearchChanged`).
+The report's default display name comes from `naming.export_name` (default
+`{action} {utc_date} {utc_hhmm}Z`). The estimate can undercount what a report
+collects: one tenant's reports held about 10 to 37 rows per estimated item
+with Teams context on (Observed), and the plan says so with the estimate's
+count. Without Teams context the one report observed held one row per
+estimated item (Observed), and that plan says so instead. Both `report` and
+`export create` plans also warn to download the files within about two weeks,
+because the download service has refused older item report and export files
+with HTTP 400 in field use (Observed; the cut-off is Derived).
 
-A report and an export need a Teams context choice on every run:
-exactly one of `--teams-context`, which asks for the messages around
-each Teams hit (`additionalOptions: teamsAndYammerConversations`,
-Observed), and `--no-teams-context`, which leaves them out. No flag, or
-both, is refused before sign-in; `defaults.teams_context` in
-`config.json` no longer decides. When the search cannot match Teams
-items, the plan says the choice adds no Teams context. Graph accepted
-that body; the report held one row per estimated item, as many mail rows
-as with Teams context on and about a fifth of the Teams rows, and its
-Settings file showed contextual conversations off (Observed, one run). Its zip has no Statistics file (Observed), so its
-`collection` comes from `Locations-*.csv` alone.
+A report and an export need a Teams context choice on every run: exactly one
+of `--teams-context`, which asks for the messages around each Teams hit
+(`additionalOptions: teamsAndYammerConversations`, Observed), and
+`--no-teams-context`, which leaves them out. No flag, or both, is refused
+before sign-in; `defaults.teams_context` in `config.json` no longer decides.
+When the search cannot match Teams items, the plan says the choice is expected
+to add no Teams context.
+
+For `--no-teams-context`, Graph accepted `exportReport` without
+`additionalOptions`: the report held one row per estimated item, as many mail
+rows as with Teams context on and about a fifth of the Teams rows, and its
+Settings file showed contextual conversations off (Observed, one run). An item
+report zip has no Statistics file (Observed), so its `collection` comes from
+`Locations-*.csv` alone.
 
 A stopped report resumes with `operation get <case> <op> --wait --check`
-(or `--check` alone after Ctrl-C during the download), never `download`, which would fetch an export's item content if the
-`Location` header had named one.
+(or `--check` alone after Ctrl-C during the download), never `download`, which
+would fetch an export's item content if the `Location` header had named one.
 
 `export create` runs every check of `report`, the size limit included,
 and posts `exportResult` with `exportFormat: msg` and `additionalOptions:
@@ -356,15 +424,15 @@ given (a directory it creates is mode 0700; an existing one keeps its
 mode). It counts the rows of the report's items files and sums the
 `Items.*.zip` parts' sizes, prints both on stderr, and downloads the
 items parts only within the limit the plan states: `--max-items N`, else
-`volume.export_items_per_estimated_item` (default 10) times the latest
-estimate's item count, and `--max-size SIZE` when given. With no
-estimated count and no `--max-items`, or a report part it cannot count,
-it downloads no items part. Past the limit it exits 4 with
-`ItemsNotDownloaded`, and the message names `purview download <case>
-<op>`, to run once the requester agrees. A stopped export resumes with
-`operation get --wait --check`, which prints the same counts on stderr
-before any items part is fetched, and then `download`, which checks no
-limit, so the counts go to the requester first.
+`volume.export_items_per_estimated_item` (positive whole number, default 10)
+times the latest estimate's item count, and `--max-size SIZE` when given. With
+no estimated count and no `--max-items`, or a report part it cannot count, it
+downloads no items part. Past the limit it exits 4 with `ItemsNotDownloaded`,
+and the message names `purview download <case> <op>`, to run once the
+requester agrees. A stopped export resumes with `operation get --wait
+--check`, which prints the same counts on stderr before any items part is
+fetched, and then `download`, which checks no limit, so the counts go to the
+requester first.
 
 The command reads only the `Reports-…zip` part's Locations file for
 `collection`. The download checks each zip's central directory, but no
@@ -381,32 +449,39 @@ data directory; a later `download` reuses that file.
 
 ### Unclear outcomes
 
-If the POST gets no answer, times out, or gets HTTP 429 or a 5xx, it is not
-sent again. `case create` lists the cases with the planned name,
-`search create` the case's searches with the planned name, `case close`
-reads the case once and shows its status, `estimate`
-the estimates of the case created since just before the request by the
-signed-in account (or with no creator recorded), and `report` and
-`export create` the item
-reports and exports created the same way, each of the first 10 read on its
-own to tell a report from an export (the list shows both as
-`exportResult`), and the command fails
-with `WriteOutcomeUnknown`, naming each by id. Entries on pages read
-before a page failed are still shown, with a note that the list stopped
-early. Names are not unique,
-so a match is only a candidate: check it with `purview case get` or
-`purview search get` before running the command again. Purview may not list
-a new case or search at once.
+If the POST gets no answer after connecting, times out, gets HTTP 429 or a
+5xx, or gets an answer that cannot be read, it is not sent again. (A refused
+connection before reaching Graph fails with `GraphUnreachable`, with nothing
+sent.) On an unclear outcome of a single-request write or a search create:
+
+- `case create` lists the cases with the planned name;
+- `search create` lists the case's searches with the planned name;
+- `search source add` reads the search's additional sources back and reports
+  whether the source is present, absent (noting it may be sent again for a
+  user or site source, since Graph refused duplicates, Observed, while a
+  duplicate OneDrive source is not yet observed), or unread (`purview search
+  get <case> <search>`);
+- `case close` reads the case once and shows its status;
+- `estimate` lists the estimates of the case created since just before the
+  request by the signed-in account (or with no creator recorded);
+- `report` and `export create` list the item reports and exports created the
+  same way, reading each of the first 10 on its own to tell a report from an
+  export (the list shows both as `exportResult`).
+
+The command then fails with `WriteOutcomeUnknown`, naming each candidate by
+id. Entries on pages read before a page failed are still shown, with a note
+that the list stopped early. Names are not unique, so a match is only a
+candidate: check it with `purview case get` or `purview search get` before
+running the command again. Purview may not list a new case, search or
+operation at once.
 
 ## The guard against generic tenant-wide searches
 
-Without named sources, a search covers every mailbox in the tenant. A search
-on a common word reads a large amount of unrelated mail and Teams chat
-messages. It does not find posts in standard Teams channels (Derived from
-a field test, `docs/api-notes.md`). In field checks it also missed a
-shared-channel post and a new private-channel post, and returned an older
-private-channel post only from some people's mailboxes (Observed). The guard refuses such a query before
-anything is sent:
+Without named sources, a search covers every mailbox in the tenant (see Named
+sources above for Teams channel coverage). A search on a common word reads a
+large amount of unrelated mail and Teams chat messages. The guard checks a
+Keyword Query Language (KQL) query and refuses a generic one before anything
+is sent:
 
 > Every branch of the query that can match a message must be narrowed. A
 > branch is narrowed by a positive specific term, or by a positive
@@ -604,17 +679,17 @@ classified. The first rule that matches wins:
    `-s` counts as its singular (`KPIs`); and accents, combining marks and
    ligatures (`ﬁ`, `œ`) are folded. Each word is looked up, ignoring case,
    in two bundled lists:
-   - SCOWL at its standard size: about 90,000 words of four letters or
+   - the English Speller Database, formerly Spell Checker Oriented Word Lists
+     (SCOWL), at its standard size: about 90,000 words of four letters or
      more, with days, months, places, common first names and well-known
      brands (`src/kql/common-words.txt`, made by
      `tests/scripts/common-words.py`; licence in NOTICE);
-   - workplace and IT words that SCOWL writes as two words or with a
-     hyphen, such as `onboarding` and `roadmap`
+   - workplace and information technology words that SCOWL writes as two words
+     or with a hyphen, such as `onboarding` and `roadmap`
      (`src/kql/workplace-words.txt`, kept by hand).
 
-   Changing either list needs a `CHANGELOG.md` entry. `Brindlewick`,
-   `PagerDuty` and `Okta` are specific; `retention`, `Monday` and
-   `invoices` are not, in any case. A `*` stem (rule 5) is common when a
+   `Brindlewick`, `PagerDuty` and `Okta` are specific; `retention`, `Monday`
+   and `invoices` are not, in any case. A `*` stem (rule 5) is common when a
    common word starts with it, so `retenti*` is generic.
 8. Otherwise → generic.
 
@@ -639,8 +714,7 @@ read back from Purview, so each later action needs its own
 
 These are common words that rule 6 would otherwise call specific, in
 trimmed lower-case form. `src/kql/classify.rs` holds the same list, and a
-test asserts that the two are identical. Changing the list needs a test
-change and a `CHANGELOG.md` entry.
+test asserts that the two are identical.
 
 <!-- built-in-generic-list:start -->
 ```text
@@ -715,10 +789,7 @@ strings is an error.
   search's, give their number and list them as `uncommonWords` in the
   preflight, which `--wrap-untrusted` wraps. Check each before
   approving, and add words your organisation uses often to
-  `guard.generic_terms`. The `estimate` plan also warns when the query
-  ORs several terms or groups of terms: its total cannot be split between
-  them, so test a doubtful one with an estimate of a search whose query
-  keeps the rest and holds that alternative alone. A word of fewer than four characters, in any
+  `guard.generic_terms`. A word of fewer than four characters, in any
   script, is generic by rule 3.
 - Some broad hyphenated or numbered words that are not on the built-in
   list are accepted, such as `pre-approval` or `q3-2025`. Add them to

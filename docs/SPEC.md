@@ -468,16 +468,19 @@ Settled in PR 2.2:
   its table, and so do the plans of `estimate`, `report` and `export create`. What
   `participants:` and `from:` match on Teams items has not been observed (Assumption); the
   warning gives no sender guidance until a controlled test does.
-- On a search with `--person`, the plan warns when a word or phrase of the query outside a
-  `NOT` is, ignoring case and runs of white space, a person's `displayName`, `givenName`,
+- On a search with `--person`, the plan warns when a word or phrase of the query under no
+  `NOT` is, ignoring case (folded, so `ß` and `SS` agree) and runs of white space, a person's `displayName`, `givenName`,
   `surname`, or given name and surname together, from the directory lookup below (#118,
   `own_name_warnings`). A search of a person's mailbox for their own name finds nearly every
   item in it: in field use, one returned about a hundred times the items of the two
   narrower searches that replaced it (Observed, #15). The warning names the term's flag
-  (`--term #N`, or `--kql`) and `--person #N`, never the term or the name, and suggests two
+  (every `--term #N` that gives it, or `--kql`) and `--person #N`, never the term or the
+  name, and suggests two
   searches: the person's mailbox with the topic terms only, and the other people's
   mailboxes for the name with the topic. A word that is part of a name, or a phrase that
-  holds a name among other words, is not warned about. A search over every mailbox is not
+  holds a name among other words, is not warned about, nor is a word with a wildcard or a
+  `subject:` value. The warning covers itself only: a `--trace` file holds the directory's
+  answer, names included, as it holds every Graph answer. A search over every mailbox is not
   checked, because the tool has no list of owners there.
 - The plan warns when the query has no end date (`kql::parser::has_end_date`: every branch
   of an OR needs a `sent<=` or `date<=`, or a negated `sent>=` or `date>=`), because a later estimate, report or

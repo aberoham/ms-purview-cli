@@ -389,8 +389,8 @@ async fn named_person(harness: &Harness, address: &str, id: &str, names: [&str; 
 async fn own_name_run(query: &[&str]) -> (Vec<String>, String) {
     let harness = signed_in().await;
     ready(&harness).await;
-    named_person(&harness, ALEX, ALEX_ID, ["Alex Wilber", "Alex", "Wilber"]).await;
-    named_person(&harness, SAM, SAM_ID, ["Sam Okafor", "", "Okafor"]).await;
+    named_person(&harness, ALEX, ALEX_ID, ["Wilber, Alex", "Alex", "Wilber"]).await;
+    named_person(&harness, SAM, SAM_ID, ["Sam Okafor", "", "Weiß"]).await;
     let mut args = vec!["search", "create", CASE, "--name", "named"];
     args.extend_from_slice(query);
     args.extend_from_slice(&["--person", ALEX, "--person", SAM, "--json", "--dry-run"]);
@@ -425,43 +425,82 @@ async fn own_name_run(query: &[&str]) -> (Vec<String>, String) {
 
 #[tokio::test]
 async fn a_term_that_is_a_persons_own_name_is_warned_about_by_position() {
+    // Given name and surname together, a surname folded (ß and SS), the
+    // given name alone, and a repeat of it.
     let (warnings, output) = own_name_run(&[
         "--term",
         "retention",
         "--term",
         "  alex   WILBER ",
         "--term",
-        "okafor",
+        "WEISS",
+        "--term",
+        "Alex",
+        "--term",
+        "aLEX",
     ])
     .await;
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(
-        warnings[0].starts_with("--term #2 holds the name of --person #1 in the directory"),
+        warnings[0].starts_with(
+            "--term #2 and --term #4 and --term #5 hold the name of --person #1 in the directory"
+        ),
         "{}",
         warnings[0]
     );
     assert!(warnings[0].contains("consider two searches, --person #1's mailbox"));
-    assert!(warnings[1].starts_with("--term #3 holds the name of --person #2"));
+    assert!(
+        warnings[1].starts_with("--term #3 holds the name of --person #2"),
+        "{}",
+        warnings[1]
+    );
     // The warning repeats neither the term nor the name.
     for warning in &warnings {
-        for word in ["Alex", "alex", "Wilber", "WILBER", "Okafor", "okafor"] {
+        for word in [
+            "Alex", "alex", "aLEX", "Wilber", "WILBER", "Weiß", "WEISS", "Okafor",
+        ] {
             assert!(!warning.contains(word), "{warning}");
         }
     }
     // The directory's names reach no output.
-    assert!(!output.contains("Wilber") && !output.contains("Okafor"));
+    for name in ["Wilber", "Weiß", "Okafor"] {
+        assert!(!output.contains(name), "{name}");
+    }
 }
 
 #[tokio::test]
-async fn a_kql_word_or_phrase_that_is_a_name_is_warned_about_outside_not_only() {
-    let (warnings, _) = own_name_run(&["--kql", r#""alex wilber" OR (budget AND alex)"#]).await;
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].starts_with("--kql holds the name of --person #1"));
-    let (warnings, _) =
-        own_name_run(&["--kql", "budget AND NOT okafor AND NOT (alex OR wilber)"]).await;
-    assert!(warnings.is_empty(), "{warnings:?}");
-    // A word that is part of a name, but not a whole name, is not warned
-    // about, nor is a phrase that holds a name with other words.
+async fn each_name_in_the_directory_is_compared_on_its_own() {
+    for (query, person) in [
+        (r#""wilber,  ALEX""#, 1),
+        ("budget AND sam AND okafor", 0),
+        (r#"budget AND "sam okafor""#, 2),
+        ("budget AND wilber", 1),
+        ("budget AND (alex OR invoice)", 1),
+    ] {
+        let (warnings, _) = own_name_run(&["--kql", query]).await;
+        if person == 0 {
+            assert!(warnings.is_empty(), "{query}: {warnings:?}");
+        } else {
+            assert_eq!(warnings.len(), 1, "{query}: {warnings:?}");
+            assert!(
+                warnings[0].starts_with(&format!("--kql holds the name of --person #{person}")),
+                "{query}: {}",
+                warnings[0]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_name_under_a_not_a_wildcard_a_subject_or_among_other_words_is_not_warned_about() {
+    for query in [
+        "budget AND NOT okafor AND NOT (alex OR wilber)",
+        "budget AND NOT (NOT alex)",
+        r#"budget AND (alex* OR subject:"Alex")"#,
+    ] {
+        let (warnings, _) = own_name_run(&["--kql", query]).await;
+        assert!(warnings.is_empty(), "{query}: {warnings:?}");
+    }
     let (warnings, _) = own_name_run(&["--term", "wilber budget", "--term", "alexander"]).await;
     assert!(warnings.is_empty(), "{warnings:?}");
 }

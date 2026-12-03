@@ -577,31 +577,34 @@ impl SearchCreate {
     }
 }
 
-/// Text compared as a name: lower case, white space runs as one space.
+/// Text compared as a name: white space runs as one space, and case
+/// folded through upper case then lower case, so that `ß` and `SS` agree.
 fn name_key(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+        .to_uppercase()
         .to_lowercase()
 }
 
-/// The words and phrases of the query outside a NOT, as `name_key`s.
-fn query_texts(node: &crate::kql::parser::Node, negated: bool, texts: &mut Vec<String>) {
+/// The words and phrases of the query under no NOT at all, as
+/// `name_key`s, each once.
+fn query_texts(node: &crate::kql::parser::Node, texts: &mut Vec<String>) {
     use crate::kql::parser::{LeafKind, Node};
     match node {
         Node::Leaf(leaf) => {
-            if let (false, LeafKind::Word(text) | LeafKind::Phrase(text)) = (negated, &leaf.kind) {
+            if let LeafKind::Word(text) | LeafKind::Phrase(text) = &leaf.kind {
                 let key = name_key(text);
                 if !key.is_empty() && !texts.contains(&key) {
                     texts.push(key);
                 }
             }
         }
-        Node::Not { inner, .. } => query_texts(inner, !negated, texts),
-        Node::Group { inner, .. } => query_texts(inner, negated, texts),
+        Node::Not { .. } => {}
+        Node::Group { inner, .. } => query_texts(inner, texts),
         Node::And(children) | Node::Or(children) => {
             for child in children {
-                query_texts(child, negated, texts);
+                query_texts(child, texts);
             }
         }
     }
@@ -609,16 +612,19 @@ fn query_texts(node: &crate::kql::parser::Node, negated: bool, texts: &mut Vec<S
 
 /// One warning per `--person` whose display name, given name, surname,
 /// or given name and surname together, is a word or phrase of the query
-/// outside a NOT, ignoring case (#118). Such a search finds nearly every
+/// under no NOT, ignoring case (#118). Such a search finds nearly every
 /// item in that person's mailbox (Observed, field use). The warning names
 /// the term's flag (`--term #N`, or `--kql`) and the person's position,
 /// never the term or the name.
 fn own_name_warnings(kql: &str, terms: &[String], names: &[Vec<String>]) -> Vec<String> {
+    if names.iter().all(Vec::is_empty) {
+        return Vec::new();
+    }
     let Ok(node) = crate::kql::parser::parse(kql) else {
         return Vec::new();
     };
     let mut texts = Vec::new();
-    query_texts(&node, false, &mut texts);
+    query_texts(&node, &mut texts);
     let term_keys: Vec<String> = terms.iter().map(|term| name_key(term)).collect();
     let mut warnings = Vec::new();
     for (index, person) in names.iter().enumerate() {
@@ -628,12 +634,21 @@ fn own_name_warnings(kql: &str, terms: &[String], names: &[Vec<String>]) -> Vec<
             if !keys.contains(text) {
                 continue;
             }
-            let flag = match term_keys.iter().position(|term| term == text) {
-                Some(at) => format!("--term #{}", at + 1),
-                None => "--kql".to_owned(),
-            };
-            if !flags.contains(&flag) {
-                flags.push(flag);
+            // Every --term that gives the text, so that removing the
+            // named ones removes the name; --kql when none does.
+            let mut from_terms: Vec<String> = term_keys
+                .iter()
+                .enumerate()
+                .filter(|(_, term)| *term == text)
+                .map(|(at, _)| format!("--term #{}", at + 1))
+                .collect();
+            if from_terms.is_empty() {
+                from_terms.push("--kql".to_owned());
+            }
+            for flag in from_terms {
+                if !flags.contains(&flag) {
+                    flags.push(flag);
+                }
             }
         }
         if flags.is_empty() {

@@ -29,7 +29,7 @@ pub struct Person {
     pub onedrive: Option<SiteUrl>,
     /// Their `displayName`, `givenName` and `surname`, each that is not
     /// blank, and the given name and surname together, for the own-name
-    /// warning of `search create`. Never shown.
+    /// warning of `search create`, which never shows them.
     pub names: Vec<String>,
 }
 

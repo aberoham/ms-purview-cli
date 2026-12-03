@@ -185,8 +185,9 @@ pub struct Over {
     pub limit: u64,
     /// For `warn_hits_per_location`, how many locations passed it.
     pub locations: Option<usize>,
-    /// For `warn_location_share`, whose `value` is the share in whole
-    /// percent: the location, its hits, and the hits of every location.
+    /// For `warn_location_share`, whose `value` is the share in tenths of a
+    /// percent, rounded up so that it shows above the limit: the location,
+    /// its hits, and the hits of every location.
     pub share: Option<Share>,
 }
 
@@ -265,12 +266,12 @@ impl Volume {
                 if partial {
                     volume.unchecked.push("warn_hits_per_location");
                 }
-                if let Some(over) = share_over(limits, locations) {
-                    volume.over.push(over);
-                }
-                // The total, and so the share, is not known either.
+                // Without every location's hits the total, and so the
+                // share, is not known: it is unchecked, never passed.
                 if partial {
                     volume.unchecked.push("warn_location_share");
+                } else if let Some(over) = share_over(limits, locations) {
+                    volume.over.push(over);
                 }
             }
             None => {
@@ -314,6 +315,10 @@ impl Volume {
                     "value": over.value,
                     "limit": over.limit,
                 });
+                if over.share.is_some() {
+                    // A percentage with one decimal place.
+                    entry["value"] = json!(over.value as f64 / 10.0);
+                }
                 if let Some(locations) = over.locations {
                     entry["locations"] = json!(locations);
                 }
@@ -363,7 +368,7 @@ impl Volume {
                         grouped(share.map_or(0, |share| share.hits)),
                         grouped(share.map_or(0, |share| share.total)),
                         share.map_or(0, |share| share.of),
-                        over.value,
+                        tenths_text(over.value),
                         over.limit
                     )
                 }
@@ -388,9 +393,9 @@ impl Volume {
 }
 
 /// The location holding more than `warn_location_share` of the hits of the
-/// rows with a count, when there are two or more such rows and their hits
-/// total at least `warn_location_share_min_hits`. Of two equal largest, the
-/// first is named.
+/// rows, all of which have a count, when there are two or more and their
+/// hits total at least `warn_location_share_min_hits`. Of two equal
+/// largest, the first is named. A total past `u64` is left unchecked.
 fn share_over(limits: VolumeLimits, locations: &Locations) -> Option<Over> {
     let counted: Vec<(&str, u64)> = locations
         .rows
@@ -400,9 +405,8 @@ fn share_over(limits: VolumeLimits, locations: &Locations) -> Option<Over> {
     if counted.len() < 2 {
         return None;
     }
-    let total = counted
-        .iter()
-        .fold(0u64, |total, (_, count)| total.saturating_add(*count));
+    let total: u128 = counted.iter().map(|(_, count)| u128::from(*count)).sum();
+    let total = u64::try_from(total).ok()?;
     if total < limits.warn_location_share_min_hits {
         return None;
     }
@@ -411,11 +415,14 @@ fn share_over(limits: VolumeLimits, locations: &Locations) -> Option<Over> {
             .iter()
             .copied()
             .reduce(|best, row| if row.1 > best.1 { row } else { best })?;
-    // More than the share, not equal to it, in whole numbers.
-    let over = u128::from(hits) * 100 > u128::from(limits.warn_location_share) * u128::from(total);
+    let (hits_wide, total_wide) = (u128::from(hits), u128::from(total));
+    // More than the share, not equal to it, compared exactly.
+    let over = hits_wide * 100 > u128::from(limits.warn_location_share) * total_wide;
+    // Tenths of a percent, rounded up: 51 of 101 hits shows as 50.5%.
+    let tenths = (hits_wide * 1000).div_ceil(total_wide);
     over.then(|| Over {
         setting: "warn_location_share",
-        value: u64::try_from(u128::from(hits) * 100 / u128::from(total)).unwrap_or(100),
+        value: u64::try_from(tenths).unwrap_or(1000),
         limit: limits.warn_location_share,
         locations: None,
         share: Some(Share {
@@ -425,6 +432,11 @@ fn share_over(limits: VolumeLimits, locations: &Locations) -> Option<Over> {
             of: counted.len(),
         }),
     })
+}
+
+/// Tenths of a percent as text: `505` as `50.5`.
+fn tenths_text(tenths: u64) -> String {
+    format!("{}.{}", tenths / 10, tenths % 10)
 }
 
 /// `12345` as `12,345`.
@@ -739,7 +751,7 @@ mod tests {
         let warnings = volume.warnings();
         assert!(
             warnings[0].contains(
-                "one location holds 61 of the 100 hits of 3 locations (61%), more than \
+                "one location holds 61 of the 100 hits of 3 locations (61.0%), more than \
                  volume.warn_location_share (50%)"
             ),
             "{}",
@@ -748,7 +760,7 @@ mod tests {
         assert!(warnings.iter().all(|line| !line.contains("contoso")));
         let over = &volume.to_json()["over"][0];
         assert_eq!(over["setting"], "volume.warn_location_share");
-        assert_eq!(over["value"], 61);
+        assert_eq!(over["value"], 61.0);
         assert_eq!(over["limit"], 50);
         assert_eq!(over["location"], "b@contoso.example");
         assert_eq!(over["hits"], 61);
@@ -774,8 +786,33 @@ mod tests {
         assert!(!check(vec![named("a", 90), named("b", 9)]).exceeded());
         // At the floor.
         assert!(check(vec![named("a", 91), named("b", 9)]).exceeded());
-        // Rows without a count are left out of the share.
-        assert!(check(vec![named("a", 91), named("b", 9), row(None)]).exceeded());
+        // A row without a count leaves the total unknown: unchecked, and
+        // never passed.
+        let unknown = check(vec![named("a", 91), named("b", 9), row(None)]);
+        assert!(!unknown
+            .over
+            .iter()
+            .any(|over| over.setting == "warn_location_share"));
+        assert!(unknown.unchecked.contains(&"warn_location_share"));
+        // So does a collection that is not complete, every row counted.
+        let locations = Locations {
+            rows: vec![named("a", 91), named("b", 9)],
+            ..Locations::default()
+        };
+        let partial = Volume::check(limits, Some(1), Some(1), Some(&locations), false);
+        assert!(!partial.exceeded());
+        assert!(partial.unchecked.contains(&"warn_location_share"));
+        // Just over half is shown above the limit, rounded up.
+        let just = check(vec![named("a", 51), named("b", 50)]);
+        assert!(just.exceeded());
+        assert!(just.warnings()[0].contains("51 of the 101 hits of 2 locations (50.5%)"));
+        assert_eq!(just.to_json()["over"][0]["value"], 50.5);
+        // A total past u64 is not checked; two halves of it are a tie.
+        let huge = check(vec![named("a", u64::MAX), named("b", u64::MAX)]);
+        assert!(!huge
+            .over
+            .iter()
+            .any(|over| over.setting == "warn_location_share"));
     }
 
     #[test]

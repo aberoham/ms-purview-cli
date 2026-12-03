@@ -3202,14 +3202,15 @@ write.
 
 A value above its limit, not equal to it, passes it. Each limit passed is a line on stderr
 starting `warning: VOLUME:`, then one line on what to do; the lines give counts, never a
-location's name. `warn_location_share` (#117) is checked over the rows with a count, only
-when there are two or more and their hits total at least `warn_location_share_min_hits`;
-the largest row passes it when its hits are more than that percentage of the total. Its
-entry in `over` has `value`, the share in whole percent, and names the location as
-`location`, with its `hits`, the `totalHits` and the number of `locations` counted:
+location's name. `warn_location_share` (#117) is checked only when every location's hits are known (the
+conditions under which `warn_hits_per_location` is checked), there are two or more
+locations, and their hits total at least `warn_location_share_min_hits`; otherwise it is
+`unchecked` or quiet, never passed. The largest location passes it when its hits are more
+than that percentage of the total, compared exactly. Its entry in `over` has `value`, the
+share in percent to one decimal place, rounded up (51 of 101 hits is 50.5), and names the
+location as `location`, with its `hits`, the `totalHits` and the number of `locations`:
 `location` is wrapped by `--wrap-untrusted`, and the stderr line names `parse locations`
-instead. It is `unchecked` whenever `warn_hits_per_location` is, since the total is not
-known either. `result.volume` carries the same (section 3.5). A count Graph did not give
+instead. `result.volume` carries the same (section 3.5). A count Graph did not give
 or gave as something other than a count (which also gets the warning of section 7.1) leaves
 that limit in `unchecked`. `warn_hits_per_location` is `unchecked`, and still in `over` when a
 readable row passed it, unless the estimate `succeeded`, the zip was read, `collection` is

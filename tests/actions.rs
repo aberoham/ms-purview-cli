@@ -923,7 +923,7 @@ async fn one_location_with_most_of_the_hits_is_warned_about_and_named_in_json_on
     assert_eq!(volume["exceeded"], true);
     let over = &volume["over"][0];
     assert_eq!(over["setting"], "volume.warn_location_share");
-    assert_eq!(over["value"], 80);
+    assert_eq!(over["value"], 80.0);
     assert_eq!(over["limit"], 50);
     assert_eq!(over["hits"], 12);
     assert_eq!(over["totalHits"], 15);
@@ -935,8 +935,8 @@ async fn one_location_with_most_of_the_hits_is_warned_about_and_named_in_json_on
     let stderr = run.stderr();
     assert!(
         stderr.contains(
-            "warning: VOLUME: one location holds 12 of the 15 hits of 3 locations (80%), more \
-             than volume.warn_location_share (50%)"
+            "warning: VOLUME: one location holds 12 of the 15 hits of 3 locations (80.0%), \
+             more than volume.warn_location_share (50%)"
         ),
         "{stderr}"
     );

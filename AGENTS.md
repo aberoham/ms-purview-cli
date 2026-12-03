@@ -650,7 +650,8 @@ check whether the other repository needs the same fix.
   cut.
 - A read command's JSON `results` is Graph's record as it came, with those
   changes. Keys the tool adds are ones Graph does not use on that record:
-  `actionSource` on `operation list` entries, `collection` on `operation
+  `actionSource` on `operation list` entries (and `resolveError` on one
+  that `--resolve` could not read), `collection` on `operation
   get`, and the three source lists that `search get` adds under Graph's
   navigation property names, replacing any list Graph sent inline, when
   the list reached its last page; otherwise the key is removed.

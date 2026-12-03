@@ -389,6 +389,50 @@ async fn a_400_on_an_estimate_keeps_the_plain_message() {
 }
 
 #[tokio::test]
+async fn a_400_on_an_export_action_with_an_estimate_s_detail_names_no_command() {
+    let setup = Setup::new().await;
+    setup.harness.graph.reset().await;
+    let mut record = estimate("succeeded", json!([file(NAME, 0, &setup.file_url())]));
+    record["action"] = json!("exportResult");
+    Mock::given(method("GET"))
+        .and(path(format!("{CASES}/{CASE}/operations/{OP}")))
+        .respond_with(json_response(200, record))
+        .mount(&setup.harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&setup.alpha)
+        .await;
+    let run = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(run.outcome.exit_code, 1);
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "DownloadBadRequest");
+    assert_eq!(error["status"], 400);
+    assert!(!error["message"].as_str().unwrap().contains("purview"));
+}
+
+#[tokio::test]
+async fn a_400_under_operation_get_check_names_the_report_command() {
+    let setup = Setup::new().await;
+    mount_export(&setup, "exportReport").await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&setup.alpha)
+        .await;
+    let run = setup
+        .run(&["--json", "operation", "get", CASE, OP, "--check"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "DownloadLinkExpired");
+    assert_eq!(error["status"], 400);
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("'purview report'"));
+}
+
+#[tokio::test]
 async fn a_same_origin_redirect_is_followed_with_the_same_headers() {
     let setup = Setup::new().await;
     let body = zip_bytes("moved\n");

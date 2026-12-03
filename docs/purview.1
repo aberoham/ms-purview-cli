@@ -959,6 +959,9 @@ The command waits by default and takes no
 .Fl -wait .
 .It Fl -no-download
 Wait for completion without downloading or reading the report zip.
+Download the files within about two weeks:
+older item report files have been refused with HTTP 400
+.Pq Li DownloadLinkExpired .
 .It Fl -strict
 Exit 4 on
 .Li FailedLocations
@@ -1123,6 +1126,9 @@ The command waits by default and takes no
 .Fl -wait .
 .It Fl -no-download
 Wait for completion without downloading any files.
+Download the files within about two weeks:
+older export files have been refused with HTTP 400
+.Pq Li DownloadLinkExpired .
 .It Fl -strict
 Exit 4 on
 .Li FailedLocations

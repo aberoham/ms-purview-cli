@@ -28,7 +28,7 @@ use crate::download::{
 };
 use crate::error::{PurviewError, Result};
 use crate::model::valid::CaseKey;
-use crate::model::wire::{Action, FileRecord, Source};
+use crate::model::wire::{Action, FileRecord, OperationDetail, Source};
 use crate::output::{sanitize, write_rows, OutputFormat};
 use crate::routes::{CaseId, OperationId, Query, ReadRoute};
 
@@ -264,10 +264,13 @@ pub async fn fetch(
     let _lock = DirLock::acquire(&dir, session.env.clock.as_ref()).await?;
     let mut manifest = Manifest::load(&dir)?;
     let action = record.action(Source::Single);
-    // The command that makes new files when this operation's have expired.
+    // The command that makes new files when this operation's have expired:
+    // only for an export's detail, so that an action contradicted by the
+    // record's type names no command.
+    let export_detail = matches!(record.detail(), Some(OperationDetail::SearchExport(_)));
     let rerun = match action {
-        Action::ExportReport => Some("purview report"),
-        Action::ExportResult => Some("purview export create"),
+        Action::ExportReport if export_detail => Some("purview report"),
+        Action::ExportResult if export_detail => Some("purview export create"),
         _ => None,
     };
     let action = action.label().to_owned();

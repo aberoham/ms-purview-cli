@@ -227,6 +227,9 @@ how many items its report lists and the items parts' size. `purview
 download <case> <op>` then fetches the items with no limit, so compare the
 count and size with the limit in the original plan's preflight (`items
 download: …`), and show them to the requester before you run `download`.
+Do not leave an item report's or export's files for long: older ones have
+been refused with HTTP 400 after about two weeks (`DownloadLinkExpired`),
+and the fix is to run the report or export again.
 
 ## Deduplicate before you count
 

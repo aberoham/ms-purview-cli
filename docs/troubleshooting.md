@@ -201,8 +201,8 @@ The command stops at the refused file and exits 1; files already written
 stay recorded, as above.
 
 A 400 on a file of any other operation, such as an estimate, is
-`DownloadBadRequest`. Estimate files have downloaded at every age seen, so
-expiry is not the likely cause there.
+`DownloadBadRequest`, with no remedy named. Estimate files have downloaded
+at every age seen (Observed); the cause of a 400 on one is not known.
 
 ## `CrossOriginRedirect` on a download
 

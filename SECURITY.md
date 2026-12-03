@@ -19,12 +19,8 @@ Never include access tokens, refresh tokens, device codes, tenant or application
 - Tokens are kept only in the operating system's credential store (macOS Keychain, Windows Credential Manager or Linux kernel keyring). `config.json` and account files hold no secrets, and saving `config.json` refuses any value the redactor recognises.
 - Everything `purview` prints passes through a redactor that removes tokens it has seen; JavaScript Object Notation (JSON) is redacted as a value before serialisation.
 - Microsoft Graph requests, paging links included, go only to `https://graph.microsoft.com:443` below `/v1.0/`, with redirects disabled. The download token goes only to the one download origin named by each file, never with the Graph token, and a redirect to another origin is refused.
-- The only Purview writes are seven POST requests (create case, close case, create search, add a source to a search, estimate, export report, export result), each sent once and only after its plan was approved: at a terminal the plan is shown and must be confirmed, `--yes` approves it without asking, and `--dry-run` shows it and sends nothing; a test fails the build if `PATCH`, `PUT` or `DELETE` appears in the source, or a POST is built anywhere else.
+- The tool never places, changes or releases a hold, never deletes or reopens a case, and never adds custodians or non-custodial data sources. The only Purview writes are seven POST requests (create case, close case, create search, add an additional source to a search, estimate, export report, export result), each sent once and only after its plan is approved: at a terminal the plan is shown and must be confirmed, `--yes` approves it without asking, and `--dry-run` shows it and sends nothing. A test (`tests/write_allow_list.rs`) fails the build if `PATCH`, `PUT` or `DELETE` appears in the source, or if a POST is built outside `GraphClient::send_write` and the identity platform's token and device-code client.
 - A public-data lint (`tests/fixture_lint.rs`) runs in continuous integration (CI) on every pull request and every push to `main` to keep real tenant identifiers, addresses, URLs and home-directory paths out of the repository.
-
-## Design rules
-
-- The tool never places, changes or releases a hold, never deletes or reopens a case, and sends a Purview write only after a plan has been shown and approved.
 
 ## Verifying releases
 

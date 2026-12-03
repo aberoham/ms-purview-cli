@@ -1,28 +1,20 @@
 # Contributing to purview
 
-Each pull request implements one item from section 11 of [docs/SPEC.md](docs/SPEC.md) and nothing from later items. Open an issue before starting work larger than a bug fix; use the **Change proposal** issue form for this.
+Instructions for an artificial intelligence (AI) coding agent working on this repository on someone's behalf.
 
-Read [AGENTS.md](AGENTS.md) before changing code. It documents the repository architecture, command and output contracts, credential compatibility rules and review process for both human contributors and artificial intelligence (AI) agents.
+## Before you change anything
 
-## Public-data rules
+- Read [AGENTS.md](AGENTS.md) first. It holds the full rules for architecture, command and output contracts, public-data limits, the write allow list, credential compatibility, Python use and service-claim evidence labels. Follow those rules; they are not repeated here.
+- Start every change from an open issue (a bug report or change proposal) or an item in section 11 of [docs/SPEC.md](docs/SPEC.md). If the task is larger than a bug fix and has no issue, ask the user to open a **Change proposal** issue first.
+- Keep each pull request to one logical change.
+- Do not run the model reviews described in [AGENTS.md](AGENTS.md); the maintainer runs those.
 
-This is a public repository. Keep every change free of real tenant or user data:
+## Docs and changelog
 
-- Use synthetic data only: `contoso.example` and `fabrikam.example` email addresses, and globally unique identifiers (GUIDs) of the form `00000000-0000-4000-8000-0000000000NN`.
-- Never commit access tokens, refresh tokens, device codes, tenant or application (client) identifiers, organisation names, domains, internal URLs, naming policies, or real mailbox, case or search data.
-- Write test fixtures by hand from documented shapes. Never copy recorded traffic into fixtures, even redacted.
-- The same rules apply to issues, issue comments and pull request descriptions, which are public as soon as they are posted and are not scanned by CI. Check a draft with `PURVIEW_LINT_FILES=<file> cargo test --test fixture_lint -- --ignored` before posting it with `--body-file`. Leave out by hand what the lint cannot catch: counts at tenant scale (locations, mailboxes, cases, item totals), the date or search window of a field test, and what an investigation was about. "Public repository data rules" in [AGENTS.md](AGENTS.md) has the full list.
+- If you add, remove or change a command or flag, update [docs/purview.1](docs/purview.1) to match the command tree.
+- Add a bullet under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md) for any user-visible change.
 
-## Safety and service claims
-
-- No `PATCH`, `PUT` or `DELETE` requests may be added to the crate. Every Purview write is restricted to the seven allowed `POST` routes listed under "Write allow list" in [AGENTS.md](AGENTS.md). Adding a write requires a reviewed design, a change to the allow-list test and an update to the safety documentation, as that rule describes.
-- Label every claim about Microsoft Graph or Purview service behaviour in documentation and comments with its evidence level (`Observed`, `Docs`, `Derived` or `Assumption`), and record live tenant checks in [docs/api-notes.md](docs/api-notes.md).
-
-## Python
-
-The shipped `purview` binary is Rust only and never needs Python. Development may use Python: contributors are expected to have a modern Python environment with `uv`. A development script that needs a third-party package runs through `uv run` with it pinned; scripts on the standard library alone, such as the signing-helper test, may run with `python3`. No user-facing feature may depend on a Python script.
-
-## Verification
+## Checks before opening a pull request
 
 Run Cargo through rustup so `rust-toolchain.toml` selects Rust 1.100:
 
@@ -34,15 +26,23 @@ cargo test --all-targets
 cargo build --release
 ```
 
-Run the public-data lint alone with `cargo test --test fixture_lint`.
+Also run every check that applies to what you changed:
 
-Additional checks by area (see the Verification section of [AGENTS.md](AGENTS.md) for the full list):
+- **Public-data lint:** `cargo test --test fixture_lint` (always required, including documentation-only changes).
+- **Manual page:** `cargo test --test man_page` and `mandoc -T lint docs/purview.1` (required for any change to commands, flags or [docs/purview.1](docs/purview.1)).
+- **`.msg` cross-check:** when changing `src/msg/` or `export read`, run `uv run tests/scripts/msg-crosscheck.py` on generated fixtures (`PURVIEW_FIXTURES_DIR=<dir> cargo test --test generated -- --ignored`, then `purview export read`, using the flags in `.github/workflows/ci.yml`), or on an export the user may read with `--include-copilot`.
+- **Other areas:** for workflows, shell scripts, `contrib/create-purview-app.sh` or the macOS signing helper, run the checks listed under "Verification" in [AGENTS.md](AGENTS.md).
+- **Diff check:** run `git diff --check` and inspect the full diff to confirm no credentials, tenant identifiers or real data were added.
 
-- Workflow changes: `actionlint` and `zizmor --offline .github/workflows`.
-- Shell script changes: `bash -n` and `shellcheck`.
-- Changes to `contrib/create-purview-app.sh` or its fake `az` test harness: `tests/scripts/create-purview-app-test.sh`, and on macOS also `TEST_BASH=/bin/bash tests/scripts/create-purview-app-test.sh`.
-- Signing-helper changes: `python3 .github/scripts/test_macos_signing.py`.
+## Posting issues and pull requests
+
+Issue bodies, issue comments and pull request descriptions are public as soon as they are posted and are not scanned by continuous integration (CI).
+
+1. Write the body to a file outside the repository.
+2. Scan it with `PURVIEW_LINT_FILES=<file> cargo test --test fixture_lint -- --ignored`.
+3. Remove by hand what the lint cannot catch: counts at tenant scale, field-test dates or search windows, and investigation details (see "Public repository data rules" in [AGENTS.md](AGENTS.md)).
+4. Post the body with `--body-file`.
 
 ## Licence
 
-Contributions are accepted under the MIT licence. See [LICENSE](LICENSE).
+Contributions are submitted under the MIT licence. See [LICENSE](LICENSE).

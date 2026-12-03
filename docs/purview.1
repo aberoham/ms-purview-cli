@@ -1197,6 +1197,16 @@ entry and an entry whose name ends in
 is refused with
 .Li PstPart
 before anything is written.
+So is a zip with no
+.Pa .msg
+entry whose adjacent
+.Pa manifest.json
+lists a
+.Pa PSTs.*.zip
+part of the same case and operation, and a report with rows in such a part:
+the other parts of a PST export hold no
+.Pa .msg
+items.
 Part names come from an adjacent
 .Pa manifest.json
 when present and matching file size, otherwise the file name.

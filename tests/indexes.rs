@@ -683,11 +683,11 @@ async fn a_part_of_a_pst_export_is_refused_as_pst() {
         let error = &run.document.unwrap()["error"];
         assert_eq!(error["code"], "PstPart", "{n}");
         let message = error["message"].as_str().unwrap();
-        assert!(message.contains("part of a PST export"), "{n}");
+        assert!(message.contains("belongs to a PST export"), "{n}");
         assert!(!message.contains(path(&part)), "{n}");
         let run = run_human(dir.path(), &part).await;
         assert!(
-            run.starts_with("Error: an items zip given is a part of a PST export"),
+            run.starts_with("Error: an items zip or report given belongs to a PST export"),
             "{run}"
         );
     }
@@ -712,6 +712,144 @@ async fn a_zip_with_msg_items_or_without_pst_files_is_not_refused_as_pst() {
         let run = run(dir.path(), &["--json", "export", "index", path(&part)]).await;
         assert_eq!(run.code, 0, "{n}: {}", run.stderr);
     }
+}
+
+/// The manifest of export files, each `(case, operation, file name,
+/// server name, size)`.
+fn manifest_of(dir: &Path, files: &[(&str, &str, &str, &str, u64)]) {
+    let files: Vec<Value> = files
+        .iter()
+        .map(|(case, operation, file_name, server_name, size)| {
+            serde_json::json!({
+                "caseId": case,
+                "operationId": operation,
+                "action": "export",
+                "serverFileName": server_name,
+                "fileName": file_name,
+                "size": size,
+                "sha256": "00",
+                "downloadedAt": "2026-07-01T09:00:00Z"
+            })
+        })
+        .collect();
+    let manifest = serde_json::json!({"version": 1, "files": files});
+    std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+}
+
+/// `export index` and `export read` on `args`, under `--json`: each exit
+/// code and error code, and whether stderr was empty.
+async fn both(dir: &Path, args: &[&str]) -> Vec<(i32, Value, bool)> {
+    let mut outcomes = Vec::new();
+    for command in ["index", "read"] {
+        let mut argv = vec!["--json", "export", command];
+        argv.extend_from_slice(args);
+        let out = run(dir, &argv).await;
+        let code = out
+            .document
+            .as_ref()
+            .map(|document| document["error"]["code"].clone())
+            .unwrap_or(Value::Null);
+        outcomes.push((out.code, code, out.stderr.is_empty()));
+    }
+    outcomes
+}
+
+/// The items part of a PST export holds no `.pst` file (Observed: a Teams
+/// transcript), so it is known by the part of PST files that its manifest
+/// lists beside it, for the same case and operation, or by report rows in
+/// that part; a part with `.msg` items is never refused for its manifest.
+#[tokio::test]
+async fn the_items_part_of_a_pst_export_is_refused_by_its_manifest_or_report() {
+    const CASE: &str = "00000000-0000-4000-8000-000000000001";
+    const OTHER_CASE: &str = "00000000-0000-4000-8000-000000000002";
+    const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
+    const PST_PART: &str = "PSTs.001.export_2026_07_01_0900Z.zip";
+    let refused = vec![(1, Value::from("PstPart"), true); 2];
+    let transcript = (
+        "Exchange/alex@contoso.example/TeamsMessagesData/item.html".to_owned(),
+        b"<html></html>".to_vec(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let part = zip_at(&dir.path().join(PART), std::slice::from_ref(&transcript));
+    let size = std::fs::metadata(&part).unwrap().len();
+    manifest_of(
+        dir.path(),
+        &[
+            (CASE, OP, PART, PART, size),
+            (CASE, OP, PST_PART, PST_PART, 10),
+        ],
+    );
+    assert_eq!(both(dir.path(), &[path(&part)]).await, refused);
+
+    // A part of PST files of another case, with the same operation id,
+    // does not count.
+    manifest_of(
+        dir.path(),
+        &[
+            (CASE, OP, PART, PART, size),
+            (OTHER_CASE, OP, PST_PART, PST_PART, 10),
+        ],
+    );
+    for (code, _, _) in both(dir.path(), &[path(&part)]).await {
+        assert_eq!(code, 0);
+    }
+
+    // A part of PST files of another operation of the same case does not
+    // count either.
+    manifest_of(
+        dir.path(),
+        &[
+            (CASE, OP, PART, PART, size),
+            (
+                CASE,
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002",
+                PST_PART,
+                PST_PART,
+                10,
+            ),
+        ],
+    );
+    for (code, _, _) in both(dir.path(), &[path(&part)]).await {
+        assert_eq!(code, 0);
+    }
+
+    // A part with `.msg` items is never refused for the manifest beside it
+    // (its synthetic items do not parse in `export read`, which exits 4).
+    let msgs = tempfile::tempdir().unwrap();
+    let part_of_msgs = items_zip(msgs.path(), PART, &[1]);
+    let size = std::fs::metadata(&part_of_msgs).unwrap().len();
+    manifest_of(
+        msgs.path(),
+        &[
+            (CASE, OP, PART, PART, size),
+            (CASE, OP, PST_PART, PST_PART, 10),
+        ],
+    );
+    for (code, error, _) in both(msgs.path(), &[path(&part_of_msgs)]).await {
+        assert_ne!(code, 1);
+        assert_ne!(error, Value::from("PstPart"));
+    }
+
+    // Without a manifest, the report's rows in the part of PST files tell.
+    let alone = tempfile::tempdir().unwrap();
+    let part = zip_at(&alone.path().join(PART), std::slice::from_ref(&transcript));
+    let pst_row = row(
+        1,
+        // The mailbox file is `<address>.001.pst`, joined here so that the
+        // public-data lint does not read `.001.pst` as part of a domain.
+        &format!(
+            "{PST_PART}\\Exchange\\alex@contoso.example{}\\Inbox\\Orders 1",
+            ".001.pst"
+        ),
+    );
+    let report = report_zip(alone.path(), &[pst_row]);
+    assert_eq!(
+        both(alone.path(), &[path(&part), "--report", path(&report)]).await,
+        refused
+    );
+    // Given alone, it cannot be told from another part with no items.
+    let out = run(alone.path(), &["--json", "export", "index", path(&part)]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
 }
 
 /// The stderr of `export index` on `part` without `--json`.

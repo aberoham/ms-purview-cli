@@ -20,6 +20,16 @@ pub fn is_item_entry(name: &str) -> bool {
     stem.len() == 32 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Whether `part` is the name the service gives the part of a PST export
+/// that holds its `.pst` files: `PSTs.001.<export name>.zip` (Observed).
+pub fn is_pst_part_name(part: &str) -> bool {
+    let lower = part.to_ascii_lowercase();
+    lower
+        .strip_prefix("psts.")
+        .and_then(|rest| rest.strip_suffix(".zip"))
+        .is_some_and(|middle| !middle.is_empty())
+}
+
 /// A `Target path` split into the part name (its first component) and the
 /// entry, with `\` turned into `/`. `None` when either is empty, or the
 /// path has no `\`.
@@ -39,6 +49,9 @@ pub struct Join {
     /// Rows with no `Target path`, or one that `normalise_target_path`
     /// cannot split.
     pub unusable: usize,
+    /// Rows in a part of PST files (`is_pst_part_name`): the report is a
+    /// PST export's.
+    pub in_pst_part: usize,
 }
 
 /// What was left after every given part was listed.
@@ -58,6 +71,9 @@ impl Join {
             self.unusable += 1;
             return;
         };
+        if is_pst_part_name(&key.0) {
+            self.in_pst_part += 1;
+        }
         if self.rows.contains_key(&key) {
             self.repeated += 1;
             return;
@@ -100,6 +116,15 @@ impl Join {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_of_pst_files_is_named_psts_then_more_then_zip() {
+        assert!(is_pst_part_name("PSTs.001.export.zip"));
+        assert!(is_pst_part_name("psts.001.EXPORT.ZIP"));
+        assert!(!is_pst_part_name("PSTs.zip"));
+        assert!(!is_pst_part_name("Items.1.001.export.zip"));
+        assert!(!is_pst_part_name("PSTs.001.export.zip.part"));
+    }
 
     #[test]
     fn target_paths_split_into_part_and_entry() {

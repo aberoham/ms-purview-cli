@@ -334,8 +334,8 @@ pub enum PurviewError {
     #[error("refusing the folder: {0}")]
     ReportFolderRefused(String),
 
-    /// An items zip given to `export index` or `export read` that is a
-    /// part of a PST export, which neither reads. Never names a file.
+    /// An items zip or report given to `export index` or `export read` that
+    /// belongs to a PST export, which neither reads. Never names a file.
     #[error("{0}")]
     PstPart(String),
 

@@ -17,7 +17,9 @@
 //!   count. In field use `warn_hits_per_location` fired for a requester's
 //!   own mailbox searched by their name and for busy shared mailboxes
 //!   (Observed, #15); a fixed count misses the same pattern in a modest
-//!   search. Both numbers are Assumptions.
+//!   search. Both numbers are Assumptions. On a search over named
+//!   sources the hits are summed by source first, and one source alone
+//!   is not checked (`ShareOver`, #132).
 //! - `max_export_size`, 10 GiB of `indexedItemsSize`: the size threshold
 //!   of the same report. An export held items on the order of gigabytes
 //!   for a few thousand items (Observed), and, with Teams context on,
@@ -198,11 +200,31 @@ pub struct Share {
     pub location: String,
     pub hits: u64,
     pub total: u64,
-    /// The locations with a count.
+    /// The locations with a count; by source, the distinct labels among
+    /// them.
     pub of: usize,
+    /// The hits were summed by source: `location` is the label that the
+    /// source's locations share.
+    pub by_source: bool,
     /// Some location's hits are not known, so `total` is of the hits
     /// counted and the true share may be smaller.
     pub partial: bool,
+}
+
+/// What the share check compares (#132).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareOver {
+    /// Each row of the Locations file: a search over every mailbox.
+    Locations,
+    /// The rows summed by their `Location` label, for a search over this
+    /// many named sources, a person's OneDrive not counted apart from the
+    /// person. The primary and system locations of a named mailbox carry
+    /// its address, and on a search over every mailbox so do a mailbox's
+    /// archive rows (Observed, `docs/api-notes.md` PR 7.1 and #132), so a
+    /// mailbox's locations are one source. That every row of a site or a
+    /// OneDrive carries one label is an Assumption. With one source the
+    /// check is skipped: that source holds every hit.
+    Sources(usize),
 }
 
 /// What the volume check found.
@@ -229,6 +251,29 @@ impl Volume {
         locations: Option<&Locations>,
         all_searched: bool,
     ) -> Self {
+        let mut volume = Self::items(limits, items);
+        volume.check_locations(locations, all_searched, ShareOver::Locations);
+        volume.check_size(size);
+        volume
+    }
+
+    /// `check` for a search over `sources` named sources: the share is
+    /// compared by source (`ShareOver::Sources`).
+    pub fn check_named(
+        limits: VolumeLimits,
+        counts: (Option<u64>, Option<u64>),
+        locations: Option<&Locations>,
+        all_searched: bool,
+        sources: usize,
+    ) -> Self {
+        let mut volume = Self::items(limits, counts.0);
+        volume.check_locations(locations, all_searched, ShareOver::Sources(sources));
+        volume.check_size(counts.1);
+        volume
+    }
+
+    /// The check of the estimate's item count.
+    fn items(limits: VolumeLimits, items: Option<u64>) -> Self {
         let mut volume = Self {
             limits: Some(limits),
             ..Self::default()
@@ -244,47 +289,13 @@ impl Volume {
             Some(_) => {}
             None => volume.unchecked.push("warn_hits"),
         }
-        match locations {
-            Some(locations) => {
-                let over: Vec<u64> = locations
-                    .rows
-                    .iter()
-                    .filter_map(|row| row.count)
-                    .filter(|count| *count > limits.warn_hits_per_location)
-                    .collect();
-                if let Some(largest) = over.iter().max() {
-                    volume.over.push(Over {
-                        setting: "warn_hits_per_location",
-                        value: *largest,
-                        limit: limits.warn_hits_per_location,
-                        locations: Some(over.len()),
-                        share: None,
-                    });
-                }
-                // A location whose hits are not known may pass the limit
-                // unseen.
-                let partial = !all_searched
-                    || locations.missing_columns.contains(&"Count")
-                    || locations.rows.iter().any(|row| row.count.is_none());
-                if partial {
-                    volume.unchecked.push("warn_hits_per_location");
-                }
-                // Without every location's hits the share is of the hits
-                // counted: still warned about, as the hits per location
-                // are, and unchecked, since the true total may be larger.
-                let share = share_over(limits, locations, partial);
-                if partial || matches!(share, Shared::TooLarge) {
-                    volume.unchecked.push("warn_location_share");
-                }
-                if let Shared::Over(over) = share {
-                    volume.over.push(*over);
-                }
-            }
-            None => {
-                volume.unchecked.push("warn_hits_per_location");
-                volume.unchecked.push("warn_location_share");
-            }
-        }
+        volume
+    }
+
+    /// The check of the estimate's size.
+    fn check_size(&mut self, size: Option<u64>) {
+        let limits = self.limits.unwrap_or_default();
+        let volume = self;
         match size {
             Some(size) if size > limits.max_export_size => volume.over.push(Over {
                 setting: "max_export_size",
@@ -296,7 +307,61 @@ impl Volume {
             Some(_) => {}
             None => volume.unchecked.push("max_export_size"),
         }
-        volume
+    }
+
+    /// The checks of the hits per location and of the share.
+    fn check_locations(
+        &mut self,
+        locations: Option<&Locations>,
+        all_searched: bool,
+        share_over: ShareOver,
+    ) {
+        let limits = self.limits.unwrap_or_default();
+        let (over, unchecked) = (&mut self.over, &mut self.unchecked);
+        let skipped = matches!(share_over, ShareOver::Sources(sources) if sources < 2);
+        match locations {
+            Some(locations) => {
+                let passed: Vec<u64> = locations
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.count)
+                    .filter(|count| *count > limits.warn_hits_per_location)
+                    .collect();
+                if let Some(largest) = passed.iter().max() {
+                    over.push(Over {
+                        setting: "warn_hits_per_location",
+                        value: *largest,
+                        limit: limits.warn_hits_per_location,
+                        locations: Some(passed.len()),
+                        share: None,
+                    });
+                }
+                // A location whose hits are not known may pass the limit
+                // unseen.
+                let partial = !all_searched
+                    || locations.missing_columns.contains(&"Count")
+                    || locations.rows.iter().any(|row| row.count.is_none());
+                if partial {
+                    unchecked.push("warn_hits_per_location");
+                }
+                // Without every location's hits the share is of the hits
+                // counted: still warned about, as the hits per location
+                // are, and unchecked, since the true total may be larger.
+                let share = share_over_limit(limits, locations, partial, share_over);
+                if !skipped && (partial || matches!(share, Shared::TooLarge)) {
+                    unchecked.push("warn_location_share");
+                }
+                if let Shared::Over(share) = share {
+                    over.push(*share);
+                }
+            }
+            None => {
+                unchecked.push("warn_hits_per_location");
+                if !skipped {
+                    unchecked.push("warn_location_share");
+                }
+            }
+        }
     }
 
     pub fn exceeded(&self) -> bool {
@@ -334,6 +399,7 @@ impl Volume {
                     entry["totalHits"] = json!(share.total);
                     entry["locations"] = json!(share.of);
                     entry["allCounted"] = json!(!share.partial);
+                    entry["shareOf"] = json!(if share.by_source { "source" } else { "location" });
                 }
                 entry
             }).collect::<Vec<_>>(),
@@ -374,11 +440,22 @@ impl Volume {
                     } else {
                         ""
                     };
+                    let (holder, among) = if share.is_some_and(|share| share.by_source) {
+                        ("the locations of one source hold", "sources with a count")
+                    } else {
+                        ("one location holds", "locations")
+                    };
+                    // By source no one row shows the sum, so only the
+                    // result names it.
+                    let names = if share.is_some_and(|share| share.by_source) {
+                        "result.volume under --json names the source"
+                    } else {
+                        "'purview parse locations' on the estimate's zip, or result.volume \
+                         under --json, names it"
+                    };
                     format!(
-                        "warning: VOLUME: one location holds {} of the {} hits of {} locations \
-                         ({}%){counted}, more than volume.warn_location_share ({}%); 'purview \
-                         parse locations' on the estimate's zip, or result.volume under --json, \
-                         names it",
+                        "warning: VOLUME: {holder} {} of the {} hits of {} {among} \
+                         ({}%){counted}, more than volume.warn_location_share ({}%); {names}",
                         grouped(share.map_or(0, |share| share.hits)),
                         grouped(share.map_or(0, |share| share.total)),
                         share.map_or(0, |share| share.of),
@@ -410,13 +487,45 @@ impl Volume {
 /// more and their hits total at least `warn_location_share_min_hits`. The
 /// largest passes it with more than that percentage of the total; of two
 /// equal largest, the first is named. `partial` says some location's hits
-/// are not known, so the total is of the hits counted.
-fn share_over(limits: VolumeLimits, locations: &Locations, partial: bool) -> Shared {
-    let counted: Vec<(&str, u64)> = locations
+/// are not known, so the total is of the hits counted. By source, the
+/// rows are first summed by their label, compared without regard to case,
+/// and "two or more" is of labels; a search over one source is skipped.
+fn share_over_limit(
+    limits: VolumeLimits,
+    locations: &Locations,
+    partial: bool,
+    share_over: ShareOver,
+) -> Shared {
+    let rows = locations
         .rows
         .iter()
-        .filter_map(|row| Some((row.location.as_str(), row.count?)))
-        .collect();
+        .filter_map(|row| Some((row.location.as_str(), row.count?)));
+    let counted: Vec<(&str, u64)> = match share_over {
+        ShareOver::Locations => rows.collect(),
+        ShareOver::Sources(sources) if sources < 2 => return Shared::Within,
+        ShareOver::Sources(_) => {
+            let mut sums: Vec<(&str, u128)> = Vec::new();
+            let mut at: BTreeMap<String, usize> = BTreeMap::new();
+            for (label, count) in rows {
+                let index = *at.entry(label.to_lowercase()).or_insert_with(|| {
+                    sums.push((label, 0));
+                    sums.len() - 1
+                });
+                sums[index].1 += u128::from(count);
+            }
+            if sums.len() < 2 {
+                return Shared::Within;
+            }
+            let mut summed = Vec::with_capacity(sums.len());
+            for (label, sum) in sums {
+                let Ok(sum) = u64::try_from(sum) else {
+                    return Shared::TooLarge;
+                };
+                summed.push((label, sum));
+            }
+            summed
+        }
+    };
     if counted.len() < 2 {
         return Shared::Within;
     }
@@ -453,6 +562,7 @@ fn share_over(limits: VolumeLimits, locations: &Locations, partial: bool) -> Sha
             total,
             of: counted.len(),
             partial,
+            by_source: matches!(share_over, ShareOver::Sources(_)),
         }),
     }))
 }
@@ -853,6 +963,87 @@ mod tests {
             .iter()
             .any(|over| over.setting == "warn_location_share"));
         assert!(huge.unchecked.contains(&"warn_location_share"));
+    }
+
+    #[test]
+    fn by_source_the_share_sums_the_rows_of_one_label() {
+        let limits = VolumeLimits::default();
+        let check = |rows: Vec<LocationRow>, sources: usize| {
+            let locations = Locations {
+                rows,
+                ..Locations::default()
+            };
+            Volume::check_named(limits, (Some(1), Some(1)), Some(&locations), true, sources)
+        };
+        let person = || {
+            vec![
+                named("a@contoso.example", 90),
+                named("A@contoso.example", 10),
+            ]
+        };
+        // One source holds every hit by definition, whatever its rows say.
+        let one = check(person(), 1);
+        assert!(!one.exceeded());
+        assert!(one.unchecked.is_empty());
+        // Two sources, and the rows carry one label: one source's rows.
+        assert!(!check(person(), 2).exceeded());
+        // No row is over half; the first label's two rows together are.
+        let mut rows = vec![
+            named("a@contoso.example", 40),
+            named("b@contoso.example", 45),
+        ];
+        rows.push(named("A@CONTOSO.example", 15));
+        let two = check(rows.clone(), 2);
+        let share = two.over[0].share.as_ref().unwrap();
+        assert_eq!(
+            (share.location.as_str(), share.hits, share.total, share.of),
+            ("a@contoso.example", 55, 100, 2)
+        );
+        assert!(share.by_source);
+        // The same rows by location: the largest row has 45 of 100.
+        let locations = Locations {
+            rows,
+            ..Locations::default()
+        };
+        assert!(!Volume::check(limits, Some(1), Some(1), Some(&locations), true).exceeded());
+        // A source's sum past u64 is unchecked, and so is a missing file,
+        // except over one source, where there is no check to make.
+        let huge = check(vec![named("a", u64::MAX), named("a", 1), named("b", 1)], 2);
+        assert!(!huge
+            .over
+            .iter()
+            .any(|over| over.setting == "warn_location_share"));
+        assert!(huge.unchecked.contains(&"warn_location_share"));
+        // One label holds every hit, however many: nothing to compare.
+        let lone = check(vec![named("a", u64::MAX), named("a", 1)], 2);
+        assert!(!lone.unchecked.contains(&"warn_location_share"));
+        // A row without a count: by source the share is of the hits
+        // counted and unchecked, and over one source it is still skipped.
+        let partial = |sources| {
+            let mut rows = vec![named("a", 60), named("a", 31), named("b", 9)];
+            rows.push(row(None));
+            check(rows, sources)
+        };
+        let two = partial(2);
+        assert!(two.warnings()[0].contains(
+            "the locations of one source hold 91 of the 100 hits of 2 sources with a count (91.0%) \
+             counted"
+        ));
+        assert_eq!(two.to_json()["over"][0]["allCounted"], false);
+        assert_eq!(
+            two.unchecked,
+            vec!["warn_hits_per_location", "warn_location_share"]
+        );
+        let one = partial(1);
+        assert!(!one.exceeded());
+        assert_eq!(one.unchecked, vec!["warn_hits_per_location"]);
+        let absent =
+            |sources| Volume::check_named(limits, (Some(1), Some(1)), None, false, sources);
+        assert_eq!(
+            absent(2).unchecked,
+            vec!["warn_hits_per_location", "warn_location_share"]
+        );
+        assert_eq!(absent(1).unchecked, vec!["warn_hits_per_location"]);
     }
 
     #[test]

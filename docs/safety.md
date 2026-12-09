@@ -342,7 +342,10 @@ waits for the operation, downloads its report zip and reads it:
     and `warn_location_share_min_hits` (positive whole number, default 100):
     one location holding more than that share of the hits of two or more
     locations once they total at least the floor (`result.volume.over` names
-    the location; the stderr line does not);
+    the location; the stderr line does not). On a search over named sources
+    the hits are summed by source first (a mailbox's primary, archive and
+    system locations together), and a search over one source, or one
+    person and their OneDrive, skips the check;
   - `max_export_size` (size string such as `10GiB`, default `10GiB`):
     `indexedItemsSize`.
 
@@ -352,8 +355,9 @@ waits for the operation, downloads its report zip and reads it:
   checked in full only when the estimate `succeeded`, `collection` is
   `complete` and every location has a count; otherwise both are checked on the
   counts present, are still warned about (with `allCounted: false` on a share
-  entry), and are listed in `result.volume.unchecked`. An estimate whose
-  status is neither `succeeded` nor `partiallySucceeded` lists every limit in
+  entry), and are listed in `result.volume.unchecked` (the share only where
+  it is checked: not on a search over one source). An estimate whose
+  status is neither `succeeded` nor `partiallySucceeded` lists every limit it checks in
   `result.volume.unchecked`, with no warning. Volume warnings do not change
   the exit code: they are there so that a person narrows the query or confirms
   the scope before a report or export. With Teams context on, two exports held

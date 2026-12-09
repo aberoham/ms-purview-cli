@@ -928,6 +928,7 @@ async fn one_location_with_most_of_the_hits_is_warned_about_and_named_in_json_on
     assert_eq!(over["hits"], 12);
     assert_eq!(over["totalHits"], 15);
     assert_eq!(over["locations"], 3);
+    assert_eq!(over["shareOf"], "location");
     let location = over["location"].as_str().unwrap();
     assert!(location.ends_with("@contoso.example"), "{location}");
     assert_eq!(volume["limits"]["warn_location_share"], 50);
@@ -1142,6 +1143,210 @@ fn estimate_zip_replacing(prefix: &str, body: &str) -> Vec<u8> {
         writer.finish().unwrap();
     }
     buffer.into_inner()
+}
+
+/// A whole estimate of a search over the mailboxes of `people` (an id
+/// and an address each), whose zip has the Locations `rows`.
+async fn named_estimate(setup: &Setup, people: &[(&str, &str)], rows: &str) {
+    named_estimate_with(setup, people, None, rows).await;
+}
+
+/// `named_estimate`, the search also holding the OneDrive at `drive` of
+/// the person with that id.
+async fn named_estimate_with(
+    setup: &Setup,
+    people: &[(&str, &str)],
+    drive: Option<(&str, &str)>,
+    rows: &str,
+) {
+    named_preflight(setup, people, drive).await;
+    setup.operation(0, setup.succeeded()).await;
+    setup
+        .serve(estimate_zip_replacing(
+            "Locations-",
+            &format!("{LOCATIONS_HEADER}{rows}"),
+        ))
+        .await;
+}
+
+/// The preflight of a search over the mailboxes of `people`, and the
+/// accepted POST.
+async fn named_preflight(setup: &Setup, people: &[(&str, &str)], drive: Option<(&str, &str)>) {
+    let mut entries: Vec<String> = people
+        .iter()
+        .map(|(id, address)| format!("mailbox {id} {address}"))
+        .collect();
+    entries.extend(drive.map(|(id, url)| format!("onedrive {id} {url}")));
+    let mut search = fixture_value(&setup.harness, "search-get-mailboxes.json");
+    search["description"] = json!(format!(
+        "Records research [[purview-sources v1: {}]] [created-by:purview-cli]",
+        entries.join("; ")
+    ));
+    setup.get(&search_path(""), search).await;
+    for empty in ["custodianSources", "noncustodialSources"] {
+        setup
+            .get(
+                &search_path(&format!("/{empty}")),
+                fixture_value(&setup.harness, "search-sources-empty.json"),
+            )
+            .await;
+    }
+    let mut sources: Vec<Value> = people
+        .iter()
+        .map(|(id, address)| {
+            json!({
+                "@odata.type": "#microsoft.graph.security.userSource",
+                "id": id,
+                "email": address,
+                "includedSources": "mailbox",
+                "holdStatus": "0",
+            })
+        })
+        .collect();
+    sources.extend(drive.map(|(_, url)| {
+        json!({
+            "@odata.type": "#microsoft.graph.security.siteSource",
+            "id": "site-id",
+            "site": {"webUrl": url},
+            "holdStatus": "0",
+        })
+    }));
+    setup
+        .get(
+            &search_path("/additionalSources"),
+            json!({"value": sources}),
+        )
+        .await;
+    setup
+        .get(&format!("{CASES}/{CASE}/operations"), json!({"value": []}))
+        .await;
+    setup.accept(&setup.key_form_location()).await;
+}
+
+const ALEX_ID: &str = "00000000-0000-4000-8000-000000000071";
+const SAM_ID: &str = "00000000-0000-4000-8000-000000000072";
+
+#[tokio::test]
+async fn a_search_over_one_person_skips_the_share_check() {
+    let setup = Setup::new().await;
+    // One mailbox's three locations: the primary one holds 80% of the hits.
+    named_estimate(
+        &setup,
+        &[(ALEX_ID, "alex@contoso.example")],
+        "Exchange,Mailbox,alex@contoso.example,id-1,Mailbox,PrimaryMailBox,12,1,Succeeded,,q\r\n\
+         Exchange,Mailbox,alex@contoso.example,id-2,Mailbox,SystemMailbox,3,1,Succeeded,,q\r\n\
+         Exchange,Mailbox,alex@contoso.example,id-3,Mailbox,ArchiveMailBox,0,0,Succeeded,,q\r\n",
+    )
+    .await;
+    set_volume(&setup.harness, json!({"warn_location_share_min_hits": 10}));
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let volume = &run.json()["results"]["result"]["volume"];
+    assert_eq!(volume["exceeded"], false, "{volume}");
+    assert_eq!(volume["unchecked"], json!([]));
+    assert!(!run.stderr().contains("VOLUME"), "{}", run.stderr());
+}
+
+#[tokio::test]
+async fn one_person_with_their_onedrive_is_one_source() {
+    let setup = Setup::new().await;
+    let drive = "https://contoso-my.sharepoint.example/personal/alex_contoso_example";
+    named_estimate_with(
+        &setup,
+        &[(ALEX_ID, "alex@contoso.example")],
+        Some((ALEX_ID, drive)),
+        &format!(
+            "Exchange,Mailbox,alex@contoso.example,id-1,Mailbox,PrimaryMailBox,12,1,Succeeded,,q\r\n\
+             Exchange,Mailbox,alex@contoso.example,id-2,Mailbox,SystemMailbox,0,0,Succeeded,,q\r\n\
+             SharePoint,Site,{drive},id-3,Site,OneDriveSite,3,1,Succeeded,,q\r\n"
+        ),
+    )
+    .await;
+    set_volume(&setup.harness, json!({"warn_location_share_min_hits": 10}));
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let volume = &run.json()["results"]["result"]["volume"];
+    assert_eq!(volume["exceeded"], false, "{volume}");
+    assert_eq!(volume["unchecked"], json!([]));
+    assert!(!run.stderr().contains("VOLUME"), "{}", run.stderr());
+}
+
+#[tokio::test]
+async fn a_mailbox_and_another_person_s_onedrive_are_two_sources() {
+    let setup = Setup::new().await;
+    let drive = "https://contoso-my.sharepoint.example/personal/sam_contoso_example";
+    named_estimate_with(
+        &setup,
+        &[(ALEX_ID, "alex@contoso.example")],
+        Some((SAM_ID, drive)),
+        &format!(
+            "Exchange,Mailbox,alex@contoso.example,id-1,Mailbox,PrimaryMailBox,12,1,Succeeded,,q\r\n\
+             Exchange,Mailbox,alex@contoso.example,id-2,Mailbox,SystemMailbox,0,0,Succeeded,,q\r\n\
+             SharePoint,Site,{drive},id-3,Site,OneDriveSite,3,1,Succeeded,,q\r\n"
+        ),
+    )
+    .await;
+    set_volume(&setup.harness, json!({"warn_location_share_min_hits": 10}));
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let over = &run.json()["results"]["result"]["volume"]["over"][0];
+    assert_eq!(over["shareOf"], "source");
+    assert_eq!(over["value"], 80.0);
+}
+
+#[tokio::test]
+async fn a_failed_estimate_over_one_person_has_no_share_to_leave_unchecked() {
+    let setup = Setup::new().await;
+    named_preflight(&setup, &[(ALEX_ID, "alex@contoso.example")], None).await;
+    setup.operation(0, operation("failed", json!([]))).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    assert_eq!(
+        run.json()["results"]["result"]["volume"]["unchecked"],
+        json!([
+            "volume.warn_hits",
+            "volume.warn_hits_per_location",
+            "volume.max_export_size"
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_search_over_named_people_compares_the_share_by_source() {
+    let setup = Setup::new().await;
+    // No location holds more than half of the 15 hits; alex's two hold 12.
+    named_estimate(
+        &setup,
+        &[
+            (ALEX_ID, "alex@contoso.example"),
+            (SAM_ID, "sam@contoso.example"),
+        ],
+        "Exchange,Mailbox,alex@contoso.example,id-1,Mailbox,PrimaryMailBox,5,1,Succeeded,,q\r\n\
+         Exchange,Mailbox,ALEX@contoso.example,id-2,Mailbox,SystemMailbox,7,1,Succeeded,,q\r\n\
+         Exchange,Mailbox,sam@contoso.example,id-3,Mailbox,PrimaryMailBox,3,1,Succeeded,,q\r\n",
+    )
+    .await;
+    set_volume(&setup.harness, json!({"warn_location_share_min_hits": 10}));
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let over = &run.json()["results"]["result"]["volume"]["over"][0];
+    assert_eq!(over["setting"], "volume.warn_location_share");
+    assert_eq!(over["shareOf"], "source");
+    assert_eq!(over["location"], "alex@contoso.example");
+    assert_eq!(over["value"], 80.0);
+    assert_eq!(over["hits"], 12);
+    assert_eq!(over["totalHits"], 15);
+    assert_eq!(over["locations"], 2);
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains(
+            "warning: VOLUME: the locations of one source hold 12 of the 15 hits of 2 sources \
+             with a count (80.0%), more than volume.warn_location_share (50%); result.volume \
+             under --json names the source"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("alex@"), "{stderr}");
 }
 
 #[tokio::test]

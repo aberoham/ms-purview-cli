@@ -447,7 +447,7 @@ subtype a failure names, each Succeeded, provided a run that records the failure
 lists the location by subtype. COVERAGE is searchedInFull, failed (a run records a failure and none \
 shows it searched in full), or notEstablished. The zips must be estimates whose Locations files repeat the \
 same query (a run that gives none is read with a warning) and whose Summary files, where they give \
-a search name or a case name, give the same one (of several runs, one that gives no search name is read \
+a search name or a case name, give the same one unless --allow-renamed is given (of several runs, one that gives no search name is read \
 with a warning). Under --json, allSearchedInFull is true when at least one location is listed and every location \
 listed, and every --mailbox, has a run that shows it searched in full; without --json the last line on standard error says so.",
         after_help = "\
@@ -480,6 +480,11 @@ Examples:
             help = "List every location, not only those that failed in a run"
         )]
         all: bool,
+        #[arg(
+            long,
+            help = "Read runs whose search or case names differ as estimates of one search that was renamed; sameSearchVerified is then false"
+        )]
+        allow_renamed: bool,
     },
     #[command(
         about = "Show the summary and settings",
@@ -2876,7 +2881,15 @@ fn parse_zip(env: &mut Env, output: &OutputOptions, command: ParseCommand) -> Re
             also,
             mailbox,
             all,
-        } => return parse_coverage(env, output, zip, op, also, mailbox, all),
+            allow_renamed,
+        } => {
+            let shown = CoverageOptions {
+                mailbox,
+                all,
+                allow_renamed,
+            };
+            return parse_coverage(env, output, zip, op, also, shown);
+        }
         ParseCommand::Locations {
             zip,
             op,
@@ -2914,6 +2927,13 @@ fn parse_zip(env: &mut Env, output: &OutputOptions, command: ParseCommand) -> Re
     })
 }
 
+/// The options of `parse coverage` beside its paths.
+struct CoverageOptions {
+    mailbox: Vec<String>,
+    all: bool,
+    allow_renamed: bool,
+}
+
 /// `purview parse coverage`: local. The paths, the addresses and
 /// `--select` are checked before anything is read.
 fn parse_coverage(
@@ -2922,9 +2942,13 @@ fn parse_coverage(
     zip: PathBuf,
     op: Option<String>,
     also: Vec<PathBuf>,
-    mailbox: Vec<String>,
-    all: bool,
+    shown: CoverageOptions,
 ) -> Result<Outcome> {
+    let CoverageOptions {
+        mailbox,
+        all,
+        allow_renamed,
+    } = shown;
     if zip.as_os_str().is_empty() {
         return Err(PurviewError::message("<ZIP> was given an empty value"));
     }
@@ -2945,6 +2969,7 @@ fn parse_coverage(
         paths,
         mailboxes,
         all,
+        allow_renamed,
     };
     let produced = commands::parse::coverage(env, output, &request, limits)?;
     Ok(Outcome {

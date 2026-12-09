@@ -998,7 +998,7 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
 - `parse locations <zip> [--top N] [--with-hits] [--subtype primary|archive|system]`: sorted
   by `Count` descending, ties broken by `Location` ascending, then `LocationSubType`.
 - `parse failures <zip>`
-- `parse coverage <zip> [--also ZIP]… [--mailbox ADDRESS]… [--all]` (#63): several estimates
+- `parse coverage <zip> [--also ZIP]… [--mailbox ADDRESS]… [--all] [--allow-renamed]` (#63): several estimates
   of one query, read together. Each location, keyed by location and subtype, gets
   `coverage`: `searchedInFull` when at least one run has a row for it with the status
   `Succeeded` (the only status seen beside `Failed`, Observed), no Statistics error for it, and a collection check that could be made (not
@@ -1020,7 +1020,16 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
   too: runs whose `Search Name` differs, or whose `Case Name` differs, are refused (each
   name against the first run that gives it; the error says which kind of name differed
   and repeats neither), and a run that gives no `Search Name` is a warning when there are
-  several runs. A search or case renamed between two runs is refused the same way. A run
+  several runs. A search or case renamed between two runs is refused the same way, if its
+  Summary then gives the new name (Assumption: no pair of estimates read spans a rename), and
+  no other row of the Summary identifies the search: `Job ID` is the id of the operation
+  that made the report (Observed, `docs/api-notes.md`, #140). `--allow-renamed` reads runs
+  whose names differ, with one warning for each kind of name that differed, giving the number of
+  different names and every run whose name is not the first one given, by position;
+  `sameSearchVerified` is then false, and the last line of the table view says that the
+  runs were not shown to be estimates of one search, as it does whenever that key would
+  be false. A blank name counts as no name. Runs of different queries are
+  refused with or without it. A run
   whose set of locations (those its Locations file lists and those it records a failure
   for, compared ignoring case and subtype) is not the first run's is a warning that counts
   the locations added and lacking and names none: the search's sources changed, or the
@@ -1029,7 +1038,8 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
   run's Locations file lists or that any run records a failure for; a location that no
   Locations file lists and no failure names is not known to the command) and
   `sameSearchVerified` (true for one run alone, or when every run gave a query, a
-  search name and a case name, so that the checks above covered every run). `allSearchedInFull` is true
+  search name and a case name and none differed, so that the checks above covered every
+  run). `allSearchedInFull` is true
   when at least one location is listed and every location listed, and every `--mailbox`,
   is `searchedInFull`; an empty `results` with `allSearchedInFull: true` is the positive
   statement that no location failed and each was searched in full, and it is a statement

@@ -241,7 +241,9 @@ pub enum Coverage {
     /// full: it is in no run, or only in runs whose files cannot show a
     /// location searched in full.
     NotEstablished,
-    /// At least one run shows it searched in full.
+    /// At least one run shows it searched in full. For the entry of a
+    /// failure that names no subtype, a run shows that only beside what
+    /// the other runs name (`BySubType::whole_location_runs`).
     SearchedInFull,
 }
 
@@ -263,7 +265,9 @@ pub struct LocationCoverage {
     pub sub_type: Option<String>,
     pub coverage: Coverage,
     /// Runs with a row for it whose status is `Succeeded`, no Statistics
-    /// error for it, and both files read in full.
+    /// error for it, and both files read in full; for the entry of a
+    /// failure that names no subtype, also the runs of
+    /// `BySubType::whole_location_runs`.
     pub runs_searched_in_full: usize,
     /// Runs that record a failure for it, in either file.
     pub runs_failed: usize,
@@ -292,7 +296,12 @@ pub struct RunEvidence<'a> {
 /// status seen on a location that did not fail (Observed); any other
 /// status shows nothing. A failure that names no subtype counts against
 /// every subtype of its location in that run, and a row with no subtype
-/// is not searched in full when any subtype of its location failed. The order of the runs does not matter, except
+/// is not searched in full when any subtype of its location failed. Such a
+/// failure has an entry with no subtype, while the rows of the files read
+/// in field use all had one (Observed, `docs/api-notes.md`), so no row of
+/// a rerun is that entry's; `whole_location_runs` says which runs show it
+/// searched in full, and there a run's credit depends on what the other
+/// runs name. The order of the runs does not matter, except
 /// for which spelling and which failure message are kept. Sorted by
 /// coverage (failed first), then location and subtype.
 pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
@@ -311,6 +320,7 @@ pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
         runs: total,
         message: None,
     };
+    let mut by_sub_type = BySubType::default();
     for run in runs {
         let mut failed_here: std::collections::BTreeSet<Key> = Default::default();
         // Locations with a failure that names no subtype, and with any.
@@ -329,13 +339,23 @@ pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
                 at.message = failure.message;
             }
             failed_any.insert(key.0.clone());
+            by_sub_type.failure(&key);
             if key.1.is_none() {
                 failed_whole.insert(key.0);
             }
         }
         let mut full_here: std::collections::BTreeSet<Key> = Default::default();
+        let mut listed = Listed::default();
         for row in run.locations.into_iter().flat_map(|l| &l.rows) {
             let key = key_of(&row.location, row.sub_type.as_deref());
+            let part: Part = (
+                key.1.clone(),
+                row.location_id.as_deref().map(str::to_lowercase),
+            );
+            by_sub_type.row(&key.0, &part, failed_whole.contains(&key.0));
+            if run.checked && !failed_any.contains(&key.0) {
+                listed.row(&key.0, part, row.succeeded());
+            }
             let at = found
                 .entry(key.clone())
                 .or_insert_with(|| entry(&row.location, row.sub_type.as_deref()));
@@ -348,6 +368,12 @@ pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
             if full && full_here.insert(key) {
                 at.runs_searched_in_full += 1;
             }
+        }
+        by_sub_type.runs.push(listed);
+    }
+    for (key, location) in &mut found {
+        if key.1.is_none() && location.runs_failed > 0 {
+            location.runs_searched_in_full += by_sub_type.whole_location_runs(&key.0);
         }
     }
     let mut all: Vec<LocationCoverage> = found
@@ -365,6 +391,108 @@ pub fn coverage(runs: &[RunEvidence<'_>]) -> Vec<LocationCoverage> {
         .collect();
     sort_coverage(&mut all);
     all
+}
+
+/// One row of a location: its subtype and its `LocationId`, in lower
+/// case. One address can have several rows of one subtype with different
+/// ids (Observed, `docs/api-notes.md`).
+type Part = (Option<String>, Option<String>);
+
+/// One checked run's rows for the locations it records no failure for:
+/// each location's parts, and whether every row had the status
+/// `Succeeded`.
+#[derive(Default)]
+struct Listed(BTreeMap<String, (std::collections::BTreeSet<Part>, bool)>);
+
+impl Listed {
+    fn row(&mut self, location: &str, part: Part, succeeded: bool) {
+        let at = self
+            .0
+            .entry(location.to_owned())
+            .or_insert_with(|| (Default::default(), true));
+        at.0.insert(part);
+        at.1 &= succeeded;
+    }
+}
+
+/// What the runs say of each location by subtype, for the entry that a
+/// failure naming no subtype leaves.
+#[derive(Default)]
+struct BySubType {
+    /// Every row with a subtype that any run lists for a location.
+    rows: BTreeMap<String, std::collections::BTreeSet<Part>>,
+    /// Every subtype that a failure of any run names for a location.
+    failed: BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// The locations that a run lists by subtype while it records a
+    /// failure naming no subtype for them: what failed is then known by
+    /// its rows.
+    listed_when_failed: std::collections::BTreeSet<String>,
+    /// The locations that such a run lists in a row with no subtype: that
+    /// row says nothing of what the location is made of.
+    plain_when_failed: std::collections::BTreeSet<String>,
+    runs: Vec<Listed>,
+}
+
+impl BySubType {
+    fn failure(&mut self, key: &(String, Option<String>)) {
+        if let Some(sub_type) = &key.1 {
+            self.failed
+                .entry(key.0.clone())
+                .or_default()
+                .insert(sub_type.clone());
+        }
+    }
+
+    fn row(&mut self, location: &str, part: &Part, failed_whole: bool) {
+        if failed_whole {
+            let seen = match part.0 {
+                Some(_) => &mut self.listed_when_failed,
+                None => &mut self.plain_when_failed,
+            };
+            seen.insert(location.to_owned());
+        }
+        if part.0.is_some() {
+            self.rows
+                .entry(location.to_owned())
+                .or_default()
+                .insert(part.clone());
+        }
+    }
+
+    /// The runs that show the whole of `location` searched in full without
+    /// a row for the location itself: a checked run that records no
+    /// failure for the location, lists it by subtype only, every row
+    /// `Succeeded`, and has every row (subtype and `LocationId`) that any
+    /// run lists for it and a row of every subtype that a failure names.
+    /// A run cannot say which rows a location has, so those named across
+    /// all the runs stand for them (Assumption): a run that lists fewer
+    /// shows nothing, and a further run that names one more takes away
+    /// what an earlier run showed. Where no run that failed the location
+    /// lists a row with a subtype for it, or one lists a row without,
+    /// nothing says what failed, and no run counts. A
+    /// run with a row that has no subtype is left to that row.
+    fn whole_location_runs(&self, location: &str) -> usize {
+        if !self.listed_when_failed.contains(location) || self.plain_when_failed.contains(location)
+        {
+            return 0;
+        }
+        let rows = self.rows.get(location);
+        let failed = self.failed.get(location);
+        self.runs
+            .iter()
+            .filter_map(|run| run.0.get(location))
+            .filter(|(parts, all_succeeded)| {
+                *all_succeeded
+                    && parts.iter().all(|part| part.0.is_some())
+                    && rows.is_none_or(|rows| rows.is_subset(parts))
+                    && failed.is_none_or(|failed| {
+                        failed.iter().all(|sub_type| {
+                            parts.iter().any(|part| part.0.as_ref() == Some(sub_type))
+                        })
+                    })
+            })
+            .count()
+    }
 }
 
 /// Sorts by coverage (failed first), then location and subtype.
@@ -641,6 +769,207 @@ mod tests {
             Coverage::NotEstablished
         );
         assert_eq!(found.len(), 6);
+    }
+
+    #[test]
+    fn a_failure_without_a_subtype_is_cleared_only_by_a_run_that_lists_every_subtype() {
+        let row = |sub_type: Option<&str>, status: &str| LocationRow {
+            location: "alex@contoso.example".into(),
+            location_id: None,
+            location_type: None,
+            sub_type: sub_type.map(str::to_owned),
+            count: Some(0),
+            size: Some(0),
+            status: Some(status.into()),
+            error_warning: None,
+        };
+        let rows = |rows: Vec<LocationRow>| Locations {
+            rows,
+            ..Locations::default()
+        };
+        let whole = [FailedLocation {
+            location: "Alex@contoso.example".into(),
+            sub_type: None,
+            message: None,
+            sources: vec!["statistics"],
+        }];
+        let archive = [FailedLocation {
+            location: "alex@contoso.example".into(),
+            sub_type: Some("ArchiveMailBox".into()),
+            message: None,
+            sources: vec!["statistics"],
+        }];
+        let failed = rows(vec![row(Some("PrimaryMailBox"), "Succeeded")]);
+        let both = rows(vec![
+            row(Some("primarymailbox"), "Succeeded"),
+            row(Some("ArchiveMailBox"), "Succeeded"),
+        ]);
+        let primary = rows(vec![row(Some("PrimaryMailBox"), "Succeeded")]);
+        let one_pending = rows(vec![
+            row(Some("PrimaryMailBox"), "Succeeded"),
+            row(Some("ArchiveMailBox"), "Pending"),
+        ]);
+        let first = RunEvidence {
+            locations: Some(&failed),
+            errors: Some(&whole),
+            checked: true,
+        };
+        let clean = |locations| RunEvidence {
+            locations: Some(locations),
+            errors: Some(&[]),
+            checked: true,
+        };
+        let whole_entry = |runs: &[RunEvidence<'_>]| {
+            let found = coverage(runs);
+            let entry = found.iter().find(|l| l.sub_type.is_none()).unwrap();
+            (entry.coverage, entry.runs_searched_in_full)
+        };
+        // The archive is named only by the run that lists both subtypes:
+        // that run covers the whole mailbox, in either order of the runs.
+        assert_eq!(
+            whole_entry(&[first, clean(&both)]),
+            (Coverage::SearchedInFull, 1)
+        );
+        assert_eq!(
+            whole_entry(&[clean(&both), first]),
+            (Coverage::SearchedInFull, 1)
+        );
+        // The failing run's own rows never count, and a run that lists the
+        // one subtype the runs name does.
+        assert_eq!(whole_entry(&[first]), (Coverage::Failed, 0));
+        assert_eq!(
+            whole_entry(&[first, clean(&primary)]),
+            (Coverage::SearchedInFull, 1)
+        );
+        // A run that lists fewer subtypes than the runs name, one with a
+        // row that did not succeed, one that records a failure for a
+        // subtype, and one that could not be checked show nothing.
+        assert_eq!(
+            whole_entry(&[first, clean(&primary), clean(&one_pending)]),
+            (Coverage::Failed, 0)
+        );
+        // Where the run that failed lists no row for the location, nothing
+        // says what failed, and a rerun's own rows cannot stand for it.
+        let nothing = rows(vec![]);
+        let unlisted = RunEvidence {
+            locations: Some(&nothing),
+            errors: Some(&whole),
+            checked: true,
+        };
+        assert_eq!(
+            whole_entry(&[unlisted, clean(&both)]),
+            (Coverage::Failed, 0)
+        );
+        // Nor where the run that failed lists the location in a row with
+        // no subtype, alone or beside its rows by subtype.
+        let plain_failed = rows(vec![row(None, "Failed")]);
+        let failed_plain = |locations| RunEvidence {
+            locations: Some(locations),
+            errors: Some(&[]),
+            checked: true,
+        };
+        assert_eq!(
+            whole_entry(&[failed_plain(&plain_failed), clean(&both)]),
+            (Coverage::Failed, 0)
+        );
+        let plain_and_primary = rows(vec![
+            row(None, "Failed"),
+            row(Some("PrimaryMailBox"), "Succeeded"),
+        ]);
+        assert_eq!(
+            whole_entry(&[failed_plain(&plain_and_primary), clean(&both)]),
+            (Coverage::Failed, 0)
+        );
+        // Two rows of one subtype with different ids are two rows: a
+        // rerun that lists one of them shows nothing.
+        let with_id = |id: &str| LocationRow {
+            location_id: Some(id.into()),
+            ..row(Some("PrimaryMailBox"), "Succeeded")
+        };
+        let two_ids = rows(vec![with_id("id-1"), with_id("id-2")]);
+        let one_id = rows(vec![with_id("ID-1")]);
+        let failed_two = RunEvidence {
+            locations: Some(&two_ids),
+            errors: Some(&whole),
+            checked: true,
+        };
+        assert_eq!(
+            whole_entry(&[failed_two, clean(&one_id)]),
+            (Coverage::Failed, 0)
+        );
+        assert_eq!(
+            whole_entry(&[failed_two, clean(&one_id), clean(&two_ids)]),
+            (Coverage::SearchedInFull, 1)
+        );
+        // Two rows of one subtype must both succeed, and so must a row
+        // with no subtype beside them.
+        let one_of_two = rows(vec![
+            row(Some("PrimaryMailBox"), "Succeeded"),
+            row(Some("PrimaryMailBox"), "Pending"),
+        ]);
+        assert_eq!(
+            whole_entry(&[first, clean(&one_of_two)]),
+            (Coverage::Failed, 0)
+        );
+        let plain_pending = rows(vec![
+            row(None, "Pending"),
+            row(Some("PrimaryMailBox"), "Succeeded"),
+        ]);
+        assert_eq!(
+            whole_entry(&[first, clean(&plain_pending)]),
+            (Coverage::Failed, 0)
+        );
+        // A clean run that does not list the location shows nothing.
+        let other = rows(vec![LocationRow {
+            location: "blake@contoso.example".into(),
+            ..row(Some("PrimaryMailBox"), "Succeeded")
+        }]);
+        let found = coverage(&[first, clean(&other)]);
+        let alex = found
+            .iter()
+            .find(|l| {
+                l.sub_type.is_none() && l.location.eq_ignore_ascii_case("alex@contoso.example")
+            })
+            .unwrap();
+        assert_eq!(alex.coverage, Coverage::Failed);
+        // An entry with no subtype that no run failed is left as it was:
+        // the rule is for the entry a failure leaves.
+        assert_eq!(
+            whole_entry(&[clean(&plain_pending), clean(&primary)]),
+            (Coverage::NotEstablished, 0)
+        );
+        // A subtype named only by a failure, in no row, counts among the
+        // subtypes a run must list.
+        let archive_only_failed = RunEvidence {
+            locations: Some(&primary),
+            errors: Some(&archive),
+            checked: true,
+        };
+        assert_eq!(
+            whole_entry(&[first, archive_only_failed, clean(&primary)]),
+            (Coverage::Failed, 0)
+        );
+        let failed_archive = RunEvidence {
+            locations: Some(&both),
+            errors: Some(&archive),
+            checked: true,
+        };
+        assert_eq!(whole_entry(&[first, failed_archive]), (Coverage::Failed, 0));
+        let unchecked = RunEvidence {
+            locations: Some(&both),
+            errors: Some(&[]),
+            checked: false,
+        };
+        assert_eq!(whole_entry(&[first, unchecked]), (Coverage::Failed, 0));
+        // A row with no subtype answers for itself, and is counted once.
+        let plain = rows(vec![
+            row(None, "Succeeded"),
+            row(Some("PrimaryMailBox"), "Succeeded"),
+        ]);
+        assert_eq!(
+            whole_entry(&[first, clean(&plain)]),
+            (Coverage::SearchedInFull, 1)
+        );
     }
 
     #[test]

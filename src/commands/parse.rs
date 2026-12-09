@@ -321,7 +321,7 @@ pub fn coverage(
                     warnings,
                     "warning: run {} cannot show a location searched in full: its Locations or \
                      Statistics file is missing, lacks a column or has a row that cannot be \
-                     read; only its failures are counted",
+                     read; only its failures are counted, and the rows it names",
                     index + 1
                 );
             }

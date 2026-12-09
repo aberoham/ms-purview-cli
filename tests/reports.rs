@@ -560,6 +560,32 @@ async fn an_uncommon_word_in_the_query_is_named_in_the_plan() {
         .contains("\"uncommonWords\":[\"Brindlewick\"]"));
 }
 
+/// #53: a report's name can hold part of the search's query, which another
+/// person may have written, so `--wrap-untrusted` wraps its plan body.
+#[tokio::test]
+async fn wrap_untrusted_wraps_the_body_of_a_report_plan() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            setup.search(),
+            json!({"value": []}),
+            estimate("succeeded", json!(GIB)),
+        )
+        .await;
+    let run = setup
+        .run(&[
+            "--json",
+            "--dry-run",
+            "--wrap-untrusted",
+            "--name",
+            "orders report",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let name = run.json()["results"]["plan"]["body"]["displayName"].clone();
+    assert!(name.as_str().unwrap().starts_with("[UNTRUSTED:"), "{name}");
+}
+
 /// An agreed term is shown in the plan and sent in the report's
 /// description, after any override's reason.
 #[tokio::test]

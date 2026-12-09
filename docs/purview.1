@@ -2053,6 +2053,31 @@ In JSON and JSONL output, wrap non-empty strings under user-controlled keys
 in
 .Li [UNTRUSTED:<id>]...[/UNTRUSTED:<id>]
 markers using one random per-run identifier.
+.Cm case create ,
+and
+.Cm search create
+without sources, leave unwrapped the name, description and query they made
+from their own flags and
+.Pa config.json :
+a string in the command's document that equals, byte for byte, the one its
+plan's request body has under the same key.
+An answer from the service that differs from what was sent is wrapped.
+Every other command wraps as before, a write command whose request can hold
+text read from the tenant among them, such as
+.Cm report ,
+whose name can hold part of the search's query when
+.Li naming.export_name
+uses it.
+The text left unwrapped is the operator's own: the flags, the naming templates
+and marker of
+.Pa config.json ,
+and the signed-in account's address.
+A value that holds a web address is always wrapped.
+The address fields and the item class stay wrapped in every command, because a
+sender chooses an address's local part and an item's class, and so does the
+record of a case that
+.Fl -reuse-existing
+found.
 A command's JSON envelope carries an
 .Li untrustedNotice
 field explaining the markers.

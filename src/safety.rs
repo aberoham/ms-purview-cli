@@ -50,6 +50,7 @@ pub struct WritePlan {
     /// Text the person must type at the terminal to approve, instead of
     /// `y`: the case name for `case close`.
     typed: Option<String>,
+    own_text: bool,
     /// The bodies of the `AddSource` requests that follow a search create,
     /// in send order; empty for a single request.
     sources: Vec<Vec<u8>>,
@@ -154,6 +155,7 @@ impl WritePlan {
             blocked: input.blocked,
             reuse_hint: None,
             typed: None,
+            own_text: false,
             sources: Vec::new(),
         })
     }
@@ -203,6 +205,17 @@ impl WritePlan {
     /// still approves it.
     pub fn with_typed_confirmation(mut self, text: String) -> Self {
         self.typed = Some(text);
+        self
+    }
+
+    /// The plan, marked as one whose name, description and query the
+    /// command made from the operator's own flags and `config.json` alone,
+    /// with no text read from the tenant: `--wrap-untrusted` then leaves
+    /// them unwrapped where the command's document repeats them (`sent`).
+    /// A plan whose body can hold tenant text, such as a report named
+    /// after a search's query, must not be marked.
+    pub fn with_own_text(mut self) -> Self {
+        self.own_text = true;
         self
     }
 
@@ -298,6 +311,17 @@ impl WritePlan {
             value["requests"] = Value::Array(requests);
         }
         value
+    }
+
+    /// The name, description and query this plan's first request sends,
+    /// which `--wrap-untrusted` leaves unwrapped in the command's own
+    /// document; nothing unless the plan is marked `with_own_text`.
+    pub fn sent(&self) -> crate::output::Sent {
+        if !self.own_text {
+            return crate::output::Sent::default();
+        }
+        let body = serde_json::from_slice::<Value>(&self.body).unwrap_or(Value::Null);
+        crate::output::Sent::of(&body)
     }
 
     /// The plan for a person. It is built from the JSON form after the
@@ -559,6 +583,7 @@ impl PendingSources {
                     blocked: None,
                     reuse_hint: None,
                     typed: None,
+                    own_text: false,
                     sources: Vec::new(),
                 },
                 approval: self.approval,

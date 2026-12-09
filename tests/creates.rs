@@ -443,6 +443,132 @@ async fn an_answer_that_differs_from_the_observed_one_is_a_warning() {
     assert!(stderr.contains("status is closing"), "{stderr}");
 }
 
+/// #53: with `--wrap-untrusted`, the text the command itself sent is left
+/// unwrapped where the document repeats it, and wrapped where Graph's
+/// answer differs from it.
+#[tokio::test]
+async fn wrap_untrusted_leaves_the_text_the_command_sent() {
+    let harness = signed_in().await;
+    mount_get(&harness, CASES, page(vec![])).await;
+    mount_post(&harness, CASES, created_case()).await;
+    // A dry run: the plan's own body.
+    let run = harness
+        .run(&case_create(&["--json", "--dry-run", "--wrap-untrusted"]))
+        .await;
+    let document = run.json();
+    assert_eq!(
+        document["results"]["plan"]["body"]["displayName"],
+        CASE_NAME
+    );
+    assert_eq!(
+        document["results"]["plan"]["body"]["description"],
+        CASE_DESCRIPTION
+    );
+    assert!(document.get("untrustedNotice").is_some());
+    // A refused plan (exit 3) is the same.
+    let run = harness
+        .run(&case_create(&["--json", "--wrap-untrusted"]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 3);
+    assert_eq!(run.json()["plan"]["body"]["displayName"], CASE_NAME);
+    // Applied: Graph's echo equals what was sent, so it is not wrapped.
+    let run = harness
+        .run(&case_create(&["--json", "--yes", "--wrap-untrusted"]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let document = run.json();
+    let results = &document["results"];
+    assert_eq!(results["plan"]["body"]["displayName"], CASE_NAME);
+    assert_eq!(results["result"]["displayName"], CASE_NAME);
+    assert_eq!(results["result"]["description"], CASE_DESCRIPTION);
+}
+
+#[tokio::test]
+async fn wrap_untrusted_leaves_the_query_search_create_sent() {
+    let harness = ready_for_search(created_search("\"orders-api\"")).await;
+    let run = harness
+        .run(&search_create(&["--json", "--dry-run", "--wrap-untrusted"]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let document = run.json();
+    let body = &document["results"]["plan"]["body"];
+    for key in ["displayName", "description", "contentQuery"] {
+        let text = body[key].as_str().unwrap();
+        assert!(!text.is_empty() && !text.contains("[UNTRUSTED:"), "{key}");
+    }
+    assert!(document.get("untrustedNotice").is_some());
+    // Applied: an equal echo of the name is left, and a query that Graph
+    // returns changed is wrapped.
+    let run = harness
+        .run(&search_create(&["--json", "--yes", "--wrap-untrusted"]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let result = run.json()["results"]["result"].clone();
+    assert_eq!(result["displayName"], "orders-api-mail");
+    let query = result["contentQuery"].as_str().unwrap();
+    assert!(query.starts_with("[UNTRUSTED:"), "{query}");
+}
+
+#[tokio::test]
+async fn wrap_untrusted_wraps_an_echo_that_differs_from_the_text_sent() {
+    let harness = signed_in().await;
+    mount_get(&harness, CASES, page(vec![])).await;
+    // Graph answers with another name, and with the name sent under
+    // another key.
+    let mut record = case(NEW_CASE, "Another name", "active");
+    record["description"] = json!(CASE_NAME);
+    mount_post(&harness, CASES, json_response(201, record)).await;
+    let run = harness
+        .run(&case_create(&["--json", "--yes", "--wrap-untrusted"]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let document = run.json();
+    let result = &document["results"]["result"];
+    for key in ["displayName", "description"] {
+        let text = result[key].as_str().unwrap();
+        assert!(text.starts_with("[UNTRUSTED:"), "{key}: {text}");
+    }
+    assert_eq!(
+        document["results"]["plan"]["body"]["displayName"],
+        CASE_NAME
+    );
+}
+
+/// A name that holds a web address is wrapped even when Graph's answer,
+/// once redacted, prints as the name sent.
+#[tokio::test]
+async fn wrap_untrusted_wraps_a_sent_name_that_holds_a_web_address() {
+    let harness = signed_in().await;
+    mount_get(&harness, CASES, page(vec![])).await;
+    let sent = "https://contoso.example/case";
+    let record = case(NEW_CASE, "https://contoso.example/case#note", "active");
+    mount_post(&harness, CASES, json_response(201, record)).await;
+    let run = harness
+        .run(&[
+            "case",
+            "create",
+            "--topic",
+            "Orders review",
+            "--name",
+            sent,
+            "--json",
+            "--yes",
+            "--wrap-untrusted",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let document = run.json();
+    for value in [
+        &document["results"]["plan"]["body"]["displayName"],
+        &document["results"]["result"]["displayName"],
+    ] {
+        assert!(
+            value.as_str().unwrap().starts_with("[UNTRUSTED:"),
+            "{value}"
+        );
+    }
+}
+
 // Flow 2: search create.
 
 #[tokio::test]

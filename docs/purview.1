@@ -63,6 +63,8 @@
 .Op Fl -kind Cm email | teams
 .Op Fl -exclude-from Ar ADDR
 .No ...
+.Op Fl -exclude-copilot
+.Op Fl -only-copilot
 .Op Fl -agreed-term Ar TEXT
 .No ...
 .Op Fl -kql Ar KQL
@@ -281,6 +283,8 @@
 .Op Fl -kind Cm email | teams
 .Op Fl -exclude-from Ar ADDR
 .No ...
+.Op Fl -exclude-copilot
+.Op Fl -only-copilot
 .Op Fl -agreed-term Ar TEXT
 .No ...
 .Op Fl -kql Ar KQL
@@ -2142,8 +2146,12 @@ The groups are ANDed in fixed order: terms, participants,
 .Fl -since ,
 .Fl -until ,
 .Fl -kind ,
-then each
-.Fl -exclude-from .
+each
+.Fl -exclude-from ,
+then
+.Fl -exclude-copilot
+or
+.Fl -only-copilot .
 The built query passes through the same parser as
 .Fl -kql .
 .Bl -tag -width Ds
@@ -2183,6 +2191,34 @@ Repeatable.
 Full email address to exclude; each value emits
 .Li NOT from:ADDR
 ANDed into the query.
+.It Fl -exclude-copilot
+Emits
+.Li NOT itemclass:IPM.SkypeTeams.Message.Copilot* ,
+which asks Purview to leave Microsoft 365 Copilot conversations
+.Pq a person's prompts and Copilot's answers
+out of what the search collects.
+Microsoft documents the property, the prefix search and the negation; that the
+restriction takes effect on a search is not yet observed, and the plan of
+.Cm search create
+says so.
+Check the Item class column of an item report before relying on it;
+.Li copilotItems
+in the result of
+.Cm export create
+counts the same column, and is 0 too when the report has no such column.
+Conflicts with
+.Fl -only-copilot .
+.It Fl -only-copilot
+Emits
+.Li itemclass:IPM.SkypeTeams.Message.Copilot* ,
+which asks Purview for Copilot conversations only, with the same caveat.
+The local readers leave these items out unless
+.Fl -include-copilot
+is given.
+Conflicts with
+.Fl -exclude-copilot
+and with
+.Fl -kind Cm email .
 .It Fl -agreed-term Ar TEXT
 Repeatable.
 Word or phrase agreed by the requester as a specific name for this command.
@@ -2196,8 +2232,9 @@ and
 Raw query in the guard's KQL subset.
 Conflicts with
 .Fl -term , Fl -participant , Fl -since , Fl -until , Fl -kind ,
+.Fl -exclude-from , Fl -exclude-copilot
 and
-.Fl -exclude-from .
+.Fl -only-copilot .
 .El
 .Sh ACTION OPTIONS
 .Cm estimate , report ,
@@ -2494,7 +2531,7 @@ restriction on a full address.
 is narrowed if any child is narrowed;
 .Li OR
 is narrowed only if every child is narrowed;
-.Li NOT , from\&: , to\&: , cc\&: , bcc\&: , kind\&: , sent
+.Li NOT , from\&: , to\&: , cc\&: , bcc\&: , kind\&: , itemclass\&: , sent
 and
 .Li date
 do not narrow.
@@ -2512,6 +2549,8 @@ with a phrase or word;
 .Li kind:microsoftteams
 or
 .Li kind:im ;
+.Li itemclass:IPM.SkypeTeams.Message.Copilot*
+and no other item class;
 .Li sent>=YYYY-MM-DD
 or
 .Li sent<=YYYY-MM-DD ,
@@ -3718,6 +3757,9 @@ conversations
 local readers omit them unless
 .Fl -include-copilot
 is passed, but an item export still downloads them.
+.Fl -exclude-copilot
+asks Purview to leave them out; that is documented and not yet observed to take
+effect.
 .It
 .Cm export read
 does not decompress Rich Text Format (RTF) bodies

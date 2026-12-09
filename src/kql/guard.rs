@@ -308,7 +308,10 @@ impl Classified<'_> {
                     *property == super::lexer::AddressProperty::Participants
                 }
                 LeafKind::Restriction(
-                    Restriction::Kind(_) | Restriction::Sent { .. } | Restriction::Date { .. },
+                    Restriction::Kind(_)
+                    | Restriction::CopilotClass
+                    | Restriction::Sent { .. }
+                    | Restriction::Date { .. },
                 ) => false,
                 kind => self
                     .text_class(kind)
@@ -425,6 +428,14 @@ impl Classified<'_> {
                     kind.name().to_owned(),
                     "not narrowing",
                     "a filter on the kind of item",
+                )
+            }
+            LeafKind::Restriction(Restriction::CopilotClass) => {
+                return restriction(
+                    "itemclass",
+                    super::lexer::COPILOT_CLASS.to_owned(),
+                    "not narrowing",
+                    "a filter on the item class",
                 )
             }
             LeafKind::Restriction(Restriction::Sent { comparison, date }) => {

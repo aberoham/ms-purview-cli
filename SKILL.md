@@ -104,6 +104,14 @@ Do not create a case from a guess.
   `export create` send it as the report's or export's description.
 - Narrow further with `--since`, `--until`, `--kind email|teams` and
   `--exclude-from`.
+- When the requester approved Teams messages and not Copilot
+  conversations, add `--exclude-copilot`. It asks Purview to leave them
+  out by item class; that is documented but not yet observed to take
+  effect, so check the Item class column of an item report and tell the
+  requester if any Copilot class is there. `copilotItems` in an export's
+  result counts that column, so a positive count shows them, but a 0 shows
+  nothing unless the report has the column. `--only-copilot` asks for those
+  conversations alone.
 
 ## Search named people and teams
 
@@ -364,7 +372,8 @@ says so when it applies. `parse items`, `parse profile`, `export index` and
 `export read` the export's `--report`: an item is then left out by its
 report row's class before it is read. Without a row, only the `.msg`'s own
 class decides, and whether that always matches the report's is not known. A
-query cannot leave them out yet, so an export still downloads them: treat
+query with `--exclude-copilot` asks Purview to leave them out, but that is
+not yet observed to take effect, so an export may still download them: treat
 every Teams export as holding Copilot conversations, and remove the export
 folder once it has been read. Under `--include-copilot`,
 `--class IPM.SkypeTeams.Message` matches them too, because `--class` is a

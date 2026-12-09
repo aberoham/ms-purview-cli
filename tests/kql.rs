@@ -315,12 +315,93 @@ async fn kql_conflicts_with_every_query_flag() {
         &["--until", "2025-01-01"][..],
         &["--kind", "email"][..],
         &["--exclude-from", "alex@contoso.example"][..],
+        &["--exclude-copilot"][..],
+        &["--only-copilot"][..],
     ] {
         let mut args = vec!["--json", "kql", "--kql", "orders-api"];
         args.extend_from_slice(flag);
         let (code, _, _, value) = run(None, &args).await;
         assert_eq!(code, 1, "{flag:?}");
         assert_eq!(value.unwrap()["error"]["code"], "CommandFailed");
+    }
+}
+
+/// #34: the two Copilot flags build the one `itemclass:` restriction the
+/// guard accepts, which never narrows a query.
+#[tokio::test]
+async fn the_copilot_flags_build_an_item_class_restriction() {
+    let (code, _, _, value) = run(
+        None,
+        &["--json", "kql", "--term", "orders-api", "--exclude-copilot"],
+    )
+    .await;
+    assert_eq!(code, 0);
+    let results = value.unwrap()["results"].clone();
+    assert_eq!(
+        results["kql"],
+        "\"orders-api\" AND NOT itemclass:IPM.SkypeTeams.Message.Copilot*"
+    );
+    let leaf = &results["leaves"][1];
+    assert_eq!(leaf["field"], "itemclass");
+    assert_eq!(leaf["negated"], true);
+    let (code, _, _, value) = run(
+        None,
+        &["--json", "kql", "--term", "orders-api", "--only-copilot"],
+    )
+    .await;
+    assert_eq!(code, 0);
+    assert_eq!(
+        value.unwrap()["results"]["kql"],
+        "\"orders-api\" AND itemclass:IPM.SkypeTeams.Message.Copilot*"
+    );
+    // Alone, the restriction does not narrow the query.
+    let (code, _, _, value) = run(None, &["--json", "kql", "--only-copilot"]).await;
+    assert_eq!(code, 1);
+    assert_eq!(value.unwrap()["error"]["code"], "GenericQuery");
+    // The two flags conflict, and so do --only-copilot and --kind email.
+    for args in [
+        &[
+            "--term",
+            "orders-api",
+            "--exclude-copilot",
+            "--only-copilot",
+        ][..],
+        &["--term", "orders-api", "--only-copilot", "--kind", "email"][..],
+    ] {
+        let mut all = vec!["--json", "kql"];
+        all.extend_from_slice(args);
+        let (code, _, _, value) = run(None, &all).await;
+        assert_eq!(code, 1, "{args:?}");
+        assert_eq!(value.unwrap()["error"]["code"], "CommandFailed");
+    }
+    // In a raw query the property takes that one value, in any case.
+    let (code, _, _, _) = run(
+        None,
+        &[
+            "--json",
+            "kql",
+            "--kql",
+            "orders-api AND NOT ItemClass:ipm.skypeteams.message.copilot*",
+        ],
+    )
+    .await;
+    assert_eq!(code, 0);
+    for query in [
+        "orders-api AND itemclass:IPM.Note",
+        "orders-api AND itemclass:IPM.SkypeTeams.Message.Copilot.BizChat",
+        "orders-api AND itemclass:\"IPM.SkypeTeams.Message.Copilot\"",
+    ] {
+        let (code, _, _, value) = run(None, &["--json", "kql", "--kql", query]).await;
+        assert_eq!(code, 1, "{query}");
+        let error = value.unwrap()["error"].clone();
+        assert_eq!(error["code"], "KqlNotUnderstood", "{query}");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("itemclass takes only IPM.SkypeTeams.Message.Copilot*"),
+            "{error}"
+        );
     }
 }
 

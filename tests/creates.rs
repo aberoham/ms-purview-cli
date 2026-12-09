@@ -848,6 +848,99 @@ async fn a_search_that_can_match_teams_warns_of_copilot_conversations() {
     assert!(!copilot(&run), "{}", run.stdout());
 }
 
+/// #34: `--exclude-copilot` and `--only-copilot` put the item class
+/// restriction in the query, and the plan says what is asked for as an
+/// effect and that it is not yet observed to take effect.
+#[tokio::test]
+async fn the_copilot_flags_show_in_the_plan_as_an_effect_and_a_warning() {
+    for (flag, query, effect, warning) in [
+        (
+            "--exclude-copilot",
+            "NOT itemclass:IPM.SkypeTeams.Message.Copilot*",
+            "Asks Purview to leave out Microsoft 365 Copilot conversations",
+            "asks Purview to leave out Microsoft 365 Copilot conversations",
+        ),
+        (
+            "--only-copilot",
+            "AND itemclass:IPM.SkypeTeams.Message.Copilot*",
+            "Asks Purview for Microsoft 365 Copilot conversations only",
+            "asks Purview for Microsoft 365 Copilot conversations only",
+        ),
+    ] {
+        let harness = ready_for_search(created_search("x")).await;
+        let run = harness.run(&search_create(&["--json", flag])).await;
+        assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+        let plan = run.json()["plan"].clone();
+        let sent = plan["body"]["contentQuery"].as_str().unwrap();
+        assert!(sent.ends_with(query), "{sent}");
+        let effects = plan["effects"].to_string();
+        assert!(effects.contains(effect), "{effects}");
+        assert!(
+            effects.contains("not yet observed to take effect"),
+            "{effects}"
+        );
+        let warnings = plan["warnings"].to_string();
+        assert!(warnings.contains(warning), "{warnings}");
+        assert!(
+            warnings.contains("not yet observed to take effect"),
+            "{warnings}"
+        );
+        // The usual warning, that a Teams search also finds them, gives
+        // way to the one about the restriction.
+        assert!(
+            !warnings.contains("also finds Microsoft 365 Copilot"),
+            "{warnings}"
+        );
+    }
+    // An email search with --exclude-copilot still says what it sends, and
+    // a raw query that contradicts itself says that it matches nothing.
+    let harness = ready_for_search(created_search("x")).await;
+    let run = harness
+        .run(&search_create(&[
+            "--json",
+            "--kind",
+            "email",
+            "--exclude-copilot",
+        ]))
+        .await;
+    let plan = run.json()["plan"].clone();
+    assert!(plan["effects"]
+        .to_string()
+        .contains("Asks Purview to leave out"));
+    assert!(plan["warnings"]
+        .to_string()
+        .contains("asks Purview to leave out"));
+    let harness = ready_for_search(created_search("x")).await;
+    let run = harness
+        .run(&[
+            "search",
+            "create",
+            CASE,
+            "--name",
+            "orders-api-mail",
+            "--kql",
+            "orders-api AND kind:email AND itemclass:IPM.SkypeTeams.Message.Copilot*",
+            "--json",
+        ])
+        .await;
+    let plan = run.json()["plan"].clone();
+    assert!(
+        plan["effects"]
+            .to_string()
+            .contains("Expected to match nothing"),
+        "{plan}"
+    );
+    assert!(plan["warnings"]
+        .to_string()
+        .contains("expected to match nothing"));
+    // A search without the flags has no such effect.
+    let harness = ready_for_search(created_search("x")).await;
+    let run = harness.run(&search_create(&["--json"])).await;
+    assert!(!run.json()["plan"]["effects"]
+        .to_string()
+        .contains("Copilot"));
+}
+
 /// A search that can match Teams messages warns that standard channel posts
 /// are not searched; one restricted to email does not.
 #[tokio::test]

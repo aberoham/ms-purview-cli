@@ -1147,7 +1147,7 @@ dependencies = [
 
 [[package]]
 name = "ms-purview-cli"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "assert_cmd",
  "async-trait",

@@ -1605,8 +1605,16 @@ names no subtype counts against every subtype of its location in that run.
 Every input must be an estimate, and the
 .Li Query
 repeated in each Locations file must match across every row of every run or the
-command fails; a run that gives no query is read with a warning, and two
-searches with the same query are not told apart.
+command fails; a run that gives no query is read with a warning.
+Two searches can share a query, so runs whose
+.Pa Summary-*.csv
+files give different search names or different case names are refused too.
+When several runs are given, one that gives no search name is read with a
+warning.
+A run whose locations, listed or recorded as failed, are not the first run's
+is read with a
+warning that counts the differences: the search's sources changed between the
+runs, or the runs are of two searches that share a name.
 .Pp
 Table columns:
 .Li LOCATION , SUBTYPE , COVERAGE , FULL , FAILED , RUNS , MESSAGE ,
@@ -1619,10 +1627,26 @@ JSON entries have
 .Li location , subType , coverage , runsSearchedInFull , runsFailed , runs ,
 and
 .Li failureMessage .
+The JSON envelope also has
+.Li allSearchedInFull ,
+true when at least one location is listed and every location listed, and every
+.Fl -mailbox ,
+has a run that shows it searched in full, and
+.Li locationsListed ,
+the number of distinct locations and subtypes that the runs' Locations files
+list or that a run records a failure for; an empty list with
+.Li allSearchedInFull
+true says that no location failed and each was searched in full.
+.Li sameSearchVerified
+is true for one run alone, or when every run gave a query, a search name and a
+case name.
+.Fl -results-only
+prints the list alone, without these keys.
 Without
 .Fl -json ,
 a last line on standard error counts the locations that failed in at least one
-run and those that no run shows searched in full.
+run and those that no run shows searched in full, and says whether every
+location listed was searched in full in at least one run.
 Exits 0 whatever is found.
 Accepts:
 .Bl -tag -width Ds -compact

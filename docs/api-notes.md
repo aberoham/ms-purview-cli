@@ -969,3 +969,16 @@ Downloads from field use, through `download` and `operation get --check`.
   The `report` and `export create` plans say to download within about two weeks.
 - **Not checked:** the exact cut-off; whether a 400 can mean something else on a file
   that has not expired; whether reading the operation again gives a link that works.
+
+### #133: what an estimate's Summary says of its search
+
+Read with `parse summary` from estimate zips kept from field use. Local reads only;
+nothing was sent.
+
+- **Names.** Each estimate's Summary file had the rows `Case Name`, `Search Name`, `Job ID`
+  and `Is retry`. (Observed) `parse coverage` compares the first two across its runs.
+- **Two searches with one query.** Estimates of two searches whose queries were equal and
+  whose sources differed were accepted as runs of one query by v0.7.1. (Observed, as
+  reported in #133)
+- **Not checked:** what the Summary of an estimate gives after its search or case is
+  renamed; whether `Job ID` is the same for two estimates of one search.

@@ -492,3 +492,319 @@ async fn a_failure_absent_from_a_clean_run_stays_failed_and_another_status_shows
     );
     assert_eq!(found.results().len(), 3);
 }
+
+/// An estimate zip as `estimate` writes, with a Summary file that names
+/// the case and the search.
+fn estimate_of(dir: &Path, name: &str, case: &str, search: &str, locations: &[String]) -> PathBuf {
+    let summary = format!("Case Name,{case},\r\nSearch Name,{search},\r\n");
+    with_summary(dir, name, &summary, locations)
+}
+
+/// An estimate zip with no failure and the Summary file `summary`.
+fn with_summary(dir: &Path, name: &str, summary: &str, locations: &[String]) -> PathBuf {
+    let path = dir.join(name);
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    let files = [
+        (
+            "Locations-2026-01-05_09-00-00.csv",
+            format!("{LOCATIONS}\r\n{}", locations.concat()),
+        ),
+        (
+            "Statistics-2026-01-05_09-00-00.csv",
+            format!("{STATISTICS}\r\n"),
+        ),
+        ("Summary-2026-01-05_09-00-00.csv", summary.to_owned()),
+    ];
+    for (entry, text) in files {
+        writer.start_file(entry, options).unwrap();
+        writer.write_all(text.as_bytes()).unwrap();
+    }
+    writer.finish().unwrap();
+    path
+}
+
+#[tokio::test]
+async fn runs_with_no_failure_say_that_every_location_was_searched_in_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = [
+        row(ALEX, PRIMARY, "Succeeded", "q"),
+        row(ALEX, "ArchiveMailBox", "Succeeded", "q"),
+    ];
+    let first = estimate_of(dir.path(), "first.zip", "Orders", "Alex", &rows);
+    let second = estimate_of(dir.path(), "second.zip", "Orders", "Alex", &rows);
+    let paths = [first.to_str().unwrap(), "--also", second.to_str().unwrap()];
+    let found = run(dir.path(), &[paths[0], paths[1], paths[2], "--json"]).await;
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    assert_eq!(found.stderr, "");
+    let document = found.document.as_ref().unwrap();
+    assert_eq!(document["count"], 0);
+    assert_eq!(document["allSearchedInFull"], true);
+    assert_eq!(document["locationsListed"], 2);
+    assert_eq!(document["sameSearchVerified"], true);
+    let table = run(dir.path(), &paths).await;
+    assert!(
+        table.stderr.contains(
+            "2 runs of one query: no location is recorded as failed in any; every one of the 2 locations \
+             listed was searched in full in at least one run"
+        ),
+        "{}",
+        table.stderr
+    );
+    // The list alone has nowhere to carry the statement.
+    let only = run(dir.path(), &[paths[0], "--json", "--results-only"]).await;
+    assert_eq!(only.document, Some(serde_json::json!([])));
+    // A mailbox that no run lists is not shown searched in full.
+    let named = run(dir.path(), &[paths[0], "--mailbox", BLAKE, "--json"]).await;
+    assert_eq!(named.document.as_ref().unwrap()["allSearchedInFull"], false);
+    let named = run(dir.path(), &[paths[0], "--mailbox", BLAKE]).await;
+    assert!(
+        named.stderr.contains(
+            "each of the 2 locations listed was searched in full in at least one run; 1 of \
+             the mailboxes named are in no run, so they are not shown searched in full"
+        ),
+        "{}",
+        named.stderr
+    );
+}
+
+#[tokio::test]
+async fn all_searched_in_full_needs_every_location_shown_so_by_some_run() {
+    let dir = tempfile::tempdir().unwrap();
+    // A failure that a second run covered: every location is still shown
+    // searched in full.
+    let first = estimate_of(
+        dir.path(),
+        "first.zip",
+        "Orders",
+        "Alex",
+        &[row(ALEX, PRIMARY, "Failed", "q")],
+    );
+    let second = estimate_of(
+        dir.path(),
+        "second.zip",
+        "Orders",
+        "Alex",
+        &[row(ALEX, PRIMARY, "Succeeded", "q")],
+    );
+    let paths = [first.to_str().unwrap(), "--also", second.to_str().unwrap()];
+    let covered = run(dir.path(), &[paths[0], paths[1], paths[2], "--json"]).await;
+    let document = covered.document.as_ref().unwrap();
+    assert_eq!(document["count"], 1);
+    assert_eq!(document["allSearchedInFull"], true);
+    let alone = run(dir.path(), &[paths[0], "--json"]).await;
+    assert_eq!(alone.document.as_ref().unwrap()["allSearchedInFull"], false);
+    // No failure is not enough: a run with a row it cannot read cannot
+    // show a location searched in full, and neither can a status that is
+    // not Succeeded or a run that lists nothing.
+    let unchecked = estimate(
+        dir.path(),
+        "unchecked.zip",
+        &[
+            format!("Exchange,Mailbox,,1,Mailbox,{PRIMARY},0,0,Succeeded,,q\r\n"),
+            row(ALEX, PRIMARY, "Succeeded", "q"),
+        ],
+        Some(&[]),
+    );
+    let other_status = estimate(
+        dir.path(),
+        "status.zip",
+        &[row(ALEX, PRIMARY, "Pending", "q")],
+        Some(&[]),
+    );
+    let empty = estimate(dir.path(), "empty.zip", &[], Some(&[]));
+    for path in [&unchecked, &other_status, &empty] {
+        let found = run(dir.path(), &[path.to_str().unwrap(), "--json"]).await;
+        let document = found.document.as_ref().unwrap();
+        assert_eq!(document["count"], 0, "{path:?}");
+        assert_eq!(document["allSearchedInFull"], false, "{path:?}");
+    }
+    for (path, line) in [
+        (
+            &other_status,
+            "1 runs of one query: no location is recorded as failed in any; 1 of the 1 \
+             locations listed have no run that shows them searched in full (--all lists each)",
+        ),
+        (
+            &empty,
+            "1 runs of one query: no location is recorded as failed in any; no run lists a \
+             location, so none is shown searched in full",
+        ),
+    ] {
+        let table = run(dir.path(), &[path.to_str().unwrap()]).await;
+        assert!(table.stderr.contains(line), "{}", table.stderr);
+    }
+}
+
+#[tokio::test]
+async fn estimates_of_two_searches_with_one_query_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mailbox = [row(ALEX, PRIMARY, "Succeeded", "q")];
+    let first = estimate_of(dir.path(), "first.zip", "Orders", "Alex mailbox", &mailbox);
+    let refused = |found: &Run, earlier: usize, later: usize, kind: &str| {
+        assert_eq!(found.code, 1);
+        assert_eq!(found.stderr, "");
+        let message = found.document.as_ref().unwrap()["error"]["message"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            message,
+            format!(
+                "run {earlier} and run {later} are estimates of different searches (their \
+                 Summary files give different {kind} names), so their locations cannot be \
+                 compared"
+            )
+        );
+    };
+    for (case, search, kind) in [
+        ("Orders", "Alex and OneDrive", "search"),
+        ("Returns", "Alex mailbox", "case"),
+    ] {
+        let other = estimate_of(dir.path(), "other.zip", case, search, &mailbox);
+        let paths = [first.to_str().unwrap(), "--also", other.to_str().unwrap()];
+        let found = run(dir.path(), &[paths[0], paths[1], paths[2], "--json"]).await;
+        refused(&found, 1, 2, kind);
+    }
+    // Each name is compared with the first run that gives it: a run with
+    // no Summary, or with a case name and no search name, hides nothing.
+    let bare = estimate(dir.path(), "bare.zip", &mailbox, Some(&[]));
+    let other = estimate_of(dir.path(), "other.zip", "Returns", "Alex mailbox", &mailbox);
+    let found = run(
+        dir.path(),
+        &[
+            bare.to_str().unwrap(),
+            "--also",
+            first.to_str().unwrap(),
+            "--also",
+            other.to_str().unwrap(),
+            "--json",
+        ],
+    )
+    .await;
+    refused(&found, 2, 3, "case");
+    let case_only = with_summary(dir.path(), "case.zip", "Case Name,Returns,\r\n", &mailbox);
+    let found = run(
+        dir.path(),
+        &[
+            case_only.to_str().unwrap(),
+            "--also",
+            first.to_str().unwrap(),
+            "--json",
+        ],
+    )
+    .await;
+    refused(&found, 1, 2, "case");
+}
+
+#[tokio::test]
+async fn runs_that_list_different_locations_or_name_no_search_are_warned_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = estimate_of(
+        dir.path(),
+        "first.zip",
+        "Orders",
+        "Alex",
+        &[
+            row(ALEX, PRIMARY, "Succeeded", "q"),
+            row(BLAKE, PRIMARY, "Succeeded", "q"),
+        ],
+    );
+    // Run 2 gives no search name, lacks blake, and adds casey and a second
+    // spelling of alex, which is the same location.
+    let second = estimate(
+        dir.path(),
+        "second.zip",
+        &[
+            row("ALEX@contoso.example", "primarymailbox", "Succeeded", "q"),
+            row(CASEY, PRIMARY, "Succeeded", "q"),
+        ],
+        Some(&[]),
+    );
+    let found = run(
+        dir.path(),
+        &[
+            first.to_str().unwrap(),
+            "--also",
+            second.to_str().unwrap(),
+            "--json",
+        ],
+    )
+    .await;
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    assert!(
+        found.stderr.contains(
+            "warning: run 2 does not give its search's name, so it could not be checked to be \
+             an estimate of the same search as the others"
+        ),
+        "{}",
+        found.stderr
+    );
+    assert!(
+        found.stderr.contains(
+            "warning: run 2 has 1 locations that run 1 does not, and lacks 1 that run 1 has"
+        ),
+        "{}",
+        found.stderr
+    );
+    for name in [ALEX, BLAKE, CASEY] {
+        assert!(!found.stderr.contains(name), "{}", found.stderr);
+    }
+    let document = found.document.as_ref().unwrap();
+    assert_eq!(document["locationsListed"], 3);
+    // Run 2 gave no search name, so the runs were not shown to be of one
+    // search.
+    assert_eq!(document["sameSearchVerified"], false);
+    // Nor are they when a run gives the search's name and not its case's.
+    let rows = [row(ALEX, PRIMARY, "Succeeded", "q")];
+    let no_case = with_summary(dir.path(), "nocase.zip", "Search Name,Alex,\r\n", &rows);
+    let whole = estimate_of(dir.path(), "whole.zip", "Orders", "Alex", &rows);
+    let found = run(
+        dir.path(),
+        &[
+            no_case.to_str().unwrap(),
+            "--also",
+            whole.to_str().unwrap(),
+            "--json",
+        ],
+    )
+    .await;
+    let document = found.document.as_ref().unwrap();
+    assert_eq!(document["allSearchedInFull"], true);
+    assert_eq!(document["sameSearchVerified"], false);
+    // One run alone has nothing to be compared with.
+    let alone = run(dir.path(), &[second.to_str().unwrap(), "--json"]).await;
+    assert_eq!(alone.stderr, "");
+    assert_eq!(alone.document.as_ref().unwrap()["sameSearchVerified"], true);
+    // A failure with no Locations row that the rerun lists, under another
+    // subtype, is no difference between the runs.
+    let failed = estimate(
+        dir.path(),
+        "failed.zip",
+        &[row(ALEX, PRIMARY, "Succeeded", "q")],
+        Some(&[error(BLAKE, "")]),
+    );
+    let rerun = estimate(
+        dir.path(),
+        "rerun.zip",
+        &[
+            row(ALEX, PRIMARY, "Succeeded", "q"),
+            row(BLAKE, PRIMARY, "Succeeded", "q"),
+        ],
+        Some(&[]),
+    );
+    let found = run(
+        dir.path(),
+        &[
+            failed.to_str().unwrap(),
+            "--also",
+            rerun.to_str().unwrap(),
+            "--json",
+        ],
+    )
+    .await;
+    assert!(
+        !found.stderr.contains("locations that run 1"),
+        "{}",
+        found.stderr
+    );
+}

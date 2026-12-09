@@ -293,7 +293,14 @@ These failures can be transient. After a second estimate of the same search,
 `purview parse coverage <zip> --also <zip-of-the-rerun>` says which failed
 locations another run searched in full (`searchedInFull`) and which no run
 did (`failed`); add `--mailbox <address>` for each mailbox that matters, and
-treat `notEstablished` as not searched.
+treat `notEstablished` as not searched. Under `--json`, `allSearchedInFull:
+true` is the statement for a search record that every location listed was
+searched in full in at least one run; an empty `results` alone is not, so
+do not pass `--results-only` here. Give it estimates of one search only: it
+refuses runs whose Summary files name different searches, and warns when
+the runs list different locations. Rely on `allSearchedInFull` only with
+`sameSearchVerified: true`; when it is false, a run gave no query, search
+name or case name and the runs were not shown to be of one search.
 
 Exit 5 means the wait ended before the operation finished; the service
 carries on. Resume with `purview operation get <case> <operation-id> --wait --check`.

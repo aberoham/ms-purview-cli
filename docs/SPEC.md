@@ -999,8 +999,29 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
   "failureMessage"}`. Every path must be an estimate (`NotAReportZip` otherwise), and the
   `Query` of every row of every run must be equal or the command fails; a run without one is
   a warning. Warnings are written only once every run has been read and checked.
-  A zip does not say which search it is of, so the query is the only check that the runs
-  belong together. Errors and warnings name a run by its position, never its path. Exit 0
+  Two searches can share a query and differ in their sources (Observed, #133), so the
+  runs' Summary files, which give `Search Name` and `Case Name` (Observed), are compared
+  too: runs whose `Search Name` differs, or whose `Case Name` differs, are refused (each
+  name against the first run that gives it; the error says which kind of name differed
+  and repeats neither), and a run that gives no `Search Name` is a warning when there are
+  several runs. A search or case renamed between two runs is refused the same way. A run
+  whose set of locations (those its Locations file lists and those it records a failure
+  for, compared ignoring case and subtype) is not the first run's is a warning that counts
+  the locations added and lacking and names none: the search's sources changed, or the
+  runs are of two searches that share a name. Under `--json` the envelope also has
+  `allSearchedInFull`, `locationsListed` (the distinct locations and subtypes that any
+  run's Locations file lists or that any run records a failure for; a location that no
+  Locations file lists and no failure names is not known to the command) and
+  `sameSearchVerified` (true for one run alone, or when every run gave a query, a
+  search name and a case name, so that the checks above covered every run). `allSearchedInFull` is true
+  when at least one location is listed and every location listed, and every `--mailbox`,
+  is `searchedInFull`; an empty `results` with `allSearchedInFull: true` is the positive
+  statement that no location failed and each was searched in full, and it is a statement
+  about one search only with `sameSearchVerified: true`. A failure that names no subtype
+  keeps its own entry, which no later run can show searched in full, so such a failure
+  leaves `allSearchedInFull` false. `--results-only` prints the list alone, without these
+  keys. Without `--json` the last stderr line says the same in words. Errors and warnings
+  name a run by its position, never its path. Exit 0
   whatever is found. A `<case> <search>` form, and naming in `estimate`'s result the
   locations that also failed before, are not built.
 - `parse summary <zip>`

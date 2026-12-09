@@ -635,7 +635,12 @@ Output:
   including …` (names Observed). Each is `true` or `false` as the row says, in any case,
   and `null` when the file has no such row or its value is neither. They record which
   feature set the search ran under and what "All people and groups" took in; a setting's
-  name does not show what a search then lists for a person who has left (Derived, #78);
+  name does not show what a search then lists for a person who has left (Derived, #78).
+  `operation get --check` on an estimate adds the same object to the operation's JSON
+  record as `settings`, under the same rule for absence (#139); Graph's operation has no
+  property of that name (Docs), and one that came under it on an estimate is replaced or
+  removed, while any other operation's record is left as it came. The table does not show
+  the flags;
 - the 10 locations with most hits, and `failedLocations`;
 - the path of every file written.
 

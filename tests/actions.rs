@@ -1702,6 +1702,8 @@ async fn check_reads_the_evidence_and_a_later_download_reuses_it() {
         run.stderr()
     );
     assert_eq!(run.json()["results"]["collection"], "incomplete");
+    // The fixture zip has no Settings file.
+    assert!(run.json()["results"].get("settings").is_none());
     assert_eq!(setup.downloads().await.len(), 1);
 
     let run = setup.run_raw(&["--json", "download", CASE, OP]).await;
@@ -1715,6 +1717,121 @@ async fn check_reads_the_evidence_and_a_later_download_reuses_it() {
         .await;
     assert_eq!(run.json()["results"]["collection"], "unchecked");
     assert_eq!(setup.downloads().await.len(), 1);
+}
+
+#[tokio::test]
+async fn check_shows_an_estimates_settings_as_estimate_does() {
+    let setup = Setup::new().await;
+    setup.operation(0, setup.succeeded()).await;
+    setup
+        .serve(estimate_zip_adding(
+            "Settings-2026-01-05_09-00-00.csv",
+            "\u{feff}\"Setting Name\",\"Value\",\"Description\"\r\n\
+             Premium features enabled,True,Whether Premium features are enabled\r\n\
+             \"\"\"All people and groups\"\" including guest users\",true\r\n\
+             \"\"\"All people and groups\"\" including departed users\",false\r\n",
+        ))
+        .await;
+    let expected = json!({
+        "premiumFeaturesEnabled": true,
+        "allPeopleAndGroups": {
+            "unlicensedAndOnPremisesUsers": null,
+            "guestUsers": true,
+            "sharedTeamsChannels": null,
+            "departedUsers": false,
+        },
+    });
+    let run = setup
+        .run_raw(&["--json", "operation", "get", CASE, OP, "--check"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(run.json()["results"]["settings"], expected);
+    // The flags are not tenant text: wrapping leaves them as they are.
+    let run = setup
+        .run_raw(&[
+            "--json",
+            "--wrap-untrusted",
+            "operation",
+            "get",
+            CASE,
+            OP,
+            "--check",
+        ])
+        .await;
+    assert_eq!(run.json()["results"]["settings"], expected);
+    // Without --check the zip is not read, though it is downloaded.
+    let run = setup
+        .run_raw(&["--json", "operation", "get", CASE, OP])
+        .await;
+    assert_eq!(run.json()["results"]["collection"], "unchecked");
+    assert!(run.json()["results"].get("settings").is_none());
+    // The table is unchanged: the flags are in the JSON alone.
+    let run = setup
+        .run_raw(&["operation", "get", CASE, OP, "--check"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(!run.stdout().to_lowercase().contains("premium"));
+}
+
+/// A `settings` that came in Graph's record is never shown as the
+/// file's: without the file read, the key is removed.
+#[tokio::test]
+async fn a_settings_key_in_graphs_record_is_not_shown() {
+    let setup = Setup::new().await;
+    let mut with_key = operation("running", json!([]));
+    with_key["settings"] = json!({"premiumFeaturesEnabled": "from the tenant"});
+    setup.operation(0, with_key).await;
+    for args in [
+        &["--json", "operation", "get", CASE, OP, "--check"][..],
+        &["--json", "operation", "get", CASE, OP][..],
+    ] {
+        let run = setup.run_raw(args).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        assert_eq!(run.json()["results"]["collection"], "unchecked");
+        assert!(run.json()["results"].get("settings").is_none());
+    }
+    // With the file read, the file's object replaces Graph's.
+    let setup = Setup::new().await;
+    let mut with_key = setup.succeeded();
+    with_key["settings"] = json!({"premiumFeaturesEnabled": "from the tenant"});
+    setup.operation(0, with_key).await;
+    setup
+        .serve(estimate_zip_adding(
+            "Settings-2026-01-05_09-00-00.csv",
+            "\u{feff}\"Setting Name\",\"Value\",\"Description\"\r\n\
+             Premium features enabled,false,x\r\n",
+        ))
+        .await;
+    let run = setup
+        .run_raw(&[
+            "--json",
+            "--wrap-untrusted",
+            "operation",
+            "get",
+            CASE,
+            OP,
+            "--check",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(
+        run.json()["results"]["settings"]["premiumFeaturesEnabled"],
+        false
+    );
+    // An operation of another action is Graph's record as it came: it
+    // has no `collection`, and a `settings` of its own is kept.
+    let setup = Setup::new().await;
+    let mut other = operation("running", json!([]));
+    other["action"] = json!("addToReviewSet");
+    other["@odata.type"] = json!("#microsoft.graph.security.ediscoveryAddToReviewSetOperation");
+    other["settings"] = json!("from the tenant");
+    setup.operation(0, other).await;
+    let run = setup
+        .run_raw(&["--json", "operation", "get", CASE, OP])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(run.json()["results"].get("collection").is_none());
+    assert_eq!(run.json()["results"]["settings"], "from the tenant");
 }
 
 #[tokio::test]

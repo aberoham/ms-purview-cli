@@ -237,7 +237,10 @@ pub struct CoverageRequest {
 /// Reads several estimates of one query and prints, for each location
 /// that failed in at least one of them, whether another run searched it
 /// in full, or `failed` when none did (`docs/SPEC.md` section 3.5). Each `--mailbox` is shown
-/// whatever was found, as `notEstablished` when no run lists it. Exit 0
+/// whatever was found, as `notEstablished` when no run lists it. The
+/// JSON envelope's `allSearchedInFull` and the last stderr line say
+/// whether every location listed, and every mailbox named, has a run that
+/// shows it searched in full (#133). Exit 0
 /// whatever is found. The paths are the user's own arguments and are not
 /// repeated: a run is named by its position.
 pub fn coverage(
@@ -269,10 +272,11 @@ pub fn coverage(
         }
         runs.push(files);
     }
-    // A zip does not say which search it is of. The query its Locations
-    // file repeats is the one check that the runs belong together; two
-    // searches can share a query.
+    // The query a Locations file repeats must be the same in every run;
+    // two searches can share a query, so `same_search` compares the names
+    // the Summary files give as well.
     let mut first: Option<(usize, &str)> = None;
+    let mut every_run_has_query = true;
     for (index, files) in runs.iter().enumerate() {
         let number = index + 1;
         if files.locations.as_ref().is_some_and(|l| l.mixed_queries) {
@@ -286,6 +290,7 @@ pub fn coverage(
             first,
         ) {
             (None, _) => {
+                every_run_has_query = false;
                 let _ = writeln!(
                     warnings,
                     "warning: run {number} does not give its query, so it could not be checked \
@@ -303,6 +308,8 @@ pub fn coverage(
             }
         }
     }
+    let every_run_named = same_search(&runs, &mut warnings)?;
+    location_set_warnings(&runs, &mut warnings);
     let evidence: Vec<RunEvidence<'_>> = runs
         .iter()
         .enumerate()
@@ -328,7 +335,6 @@ pub fn coverage(
             }
         })
         .collect();
-    let _ = env.stderr.write_all(&warnings);
     let all = estimate::coverage(&evidence);
     let named = |location: &LocationCoverage| {
         request
@@ -359,6 +365,7 @@ pub fn coverage(
             absent.push(mailbox);
         }
     }
+    let absent_count = absent.len();
     for mailbox in absent {
         shown.push(LocationCoverage {
             location: mailbox.clone(),
@@ -371,14 +378,33 @@ pub fn coverage(
         });
     }
     estimate::sort_coverage(&mut shown);
+    // Every location a run lists, and every mailbox named, has a run that
+    // shows it searched in full. A run that lists nothing shows nothing.
+    let listed = all.len();
+    let not_shown = all
+        .iter()
+        .filter(|l| l.coverage != Coverage::SearchedInFull)
+        .count();
+    let all_searched = listed > 0 && not_shown == 0 && absent_count == 0;
     if output.format == OutputFormat::Json {
         let count = shown.len();
-        return Ok(Produced::success(Some(output.untrusted_json_value(
-            serde_json::to_value(&shown)?,
-            count,
-            &env.redactor,
-        )?)));
+        let mut document =
+            output.untrusted_json_value(serde_json::to_value(&shown)?, count, &env.redactor)?;
+        // Under --results-only the document is the list alone.
+        if let (false, Some(envelope)) = (output.results_only, document.as_object_mut()) {
+            envelope.insert("allSearchedInFull".into(), all_searched.into());
+            envelope.insert("locationsListed".into(), listed.into());
+            // Whether the runs were shown to be of one search: one run
+            // alone, or a query, a search name and a case name from
+            // every run.
+            let verified = runs.len() == 1 || (every_run_named && every_run_has_query);
+            envelope.insert("sameSearchVerified".into(), verified.into());
+        }
+        // Only now, so that a failure above leaves standard error empty.
+        let _ = env.stderr.write_all(&warnings);
+        return Ok(Produced::success(Some(document)));
     }
+    let _ = env.stderr.write_all(&warnings);
     let text = |text: &str| crate::redact::shown(text, &env.redactor);
     let table: Vec<Vec<String>> = shown
         .iter()
@@ -395,13 +421,140 @@ pub fn coverage(
         })
         .collect();
     write_rows(&mut env.stdout, output, COVERAGE_COLUMNS, &table)?;
+    let failures = if failed_once == 0 {
+        "no location is recorded as failed in any".to_owned()
+    } else {
+        format!(
+            "{failed_once} locations failed in at least one, and {failed_always} of them have \
+             no run that shows them searched in full"
+        )
+    };
+    let mut whole =
+        if all_searched {
+            format!(
+            "every one of the {listed} locations listed was searched in full in at least one run"
+        )
+        } else if listed == 0 {
+            "no run lists a location, so none is shown searched in full".to_owned()
+        } else if not_shown == 0 {
+            format!(
+                "each of the {listed} locations listed was searched in full in at least one run"
+            )
+        } else {
+            format!(
+            "{not_shown} of the {listed} locations listed have no run that shows them searched \
+             in full{}",
+            if request.all { "" } else { " (--all lists each)" }
+        )
+        };
+    if absent_count > 0 {
+        whole.push_str(&format!(
+            "; {absent_count} of the mailboxes named are in no run, so they are not shown \
+             searched in full"
+        ));
+    }
     let _ = writeln!(
         env.stderr,
-        "{} runs of one query: {failed_once} locations failed in at least one, and \
-         {failed_always} of them have no run that shows them searched in full",
+        "{} runs of one query: {failures}; {whole}",
         runs.len()
     );
     Ok(Produced::success(None))
+}
+
+/// The value of a known key of a run's Summary file.
+fn summary_value<'a>(files: &'a ReportFiles, key: &str) -> Option<&'a str> {
+    files
+        .summary
+        .as_ref()
+        .and_then(|summary| summary.values.get(key))
+        .map(String::as_str)
+}
+
+/// Refuses runs whose Summary files name different searches, or different
+/// cases: two searches can share a query and differ in their sources, and
+/// then one's locations say nothing about the other's (#133). A run whose
+/// Summary gives no search name is a warning. The names are tenant text
+/// and are not repeated. Returns whether every run gave both names, so
+/// that the comparison covered them all. An estimate's Summary gives both
+/// names as `Search Name` and `Case Name` (Observed).
+fn same_search(runs: &[ReportFiles], warnings: &mut Vec<u8>) -> Result<bool> {
+    // The first run to give each name, and the name: a run that gives
+    // only one of the two is still compared on that one.
+    let mut searches: Option<(usize, &str)> = None;
+    let mut cases: Option<(usize, &str)> = None;
+    let mut every_run_named = true;
+    for (index, files) in runs.iter().enumerate() {
+        let number = index + 1;
+        let search = summary_value(files, "Search Name");
+        let case = summary_value(files, "Case Name");
+        every_run_named &= search.is_some() && case.is_some();
+        if search.is_none() && runs.len() > 1 {
+            let _ = writeln!(
+                warnings,
+                "warning: run {number} does not give its search's name, so it could not be \
+                 checked to be an estimate of the same search as the others"
+            );
+        }
+        let named = [
+            (search, &mut searches, "search"),
+            (case, &mut cases, "case"),
+        ];
+        for (name, first, kind) in named {
+            let Some(name) = name else { continue };
+            match *first {
+                None => *first = Some((number, name)),
+                Some((earlier, expected)) if expected != name => {
+                    return Err(PurviewError::message(format!(
+                        "run {earlier} and run {number} are estimates of different searches \
+                         (their Summary files give different {kind} names), so their \
+                         locations cannot be compared"
+                    )));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    Ok(every_run_named)
+}
+
+/// A warning for each run whose locations are not the first run's: the
+/// search's sources changed between the runs, or the runs are of two
+/// searches. A run's locations are those its Locations file lists and
+/// those it records a failure for, compared without regard to case or
+/// subtype, so that a location that failed with no row in one run and was
+/// listed by the rerun is not a difference. Counts only; a location is
+/// tenant text.
+fn location_set_warnings(runs: &[ReportFiles], warnings: &mut Vec<u8>) {
+    let keys = |files: &ReportFiles| -> std::collections::BTreeSet<String> {
+        let listed = files
+            .locations
+            .iter()
+            .flat_map(|locations| &locations.rows)
+            .map(|row| row.location.to_lowercase());
+        let failed = files
+            .failed_locations()
+            .into_iter()
+            .map(|failure| failure.location.to_lowercase());
+        listed.chain(failed).collect()
+    };
+    let Some((first, later)) = runs.split_first() else {
+        return;
+    };
+    let expected = keys(first);
+    for (index, files) in later.iter().enumerate() {
+        let found = keys(files);
+        let added = found.difference(&expected).count();
+        let lacking = expected.difference(&found).count();
+        if added + lacking > 0 {
+            let _ = writeln!(
+                warnings,
+                "warning: run {} has {added} locations that run 1 does not, and lacks \
+                 {lacking} that run 1 has; the runs may be estimates of different searches, \
+                 or of one search whose sources changed",
+                index + 2
+            );
+        }
+    }
 }
 
 /// An I/O error as a message that names the kind of path given (`noun`:

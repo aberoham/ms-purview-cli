@@ -442,7 +442,10 @@ is searched in full only where a run has a row for it with the status \
 Succeeded and no Statistics error; being absent from a run's failures shows \
 nothing. COVERAGE is searchedInFull, failed (a run records a failure and none \
 shows it searched in full), or notEstablished. The zips must be estimates whose Locations files repeat the \
-same query (a run that gives none is read with a warning); a zip does not say which search it is of.",
+same query (a run that gives none is read with a warning) and whose Summary files, where they give \
+a search name or a case name, give the same one (of several runs, one that gives no search name is read \
+with a warning). Under --json, allSearchedInFull is true when at least one location is listed and every location \
+listed, and every --mailbox, has a run that shows it searched in full; without --json the last line on standard error says so.",
         after_help = "\
 Examples:
   purview parse coverage <zip> --also <zip-of-the-rerun>

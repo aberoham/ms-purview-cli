@@ -24,7 +24,7 @@ use crate::model::valid::{CaseKey, SearchKey};
 use crate::model::wire::{OperationDetail, OperationRecord, OperationStatus};
 use crate::poll::Timing;
 use crate::report::estimate::{by_hits, Collection};
-use crate::report::volume::{Volume, VolumeLimits, VolumeUse};
+use crate::report::volume::{ShareOver, Volume, VolumeLimits, VolumeUse};
 use crate::report::{EvidenceOf, ReportFiles, ReportLimits};
 use crate::routes::{CaseId, OperationId, SearchId, WriteRoute};
 use crate::safety::{
@@ -396,6 +396,10 @@ impl WriteCommand for Estimate {
             &finished.record,
             finished.evidence.as_ref(),
             finished.collection,
+            match &self.shown {
+                Some((_, _, Some(list))) => ShareOver::Sources(sources_for_share(list)),
+                _ => ShareOver::Locations,
+            },
         );
         for line in volume.warnings() {
             let _ = writeln!(log, "{line}");
@@ -470,21 +474,47 @@ impl WriteCommand for Estimate {
     }
 }
 
+/// The sources of `list` for the share check: a OneDrive is not counted
+/// apart from its person when the list holds that person's mailbox, so
+/// that one person with their OneDrive is one source, whose mailbox
+/// would hold most of the hits of nearly every mail query.
+fn sources_for_share(list: &IntendedList) -> usize {
+    use crate::sources::Intended;
+    let sources = list.sources();
+    sources
+        .iter()
+        .filter(|source| match source {
+            Intended::OneDrive { id, .. } => !sources
+                .iter()
+                .any(|other| matches!(other, Intended::Mailbox { id: person, .. } if person == id)),
+            _ => true,
+        })
+        .count()
+}
+
 /// The volume check of a finished estimate (`docs/SPEC.md` section 6.9):
 /// its counts, and the hits per location when the zip was read. The
 /// counts of an estimate that failed, or whose status is not known, are
-/// not used: every limit is unchecked.
+/// not used: every limit is unchecked, except the share on a search over
+/// one source, which has no such check.
 fn volume_of(
     limits: VolumeLimits,
     record: &OperationRecord,
     evidence: Option<&ReportFiles>,
     collection: Collection,
+    share_over: ShareOver,
 ) -> Volume {
+    let check = |items, size, locations, all_searched| match share_over {
+        ShareOver::Locations => Volume::check(limits, items, size, locations, all_searched),
+        ShareOver::Sources(sources) => {
+            Volume::check_named(limits, (items, size), locations, all_searched, sources)
+        }
+    };
     if !matches!(
         record.status,
         OperationStatus::Succeeded | OperationStatus::PartiallySucceeded
     ) {
-        return Volume::check(limits, None, None, None, false);
+        return check(None, None, None, false);
     }
     let (items, size) = match record.detail() {
         Some(OperationDetail::Estimate(estimate)) => {
@@ -492,8 +522,7 @@ fn volume_of(
         }
         _ => (None, None),
     };
-    Volume::check(
-        limits,
+    check(
         items,
         size,
         evidence.and_then(|files| files.locations.as_ref()),

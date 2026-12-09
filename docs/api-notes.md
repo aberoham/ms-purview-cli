@@ -982,3 +982,18 @@ nothing was sent.
   reported in #133)
 - **Not checked:** what the Summary of an estimate gives after its search or case is
   renamed; whether `Job ID` is the same for two estimates of one search.
+
+### #132: how Locations rows share a label
+
+Read with `parse locations` from estimate zips kept from field use. Local reads only;
+nothing was sent.
+
+- **A search over every mailbox.** Many `Location` values had several rows: more than one
+  `PrimaryMailBox` row, `PrimaryMailBox` with `SystemMailbox` rows, and `PrimaryMailBox`
+  with an `ArchiveMailBox` row. (Observed) So one label carries a mailbox's primary,
+  archive and system locations.
+- **A search over one person** warned with `volume.warn_location_share` on each estimate
+  in field use of v0.7.1, one of the person's own locations holding most of the hits.
+  (Observed, as reported in #132)
+- **Not checked:** whether every row of a site, or of a OneDrive, carries one `Location`
+  value; the rows of a named mailbox that has an archive.

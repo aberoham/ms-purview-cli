@@ -827,11 +827,17 @@ that entry names
 .Li location
 .Pq wrapped by Fl -wrap-untrusted ,
 with
-.Li hits , totalHits , locations ,
+.Li hits , totalHits , locations , shareOf ,
 and
 .Li allCounted: false
 when some location's hits are unknown
 .Pq which also adds Li volume.warn_location_share No to Li volume.unchecked .
+On a search over named sources the hits are summed by source before the share
+is compared, so that the primary, archive and system locations of one mailbox
+count together
+.Pq Li shareOf: source ,
+and a search over one source, or over one person and their OneDrive, skips the
+check.
 Volume warnings never change the exit code.
 After an estimate of a named search, warns on standard error if
 .Pa Locations-*.csv

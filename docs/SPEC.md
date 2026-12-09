@@ -665,7 +665,7 @@ Settled in PR 2.3:
 - After the wait, `result.volume` holds the volume check of section 6.9: `exceeded`,
   `limits`, `over` (each limit passed, as `{"setting", "value", "limit"}`, with
   `locations` for the hits per location, and `location`, `hits`, `totalHits`,
-  `locations` and `allCounted` for the location share) and `unchecked`. `--no-wait` has no `volume`.
+  `locations`, `allCounted` and `shareOf` for the location share) and `unchecked`. `--no-wait` has no `volume`.
 - After approval and before the send, `WriteCommand::recheck` reads the search again
   through the same checks. A scope, sources or query that no longer pass refuse with the
   check's own code; a query or verdict that pass but differ from the plan refuse with
@@ -3089,9 +3089,9 @@ that differs from the one the plan showed, not only from the description, refuse
 After an estimate on a named search, the command compares the Locations file with the
 intended sources (`action::location_warnings`), because Graph once refused a source as
 present that its list did not show (`docs/api-notes.md`, PR 7.0). Which Locations column
-identifies a mailbox and a site, how a person's primary, archive and system mailbox rows
-map to one source are not yet observed (one named mailbox with no hits was listed,
-Observed, `docs/api-notes.md`),
+identifies a site is not yet observed (one named mailbox with no hits was listed, and a
+named mailbox's primary and system rows carried its address, Observed,
+`docs/api-notes.md`),
 so the comparison is by subtype, as warnings only: the number of distinct `Site` and
 `OneDriveSite` locations against the sites and OneDrives listed, and no mailbox location at
 all when the list has a mailbox.
@@ -3252,7 +3252,7 @@ write.
 |---|---|---|---|
 | `warn_hits` | 5,000 | `indexedItemCount` | A team running subject access requests stopped for a person above 5,000 items (issue #15; Assumption for other tenants) |
 | `warn_hits_per_location` | 1,000 | each `Locations-*.csv` row's `Count` | One mailbox with that many hits usually means the query matches a person's own name or address (Assumption) |
-| `warn_location_share` | 50 | the largest `Count` as a percentage of all rows' `Count`, a whole number from 1 to 100 | In field use `warn_hits_per_location` fired for a requester's own mailbox searched by their name and for busy shared mailboxes (Observed, #15); one location holding most of a modest total is the same pattern below that count (Assumption) |
+| `warn_location_share` | 50 | the largest `Count` (on a named search, the largest sum of one source's `Count`s) as a percentage of all rows' `Count`, a whole number from 1 to 100 | In field use `warn_hits_per_location` fired for a requester's own mailbox searched by their name and for busy shared mailboxes (Observed, #15); one location holding most of a modest total is the same pattern below that count (Assumption) |
 | `warn_location_share_min_hits` | 100 | the sum of the rows' `Count` | A floor, so that a search with a handful of hits does not warn (Assumption) |
 | `max_export_size` | `10GiB` | `indexedItemsSize` | The size threshold of the same team; an export held items on the order of gigabytes for a few thousand items (Observed) |
 | `export_items_per_estimated_item` | 10 | the export report's rows, against `indexedItemCount` | Exports with Teams context on held about 4 and 52 times the estimated count (Observed, two runs); 10 lets the first through and stops the second (section 3.5) |
@@ -3267,16 +3267,33 @@ location's hits are not known (the conditions that leave `warn_hits_per_location
 says the true share may be smaller, its entry has `allCounted: false`, and the key is also
 in `unchecked`. Estimates often succeed with some failed locations (Observed), so a check
 that waited for every count would seldom run. A total too large for a count leaves it
-`unchecked`. Its entry in `over` has `value`, the share in percent to one decimal place,
+`unchecked`. On a search over named sources (#132) the rows are first summed by their
+`Location`, compared ignoring case, and the share is compared by source: the primary and
+system locations of a named mailbox carry its address (Observed, PR 7.1), and on a search
+over every mailbox one `Location` value carried a mailbox's primary, archive and system
+rows (Observed, #132 in `docs/api-notes.md`), so on a search over one person
+a per-location check warned on nearly every estimate, one of that person's own locations
+holding most of the hits (Observed, #132). That every row of a site or of a OneDrive
+carries one `Location` value is an Assumption. "Two or more" is then of distinct `Location`
+values with a count, the stderr line says `the locations of one source hold … of N sources
+with a count` and points to `result.volume` alone, since no row of `parse locations` shows
+a source's sum, and a search whose intended list holds one
+source skips the check: nothing is warned, and the key is never `unchecked`. A person's
+OneDrive is not counted apart from the person when the list holds that person's mailbox,
+so one person with `--with-onedrive` is one source; with two or more sources a OneDrive's rows are still summed under their own
+`Location`. The entry's `shareOf` is `source` or
+`location`, and by source its `locations` counts the distinct `Location` values. Its entry in `over` has `value`, the share in percent to one decimal place,
 rounded up (51 of 101 hits is 50.5), and names the location as `location`, with its
 `hits`, the `totalHits`, the number of `locations` counted and `allCounted`: `location` is
-wrapped by `--wrap-untrusted`, and the stderr line names `parse locations` instead. `result.volume` carries the same (section 3.5). A count Graph did not give
+wrapped by `--wrap-untrusted`, and the stderr line names `parse locations` instead (by
+source, `result.volume` alone). `result.volume` carries the same (section 3.5). A count Graph did not give
 or gave as something other than a count (which also gets the warning of section 7.1) leaves
 that limit in `unchecked`. `warn_hits_per_location` is `unchecked`, and still in `over` when a
 readable row passed it, unless the estimate `succeeded`, the zip was read, `collection` is
 `complete` and every Locations row has a count. So a failed location in either file, a row with no location, a
 file with no `Count` column and a second Locations file all leave it `unchecked`. An estimate that did not succeed or
-partly succeed has every limit `unchecked` and prints no volume warning: its counts are not
+partly succeed has every limit `unchecked` (on a search over one source, every limit but
+`warn_location_share`, which it does not have) and prints no volume warning: its counts are not
 used. The warning never changes the exit code, `--strict` included.
 
 The estimate undercounts what a report or export collects. With Teams context on, exports

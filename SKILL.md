@@ -287,7 +287,10 @@ collection is a lower bound. Check `result.volume` on an estimate too: if
 one location holds more than half of the hits across two or more locations
 totalling at least 100 (`volume.warn_location_share` and
 `volume.warn_location_share_min_hits`), `result.volume.over` names it,
-which often points to a person's own mailbox or a busy shared mailbox.
+which often points to a person's own mailbox or a busy shared mailbox. On a
+search over named sources the share is compared by source (`shareOf:
+source`), and a search over one source, or one person and their OneDrive,
+has no such check.
 
 These failures can be transient. After a second estimate of the same search,
 `purview parse coverage <zip> --also <zip-of-the-rerun>` says which failed

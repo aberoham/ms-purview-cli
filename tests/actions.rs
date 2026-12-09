@@ -1349,6 +1349,81 @@ async fn a_search_over_named_people_compares_the_share_by_source() {
     assert!(!stderr.contains("alex@"), "{stderr}");
 }
 
+/// The estimate zip with one more entry.
+fn estimate_zip_adding(name: &str, body: &str) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(estimate_zip(false))).unwrap();
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut buffer);
+        for index in 0..zip.len() {
+            writer.raw_copy_file(zip.by_index(index).unwrap()).unwrap();
+        }
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(body.as_bytes()).unwrap();
+        writer.finish().unwrap();
+    }
+    buffer.into_inner()
+}
+
+#[tokio::test]
+async fn the_result_shows_the_settings_flags_when_the_zip_has_a_settings_file() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            fixture_value(&setup.harness, "search-get-mailboxes.json"),
+            json!({"value": []}),
+        )
+        .await;
+    setup.accept(&setup.key_form_location()).await;
+    setup.operation(0, setup.succeeded()).await;
+    setup
+        .serve(estimate_zip_adding(
+            "Settings-2026-01-05_09-00-00.csv",
+            "\u{feff}\"Setting Name\",\"Value\",\"Description\"\r\n\
+             Premium features enabled,True,Whether Premium features are enabled\r\n\
+             \"\"\"All people and groups\"\" including unlicensed and on-premises users\",true\r\n\
+             \"\"\"All people and groups\"\" including guest users\",true\r\n\
+             \"\"\"All people and groups\"\" including shared Teams channels\",true\r\n\
+             \"\"\"All people and groups\"\" including departed users\",false\r\n\
+             Include categories,false\r\n",
+        ))
+        .await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(
+        run.json()["results"]["result"]["settings"],
+        json!({
+            "premiumFeaturesEnabled": true,
+            "allPeopleAndGroups": {
+                "unlicensedAndOnPremisesUsers": true,
+                "guestUsers": true,
+                "sharedTeamsChannels": true,
+                "departedUsers": false,
+            },
+        })
+    );
+    // The zip is not read without the download, so there is nothing to show.
+    let run = setup.run(&["--json", "--yes", "--no-download"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let result = &run.json()["results"]["result"];
+    assert_eq!(result["collection"], "unchecked");
+    assert!(result.get("settings").is_none(), "{result}");
+}
+
+#[tokio::test]
+async fn the_result_has_no_settings_without_the_file() {
+    // The fixture zip has no Settings file.
+    let setup = Setup::new().await;
+    setup.ready(0, false).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let result = &run.json()["results"]["result"];
+    assert!(result.get("volume").is_some());
+    assert!(result.get("settings").is_none(), "{result}");
+}
+
 #[tokio::test]
 async fn a_failed_location_with_a_count_leaves_hits_per_location_unchecked() {
     let failed_row = format!(

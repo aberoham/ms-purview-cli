@@ -627,6 +627,15 @@ Output:
   quarters of its locations with hits (Observed, 29 November 2026), so `mailboxCount` is not
   the number of locations with hits;
 - `locationsSearched`, from `LocationCount` in `Summary-*.csv`;
+- `settings` (#131), from `Settings-*.csv`, absent when the zip was not read, holds
+  neither a Locations nor a Statistics file (it is then not read as evidence), or has no
+  such file: `premiumFeaturesEnabled`, from the row `Premium features enabled`, and
+  `allPeopleAndGroups`, with `unlicensedAndOnPremisesUsers`, `guestUsers`,
+  `sharedTeamsChannels` and `departedUsers`, from the rows named `"All people and groups"
+  including …` (names Observed). Each is `true` or `false` as the row says, in any case,
+  and `null` when the file has no such row or its value is neither. They record which
+  feature set the search ran under and what "All people and groups" took in; a setting's
+  name does not show what a search then lists for a person who has left (Derived, #78);
 - the 10 locations with most hits, and `failedLocations`;
 - the path of every file written.
 
@@ -652,7 +661,8 @@ Settled in PR 2.3:
 - `result` is `{"operationId", "operationStatus", "collection", "indexedItemCount",
   "indexedItemsSize", "unindexedItemCount", "mailboxCount", "locationsWithHits",
   "locationsSearched",
-  "topLocations", "failedLocations", "files"}`: the 10 locations with most hits (at least
+  "topLocations", "failedLocations", "files"}`, and `volume` and `settings` as described
+  above and below: the 10 locations with most hits (at least
   one), each failed location with `sources` (`locations`, `statistics` or both), and each
   file with its path, size, SHA-256 and download status. `--no-wait` gives `operationId`,
   `collection: unchecked` and `resume`, the commands that carry on.

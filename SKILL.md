@@ -291,6 +291,14 @@ which often points to a person's own mailbox or a busy shared mailbox. On a
 search over named sources the share is compared by source (`shareOf:
 source`), and a search over one source, or one person and their OneDrive,
 has no such check.
+`result.settings` records what the estimate's Settings file says: whether
+Premium features were enabled, and whether "All people and groups" took in
+departed users, guests, unlicensed and on-premises users, and shared Teams
+channels. Keep it with a search record; it does not show that a person who
+has left was searched (Derived). Only `estimate`'s own result has it: after
+`--no-wait` or a resumed wait, fetch the report with `purview operation get
+<case> <op> --wait --check`, then `purview parse summary <case> <op>` prints
+the same rows.
 
 These failures can be transient. After a second estimate of the same search,
 `purview parse coverage <zip> --also <zip-of-the-rerun>` says which failed

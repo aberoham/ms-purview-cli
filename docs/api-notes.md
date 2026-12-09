@@ -997,3 +997,19 @@ nothing was sent.
   (Observed, as reported in #132)
 - **Not checked:** whether every row of a site, or of a OneDrive, carries one `Location`
   value; the rows of a named mailbox that has an archive.
+
+### #131: the Settings file of an estimate
+
+Read with `parse summary` from estimate zips kept from field use of v0.7.1. Local reads
+only; nothing was sent.
+
+- **Rows.** Each estimate's Settings file had the rows `Premium features enabled`, four
+  rows named `"All people and groups" including …` (`unlicensed and on-premises users`,
+  `guest users`, `shared Teams channels`, `departed users`), and rows for categories, the
+  query keywords report, partially indexed items and decryption. (Observed)
+- **Values.** Each of those five rows had the value `true` or `false`; the Premium row
+  wrote it `True` and the others `true`. (Observed) The `estimate` result reads them in
+  any case.
+- **Not checked:** an estimate of a case without Premium features; whether a search over
+  every mailbox lists the mailbox of a person who has left when the departed-users row is
+  `true` (#78).

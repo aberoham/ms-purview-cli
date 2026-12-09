@@ -574,7 +574,7 @@ fn result_value(
         .unwrap_or_default();
     by_hits(&mut top);
     top.truncate(TOP_LOCATIONS);
-    json!({
+    let mut result = json!({
         "operationId": operation.to_string(),
         "operationStatus": record.status.as_str(),
         "collection": collection.as_str(),
@@ -594,5 +594,11 @@ fn result_value(
         "failedLocations": evidence.map(ReportFiles::failed_locations),
         "files": files,
         "volume": volume.to_json(),
-    })
+    });
+    // Absent, not null, when the zip was not read as evidence or has no
+    // Settings file.
+    if let Some(settings) = evidence.and_then(|files| files.settings.as_deref()) {
+        result["settings"] = crate::report::summary::estimate_settings(settings);
+    }
+    result
 }

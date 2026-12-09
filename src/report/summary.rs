@@ -156,9 +156,93 @@ pub fn read_settings(input: impl Read, limit: u64) -> Result<(Vec<Setting>, Vec<
     Ok((settings, missing))
 }
 
+/// The Settings rows that `estimate` shows in its result (#131), by the
+/// names an estimate's Settings file gives them (Observed), each with its
+/// key in the result. The first says which feature set the search ran
+/// under; the others say what "All people and groups" takes in. What a
+/// search then lists for, say, a departed user is not shown by the
+/// setting's name (Derived).
+const PREMIUM: &str = "Premium features enabled";
+const ALL_PEOPLE: &[(&str, &str)] = &[
+    (
+        "unlicensedAndOnPremisesUsers",
+        "\"All people and groups\" including unlicensed and on-premises users",
+    ),
+    (
+        "guestUsers",
+        "\"All people and groups\" including guest users",
+    ),
+    (
+        "sharedTeamsChannels",
+        "\"All people and groups\" including shared Teams channels",
+    ),
+    (
+        "departedUsers",
+        "\"All people and groups\" including departed users",
+    ),
+];
+
+/// `settings` in the estimate's result: `premiumFeaturesEnabled` and the
+/// four flags of `allPeopleAndGroups`. A flag is `true` or `false` as its
+/// row says, in any case (both `True` and `true` were seen, Observed), and `null`
+/// when the file has no such row or the value is neither. Of two rows
+/// with one name the first is read. Names are compared without regard to
+/// case.
+pub fn estimate_settings(settings: &[Setting]) -> serde_json::Value {
+    let flag = |name: &str| -> Option<bool> {
+        let row = settings
+            .iter()
+            .find(|setting| setting.name.trim().eq_ignore_ascii_case(name))?;
+        let value = row.value.as_deref()?.trim();
+        if value.eq_ignore_ascii_case("true") {
+            Some(true)
+        } else if value.eq_ignore_ascii_case("false") {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    let all_people: serde_json::Map<String, serde_json::Value> = ALL_PEOPLE
+        .iter()
+        .map(|(key, name)| ((*key).to_owned(), serde_json::json!(flag(name))))
+        .collect();
+    serde_json::json!({
+        "premiumFeaturesEnabled": flag(PREMIUM),
+        "allPeopleAndGroups": all_people,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn estimate_settings_reads_the_flags_and_leaves_the_rest_null() {
+        let text = "\u{feff}\"Setting Name\",\"Value\",\"Description\"\r\n\
+            Premium features enabled,True,Whether Premium features are enabled\r\n\
+            \"\"\"All people and groups\"\" including guest users\",false\r\n\
+            \"\"\"ALL people and groups\"\" including departed users\", TRUE \r\n\
+            \"\"\"All people and groups\"\" including departed users\",false\r\n\
+            \"\"\"All people and groups\"\" including shared Teams channels\",sometimes\r\n\
+            Include categories,true\r\n";
+        let (settings, _) = read_settings(text.as_bytes(), 1 << 20).unwrap();
+        assert_eq!(
+            estimate_settings(&settings),
+            serde_json::json!({
+                "premiumFeaturesEnabled": true,
+                "allPeopleAndGroups": {
+                    "unlicensedAndOnPremisesUsers": null,
+                    "guestUsers": false,
+                    "sharedTeamsChannels": null,
+                    "departedUsers": true,
+                },
+            })
+        );
+        assert_eq!(
+            estimate_settings(&[])["premiumFeaturesEnabled"],
+            serde_json::Value::Null
+        );
+    }
 
     const SUMMARY: &str = "\u{feff}Job ID,aaaaaaaa,The job\r\nCase Name,Orders review,\r\n\r\nStartTime (UTC),11/25/2026 4:55:23 PM,When\r\nLocationCount,\"10,412\",Locations\r\n\r\n\r\nTotal,\"two\nlines\",x\r\nLocationCount,1,second\r\n";
 

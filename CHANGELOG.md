@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.2 - 2026-12-09
 
 - The default `naming.case_description` is now `Requested by {requester}. Searches made by purview-cli, with no custodians or holds. {marker}`. It said `Tenant-wide mailbox search`, which misstated a case whose searches are over named people; a case is created before its searches, so the template cannot know their kind. A `case_description` set in `config.json` is unchanged, and so are existing cases (#130).
 - `parse coverage` says when every location was searched in full: under `--json` the envelope has `allSearchedInFull`, true when at least one location is listed and every location listed, and every `--mailbox`, has a run that shows it searched in full, `locationsListed`, and `sameSearchVerified`, true for one run alone or when every run gave a query, a search name and a case name; without `--json` the last stderr line says it in words. Before, runs with no failure printed an empty list and nothing else. It also refuses estimates whose Summary files give different search names or case names, since two searches can share a query and differ in their sources; of several runs, one that gives no search name is a warning, and so is a run that does not list the same locations as the first, with counts and no names (#133).

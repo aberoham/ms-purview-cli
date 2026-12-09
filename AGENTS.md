@@ -764,6 +764,24 @@ from `main`: Codex and agy (Gemini). The two reviews run in parallel.
 - List any edge cases that remain as open items in the pull request body.
 - The pull request body states that both reviews ran.
 
+## Merging
+
+A ruleset on `main` refuses a plain `gh pr merge`. The maintainer, who is
+the only person working in this repository, granted on 9 December 2026
+that an agent may always merge here with `--admin`: once the reviews above
+are done and the checks have passed, squash merge the pull request with
+`gh pr merge <n> --squash --admin`.
+
+No check is required by the ruleset, so `--admin` merges whatever the
+checks say; the agent is the gate. Before merging, run `gh pr checks <n>`
+and confirm that `Public data` is listed and successful for the head
+commit, and `CI` too unless the change is to Markdown or `docs/` alone,
+which `CI` skips. A check that is missing or still running has not passed.
+
+The grant covers a reviewed pull request from a branch of this repository
+only. It does not cover a pull request from a fork, a push to `main`, a
+tag or a release.
+
 ## Verification
 
 Run these through rustup, so `rust-toolchain.toml` picks the same Rust

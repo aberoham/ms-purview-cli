@@ -950,7 +950,7 @@ Examples:
         case: String,
     },
     #[command(
-        about = "Create a case for a tenant-wide mailbox search",
+        about = "Create an eDiscovery case",
         long_about = "\
 Create an eDiscovery case. Its name comes from naming.case_name in \
 config.json (by default \"Records research - {topic} {yyyy_mm}\") unless \

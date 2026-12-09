@@ -1625,6 +1625,19 @@ Rows are sorted
 then by location and subtype.
 Locations and subtypes are joined without regard to case, and a failure that
 names no subtype counts against every subtype of its location in that run.
+Such a failure has an entry of its own with no subtype.
+A rerun lists the location by subtype, so the entry is
+.Li searchedInFull
+when a run whose files could be checked records no failure for the location
+and has every row, by subtype and location id, that any of the runs lists for
+it, and a row of every subtype that a failure names, each
+.Li Succeeded .
+A run that lists fewer shows nothing, a further run that names one more row
+takes that credit away, and when no run that records the failure lists the
+location by subtype the entry stays
+.Li failed .
+The command knows only the rows the runs name: a subtype that no run lists
+is not known to it.
 Every input must be an estimate, and the
 .Li Query
 repeated in each Locations file must match across every row of every run or the

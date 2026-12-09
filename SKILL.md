@@ -310,7 +310,9 @@ searched in full in at least one run; an empty `results` alone is not, so
 do not pass `--results-only` here. Give it estimates of one search only: it
 refuses runs whose Summary files name different searches, and warns when
 the runs list different locations. Rely on `allSearchedInFull` only with
-`sameSearchVerified: true`; when it is false, a run gave no query, search
+`sameSearchVerified: true`, and remember that it speaks of the locations
+and subtypes the runs list: an archive that no run lists is not known to
+it. When `sameSearchVerified` is false, a run gave no query, search
 name or case name and the runs were not shown to be of one search.
 
 Exit 5 means the wait ended before the operation finished; the service

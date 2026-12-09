@@ -970,6 +970,22 @@ Downloads from field use, through `download` and `operation get --check`.
 - **Not checked:** the exact cut-off; whether a 400 can mean something else on a file
   that has not expired; whether reading the operation again gives a link that works.
 
+### #138: whether a failure names a subtype
+
+Read from the Locations and Statistics files of estimate zips kept from field use. Local
+reads only; nothing was sent.
+
+- **Subtypes.** Every row of every Locations file had a `LocationSubType`, the `Failed`
+  rows among them. Every Statistics error row had one too, and the Locations file of the
+  same zip had rows for its location. (Observed) No failure
+  without a subtype was found, so the entry that `parse coverage` keeps for one is a
+  shape the files allow and field use has not shown.
+- **Several rows of one subtype.** One `Location` value had rows of one subtype with
+  different `LocationId` values. (Observed) `parse coverage` therefore compares rows by
+  subtype and `LocationId` when it judges that entry.
+- **Not checked:** whether the service ever writes an error or a `Failed` row with no
+  subtype; whether a rerun lists the same rows for a location as the run that failed.
+
 ### #133: what an estimate's Summary says of its search
 
 Read with `parse summary` from estimate zips kept from field use. Local reads only;

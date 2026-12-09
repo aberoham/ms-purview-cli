@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `parse coverage` lets a rerun clear a failure that names no subtype. Such a failure has an entry of its own with a null `subType`, which a rerun that lists the location by subtype could not show searched in full, so `allSearchedInFull` stayed false after it. The entry is now `searchedInFull` when a run that could be checked records no failure for the location, lists it by subtype, and has every row (subtype and `LocationId`) that any of the runs lists for it and a row of every subtype that a failure names, each row `Succeeded`. A run that lists fewer shows nothing for it, a further run that names one more row takes the credit away, and when no run that records the failure lists the location by subtype the entry stays `failed`. Which rows a location has is taken from the runs given (Assumption). No failure without a subtype was found in the estimates read from field use (Observed) (#138).
+
 ## v0.7.2 - 2026-12-09
 
 - The default `naming.case_description` is now `Requested by {requester}. Searches made by purview-cli, with no custodians or holds. {marker}`. It said `Tenant-wide mailbox search`, which misstated a case whose searches are over named people; a case is created before its searches, so the template cannot know their kind. A `case_description` set in `config.json` is unchanged, and so are existing cases (#130).

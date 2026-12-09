@@ -440,7 +440,11 @@ Read several estimates of one query and list each location that failed in at \
 least one of them, with whether another run searched it in full. A location \
 is searched in full only where a run has a row for it with the status \
 Succeeded and no Statistics error; being absent from a run's failures shows \
-nothing. COVERAGE is searchedInFull, failed (a run records a failure and none \
+nothing. A failure that names no subtype has an entry of its own, which a run \
+whose files could be checked shows searched in full when it records no failure \
+for the location and has every row that any run lists for it and a row of every \
+subtype a failure names, each Succeeded, provided a run that records the failure \
+lists the location by subtype. COVERAGE is searchedInFull, failed (a run records a failure and none \
 shows it searched in full), or notEstablished. The zips must be estimates whose Locations files repeat the \
 same query (a run that gives none is read with a warning) and whose Summary files, where they give \
 a search name or a case name, give the same one (of several runs, one that gives no search name is read \

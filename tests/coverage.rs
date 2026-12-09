@@ -808,3 +808,78 @@ async fn runs_that_list_different_locations_or_name_no_search_are_warned_about()
         found.stderr
     );
 }
+
+#[tokio::test]
+async fn a_rerun_that_lists_every_subtype_clears_a_failure_that_names_none() {
+    let dir = tempfile::tempdir().unwrap();
+    // The first run fails the whole of Alex's mailbox, naming no subtype.
+    let first = estimate(
+        dir.path(),
+        "first.zip",
+        &[
+            row(ALEX, PRIMARY, "Succeeded", "q"),
+            row(ALEX, "ArchiveMailBox", "Succeeded", "q"),
+        ],
+        Some(&[error(ALEX, "")]),
+    );
+    let both = estimate(
+        dir.path(),
+        "both.zip",
+        &[
+            row(ALEX, PRIMARY, "Succeeded", "q"),
+            row(ALEX, "ArchiveMailBox", "Succeeded", "q"),
+        ],
+        Some(&[]),
+    );
+    let primary_only = estimate(
+        dir.path(),
+        "primary.zip",
+        &[row(ALEX, PRIMARY, "Succeeded", "q")],
+        Some(&[]),
+    );
+    let alone = run(dir.path(), &[first.to_str().unwrap(), "--json"]).await;
+    assert_eq!(alone.document.as_ref().unwrap()["allSearchedInFull"], false);
+    // A rerun that lists both subtypes as Succeeded shows the whole
+    // mailbox searched in full.
+    let args = [
+        first.to_str().unwrap(),
+        "--also",
+        both.to_str().unwrap(),
+        "--json",
+    ];
+    let covered = run(dir.path(), &args).await;
+    let document = covered.document.as_ref().unwrap();
+    assert_eq!(document["allSearchedInFull"], true, "{document}");
+    let whole = covered
+        .results()
+        .iter()
+        .find(|entry| entry["subType"].is_null())
+        .unwrap();
+    assert_eq!(whole["coverage"], "searchedInFull");
+    assert_eq!(
+        (&whole["runsFailed"], &whole["runsSearchedInFull"]),
+        (&1.into(), &1.into())
+    );
+    // A rerun that lists only one of the subtypes the runs name does not.
+    let args = [
+        first.to_str().unwrap(),
+        "--also",
+        primary_only.to_str().unwrap(),
+        "--json",
+    ];
+    let partial = run(dir.path(), &args).await;
+    let document = partial.document.as_ref().unwrap();
+    assert_eq!(document["allSearchedInFull"], false, "{document}");
+    // When the run that failed lists no row for the mailbox, nothing says
+    // what failed, and no rerun clears it.
+    let unlisted = estimate(dir.path(), "unlisted.zip", &[], Some(&[error(ALEX, "")]));
+    let args = [
+        unlisted.to_str().unwrap(),
+        "--also",
+        both.to_str().unwrap(),
+        "--json",
+    ];
+    let unknown = run(dir.path(), &args).await;
+    let document = unknown.document.as_ref().unwrap();
+    assert_eq!(document["allSearchedInFull"], false, "{document}");
+}

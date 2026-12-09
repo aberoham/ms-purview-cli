@@ -997,7 +997,8 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
   of one query, read together. Each location, keyed by location and subtype, gets
   `coverage`: `searchedInFull` when at least one run has a row for it with the status
   `Succeeded` (the only status seen beside `Failed`, Observed), no Statistics error for it, and a collection check that could be made (not
-  `unchecked`); else `failed` when a run records a failure for it; else `notEstablished`.
+  `unchecked`), or, for the entry of a failure that names no subtype, by the rule given
+  below; else `failed` when a run records a failure for it; else `notEstablished`.
   Absence from a run's failures is not evidence. Locations and subtypes are joined ignoring
   case, and a failure that names no subtype counts against every subtype of its location in
   that run. The order of the runs does not matter,
@@ -1028,8 +1029,27 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
   is `searchedInFull`; an empty `results` with `allSearchedInFull: true` is the positive
   statement that no location failed and each was searched in full, and it is a statement
   about one search only with `sameSearchVerified: true`. A failure that names no subtype
-  keeps its own entry, which no later run can show searched in full, so such a failure
-  leaves `allSearchedInFull` false. `--results-only` prints the list alone, without these
+  keeps its own entry, with a null `subType`. In the estimates read from field use every
+  Locations row and every Statistics error had a subtype (Observed, `docs/api-notes.md`),
+  so a rerun has no row that is this entry's, and the entry is judged from the rerun's
+  rows by subtype (#138). It is `searchedInFull` when a run whose collection check could
+  be made records no failure for the location, lists it by subtype only, has every row
+  (subtype and `LocationId`, ignoring case) that any of the runs lists for the location
+  and a row of every subtype that a failure of any run names for it, and each of its rows
+  for the location has the status `Succeeded`. A run cannot say which rows a location
+  has, so the rows the runs name stand for them (Assumption), an unchecked run's among
+  them. Three consequences follow. A run that lists fewer of them shows nothing for the
+  entry. A further run that names one more row or subtype takes away what an earlier run
+  showed, so here alone a run's credit depends on the other runs. And when no run that
+  records the failure lists a row with a subtype for the location, or one of them lists a
+  row for it with none, nothing says what failed: the entry stays `failed` whatever a
+  rerun lists. A row for the location with no subtype of its
+  own, with the status `Succeeded` in a checked run that records no failure for the
+  location, shows the entry searched in full as it did before, and only an entry that a
+  run failed is judged this way: one with no subtype that no run failed is left to its
+  own rows. A subtype or row that no run names is not known to the command. Every other
+  entry is still joined by location and subtype alone, so two rows of one subtype with
+  different `LocationId` values are one entry there. `--results-only` prints the list alone, without these
   keys. Without `--json` the last stderr line says the same in words. Errors and warnings
   name a run by its position, never its path. Exit 0
   whatever is found. A `<case> <search>` form, and naming in `estimate`'s result the

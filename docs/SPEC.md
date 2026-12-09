@@ -2593,7 +2593,7 @@ repository on purpose. Every command that writes a file prints its full path.
   "defaults": { "data_dir": null, "top": 20 },
   "naming": {
     "case_name": "Records research - {topic} {yyyy_mm}",
-    "case_description": "Requested by {requester}. Tenant-wide mailbox search with no custodians or holds. {marker}",
+    "case_description": "Requested by {requester}. Searches made by purview-cli, with no custodians or holds. {marker}",
     "search_description": "{query_summary} {marker}",
     "export_name": "{action} {utc_date} {utc_hhmm}Z",
     "marker": "[created-by:purview-cli]"

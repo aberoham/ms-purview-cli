@@ -19,8 +19,8 @@ const NEW_SEARCH: &str = "00000000-0000-4000-8000-000000000061";
 /// The default case name for `--topic "Orders review"` at the harness's
 /// clock, 2026-01-05.
 const CASE_NAME: &str = "Records research - Orders review 2026-01";
-const CASE_DESCRIPTION: &str = "Requested by alex.wilber@contoso.example. Tenant-wide mailbox \
-                                search with no custodians or holds. [created-by:purview-cli]";
+const CASE_DESCRIPTION: &str = "Requested by alex.wilber@contoso.example. Searches made by \
+                                purview-cli, with no custodians or holds. [created-by:purview-cli]";
 const QUERY: &str = "\"orders-api\" AND participants:alex@contoso.example";
 
 fn searches_path() -> String {
@@ -391,7 +391,7 @@ async fn overrides_keep_the_marker_and_the_requester_is_used() {
     assert_eq!(run.outcome.exit_code, 3);
     assert_eq!(
         run.json()["plan"]["body"]["description"],
-        "Requested by Legal team. Tenant-wide mailbox search with no custodians or holds. \
+        "Requested by Legal team. Searches made by purview-cli, with no custodians or holds. \
          [created-by:purview-cli]"
     );
     let run = harness

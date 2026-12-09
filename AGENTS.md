@@ -648,7 +648,14 @@ check whether the other repository needs the same fix.
   keeps only scheme, host and path; an object key holding a URL is
   redacted too, and two keys that become one keep both values, the second
   as `<key> (2)`), and `--wrap-untrusted` wraps every
-  string under a key in `output::UNTRUSTED_KEYS`, at any depth. Human views
+  string under a key in `output::UNTRUSTED_KEYS`, at any depth, except, in the
+  document of a write whose plan is marked `WritePlan::with_own_text`
+  (`case create`, and `search create` without sources: a body made from
+  flags, the `naming` settings of `config.json` and the signed-in
+  account's address alone, which are the operator's own), a string that
+  holds no web address and is equal to the one the request
+  body has under the same key of `output::SENT_KEYS`. Never mark a plan
+  whose body can hold text read from the tenant. Human views
   put tenant text through `redact::shown` once, before it is sanitised or
   cut.
 - A read command's JSON `results` is Graph's record as it came, with those

@@ -385,6 +385,38 @@ async fn named_person(harness: &Harness, address: &str, id: &str, names: [&str; 
         .await;
 }
 
+/// #53: a search with sources holds the directory's answers in its
+/// description, so `--wrap-untrusted` wraps its plan body as before.
+#[tokio::test]
+async fn wrap_untrusted_still_wraps_the_body_of_a_search_with_sources() {
+    let harness = signed_in().await;
+    ready(&harness).await;
+    named_person(&harness, ALEX, ALEX_ID, ["Wilber, Alex", "Alex", "Wilber"]).await;
+    let run = harness
+        .run(&[
+            "search",
+            "create",
+            CASE,
+            "--name",
+            "named",
+            "--term",
+            "orders-api",
+            "--person",
+            ALEX,
+            "--json",
+            "--dry-run",
+            "--wrap-untrusted",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let document = run.json();
+    let body = &document["results"]["plan"]["body"];
+    for key in ["displayName", "description", "contentQuery"] {
+        let text = body[key].as_str().unwrap();
+        assert!(text.starts_with("[UNTRUSTED:"), "{key}");
+    }
+}
+
 /// The plan's warnings of a dry run of a search over Alex and Sam.
 async fn own_name_run(query: &[&str]) -> (Vec<String>, String) {
     let harness = signed_in().await;

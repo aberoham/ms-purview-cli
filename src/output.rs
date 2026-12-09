@@ -56,10 +56,24 @@ impl OutputOptions {
         count: usize,
         redactor: &crate::redact::Redactor,
     ) -> Result<Value> {
-        let mut results = crate::trace::redact_urls(&results, redactor);
+        self.untrusted_json_value_after(results, count, redactor, &Sent::default())
+    }
+
+    /// As `untrusted_json_value`, for the document of a write command:
+    /// a string that the command itself sent, as `sent` holds it, is left
+    /// unwrapped where the document has it under the same key, unchanged.
+    pub fn untrusted_json_value_after(
+        &self,
+        results: Value,
+        count: usize,
+        redactor: &crate::redact::Redactor,
+        sent: &Sent,
+    ) -> Result<Value> {
+        let original = results;
+        let mut results = crate::trace::redact_urls(&original, redactor);
         let notice = if self.wrap_untrusted {
             let id = untrusted_id()?;
-            wrap_untrusted(&mut results, &id);
+            wrap_except(&mut results, Some(&original), &id, sent);
             Some(untrusted_notice(&id))
         } else {
             None
@@ -130,22 +144,83 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     "declaredType",
 ];
 
+/// The keys of a request body whose text is the operator's own when the
+/// command made the body from its flags and `config.json`.
+pub const SENT_KEYS: &[&str] = &["displayName", "description", "contentQuery"];
+
+/// The name, description and query a write command sent, from the body of
+/// a plan marked `WritePlan::with_own_text`. Such a string is not external
+/// content where the command's document repeats it, so `--wrap-untrusted`
+/// leaves it as it is (#53). Only a string that is the same key's own
+/// value counts, compared byte for byte: one that Graph returned changed,
+/// one under another key, and one inside a list under the key are wrapped
+/// as before. A sent value that holds a web address is never held, and
+/// a string counts only when it was the sent one before the document's
+/// URLs were redacted: redaction can make another string from Graph
+/// print as the one sent.
+#[derive(Debug, Default)]
+pub struct Sent(std::collections::BTreeSet<(&'static str, String)>);
+
+impl Sent {
+    /// The strings under `SENT_KEYS` at the top of `body`, a request body.
+    pub fn of(body: &Value) -> Self {
+        Self(
+            SENT_KEYS
+                .iter()
+                .filter_map(|key| Some((*key, body.get(key)?.as_str()?.to_owned())))
+                .filter(|(_, text)| {
+                    let lower = text.to_ascii_lowercase();
+                    !lower.contains("http://") && !lower.contains("https://")
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether `member`, under `key`, is a string this holds, and was
+    /// that same string before redaction (`before`).
+    fn holds(&self, key: &str, member: &Value, before: Option<&Value>) -> bool {
+        match (member, before) {
+            // Nothing is held for a read command: no comparison then.
+            _ if self.0.is_empty() => false,
+            (Value::String(text), Some(Value::String(before))) => {
+                text == before
+                    && self
+                        .0
+                        .iter()
+                        .any(|(sent_key, sent)| *sent_key == key && sent == text)
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Wraps every non-empty string under a key in `UNTRUSTED_KEYS`, at any
 /// depth, as `[UNTRUSTED:<id>]…[/UNTRUSTED:<id>]`.
 pub fn wrap_untrusted(value: &mut Value, id: &str) {
+    wrap_except(value, None, id, &Sent::default());
+}
+
+/// `wrap_untrusted`, leaving the strings that `sent` holds. `original`
+/// is the same place in the document before its URLs were redacted: a
+/// string is left only when it was the sent one before redaction and
+/// still is after, so that redaction cannot make another string from
+/// Graph print as the one sent.
+fn wrap_except(value: &mut Value, original: Option<&Value>, id: &str, sent: &Sent) {
     match value {
         Value::Object(object) => {
             for (key, member) in object.iter_mut() {
-                if UNTRUSTED_KEYS.contains(&key.as_str()) {
-                    wrap_every_string(member, id);
-                } else {
-                    wrap_untrusted(member, id);
+                let before = original.and_then(|original| original.get(key.as_str()));
+                if !UNTRUSTED_KEYS.contains(&key.as_str()) {
+                    wrap_except(member, before, id, sent);
+                } else if !sent.holds(key, member, before) {
+                    wrap_every_string(member, before, id, sent);
                 }
             }
         }
         Value::Array(items) => {
-            for item in items {
-                wrap_untrusted(item, id);
+            for (index, item) in items.iter_mut().enumerate() {
+                let before = original.and_then(|original| original.get(index));
+                wrap_except(item, before, id, sent);
             }
         }
         _ => {}
@@ -154,17 +229,27 @@ pub fn wrap_untrusted(value: &mut Value, id: &str) {
 
 /// Wraps every non-empty string in `value`, at any depth: a field in
 /// `UNTRUSTED_KEYS` whose value is not the expected string stays covered.
-fn wrap_every_string(value: &mut Value, id: &str) {
+/// A string that `sent` holds under its own key is left, here too: a
+/// plan's request body is itself under the key `body`.
+fn wrap_every_string(value: &mut Value, original: Option<&Value>, id: &str, sent: &Sent) {
     match value {
         Value::String(text) if !text.is_empty() => {
             *text = format!("[UNTRUSTED:{id}]{text}[/UNTRUSTED:{id}]");
         }
-        Value::Array(items) => items
-            .iter_mut()
-            .for_each(|item| wrap_every_string(item, id)),
-        Value::Object(object) => object
-            .values_mut()
-            .for_each(|item| wrap_every_string(item, id)),
+        Value::Array(items) => {
+            for (index, item) in items.iter_mut().enumerate() {
+                let before = original.and_then(|original| original.get(index));
+                wrap_every_string(item, before, id, sent);
+            }
+        }
+        Value::Object(object) => {
+            for (key, item) in object.iter_mut() {
+                let before = original.and_then(|original| original.get(key.as_str()));
+                if !sent.holds(key, item, before) {
+                    wrap_every_string(item, before, id, sent);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -485,6 +570,72 @@ mod tests {
                 "status": "active",
             })
         );
+    }
+
+    #[test]
+    fn text_the_command_sent_is_left_unwrapped_only_under_its_own_key() {
+        let sent = Sent::of(&json!({
+            "displayName": "Orders",
+            "description": "sent",
+            // Not a key of `SENT_KEYS`, and not at the top of the body.
+            "subject": "sent",
+            "nested": {"contentQuery": "inner"},
+            "attachments": ["listed"],
+        }));
+        let mut value = json!({
+            "plan": {"body": {"displayName": "Orders"}},
+            "result": {
+                "displayName": "Orders",
+                "description": "Orders",
+                "subject": "sent",
+                "attachments": ["listed"],
+                "body": {"displayName": "Orders", "subject": "Orders"},
+                "id": "not an untrusted key",
+            },
+            "other": {"displayName": "orders", "description": "sent", "contentQuery": "inner"},
+        });
+        let original = value.clone();
+        wrap_except(&mut value, Some(&original), "abcd", &sent);
+        // A string that redaction changed into the sent one is wrapped.
+        let mut redacted = json!({"displayName": "Orders"});
+        wrap_except(
+            &mut redacted,
+            Some(&json!({"displayName": "another"})),
+            "abcd",
+            &sent,
+        );
+        assert_eq!(
+            redacted["displayName"],
+            "[UNTRUSTED:abcd]Orders[/UNTRUSTED:abcd]"
+        );
+        let w = |text: &str| format!("[UNTRUSTED:abcd]{text}[/UNTRUSTED:abcd]");
+        assert_eq!(
+            value,
+            json!({
+                "plan": {"body": {"displayName": "Orders"}},
+                "result": {
+                    "displayName": "Orders",
+                    // The same text under another key is not the text sent.
+                    "description": w("Orders"),
+                    "subject": w("sent"),
+                    // Only a string that is the key's own value counts,
+                    // also inside an object under an untrusted key.
+                    "attachments": [w("listed")],
+                    "body": {"displayName": "Orders", "subject": w("Orders")},
+                    "id": "not an untrusted key",
+                },
+                // Byte for byte: another case is another string.
+                "other": {
+                    "displayName": w("orders"),
+                    "description": "sent",
+                    "contentQuery": w("inner"),
+                },
+            })
+        );
+        // With nothing sent, every string under an untrusted key is wrapped.
+        let mut value = json!({"displayName": "Orders"});
+        wrap_untrusted(&mut value, "abcd");
+        assert_eq!(value, json!({"displayName": w("Orders")}));
     }
 
     #[test]

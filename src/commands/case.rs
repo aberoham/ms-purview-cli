@@ -421,23 +421,28 @@ impl WriteCommand for CaseCreate {
             description: &description,
         })?;
         self.planned_name = Some(name);
-        Ok(Planned::Write(WritePlan::new(PlanInput {
-            command: "case create",
-            account: preflight.account.email.clone(),
-            tenant: preflight.account.tenant_id.clone(),
-            route: WriteRoute::CreateCase,
-            body,
-            effects: vec![
+        // The name and description come from the flags and the naming
+        // templates alone.
+        Ok(Planned::Write(
+            WritePlan::new(PlanInput {
+                command: "case create",
+                account: preflight.account.email.clone(),
+                tenant: preflight.account.tenant_id.clone(),
+                route: WriteRoute::CreateCase,
+                body,
+                effects: vec![
                 "Creates an eDiscovery case, visible to eDiscovery administrators in the tenant."
                     .into(),
                 "Adds no custodians, data sources or holds.".into(),
             ],
-            warnings: Vec::new(),
-            preflight: vec![Value::String(format!(
-                "cases listed: {listed}; none has this name"
-            ))],
-            blocked: None,
-        })?))
+                warnings: Vec::new(),
+                preflight: vec![Value::String(format!(
+                    "cases listed: {listed}; none has this name"
+                ))],
+                blocked: None,
+            })?
+            .with_own_text(),
+        ))
     }
 
     async fn applied(&mut self, after: &mut After<'_>, response: WriteResponse) -> Result<Applied> {

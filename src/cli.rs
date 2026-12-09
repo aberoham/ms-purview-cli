@@ -3879,10 +3879,11 @@ async fn run_write(
     match decision {
         Decision::DryRun(plan) => {
             if json {
-                let value = output.untrusted_json_value(
+                let value = output.untrusted_json_value_after(
                     safety::results_value(&plan, false, None),
                     1,
                     &redactor,
+                    &plan.sent(),
                 )?;
                 return Ok(Outcome::success(Some(value)));
             }
@@ -3899,10 +3900,11 @@ async fn run_write(
                     results_only: false,
                     ..output.clone()
                 };
-                let mut envelope = options.untrusted_json_value(
+                let mut envelope = options.untrusted_json_value_after(
                     safety::not_applied_value(&plan, reason),
                     1,
                     &redactor,
+                    &plan.sent(),
                 )?;
                 let mut value = envelope["results"].take();
                 if let (Some(notice), Some(object)) =
@@ -4136,10 +4138,11 @@ fn print_applied(
             results_only: output.results_only && reasons.is_empty(),
             ..output.clone()
         };
-        let mut value = options.untrusted_json_value(
+        let mut value = options.untrusted_json_value_after(
             safety::results_value(plan, true, Some(result)),
             1,
             redactor,
+            &plan.sent(),
         )?;
         if let (false, Value::Object(object)) = (reasons.is_empty(), &mut value) {
             // A reason can quote Graph's message, which can hold a signed

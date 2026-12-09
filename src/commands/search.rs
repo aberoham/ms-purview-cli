@@ -993,8 +993,12 @@ impl WriteCommand for SearchCreate {
             preflight: preflight_lines,
             blocked: None,
         })?;
+        // Without sources, the name, description and query come from the
+        // flags and the naming templates alone. With them, the
+        // description holds the intended list, which the directory's
+        // answers go into, so it stays wrapped.
         let plan = match &list {
-            None => plan,
+            None => plan.with_own_text(),
             Some(list) => plan.with_sources(
                 list.sources()
                     .iter()

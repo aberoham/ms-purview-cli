@@ -61,7 +61,7 @@ fn query_summary(query: &str) -> String {
 
 pub const DEFAULT_CASE_NAME: &str = "Records research - {topic} {yyyy_mm}";
 pub const DEFAULT_CASE_DESCRIPTION: &str =
-    "Requested by {requester}. Tenant-wide mailbox search with no custodians or holds. {marker}";
+    "Requested by {requester}. Searches made by purview-cli, with no custodians or holds. {marker}";
 pub const DEFAULT_SEARCH_DESCRIPTION: &str = "{query_summary} {marker}";
 pub const DEFAULT_EXPORT_NAME: &str = "{action} {utc_date} {utc_hhmm}Z";
 pub const DEFAULT_MARKER: &str = "[created-by:purview-cli]";
@@ -296,8 +296,8 @@ mod tests {
         );
         assert_eq!(
             naming.render(&naming.case_description, &values).unwrap(),
-            "Requested by alex@contoso.example. Tenant-wide mailbox search with no custodians or \
-             holds. [created-by:purview-cli]"
+            "Requested by alex@contoso.example. Searches made by purview-cli, with no custodians \
+             or holds. [created-by:purview-cli]"
         );
         assert_eq!(
             naming.render(&naming.search_description, &values).unwrap(),

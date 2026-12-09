@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The default `naming.case_description` is now `Requested by {requester}. Searches made by purview-cli, with no custodians or holds. {marker}`. It said `Tenant-wide mailbox search`, which misstated a case whose searches are over named people; a case is created before its searches, so the template cannot know their kind. A `case_description` set in `config.json` is unchanged, and so are existing cases (#130).
+
 ## v0.7.1 - 2026-12-03
 
 - `search create --person` warns in the plan when a term of the query is a named person's own display name, given name or surname, which finds nearly every item in that person's mailbox, and suggests splitting it into two searches. The warning names the flags by position only. The directory lookup now also selects `displayName`, `givenName` and `surname` (#118).

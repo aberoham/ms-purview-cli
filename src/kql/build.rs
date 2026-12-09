@@ -26,8 +26,17 @@ pub struct QueryFlags {
     pub until: Option<NaiveDate>,
     pub kind: Option<Kind>,
     pub exclude_from: Vec<String>,
+    /// `--exclude-copilot` and `--only-copilot`, which Clap keeps apart.
+    pub copilot: Option<Copilot>,
     /// `--kql`, which Clap keeps apart from every flag above.
     pub kql: Option<String>,
+}
+
+/// What a query says about Microsoft 365 Copilot conversations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copilot {
+    Exclude,
+    Only,
 }
 
 impl QueryFlags {
@@ -38,6 +47,7 @@ impl QueryFlags {
             && self.until.is_none()
             && self.kind.is_none()
             && self.exclude_from.is_empty()
+            && self.copilot.is_none()
     }
 }
 
@@ -91,7 +101,7 @@ pub fn build(flags: &QueryFlags) -> Result<String> {
     if flags.is_empty() {
         return Err(PurviewError::message(
             "no query given: pass --term, --participant, --since, --until, --kind, \
-             --exclude-from or --kql",
+             --exclude-from, --exclude-copilot, --only-copilot or --kql",
         ));
     }
     let mut groups = Vec::new();
@@ -186,6 +196,21 @@ pub fn build(flags: &QueryFlags) -> Result<String> {
             address("--exclude-from", value, index, count)?
         ));
     }
+    match flags.copilot {
+        Some(Copilot::Exclude) => {
+            groups.push(format!("NOT itemclass:{}", super::lexer::COPILOT_CLASS));
+        }
+        Some(Copilot::Only) => {
+            if flags.kind == Some(Kind::Email) {
+                return Err(PurviewError::message(
+                    "--only-copilot cannot be used with --kind email: Copilot conversations \
+                     have a Teams item class",
+                ));
+            }
+            groups.push(format!("itemclass:{}", super::lexer::COPILOT_CLASS));
+        }
+        None => {}
+    }
     Ok(groups.join(" AND "))
 }
 
@@ -223,14 +248,40 @@ mod tests {
             until: Some(date("2025-06-30")),
             kind: Some(Kind::Teams),
             exclude_from: vec!["a@fabrikam.example".into(), "b@fabrikam.example".into()],
+            copilot: Some(Copilot::Exclude),
             kql: None,
         };
         assert_eq!(
             build(&flags).unwrap(),
             "\"retention\" AND participants:alex@contoso.example AND sent>=2025-01-01 AND \
              sent<=2025-06-30 AND kind:microsoftteams AND NOT from:a@fabrikam.example AND NOT \
-             from:b@fabrikam.example"
+             from:b@fabrikam.example AND NOT itemclass:IPM.SkypeTeams.Message.Copilot*"
         );
+        let only = QueryFlags {
+            terms: vec!["orders-api".into()],
+            copilot: Some(Copilot::Only),
+            ..QueryFlags::default()
+        };
+        assert_eq!(
+            build(&only).unwrap(),
+            "\"orders-api\" AND itemclass:IPM.SkypeTeams.Message.Copilot*"
+        );
+        // Every built query goes through the parser, and says what it
+        // leaves out.
+        for (flags, excludes, only) in [(&flags, true, false), (&only, false, true)] {
+            let node = crate::kql::parser::parse(&build(flags).unwrap()).unwrap();
+            assert_eq!(crate::kql::parser::excludes_copilot(&node), excludes);
+            assert_eq!(crate::kql::parser::only_copilot(&node), only);
+        }
+        let email_only = QueryFlags {
+            kind: Some(Kind::Email),
+            copilot: Some(Copilot::Only),
+            ..QueryFlags::default()
+        };
+        assert!(build(&email_only)
+            .unwrap_err()
+            .to_string()
+            .contains("--only-copilot cannot be used with --kind email"));
         let email = QueryFlags {
             kind: Some(Kind::Email),
             ..QueryFlags::default()

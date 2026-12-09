@@ -797,12 +797,30 @@ struct QueryArgs {
         help = "Leave out items from this full address; repeat for more"
     )]
     exclude_from: Vec<String>,
+    #[arg(
+        long = "exclude-copilot",
+        conflicts_with = "only_copilot",
+        help = "Leave out Microsoft 365 Copilot conversations, by item class \
+                (NOT itemclass:IPM.SkypeTeams.Message.Copilot*); documented, not yet observed \
+                to take effect"
+    )]
+    exclude_copilot: bool,
+    #[arg(
+        long = "only-copilot",
+        help = "Only Microsoft 365 Copilot conversations, by item class \
+                (itemclass:IPM.SkypeTeams.Message.Copilot*); documented, not yet observed to \
+                take effect"
+    )]
+    only_copilot: bool,
     #[command(flatten)]
     agreed: AgreedArgs,
     #[arg(
         long,
         value_name = "KQL",
-        conflicts_with_all = ["terms", "participants", "since", "until", "kind", "exclude_from"],
+        conflicts_with_all = [
+            "terms", "participants", "since", "until", "kind", "exclude_from", "exclude_copilot",
+            "only_copilot",
+        ],
         help = "A raw query in the guard's subset of KQL, instead of the flags above"
     )]
     kql: Option<String>,
@@ -833,6 +851,11 @@ impl QueryArgs {
                 KindArg::Teams => crate::kql::build::Kind::Teams,
             }),
             exclude_from: self.exclude_from,
+            copilot: match (self.exclude_copilot, self.only_copilot) {
+                (true, _) => Some(crate::kql::build::Copilot::Exclude),
+                (_, true) => Some(crate::kql::build::Copilot::Only),
+                _ => None,
+            },
             kql: self.kql,
         }
     }

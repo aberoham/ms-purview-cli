@@ -233,6 +233,52 @@ pub fn excludes_teams(node: &Node) -> bool {
     })
 }
 
+/// Whether no item the query matches is a Copilot conversation, as far as
+/// the query says: each branch of an OR needs a negated `itemclass:`
+/// restriction, and one in any part of an AND is enough.
+pub fn excludes_copilot(node: &Node) -> bool {
+    every_match(node, false, &|restriction, negated| {
+        matches!(restriction, Restriction::CopilotClass) && negated
+    })
+}
+
+/// Whether an `itemclass:` restriction appears in `node`, negated or not.
+pub fn has_item_class(node: &Node) -> bool {
+    match node {
+        Node::Leaf(Leaf {
+            kind: LeafKind::Restriction(Restriction::CopilotClass),
+            ..
+        }) => true,
+        Node::Leaf(_) => false,
+        Node::Not { inner, .. } | Node::Group { inner, .. } => has_item_class(inner),
+        Node::And(children) | Node::Or(children) => children.iter().any(has_item_class),
+    }
+}
+
+/// Whether every branch of the query leaves Copilot conversations out one
+/// way or the other: by the negated `itemclass:` restriction, or by
+/// leaving Teams items out, since they are found by a Teams search
+/// (Observed) and have a Teams item class (Docs; that `kind:email` leaves
+/// them out is Derived from those two). A query whose
+/// email branch and Teams branch each do so is covered, where
+/// `excludes_copilot` and `excludes_teams` alone are not.
+pub fn leaves_out_copilot(node: &Node) -> bool {
+    every_match(node, false, &|restriction, negated| match restriction {
+        Restriction::CopilotClass => negated,
+        Restriction::Kind(KindValue::Email) => !negated,
+        Restriction::Kind(KindValue::MicrosoftTeams) => negated,
+        _ => false,
+    })
+}
+
+/// Whether every item the query matches is a Copilot conversation, as far
+/// as the query says.
+pub fn only_copilot(node: &Node) -> bool {
+    every_match(node, false, &|restriction, negated| {
+        matches!(restriction, Restriction::CopilotClass) && !negated
+    })
+}
+
 /// Whether any `participants:`, `from:`, `to:`, `cc:` or `bcc:`
 /// restriction appears in `node`, negated or not.
 pub fn has_address_restriction(node: &Node) -> bool {
@@ -281,6 +327,46 @@ fn every_match(node: &Node, negated: bool, holds: &dyn Fn(&Restriction, bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copilot_predicates_follow_and_or_and_not() {
+        let class = "itemclass:IPM.SkypeTeams.Message.Copilot*";
+        for (query, excludes, only) in [
+            (format!("a AND NOT {class}"), true, false),
+            (format!("a AND {class}"), false, true),
+            (format!("a OR NOT {class}"), false, false),
+            (
+                format!("(a AND NOT {class}) OR (b AND NOT {class})"),
+                true,
+                false,
+            ),
+            (format!("(a AND NOT {class}) OR b"), false, false),
+            // De Morgan: NOT (x OR class) leaves the class out; NOT (x AND
+            // class) does not.
+            (format!("a AND NOT (b OR {class})"), true, false),
+            (format!("a AND NOT (b AND {class})"), false, false),
+            (format!("a AND NOT (NOT {class})"), false, true),
+            (format!("a AND NOT (b OR NOT {class})"), false, true),
+            ("a AND kind:microsoftteams".to_owned(), false, false),
+        ] {
+            assert_eq!(
+                leaves_out_copilot(&parse(&query).unwrap()),
+                excludes,
+                "{query}"
+            );
+            let node = parse(&query).unwrap();
+            assert_eq!(excludes_copilot(&node), excludes, "{query}");
+            assert_eq!(only_copilot(&node), only, "{query}");
+        }
+        // Each branch leaves them out its own way.
+        let mixed = format!("a AND (kind:email OR (kind:microsoftteams AND NOT {class}))");
+        let node = parse(&mixed).unwrap();
+        assert!(leaves_out_copilot(&node));
+        assert!(!excludes_copilot(&node) && !excludes_teams(&node));
+        assert!(!leaves_out_copilot(
+            &parse("a AND (kind:email OR b)").unwrap()
+        ));
+    }
 
     #[test]
     fn a_query_excludes_teams_only_when_every_branch_is_email() {

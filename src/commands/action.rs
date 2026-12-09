@@ -52,12 +52,83 @@ pub fn excludes_teams(query: &str) -> bool {
     crate::kql::parser::parse(query).is_ok_and(|node| crate::kql::parser::excludes_teams(&node))
 }
 
+/// What a query says about Copilot conversations through `itemclass:`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopilotAsk {
+    /// No item class restriction decides it: the query's kinds do.
+    Unrestricted,
+    /// Every branch leaves them out, and the query holds the item class
+    /// restriction, so the plan says that it does.
+    Exclude,
+    /// Every item matched is one.
+    Only,
+    /// Asked for and left out at once.
+    Nothing,
+}
+
+impl CopilotAsk {
+    pub fn of(node: &crate::kql::parser::Node) -> Self {
+        use crate::kql::parser::{has_item_class, leaves_out_copilot, only_copilot};
+        let only = only_copilot(node);
+        if only && leaves_out_copilot(node) {
+            Self::Nothing
+        } else if only {
+            Self::Only
+        } else if leaves_out_copilot(node) && has_item_class(node) {
+            Self::Exclude
+        } else {
+            Self::Unrestricted
+        }
+    }
+}
+
 /// The plan warning for a query that can match Teams messages: Microsoft
 /// 365 Copilot conversations are stored with them, and a Teams search finds
 /// them (Observed, 29 November 2026). `None` for a query that excludes
 /// Teams, or one that cannot be parsed (the guard refuses those).
+///
+/// A query that restricts by item class (`--exclude-copilot`,
+/// `--only-copilot`) gets a warning of its own instead: the restriction
+/// is documented, and its effect on a search is not yet Observed (#34), so
+/// the plan never says that the conversations are left out, only that the
+/// query asks for it and how to check.
 pub fn copilot_warning(query: &str) -> Option<String> {
     let node = crate::kql::parser::parse(query).ok()?;
+    match CopilotAsk::of(&node) {
+        CopilotAsk::Nothing => {
+            return Some(
+                "the query asks for Microsoft 365 Copilot conversations only, by item class, \
+                 and also leaves them out (by item class, or by leaving out Teams items): \
+                 it is expected to match nothing"
+                    .to_owned(),
+            )
+        }
+        CopilotAsk::Exclude => {
+            return Some(
+                "the query asks Purview to leave out Microsoft 365 Copilot conversations by \
+                 item class (NOT itemclass:IPM.SkypeTeams.Message.Copilot*); this is \
+                 documented but not yet observed to take effect, so check the Item class \
+                 column of an item report before relying on it (copilotItems in an export's \
+                 result counts the same column, and is 0 too when the report has no such \
+                 column); until it is observed, treat an export of a search that can match \
+                 Teams messages as downloading them, and Teams context is not filtered by \
+                 the query"
+                    .to_owned(),
+            )
+        }
+        CopilotAsk::Only => {
+            return Some(
+                "the query asks Purview for Microsoft 365 Copilot conversations only (a \
+                 person's prompts and Copilot's answers), by item class \
+                 (itemclass:IPM.SkypeTeams.Message.Copilot*); this is documented but not yet \
+                 observed to take effect; an export downloads them, and parse items, parse \
+                 profile, export index and export read leave these items out unless \
+                 --include-copilot is given"
+                    .to_owned(),
+            )
+        }
+        CopilotAsk::Unrestricted => {}
+    }
     (!crate::kql::parser::excludes_teams(&node)).then(|| {
         "a search that can match Teams messages also finds Microsoft 365 Copilot \
          conversations (a person's prompts and Copilot's answers, Item class \
@@ -1662,6 +1733,46 @@ mod or_terms_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_copilot_warning_follows_what_the_query_says() {
+        let warning = |query: &str| copilot_warning(query).unwrap_or_default();
+        assert!(warning("orders-api").contains("also finds Microsoft 365 Copilot"));
+        assert_eq!(warning("orders-api AND kind:email"), "");
+        let class = "itemclass:IPM.SkypeTeams.Message.Copilot*";
+        let excluded = warning(&format!("orders-api AND NOT {class}"));
+        assert!(excluded.contains("asks Purview to leave out"), "{excluded}");
+        assert!(excluded.contains("not yet observed"), "{excluded}");
+        // An email search with the restriction still says what it sends,
+        // and the value may be in quotes.
+        assert!(
+            warning(&format!("orders-api AND kind:email AND NOT {class}"))
+                .contains("asks Purview to leave out")
+        );
+        assert!(
+            warning("orders-api AND NOT itemclass:\"IPM.SkypeTeams.Message.Copilot*\"")
+                .contains("asks Purview to leave out")
+        );
+        let only = warning(&format!("orders-api AND {class}"));
+        assert!(only.contains("Copilot conversations only") && only.contains("not yet observed"));
+        // Each branch leaves them out its own way.
+        let mixed = warning(&format!(
+            "orders-api AND (kind:email OR (kind:microsoftteams AND NOT {class}))"
+        ));
+        assert!(mixed.contains("asks Purview to leave out"), "{mixed}");
+        // A raw or stored query can ask for both: it matches nothing.
+        let split = warning(&format!(
+            "orders-api AND {class} AND (kind:email OR (kind:microsoftteams AND NOT {class}))"
+        ));
+        assert!(split.contains("expected to match nothing"), "{split}");
+        let neither = warning(&format!("orders-api AND kind:email AND {class}"));
+        assert!(neither.contains("expected to match nothing"), "{neither}");
+        let both = warning(&format!("orders-api AND {class} AND NOT {class}"));
+        assert!(both.contains("expected to match nothing"), "{both}");
+        // An OR with a branch that does not exclude them is the usual case.
+        assert!(warning(&format!("orders-api OR (sam AND NOT {class})"))
+            .contains("also finds Microsoft 365 Copilot"));
+    }
 
     /// The channel warning says what each kind of search covers.
     #[test]

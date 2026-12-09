@@ -1047,3 +1047,25 @@ only; nothing was sent.
 - **Not checked:** an estimate of a case without Premium features; whether a search over
   every mailbox lists the mailbox of a person who has left when the departed-users row is
   `true` (#78).
+
+### #34: restricting a search by item class
+
+- **Docs, not Observed.** Microsoft's keyword query reference lists the
+  `ItemClass` email property with the syntax `itemclass:<class>*`, a prefix
+  search; its operator table has `NOT property:value`, and says that only
+  prefix searches are supported in `property:value` queries. Microsoft's
+  pages on Copilot data in eDiscovery give the item classes of Microsoft 365
+  Copilot conversations as `IPM.SkypeTeams.Message.Copilot.*`. None of
+  these pages shows the two together in one query. (Docs)
+- **Derived.** `--exclude-copilot` writes
+  `NOT itemclass:IPM.SkypeTeams.Message.Copilot*` and `--only-copilot` the
+  same without `NOT`, from those rules. (Derived)
+- **Not checked:** whether Graph accepts the restriction in a search's
+  `contentQuery`; whether it changes what a search of Teams messages
+  collects; whether the item reports of such a search list no Copilot item
+  class; how Graph or the portal writes the restriction back in a stored
+  query (the guard reads the value unquoted or in quotes, in any case, and
+  refuses any other form, so an action on a search whose query was
+  rewritten otherwise would be refused with `KqlNotUnderstood`). An
+  estimate of one new search with the restriction and one
+  without, and an item report of each, would settle it (#34).

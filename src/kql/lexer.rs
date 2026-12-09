@@ -49,6 +49,12 @@ pub enum Restriction {
         quoted: bool,
     },
     Kind(KindValue),
+    /// `itemclass:IPM.SkypeTeams.Message.Copilot*`, the one item class
+    /// the tool accepts: Microsoft 365 Copilot conversations (Docs: the
+    /// `ItemClass` property takes `itemclass:<class>*`, a prefix search,
+    /// and Copilot's classes are `IPM.SkypeTeams.Message.Copilot.*`; the
+    /// restriction's effect on a search is not yet Observed, #34).
+    CopilotClass,
     Sent {
         comparison: Comparison,
         date: NaiveDate,
@@ -177,6 +183,10 @@ fn is_delimiter(character: Option<char>) -> bool {
         Some(character) => is_space(character) || character == '(' || character == ')',
     }
 }
+
+/// The value of the one `itemclass:` restriction: a prefix search over the
+/// classes of Microsoft 365 Copilot conversations.
+pub const COPILOT_CLASS: &str = "IPM.SkypeTeams.Message.Copilot*";
 
 /// The words KQL could read as operators, compared ignoring case.
 const OPERATOR_WORDS: &[&str] = &["and", "or", "not", "near", "onear"];
@@ -434,13 +444,14 @@ impl Lexer {
             "bcc" => Some(AddressProperty::Bcc),
             _ => None,
         };
-        let known = address_property.is_some() || matches!(name.as_str(), "subject" | "kind");
+        let known =
+            address_property.is_some() || matches!(name.as_str(), "subject" | "kind" | "itemclass");
         let dated = matches!(name.as_str(), "sent" | "date");
         if !known && !dated {
             return Err(KqlError::new(
                 column,
                 "a property this tool does not support; the supported properties are \
-                 participants, from, to, cc, bcc, subject, kind, sent and date",
+                 participants, from, to, cc, bcc, subject, kind, itemclass, sent and date",
             ));
         }
         if dated {
@@ -539,6 +550,23 @@ impl Lexer {
                 property,
                 address,
             }));
+        }
+        if name == "itemclass" {
+            // The value in quotes reads as the unquoted one, as a quoted
+            // address does: how Graph or the portal writes a stored query
+            // back is not checked (#34).
+            let value = self.take_while(|character| !is_delimiter(Some(character)));
+            let value = value
+                .strip_prefix('"')
+                .and_then(|inner| inner.strip_suffix('"'))
+                .unwrap_or(&value);
+            if !value.eq_ignore_ascii_case(COPILOT_CLASS) {
+                return Err(KqlError::new(
+                    value_column,
+                    "itemclass takes only IPM.SkypeTeams.Message.Copilot* (Copilot conversations)",
+                ));
+            }
+            return Ok(TokenKind::Restriction(Restriction::CopilotClass));
         }
         if name == "kind" {
             let value = self.take_while(|character| !is_delimiter(Some(character)));

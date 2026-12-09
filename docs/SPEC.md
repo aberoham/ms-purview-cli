@@ -276,7 +276,9 @@ Query flags (shared with `search create`):
 | `--until YYYY-MM-DD` | `sent<=YYYY-MM-DD` |
 | `--kind email\|teams` | `kind:email` or `kind:microsoftteams` |
 | `--exclude-from ADDR` (repeatable) | `NOT from:ADDR`, each ANDed |
-| `--kql KQL` | raw query; conflicts with the six flags above |
+| `--exclude-copilot` | `NOT itemclass:IPM.SkypeTeams.Message.Copilot*`: asks Purview to leave out Microsoft 365 Copilot conversations (Docs; not yet Observed, #34) |
+| `--only-copilot` | `itemclass:IPM.SkypeTeams.Message.Copilot*`: asks for Copilot conversations only (Docs; not yet Observed). Conflicts with `--exclude-copilot` and with `--kind email` |
+| `--kql KQL` | raw query; conflicts with the eight flags above |
 | `--agreed-term TEXT` (repeatable) | no change to the KQL: a phrase the requester agrees is a name counts as specific for this command, and may be given with `--kql`. `kql` shows the resulting classification in its analysis. A write command lists it in its plan, and `search create`, `report` and `export create` also record it in the description they send. A term in `guard.generic_terms` still wins: `kql` classifies it as `generic` under rule 1 (`in guard.generic_terms`), and a write plan says the agreement was overridden |
 
 The builder's local verdict runs before sign-in. A query that arrives from the service (an
@@ -1175,7 +1177,13 @@ row is the reliable test. The
 report read for a join keeps every row. Every action plan (`search create`, `estimate`,
 `report`, `export create`) whose query can match Teams messages (`kql::parser::
 excludes_teams` is false) warns that the search finds them and that an export downloads
-them; a query cannot leave them out yet (issue #34).
+them. A query that restricts by item class (`--exclude-copilot`, `--only-copilot`,
+`commands::action::CopilotAsk`, from `kql::parser::leaves_out_copilot`, `only_copilot` and
+`has_item_class`) gets a warning of its own instead, and `search create` an effect line: what
+the query asks for, and that the restriction is documented and not yet observed to take effect
+(issue #34). The warning for an exclusion says how to check and to treat an export as
+downloading them meanwhile; the one for Copilot conversations only says that an export
+downloads them; a query that asks for them and leaves them out is said to match nothing.
 
 #### `purview export index <items.zip>... [--report <Reports-…zip | Items_N_*.csv>]` (local; phase 4)
 
@@ -2876,14 +2884,21 @@ primary    = "(" or_expr ")" | restriction | phrase | word
 restriction= addr_prop ":" ( address | '"' address '"' )
            | "subject" ":" ( phrase | word )
            | "kind" ":" ( "email" | "microsoftteams" | "im" )
+           | "itemclass" ":" ( class | '"' class '"' )
            | ( "sent" | "date" ) ( ">=" | "<=" ) date
 addr_prop  = "participants" | "from" | "to" | "cc" | "bcc"
 phrase     = '"' { any char except '"' } '"'      (non-empty, no wildcard)
 word       = letter-or-digit start, then letters, digits, - _ . / @ ; optional single trailing *
 date       = YYYY-MM-DD
+class      = "IPM.SkypeTeams.Message.Copilot*"
 ```
 
 - `AND`, `OR` and `NOT` must be upper case.
+- `itemclass:` takes one value, `IPM.SkypeTeams.Message.Copilot*`, in any case, unquoted or in quotes:
+  the classes of Microsoft 365 Copilot conversations as a prefix search (Docs for the
+  property, the prefix search, the negation and the classes; that the restriction changes what
+  a search collects is not yet Observed, #34, `docs/api-notes.md`). It never narrows a query,
+  and a plan says what the query asks for, never that the items are left out.
 - `NEAR` and `ONEAR` are refused in any case, and `and`, `or` and `not` in any case but
   upper, when unquoted, because KQL might read them as operators. As an unquoted
   `subject:` value, all five are refused.
@@ -3024,7 +3039,7 @@ must also match a narrowing leaf:
 |---|---|
 | specific phrase or word, `subject:` with a specific value | true |
 | `participants:` with a valid address | true |
-| generic phrase or word, `from:`/`to:`/`cc:`/`bcc:`, `kind:`, `sent`, `date` | false |
+| generic phrase or word, `from:`/`to:`/`cc:`/`bcc:`, `kind:`, `itemclass:`, `sent`, `date` | false |
 | `NOT x` | false |
 | `a AND b AND …` | true if any child is narrowed |
 | `a OR b OR …` | true only if every child is narrowed |

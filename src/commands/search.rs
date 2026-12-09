@@ -938,6 +938,30 @@ impl WriteCommand for SearchCreate {
             }
         };
         effects.push("Runs nothing: an estimate, report or export runs the search.".into());
+        // What the query says about Copilot conversations, as an effect:
+        // the person approving sees what is asked to be left out (#34).
+        if let Ok(node) = crate::kql::parser::parse(&self.kql) {
+            let asked = super::action::CopilotAsk::of(&node);
+            if asked == super::action::CopilotAsk::Exclude {
+                effects.push(
+                    "Asks Purview to leave out Microsoft 365 Copilot conversations, by item \
+                     class (documented, not yet observed to take effect)."
+                        .into(),
+                );
+            } else if asked == super::action::CopilotAsk::Nothing {
+                effects.push(
+                    "Expected to match nothing: the query asks for Microsoft 365 Copilot \
+                     conversations only and also leaves them out."
+                        .into(),
+                );
+            } else if asked == super::action::CopilotAsk::Only {
+                effects.push(
+                    "Asks Purview for Microsoft 365 Copilot conversations only, by item class \
+                     (documented, not yet observed to take effect)."
+                        .into(),
+                );
+            }
+        }
         effects.push(if named {
             "Adds no custodians or non-custodial data sources, and places no hold.".into()
         } else {

@@ -652,7 +652,8 @@ async fn estimates_of_two_searches_with_one_query_are_refused() {
             format!(
                 "run {earlier} and run {later} are estimates of different searches (their \
                  Summary files give different {kind} names), so their locations cannot be \
-                 compared"
+                 compared; if they are of one search that was renamed, or whose case was, \
+                 add --allow-renamed"
             )
         );
     };
@@ -882,4 +883,134 @@ async fn a_rerun_that_lists_every_subtype_clears_a_failure_that_names_none() {
     let unknown = run(dir.path(), &args).await;
     let document = unknown.document.as_ref().unwrap();
     assert_eq!(document["allSearchedInFull"], false, "{document}");
+}
+
+#[tokio::test]
+async fn allow_renamed_reads_runs_whose_names_differ_and_says_they_are_unverified() {
+    let dir = tempfile::tempdir().unwrap();
+    let failed = [row(ALEX, PRIMARY, "Failed", "q")];
+    let covered = [row(ALEX, PRIMARY, "Succeeded", "q")];
+    let first = estimate_of(dir.path(), "first.zip", "Orders", "Alex mailbox", &failed);
+    let renamed = estimate_of(dir.path(), "renamed.zip", "Returns", "Alex", &covered);
+    let again = estimate_of(dir.path(), "again.zip", "Returns", "Alex", &covered);
+    let found = run(
+        dir.path(),
+        &[
+            first.to_str().unwrap(),
+            "--also",
+            renamed.to_str().unwrap(),
+            "--also",
+            again.to_str().unwrap(),
+            "--allow-renamed",
+            "--json",
+        ],
+    )
+    .await;
+    assert_eq!(found.code, 0, "{}", found.stdout);
+    let document = found.document.as_ref().unwrap();
+    assert_eq!(document["allSearchedInFull"], true);
+    assert_eq!(document["sameSearchVerified"], false);
+    // One warning for each kind of name, naming every run that differs
+    // by position only.
+    assert_eq!(
+        found.stderr,
+        "warning: the runs give 2 different search names (run 1's is not that of run 2, 3); \
+         --allow-renamed reads them as estimates of one search, which their files cannot show\n\
+         warning: the runs give 2 different case names (run 1's is not that of run 2, 3); \
+         --allow-renamed reads them as estimates of one search, which their files cannot show\n"
+    );
+    assert!(!found.stderr.contains("Orders") && !found.stderr.contains("Returns"));
+    // The flag changes nothing for runs whose names agree, and it does
+    // not cover runs of different queries.
+    let same = estimate_of(dir.path(), "same.zip", "Orders", "Alex mailbox", &covered);
+    let found = run(
+        dir.path(),
+        &[
+            first.to_str().unwrap(),
+            "--also",
+            same.to_str().unwrap(),
+            "--allow-renamed",
+            "--json",
+        ],
+    )
+    .await;
+    assert_eq!(found.code, 0, "{}", found.stdout);
+    assert_eq!(found.stderr, "");
+    assert_eq!(found.document.as_ref().unwrap()["sameSearchVerified"], true);
+    // A third name among the runs is counted, and its run named.
+    let third = estimate_of(dir.path(), "third.zip", "Refunds", "Alex", &covered);
+    let paths = [&first, &renamed, &third].map(|path| path.to_str().unwrap().to_owned());
+    let found = run(
+        dir.path(),
+        &[
+            &paths[0],
+            "--also",
+            &paths[1],
+            "--also",
+            &paths[2],
+            "--allow-renamed",
+        ],
+    )
+    .await;
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    assert!(
+        found.stderr.contains(
+            "warning: the runs give 3 different case names (run 1's is not that of run 2, 3)"
+        ),
+        "{}",
+        found.stderr
+    );
+    // Without --json the last line says what the envelope's key says.
+    assert!(
+        found.stderr.trim_end().ends_with(
+            "was searched in full in at least one run; the runs were not shown to be \
+             estimates of one search"
+        ),
+        "{}",
+        found.stderr
+    );
+    // --results-only prints the list alone; the warnings still say it.
+    let found = run(
+        dir.path(),
+        &[
+            &paths[0],
+            "--also",
+            &paths[1],
+            "--allow-renamed",
+            "--json",
+            "--results-only",
+        ],
+    )
+    .await;
+    assert_eq!(found.code, 0, "{}", found.stdout);
+    assert!(found.document.as_ref().unwrap().is_array());
+    assert!(
+        found.stderr.contains("--allow-renamed reads them"),
+        "{}",
+        found.stderr
+    );
+    let other_query = estimate_of(
+        dir.path(),
+        "query.zip",
+        "Returns",
+        "Alex",
+        &[row(ALEX, PRIMARY, "Succeeded", "other")],
+    );
+    let found = run(
+        dir.path(),
+        &[
+            first.to_str().unwrap(),
+            "--also",
+            other_query.to_str().unwrap(),
+            "--allow-renamed",
+            "--json",
+        ],
+    )
+    .await;
+    assert_eq!(found.code, 1);
+    assert!(
+        found.stdout.contains("different queries"),
+        "{}",
+        found.stdout
+    );
 }

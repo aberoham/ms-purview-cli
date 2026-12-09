@@ -308,12 +308,15 @@ treat `notEstablished` as not searched. Under `--json`, `allSearchedInFull:
 true` is the statement for a search record that every location listed was
 searched in full in at least one run; an empty `results` alone is not, so
 do not pass `--results-only` here. Give it estimates of one search only: it
-refuses runs whose Summary files name different searches, and warns when
+refuses runs whose Summary files name different searches (after a rename
+of the search or its case, add `--allow-renamed`, which warns and leaves
+`sameSearchVerified` false), and warns when
 the runs list different locations. Rely on `allSearchedInFull` only with
 `sameSearchVerified: true`, and remember that it speaks of the locations
 and subtypes the runs list: an archive that no run lists is not known to
 it. When `sameSearchVerified` is false, a run gave no query, search
-name or case name and the runs were not shown to be of one search.
+name or case name, or `--allow-renamed` let a difference by, and the runs
+were not shown to be of one search.
 
 Exit 5 means the wait ended before the operation finished; the service
 carries on. Resume with `purview operation get <case> <operation-id> --wait --check`.

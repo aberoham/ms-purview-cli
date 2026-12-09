@@ -997,7 +997,25 @@ nothing was sent.
   whose sources differed were accepted as runs of one query by v0.7.1. (Observed, as
   reported in #133)
 - **Not checked:** what the Summary of an estimate gives after its search or case is
-  renamed; whether `Job ID` is the same for two estimates of one search.
+  renamed.
+
+### #140: whether a Summary row identifies the search
+
+Read from the Summary files of estimates and other reports kept from field use. Local
+reads only; row names and comparisons, no values.
+
+- **`Job ID` is the operation's id.** In every file it equalled the id of the operation
+  the file was downloaded under, and two estimates of one search, in one case and with
+  equal names, always had different values. (Observed) It cannot show that two runs are
+  of one search.
+- **No other row identifies the search.** The rows that name it are `Case Name` and
+  `Search Name`; the rest are the query, times, counts and settings of the run.
+  (Observed) `manifest.json` in the data directory records the case id and the operation
+  id of a file and not the search's id. (Derived from the code)
+- **What the tool does.** `parse coverage` refuses runs whose names differ, and
+  `--allow-renamed` reads them with a warning and `sameSearchVerified: false`.
+- **Not checked:** no pair of estimates on hand spans a rename, so what a Summary gives
+  after one is an Assumption: the new name.
 
 ### #132: how Locations rows share a label
 

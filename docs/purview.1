@@ -223,6 +223,7 @@
 .Op Fl -mailbox Ar ADDRESS
 .No ...
 .Op Fl -all
+.Op Fl -allow-renamed
 .Ar ZIP | CASE OP
 .Nm
 .Cm parse summary
@@ -1655,6 +1656,10 @@ command fails; a run that gives no query is read with a warning.
 Two searches can share a query, so runs whose
 .Pa Summary-*.csv
 files give different search names or different case names are refused too.
+Nothing else in the files identifies the search, so when the names differ
+because the search or its case was renamed between two runs,
+.Fl -allow-renamed
+reads the runs with a warning.
 When several runs are given, one that gives no search name is read with a
 warning.
 A run whose locations, listed or recorded as failed, are not the first run's
@@ -1685,7 +1690,7 @@ list or that a run records a failure for; an empty list with
 true says that no location failed and each was searched in full.
 .Li sameSearchVerified
 is true for one run alone, or when every run gave a query, a search name and a
-case name.
+case name and no name differed.
 .Fl -results-only
 prints the list alone, without these keys.
 Without
@@ -1706,6 +1711,20 @@ regard to case; an address that no run lists is shown once as
 .Li notEstablished .
 .It Fl -all
 List every location, not only those that failed in a run.
+.It Fl -allow-renamed
+Read runs whose search names or case names differ as estimates of one search
+that was renamed, or whose case was.
+Each kind of difference is a warning that says how many different names the
+runs give and names every run whose name is not the first one given, and
+.Li sameSearchVerified
+is then false: the files cannot show that the runs are of one search.
+Without
+.Fl -json
+the last line says that the runs were not shown to be estimates of one search;
+under
+.Fl -results-only
+only the warnings say so.
+Runs of different queries are still refused.
 .El
 .It Cm parse summary Ar ZIP | CASE OP
 Local command; see

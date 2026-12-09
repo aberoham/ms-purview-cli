@@ -232,6 +232,9 @@ pub struct CoverageRequest {
     pub mailboxes: Vec<String>,
     /// `--all`: every location, not only those with a failure.
     pub all: bool,
+    /// `--allow-renamed`: runs whose Summary files give different search
+    /// or case names are read as estimates of one search, unverified.
+    pub allow_renamed: bool,
 }
 
 /// Reads several estimates of one query and prints, for each location
@@ -308,7 +311,7 @@ pub fn coverage(
             }
         }
     }
-    let every_run_named = same_search(&runs, &mut warnings)?;
+    let names_agree = same_search(&runs, request.allow_renamed, &mut warnings)?;
     location_set_warnings(&runs, &mut warnings);
     let evidence: Vec<RunEvidence<'_>> = runs
         .iter()
@@ -386,6 +389,10 @@ pub fn coverage(
         .filter(|l| l.coverage != Coverage::SearchedInFull)
         .count();
     let all_searched = listed > 0 && not_shown == 0 && absent_count == 0;
+    // Whether the runs were shown to be of one search: one run alone, or
+    // a query, a search name and a case name from every run, with no
+    // difference that --allow-renamed let by.
+    let verified = runs.len() == 1 || (names_agree && every_run_has_query);
     if output.format == OutputFormat::Json {
         let count = shown.len();
         let mut document =
@@ -394,10 +401,6 @@ pub fn coverage(
         if let (false, Some(envelope)) = (output.results_only, document.as_object_mut()) {
             envelope.insert("allSearchedInFull".into(), all_searched.into());
             envelope.insert("locationsListed".into(), listed.into());
-            // Whether the runs were shown to be of one search: one run
-            // alone, or a query, a search name and a case name from
-            // every run.
-            let verified = runs.len() == 1 || (every_run_named && every_run_has_query);
             envelope.insert("sameSearchVerified".into(), verified.into());
         }
         // Only now, so that a failure above leaves standard error empty.
@@ -453,6 +456,9 @@ pub fn coverage(
              searched in full"
         ));
     }
+    if !verified {
+        whole.push_str("; the runs were not shown to be estimates of one search");
+    }
     let _ = writeln!(
         env.stderr,
         "{} runs of one query: {failures}; {whole}",
@@ -474,19 +480,32 @@ fn summary_value<'a>(files: &'a ReportFiles, key: &str) -> Option<&'a str> {
 /// cases: two searches can share a query and differ in their sources, and
 /// then one's locations say nothing about the other's (#133). A run whose
 /// Summary gives no search name is a warning. The names are tenant text
-/// and are not repeated. Returns whether every run gave both names, so
-/// that the comparison covered them all. An estimate's Summary gives both
-/// names as `Search Name` and `Case Name` (Observed).
-fn same_search(runs: &[ReportFiles], warnings: &mut Vec<u8>) -> Result<bool> {
+/// and are not repeated. Returns whether every run gave both names and
+/// they agreed, so that the comparison covered them all. An estimate's
+/// Summary gives both names as `Search Name` and `Case Name` (Observed).
+///
+/// A search or case renamed between two runs is expected to give
+/// different names for one search (Assumption: no pair read spans a
+/// rename), and no row of the Summary identifies the search otherwise:
+/// `Job ID` is the operation's id (Observed, `docs/api-notes.md`). With
+/// `allow_renamed` a difference is a warning, one for each kind that
+/// names every run differing from the first, and the result is false:
+/// the runs were not shown to be of one search.
+fn same_search(runs: &[ReportFiles], allow_renamed: bool, warnings: &mut Vec<u8>) -> Result<bool> {
     // The first run to give each name, and the name: a run that gives
     // only one of the two is still compared on that one.
     let mut searches: Option<(usize, &str)> = None;
     let mut cases: Option<(usize, &str)> = None;
     let mut every_run_named = true;
+    // For each kind of name that differed: the runs whose name is not the
+    // first one given, and every distinct name seen.
+    let mut differed: Vec<(&str, usize, Vec<usize>, std::collections::BTreeSet<&str>)> = Vec::new();
+    // A blank name is no name.
+    let named = |key: &str, files| summary_value(files, key).filter(|name| !name.trim().is_empty());
     for (index, files) in runs.iter().enumerate() {
         let number = index + 1;
-        let search = summary_value(files, "Search Name");
-        let case = summary_value(files, "Case Name");
+        let search = named("Search Name", files);
+        let case = named("Case Name", files);
         every_run_named &= search.is_some() && case.is_some();
         if search.is_none() && runs.len() > 1 {
             let _ = writeln!(
@@ -504,17 +523,42 @@ fn same_search(runs: &[ReportFiles], warnings: &mut Vec<u8>) -> Result<bool> {
             match *first {
                 None => *first = Some((number, name)),
                 Some((earlier, expected)) if expected != name => {
-                    return Err(PurviewError::message(format!(
-                        "run {earlier} and run {number} are estimates of different searches \
-                         (their Summary files give different {kind} names), so their \
-                         locations cannot be compared"
-                    )));
+                    if !allow_renamed {
+                        return Err(PurviewError::message(format!(
+                            "run {earlier} and run {number} are estimates of different \
+                             searches (their Summary files give different {kind} names), so \
+                             their locations cannot be compared; if they are of one search \
+                             that was renamed, or whose case was, add --allow-renamed"
+                        )));
+                    }
+                    let at = match differed.iter().position(|entry| entry.0 == kind) {
+                        Some(at) => at,
+                        None => {
+                            differed.push((kind, earlier, Vec::new(), [expected].into()));
+                            differed.len() - 1
+                        }
+                    };
+                    differed[at].2.push(number);
+                    differed[at].3.insert(name);
                 }
                 Some(_) => {}
             }
         }
     }
-    Ok(every_run_named)
+    // One warning for each kind, naming every run that differs, so that
+    // a third name among the runs is not let by unseen.
+    for (kind, first, others, names) in &differed {
+        let others: Vec<String> = others.iter().map(usize::to_string).collect();
+        let _ = writeln!(
+            warnings,
+            "warning: the runs give {} different {kind} names (run {first}'s is not that of \
+             run {}); --allow-renamed reads them as estimates of one search, which their \
+             files cannot show",
+            names.len(),
+            others.join(", "),
+        );
+    }
+    Ok(every_run_named && differed.is_empty())
 }
 
 /// A warning for each run whose locations are not the first run's: the

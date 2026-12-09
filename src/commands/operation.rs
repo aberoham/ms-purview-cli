@@ -489,9 +489,9 @@ pub async fn get(
         &mut session.env.stderr,
         std::iter::once(&record),
     );
-    let collection = match check {
+    let checked = match check {
         Some(check) => match check_collection(session, case, operation, &record, check).await? {
-            Some(collection) => Some(collection),
+            Some(checked) => Some(checked),
             None => {
                 let waited = session.env.clock.elapsed().saturating_sub(command_started);
                 return stopped(
@@ -507,7 +507,24 @@ pub async fn get(
         },
         None => None,
     };
-    show(session, &record, collection)
+    show(session, &record, checked)
+}
+
+/// What `--check` read from an operation's evidence file.
+struct Checked {
+    collection: Collection,
+    /// `settings` as `estimate` shows it (`summary::estimate_settings`):
+    /// present when the operation is an estimate whose zip was read as
+    /// evidence and has a Settings file.
+    settings: Option<Value>,
+}
+
+impl Checked {
+    /// Nothing was read.
+    const UNCHECKED: Self = Self {
+        collection: Collection::Unchecked,
+        settings: None,
+    };
 }
 
 /// `--check`: the evidence file of a finished estimate, item report or
@@ -521,20 +538,20 @@ async fn check_collection(
     operation: &OperationId,
     record: &OperationRecord,
     check: Check<'_>,
-) -> Result<Option<Collection>> {
+) -> Result<Option<Checked>> {
     let collects = matches!(
         record.action(Source::Single),
         Action::Estimate | Action::ExportReport | Action::ExportResult
     );
     if !collects {
-        return Ok(Some(Collection::Unchecked));
+        return Ok(Some(Checked::UNCHECKED));
     }
     if !record.status.is_terminal() {
         let _ = writeln!(
             session.env.stderr,
             "notice: the operation is not finished, so --check has nothing to read yet"
         );
-        return Ok(Some(Collection::Unchecked));
+        return Ok(Some(Checked::UNCHECKED));
     }
     // The same rule as the actions: no items part is ever fetched.
     let Some((evidence_of, names)) = super::action::evidence_files(record) else {
@@ -543,7 +560,7 @@ async fn check_collection(
             "warning: collection unchecked: the operation's detail is not that of its action, so \
              no file was fetched"
         );
-        return Ok(Some(Collection::Unchecked));
+        return Ok(Some(Checked::UNCHECKED));
     };
     // The whole listing is checked once, as `download` would, so that a
     // file that cannot be downloaded is reported even when an earlier one
@@ -576,7 +593,7 @@ async fn check_collection(
             let notice = super::action::export_count_notice(record, &[], check.limits, operation);
             let _ = writeln!(session.env.stderr, "{notice}");
         }
-        return Ok(Some(Collection::Unchecked));
+        return Ok(Some(Checked::UNCHECKED));
     }
     // Each candidate in Graph's order, fetched on its own, until one holds
     // the evidence: a later file that fails cannot hide an earlier result.
@@ -619,7 +636,17 @@ async fn check_collection(
                         );
                         let _ = writeln!(session.env.stderr, "{notice}");
                     }
-                    return Ok(Some(collection));
+                    // A report is read for its Locations alone
+                    // (`ReportFiles::read_for`), so only an estimate has
+                    // the file.
+                    let settings = files
+                        .settings
+                        .as_deref()
+                        .map(crate::report::summary::estimate_settings);
+                    return Ok(Some(Checked {
+                        collection,
+                        settings,
+                    }));
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -642,7 +669,7 @@ async fn check_collection(
             super::action::export_count_notice(record, &fetched_reports, check.limits, operation);
         let _ = writeln!(session.env.stderr, "{notice}");
     }
-    Ok(Some(Collection::Unchecked))
+    Ok(Some(Checked::UNCHECKED))
 }
 
 /// `3f2a…` for progress lines.
@@ -678,13 +705,16 @@ pub(crate) fn incomplete_reason(record: &OperationRecord) -> Option<Value> {
 
 /// Prints the operation. JSON keeps Graph's record, `downloadUrl`
 /// included, and adds `collection: unchecked` for an estimate, report or
-/// export, whose collection check arrives with `--check`.
+/// export, whose collection check arrives with `--check`, and `settings`
+/// on an estimate when `--check` read its Settings file. Graph documents
+/// neither key on an operation (Docs).
 fn show(
     session: &mut Session<'_>,
     record: &OperationRecord,
-    collection: Option<Collection>,
+    checked: Option<Checked>,
 ) -> Result<Produced> {
-    let collection_text = collection.unwrap_or(Collection::Unchecked).as_str();
+    let checked = checked.unwrap_or(Checked::UNCHECKED);
+    let collection_text = checked.collection.as_str();
     let action = record.action(Source::Single);
     let collects = matches!(
         action,
@@ -701,6 +731,16 @@ fn show(
         let mut raw = record.raw.clone();
         if let (true, Value::Object(object)) = (collects, &mut raw) {
             object.insert("collection".into(), json!(collection_text));
+        }
+        // On an estimate `settings` is the tool's key: one of Graph's own
+        // with this name is replaced or removed there, so that it is only
+        // ever what the file said. Any other operation's record stays as
+        // it came.
+        if let (Action::Estimate, Value::Object(object)) = (&action, &mut raw) {
+            match checked.settings {
+                Some(settings) => object.insert("settings".into(), settings),
+                None => object.remove("settings"),
+            };
         }
         let document = match &reason {
             None => session

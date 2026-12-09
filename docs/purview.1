@@ -852,10 +852,13 @@ and
 each true or false as the file says and null when the file does not say.
 After
 .Fl -no-wait
-or a resumed wait, fetch the report with
-.Cm operation get Fl -wait Fl -check ;
+or a resumed wait,
+.Cm operation get Fl -wait Fl -check
+reads the same file and shows the same object as
+.Li settings
+in its JSON record, and
 .Cm parse summary
-then prints the same rows.
+prints the file's rows.
 After an estimate of a named search, warns on standard error if
 .Pa Locations-*.csv
 lists a different number of
@@ -1501,6 +1504,13 @@ Download the evidence file for an estimate, item report, or item export
 .Pq never an Pa Items.*.zip No part
 into the data directory and report
 .Li collection .
+For an estimate whose zip has a Settings file, the JSON record also has
+.Li settings ,
+the object that
+.Cm estimate
+shows as
+.Li result.settings ;
+the key is absent when the zip was not read as evidence or has no such file.
 For an item export, also prints the report item count and items parts' combined
 size on standard error.
 If the download service answers HTTP 400 on an item report or item export at

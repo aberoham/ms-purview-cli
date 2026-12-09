@@ -1810,6 +1810,8 @@ async fn files_a_report_does_not_use_cannot_hide_a_failed_location() {
         "{}",
         run.stdout()
     );
+    // The zip has a Settings file, which is an estimate's to show.
+    assert!(run.json()["results"].get("settings").is_none());
 }
 
 #[tokio::test]

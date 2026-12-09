@@ -226,7 +226,8 @@ run with `python3`.
   `output::write_json_line`, which `export read` shares, and `parse
   profile` prints one document or a `SECTION`, `NAME`, `COUNT` table.
   `cli`'s `ItemFilterArgs` holds the filter flags both share. `operation get --check` downloads the evidence file and
-  sets `collection`.
+  sets `collection`, and for an estimate `settings`
+  (`summary::estimate_settings`, as `estimate` shows it).
 - `src/msg/` reads `.msg` items from memory, with no I/O: `cfbread.rs` is
   the Compound File Binary container through `cfb`, `props.rs` the MAPI
   properties of MS-OXMSG (`__substg1.0_<id><type>` streams and the fixed
@@ -654,7 +655,9 @@ check whether the other repository needs the same fix.
   changes. Keys the tool adds are ones Graph does not use on that record:
   `actionSource` on `operation list` entries (and `resolveError` on one
   that `--resolve` could not read), `collection` on `operation
-  get`, and the three source lists that `search get` adds under Graph's
+  get` (and `settings`, as `estimate` shows it, when `--check` read an
+  estimate's Settings file; otherwise the key is absent from an estimate's
+  record), and the three source lists that `search get` adds under Graph's
   navigation property names, replacing any list Graph sent inline, when
   the list reached its last page; otherwise the key is removed.
 - Diagnostics never repeat an argument value (`--select`, `<op>`, a case or

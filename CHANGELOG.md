@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `operation get --check` on an estimate shows `settings` in its JSON record, the object that `estimate` shows as `result.settings`, read from the Settings file of the zip it already downloads and reads. The key is absent when the zip was not read as evidence or has no Settings file, and without `--check`; the table does not show the flags, so add `--json`. Before, an estimate resumed with `operation get --wait --check` never showed the flags (#139).
 - `parse coverage` lets a rerun clear a failure that names no subtype. Such a failure has an entry of its own with a null `subType`, which a rerun that lists the location by subtype could not show searched in full, so `allSearchedInFull` stayed false after it. The entry is now `searchedInFull` when a run that could be checked records no failure for the location, lists it by subtype, and has every row (subtype and `LocationId`) that any of the runs lists for it and a row of every subtype that a failure names, each row `Succeeded`. A run that lists fewer shows nothing for it, a further run that names one more row takes the credit away, and when no run that records the failure lists the location by subtype the entry stays `failed`. Which rows a location has is taken from the runs given (Assumption). No failure without a subtype was found in the estimates read from field use (Observed) (#138).
 
 ## v0.7.2 - 2026-12-09

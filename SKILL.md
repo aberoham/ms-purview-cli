@@ -295,10 +295,10 @@ has no such check.
 Premium features were enabled, and whether "All people and groups" took in
 departed users, guests, unlicensed and on-premises users, and shared Teams
 channels. Keep it with a search record; it does not show that a person who
-has left was searched (Derived). Only `estimate`'s own result has it: after
-`--no-wait` or a resumed wait, fetch the report with `purview operation get
-<case> <op> --wait --check`, then `purview parse summary <case> <op>` prints
-the same rows.
+has left was searched (Derived). After `--no-wait` or a resumed wait,
+`purview operation get <case> <op> --wait --check --json` reads the same
+file and shows the same object as `results.settings`, and `purview parse
+summary <case> <op>` prints the file's rows.
 
 These failures can be transient. After a second estimate of the same search,
 `purview parse coverage <zip> --also <zip-of-the-rerun>` says which failed

@@ -1981,3 +1981,262 @@ async fn a_listed_file_with_no_name_withholds_the_downloaded_size() {
         run.stderr()
     );
 }
+
+/// A part of `.pst` files, as a PST export names it (Observed, one export
+/// not made by this tool).
+const PST_1: &str = "PSTs.001.export 2026-01-05 0900Z.zip";
+
+impl Setup {
+    /// `ready_with`, with a part of `.pst` files beside the report and
+    /// items parts, as a PST export lists them.
+    async fn ready_pst(&mut self, items: u64, rows: usize) {
+        self.parts.push(Part {
+            name: PST_1,
+            key: "pst1",
+            bytes: zip_of(&[("Exchange/mailbox-alex.001.pst", b"!BDN")]),
+        });
+        self.parts[0].bytes = report_with_rows(rows, 0);
+        self.preflight(json!({"value": []}), estimate_of(items))
+            .await;
+        self.accept().await;
+        let mut record = self.succeeded();
+        record["exportFormat"] = json!("pst");
+        self.get(&operation_path(), record).await;
+        self.serve().await;
+    }
+
+    async fn digest(&self, args: &[&str]) -> Value {
+        let mut argv = vec!["--json", "--dry-run"];
+        argv.extend_from_slice(args);
+        let run = self.run(&argv).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+        run.json()["results"]["plan"]["digest"].clone()
+    }
+}
+
+/// The body and plan digest that `export create` sent before `--format`
+/// existed, recorded by running this setup on the code before the flag.
+const MSG_BODY: &str = "{\"additionalOptions\":\"teamsAndYammerConversations,includeReport\",\
+\"displayName\":\"export 2026-01-05 0900Z\",\"exportCriteria\":\"searchHits\",\
+\"exportFormat\":\"msg\",\"exportLocation\":\"responsiveLocations\"}";
+const MSG_DIGEST: &str = "006f326f5a0c8a1510712e733c85123e937dffa4516135f4da8bac37254bd075";
+
+#[tokio::test]
+async fn a_msg_export_sends_the_body_and_digest_it_sent_before_the_flag() {
+    let setup = Setup::new().await;
+    setup.ready().await;
+    for args in [&[][..], &["--format", "msg"]] {
+        assert_eq!(setup.digest(args).await, MSG_DIGEST, "{args:?}");
+        let mut argv = vec!["--json", "--yes"];
+        argv.extend_from_slice(args);
+        let run = setup.run(&argv).await;
+        assert_eq!(run.outcome.exit_code, 0, "{args:?} {}", run.stdout());
+        let posts = setup.posts().await;
+        let body = std::str::from_utf8(&posts.last().unwrap().body).unwrap();
+        assert_eq!(body, MSG_BODY, "{args:?}");
+    }
+    assert_eq!(setup.posts().await.len(), 2);
+}
+
+#[tokio::test]
+async fn the_body_asks_for_pst_only_with_the_flag() {
+    let setup = Setup::new().await;
+    setup.ready().await;
+    let default = setup.digest(&[]).await;
+    assert_eq!(setup.digest(&["--format", "msg"]).await, default);
+    assert_ne!(setup.digest(&["--format", "pst"]).await, default);
+    let run = setup.run(&["--json", "--dry-run", "--format", "msg"]).await;
+    let plan = &run.json()["results"]["plan"];
+    assert_eq!(plan["body"]["exportFormat"], "msg");
+    // A .msg plan is the plan it was before the flag.
+    assert!(!plan["preflight"].to_string().contains("export format"));
+    assert!(!plan["warnings"].to_string().contains(".pst files"));
+    let run = setup.run(&["--json", "--dry-run", "--format", "pst"]).await;
+    let plan = &run.json()["results"]["plan"];
+    assert_eq!(
+        plan["body"],
+        json!({
+            "displayName": "export 2026-01-05 0900Z",
+            "exportCriteria": "searchHits",
+            "exportLocation": "responsiveLocations",
+            "additionalOptions": "teamsAndYammerConversations,includeReport",
+            "exportFormat": "pst",
+        })
+    );
+    assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_pst_export_downloads_the_report_part_only_whatever_the_limits_allow() {
+    let mut setup = Setup::new().await;
+    // An estimate of 2 items and a report of 1 row: ten times the estimate
+    // would allow every part.
+    setup.ready_pst(2, 1).await;
+    let run = setup.run(&["--json", "--yes", "--format", "pst"]).await;
+    assert_eq!(
+        run.outcome.exit_code,
+        4,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    assert_eq!(setup.post_body().await["exportFormat"], "pst");
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+    let reason = &run.json()["outcome"]["reasons"][0];
+    assert_eq!(reason["code"], "ItemsNotDownloaded");
+    let message = reason["message"].as_str().unwrap();
+    assert!(
+        message.contains("--format pst downloads the report part only"),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!(" download {CASE} {OP}'")),
+        "{message}"
+    );
+    let plan = &run.json()["results"]["plan"];
+    let preflight = plan["preflight"].to_string();
+    assert!(preflight.contains("export format: pst"), "{preflight}");
+    assert!(
+        preflight.contains("items download: none; the report part alone"),
+        "{preflight}"
+    );
+    assert!(
+        preflight.contains("purview download <case> <op>"),
+        "{preflight}"
+    );
+    assert!(!preflight.contains("--max-items"), "{preflight}");
+    let warnings = plan["warnings"].to_string();
+    assert!(
+        warnings.contains("Mail is delivered as .pst files in PSTs.* parts"),
+        "{warnings}"
+    );
+    assert!(warnings.contains("--format msg"), "{warnings}");
+    // The content download is a later `purview download`, not this run.
+    assert!(
+        warnings.contains("this run downloads the report part only; a later 'purview download'"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("the download is large"), "{warnings}");
+    let effects = plan["effects"].to_string();
+    assert!(effects.contains(".pst files"), "{effects}");
+    assert!(!effects.contains(".msg files"), "{effects}");
+    assert!(effects.contains("report part only"), "{effects}");
+    let result = &run.json()["results"]["result"];
+    assert_eq!(result["items"]["itemsDownloaded"], false);
+    assert_eq!(result["items"]["maxItems"], Value::Null);
+    assert_eq!(result["items"]["reportItems"], 1);
+    // The report part is still read for the collection.
+    assert_eq!(result["collection"], "complete");
+    assert_eq!(result["files"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_bad_ratio_in_config_does_not_stop_a_pst_export() {
+    let mut setup = Setup::new().await;
+    set_config(
+        &setup.harness,
+        "volume",
+        json!({"export_items_per_estimated_item": 0}),
+    );
+    setup.ready_pst(2, 1).await;
+    let run = setup.run(&["--json", "--yes", "--format", "pst"]).await;
+    assert_eq!(
+        run.outcome.exit_code,
+        4,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    assert_eq!(
+        run.json()["outcome"]["reasons"][0]["code"],
+        "ItemsNotDownloaded"
+    );
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+}
+
+#[tokio::test]
+async fn the_limits_are_refused_with_format_pst_before_sign_in() {
+    let setup = Setup::new().await;
+    setup.ready().await;
+    for (flag, value) in [("--max-items", "5"), ("--max-size", "1GiB")] {
+        let run = setup
+            .run(&["--json", "--dry-run", "--format", "pst", flag, value])
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{flag}");
+        let message = run.json()["error"]["message"].to_string();
+        assert!(
+            message.contains("--max-items and --max-size cannot be used with --format pst"),
+            "{message}"
+        );
+    }
+    // Refused before any Graph read.
+    assert!(setup
+        .harness
+        .graph
+        .received_requests()
+        .await
+        .unwrap()
+        .is_empty());
+    // The same flags with --format msg are accepted, as before.
+    let run = setup
+        .run(&["--json", "--dry-run", "--format", "msg", "--max-items", "5"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_format_is_refused_without_repeating_it() {
+    let setup = Setup::new().await;
+    let run = setup
+        .run(&["--json", "--dry-run", "--format", "eml-canary-3f1a"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert!(
+        !run.stdout().contains("eml-canary-3f1a"),
+        "{}",
+        run.stdout()
+    );
+    assert!(
+        !run.stderr().contains("eml-canary-3f1a"),
+        "{}",
+        run.stderr()
+    );
+    assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_pst_plan_words_each_download_for_what_the_run_does() {
+    let setup = Setup::new().await;
+    setup.ready().await;
+    let warnings = |run: &Run| run.json()["results"]["plan"]["warnings"].to_string();
+    // A run that downloads nothing warns only about a later download.
+    for other in ["--no-download", "--no-wait"] {
+        let run = setup
+            .run(&["--json", "--dry-run", "--format", "pst", other])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{other} {}", run.stdout());
+        let shown = warnings(&run);
+        assert!(
+            shown.contains("a later 'purview download' of the PSTs.* and Items.* parts"),
+            "{other} {shown}"
+        );
+        assert!(!shown.contains("this run downloads"), "{other} {shown}");
+        assert!(!shown.contains("the download is large"), "{other} {shown}");
+    }
+    // Copilot conversations: Purview collects them; only an explicit
+    // download brings them.
+    let run = setup.run(&["--json", "--dry-run", "--format", "pst"]).await;
+    let shown = warnings(&run);
+    assert!(
+        shown.contains("Purview collects them into the export, and a later explicit 'purview download' brings them"),
+        "{shown}"
+    );
+    assert!(!shown.contains("an export downloads them"), "{shown}");
+    // The .msg plan keeps its wording.
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    let shown = warnings(&run);
+    assert!(shown.contains("but an export downloads them"), "{shown}");
+    assert!(shown.contains("the download is large"), "{shown}");
+    assert!(setup.posts().await.is_empty());
+}

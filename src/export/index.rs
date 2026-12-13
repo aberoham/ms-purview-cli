@@ -383,25 +383,42 @@ fn identity(path: &Path, _metadata: &std::fs::Metadata) -> Identity {
 /// case, or `in_pst_export`, which `Parts::open` reads from the manifest
 /// beside it. Only the names are read, so nothing is decompressed.
 pub(crate) fn refuse_pst_part(names: &[String], in_pst_export: bool) -> Result<()> {
-    let ends_with = |name: &str, suffix: &str| {
-        name.len() >= suffix.len()
-            && name.as_bytes()[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
-    };
-    if names.iter().any(|name| ends_with(name, ".msg")) {
+    if names.iter().any(|name| ends_with_ascii(name, ".msg")) {
         return Ok(());
     }
-    if in_pst_export || names.iter().any(|name| ends_with(name, ".pst")) {
+    if in_pst_export || names.iter().any(|name| is_pst_entry(name)) {
         return Err(pst_export());
     }
     Ok(())
 }
 
+/// The refusal of an `export attachment --entry` that names a `.pst`
+/// file, in any zip. It names neither the file nor the entry.
+pub(crate) fn pst_entry() -> PurviewError {
+    PurviewError::PstPart(
+        "the entry given to --entry is a PST file, which export attachment does not read: it \
+         reads attachments of .msg items only. Open a PST export's parts in a mail client, or \
+         export again with purview export create --format msg"
+            .to_owned(),
+    )
+}
+
+/// Whether `name` ends in `.pst`, in any ASCII case.
+pub(crate) fn is_pst_entry(name: &str) -> bool {
+    ends_with_ascii(name, ".pst")
+}
+
+fn ends_with_ascii(name: &str, suffix: &str) -> bool {
+    name.len() >= suffix.len()
+        && name.as_bytes()[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
 /// The refusal of a zip or report of a PST export. It names no file.
 pub(crate) fn pst_export() -> PurviewError {
     PurviewError::PstPart(
-        "an items zip or report given belongs to a PST export: export index and export read \
-         read exports of .msg items only. Make one with purview export create, which always \
-         asks for .msg"
+        "an items zip or report given belongs to a PST export: export index, export read and \
+         export attachment read exports of .msg items only. Make one with purview export \
+         create --format msg, the default"
             .to_owned(),
     )
 }

@@ -174,7 +174,7 @@ nothing else on stdout, whatever the exit code; their summary and any reasons go
 | 0 | Success, including a write applied or a `--dry-run` | `{"results": …, "count": …}`. For a write, `results` is `{"applied": true|false, "plan": {…}, "result": {…}|null}` and `count` is 1. `--results-only` prints that inner object |
 | 1 | Failure, including argument errors, guard refusals and `WriteRefused` | `{"error": {"code", "status", "message"}}` |
 | 3 | Write not applied: no `--yes` in a non-interactive run, the user declined, or the plan's digest is not the one given with `--expect-digest` | `{"plan": {…}, "applied": false, "error": {"code": "ConfirmationRequired", "Declined" or "DigestMismatch", "status": 0, "message"}}` |
-| 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, items that failed to parse or join, an operation `operation list --resolve` could not read, or a list `case record` could not read to its last page | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, with `resultInfo` in the message. The envelope is printed whole even under `--results-only` |
+| 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, items that failed to parse or join, an export's parts not downloaded (`ItemsNotDownloaded`: past the item or size limit, when the report part cannot be counted, or with `--format pst` when the run downloads, without `--no-download` or `--no-wait`, and the export lists a part beyond the report), an operation `operation list --resolve` could not read, or a list `case record` could not read to its last page | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, with `resultInfo` in the message. The envelope is printed whole even under `--results-only` |
 | 5 | Wait deadline reached | The wait of `--after-running`: `{"caseId", "waitingFor", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`, with nothing sent. Operation waits: `{"caseId", "operationId", "status", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`. Case-close waits: `{"caseId", "caseStatus", "elapsedSeconds", "resume": ["purview case get <case>"], "error": {"code": "WaitTimeout", …}}` |
 | 130 | Interrupted (Ctrl-C) while waiting or downloading (`download`, `operation get --check`, and the download of `estimate`, `report` and `export create`) | As exit 5, with code `Interrupted`. `download` alone prints `results` and `count` for the files already published, with `error` beside them, whole even under `--results-only` (section 3.5) |
 
@@ -525,7 +525,7 @@ Settled in the export-limits PR (backlog item F28): closing a case does not touc
 computer downloaded for it. After Graph accepts the close, when the data root
 (`defaults.data_dir`, else the platform's, section 5.4) holds `cases/<case-id>/` as a
 directory, not a link, a `notice:` line on stderr names it, says whether any operation
-folder in it holds an `Items.*.zip` part (message bodies and attachments) or only reports,
+folder in it holds an `Items.*.zip` or `PSTs.*.zip` part (message bodies and attachments) or only reports,
 whose `Conversation name` column can hold the first words of messages (Observed), and gives
 `trash <folder>` with the absolute path quoted for a shell; a path that does not show as it
 is (a control character, say) gets no command, and on Windows, which has no `trash`, the
@@ -903,15 +903,18 @@ Settled in PR 3.2:
 #### `purview export create <case> <search>` (write: action; phase 4)
 
 Required: exactly one of `--teams-context` and `--no-teams-context` (section 6.6).
-Further flags: `--name`, `--no-download`, `--strict`, `--max-items N`, `--max-size SIZE`.
+Further flags: `--name`, `--no-download`, `--strict`, `--max-items N`, `--max-size SIZE`,
+`--format msg|pst` (built in PR 9.1; `--max-items` and `--max-size` are refused with
+`pst`).
 
 Body: `exportCriteria: searchHits`, `exportLocation: responsiveLocations`,
-`exportFormat: msg`, `additionalOptions: teamsAndYammerConversations,includeReport`
+`exportFormat: msg` (or `pst` with `--format pst`), `additionalOptions:
+teamsAndYammerConversations,includeReport`
 (Observed) under `--teams-context`. `--no-teams-context` sends `additionalOptions:
 includeReport`, asking for the hits without the messages around them. Graph accepted it,
 and the export's report held about one row per estimated item (Observed, in field use of
-v0.7.1), so the flag is no longer experimental. Only `msg` is
-offered. There is no `--no-report`: the report part of the package carries the metadata that
+v0.7.1), so the flag is no longer experimental. `msg` is the default, and `pst` is offered
+in report-only mode (PST export, below). There is no `--no-report`: the report part of the package carries the metadata that
 `export index` and `export read` join on.
 
 `exportFileMetadata` lists two files (Observed):
@@ -920,7 +923,8 @@ offered. There is no `--no-report`: the report part of the package carries the m
    megabyte.
 2. `Items.1.001.<export name>.zip`: the items, on the order of gigabytes for a few thousand
    items. The `1.001` suggests numbered parts for larger exports (Derived). The tool
-   downloads every `Items.*.zip` listed.
+   downloads every `Items.*.zip` listed. A PST export lists `PSTs.*.zip` parts too (PST
+   export, below); `--format pst` downloads none of its parts but the report part.
 
 `collection` comes from the report part, by the export check above.
 
@@ -1021,15 +1025,17 @@ Settled in PR 4.1:
   limit above, into the data directory unless `--out` is given (a directory the command creates is 0700; an existing one keeps its mode, section
   5.4). Only a file whose server name starts with `Reports-` is read: its
   `Locations-*.csv` for `collection`, and its `Items_N_*.csv` rows for the item limit. The download checks every zip's central directory, but no entry of an
-  `Items.*.zip` part is read, so item content is never printed. With no `Reports-` file,
+  `Items.*.zip` or `PSTs.*.zip` part is read, so item content is never printed. With no
+  `Reports-` file,
   `collection` is `unchecked`.
 - One rule chooses the evidence files, for every action and for `operation get --check`: the
   operation's action and detail must agree (an estimate with estimate detail, an item report
   or export with export detail), else nothing is fetched: an action fails with
   `UnexpectedLocation`, and `operation get --check` leaves `collection` `unchecked`. Then, for an export, the files named `Reports-…`, and for an estimate or item report every
-  file that is not an `Items.*.zip` part, each tried in Graph's order until one holds the
-  evidence. No items part is ever read as evidence, and only `export create` and `download`
-  fetch one: `estimate` and `report` download every file but the items parts.
+  file that is not a content part (`Items.*.zip` or `PSTs.*.zip`, `is_content_part`), each
+  tried in Graph's order until one holds the evidence. No content part is ever read as
+  evidence, and only `export create` and `download` fetch one: `estimate` and `report`
+  download every file but the content parts.
 - A zip may have up to 4,096 bytes after its end record and comment. The zip ends after the
   latest-ending end record whose comment ends at the end of the file or within those bytes
   (the end of the file whenever a record reaches it, as before PR 4.1), and the `zip` crate
@@ -1055,7 +1061,10 @@ Settled in PR 4.1:
   whatever operation the `Location` header named. The volume warning is not repeated by the
   check.
 
-Designed, not built (phase 9, issue #60): PST export.
+PST export (phase 9, issue #60). PR 9.1 built what follows in report-only mode: the flag,
+`ExportFormat`, the plan, `is_content_part`, the readers' refusals and the report-only
+gate. PR 9.0's live check has not been done, so nothing below is Observed for an export
+made by the tool, and the rule that lifts report-only mode is still designed.
 
 - **Graph (Docs, "ediscoverySearch: exportResult" and "ediscoverySearchExportOperation
   resource type", read 13 December 2026).** `exportFormat` is required and takes `pst`
@@ -1075,7 +1084,7 @@ Designed, not built (phase 9, issue #60): PST export.
   `teamsAndYammerConversations,includeReport`, the tool's body. That Graph accepts the
   tool's body with `pst` is Not checked.
 - **What a PST export holds (Observed, one export not made by this tool (Derived: the
-  tool asks only for `.msg`); `export index` below).** A `PSTs.001.<export name>.zip` part holds
+  tool asked only for `.msg` then); `export index` below).** A `PSTs.001.<export name>.zip` part holds
   `Exchange/<mailbox>.001.pst` files; the same export's `Items.1.001.<export name>.zip` part
   held only a Teams transcript; the report part's `Target path` puts each mail item inside
   a `.pst` in the `PSTs.` part. Learn's enum text says "Individual .pst files for each
@@ -1087,7 +1096,7 @@ Designed, not built (phase 9, issue #60): PST export.
   variable and no `config.json` default: like the Teams context choice (section 6.6), the
   format belongs to one export, and no action flag has a `PURVIEW_*` variable: the
   variables belong to the global flags (section 3.1) and to `auth login`'s `--client-id`
-  and `--tenant-id` (Derived, from the code). `ExportResultRequest.export_format` becomes
+  and `--tenant-id` (Derived, from the code). `ExportResultRequest.export_format` is
   `ExportFormat`, which serialises only as `msg` or `pst` (section 7.5); `eml` is never
   sent. The rest of the body is unchanged.
 - **Plan.** Shows the format. With `pst` it adds: "Mail is delivered as .pst files in PSTs.*
@@ -1145,6 +1154,22 @@ Designed, not built (phase 9, issue #60): PST export.
   are a separate item, since what partially indexed items add to a report's rows is not
   observed. Further `additionalOptions` values come only as each is observed.
 
+Settled in PR 9.1:
+- Without `--format`, or with `--format msg`, the body, the plan and its digest are as
+  before. The `.msg` plan shows its format as it did, in the effects (".msg files") and the
+  body's `exportFormat`. A `pst` plan adds the preflight line `export format: pst
+  (exportFormat pst)` and the warning above, and its effects say that mail comes as `.pst`
+  files in `PSTs.*` parts and that only the report part is downloaded.
+- `--max-items` or `--max-size` with `--format pst` is refused in `cli` before sign-in,
+  naming the flags only. An unknown `--format` value is Clap's error, without the value.
+- The report-only gate's plan line names `purview download <case> <op>`; the
+  `ItemsNotDownloaded` reason after the export names the full command, as for a `.msg`
+  export over its limit. `result.items.maxItems` is `null`.
+- `export attachment` refuses an `--entry` ending in `.pst` before it opens the zip, then
+  opens the zip through `export::index::Parts` and refuses a PST export's part, both before
+  it reads an entry. A `manifest.json` beside the zip that cannot be read is a warning on
+  stderr, as in `export index`.
+
 #### `purview operation list <case>` (read)
 
 Flags: `--action estimate|report|export|any`, `--status S`, `--resolve`.
@@ -1201,7 +1226,7 @@ Settled in PR 2.3, and changed in PR 4.1: `--check` downloads, through the same 
 `download` and into the data directory, the files that may be the operation's evidence by
 the rule of section 3.5 "Settled in PR 4.1": nothing when the action and detail disagree;
 for an export the files named `Reports-` (Observed); for an estimate or item report every
-file that is not an `Items.*.zip` part. It fetches and reads them one at a time in Graph's
+file that is not an `Items.*.zip` or `PSTs.*.zip` part. It fetches and reads them one at a time in Graph's
 order and stops at the first that holds the evidence, so a later file that cannot be
 downloaded does not hide an earlier result. The whole listing is checked once before
 anything is fetched, so every candidate that cannot be downloaded (no name, no or a
@@ -4794,8 +4819,13 @@ pub struct ExportResultRequest<'a> {
     pub export_criteria: &'static str,
     pub export_location: &'static str,
     pub additional_options: &'static str, // "teamsAndYammerConversations,includeReport" or "includeReport"
-    pub export_format: MsgFormat,         // serialises only as "msg"
+    pub export_format: ExportFormat,      // serialises only as "msg" (the default) or "pst"
 }
+
+/// Built in PR 9.1. Serialises only as "msg" or "pst"; "eml" is deprecated (Docs) and never
+/// sent.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum ExportFormat { #[default] Msg, Pst }
 ```
 
 Since phase 7, `CreateSearch` keeps `AllTenantMailboxes`, since a search with sources is
@@ -4805,7 +4835,7 @@ serialises as exactly one of
 "mailbox"}` or `{"@odata.type": "microsoft.graph.security.siteSource", "site": {"webUrl":
 …}}`; no other source type exists in the crate.
 
-Designed, not built (phases 8 and 9):
+Designed, not built (phase 8):
 
 ```rust
 /// Phase 8. No contentQuery: the hold holds all content in its sources.
@@ -4816,13 +4846,9 @@ pub struct CreateHold<'a> { pub display_name: &'a str, pub description: &'a str 
 /// send it (Docs): {"email": …, "includedSources": "mailbox"} or {"site": {"webUrl": …}},
 /// with no @odata.type. Whether Graph also accepts @odata.type here is Not checked.
 pub enum HoldSource<'a> { Mailbox { email: &'a str }, Site { web_url: &'a str } }
-
-/// Phase 9. Serialises only as "msg" or "pst"; "eml" is deprecated (Docs) and never sent.
-#[derive(Debug, Clone, Copy, Default)]
-pub enum ExportFormat { #[default] Msg, Pst }
 ```
 
-`ExportResultRequest.export_format` becomes `ExportFormat`. `HoldSource` is a separate type
+`HoldSource` is a separate type
 from `AdditionalSource`, so a search body cannot be sent to a hold route or the reverse.
 
 ### 7.6 Report and export types
@@ -5744,11 +5770,12 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. The design
 
 **Release:** the next minor version after the PR that completes the phase.
 
-### Phase 9: PST export (designed, not built)
+### Phase 9: PST export (PR 9.1 built; PR 9.0 not done)
 
 Issue #60. The maintainer approved writing this design, which was written on 13 December
 2026 for review: `export create --format pst`. Section 3.5 (`export create`) and section
-7.5 describe it.
+7.5 describe it. PR 9.1 built `--format` in report-only mode, since PR 9.0's live check has
+not been done; sections 3.5 and 7.5 describe it as built.
 
 **PR 9.0: Observation: a PST export made by the tool.**
 - Scope: live check only, on a small named search in a case created for the check, with a
@@ -5762,7 +5789,7 @@ Issue #60. The maintainer approved writing this design, which was written on 13 
     part).
 - Records each result in `docs/api-notes.md`, with counts only.
 
-**PR 9.1: `export create --format`.**
+**PR 9.1: `export create --format` (built, report-only mode).**
 - Scope: the flag, `ExportFormat`, the plan line, `is_content_part`, the `PstPart` message
   (`pst_export`), `export attachment` opened through `export::index::Parts` with both
   refusals, `--max-items` and `--max-size` refused with `--format pst` until PR 9.0, the manual page and `SKILL.md`. If PR 9.0 has not

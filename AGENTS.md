@@ -14,8 +14,8 @@ the binary has `purview version`, `purview auth login` (device code, or
 `case list`, `case get`, `case record`, `case create`, `search list`, `search get`,
 `hold list`, `hold get` (with `--hold-id`),
 `case close`, `search create` (with `--person`, `--team`, `--with-onedrive` and
-`--site`), `search source add`, `estimate`, `report`, `export create`,
-`export index`, `export read`,
+`--site`), `search source add`, `estimate`, `report`, `export create` (with
+`--format msg|pst`), `export index`, `export read`,
 `export attachment`,
 `operation list` and
 `operation get` (with
@@ -35,9 +35,11 @@ reviewed design.
 
 `docs/SPEC.md` phases 8 (holds: place, add listed sources, release) and 9
 (`export create --format pst`) are such designs, written for review. PR 8.1
-(`hold list` and `hold get`, read-only) is built; the writes of PR 8.2 and
-8.3 and phase 9 are not. Until a pull request implements one, the rules in
-this file describe the tool. The phase 8 write pull requests change this
+(`hold list` and `hold get`, read-only) and PR 9.1 (`export create --format`,
+in report-only mode) are built; the writes of PR 8.2 and 8.3, and PR 9.0
+(the live check of a PST export made by the tool, which would lift the
+report-only rule), are not. Until a pull request implements one, the rules
+in this file describe the tool. The phase 8 write pull requests change this
 paragraph, the write allow list below and `SKILL.md`'s "Never place holds".
 
 ## Public repository data rules
@@ -267,7 +269,8 @@ run with `python3`.
   items part (`Keep::NoItems`). `evidence_files` is the
   one rule for which files may be evidence, shared with `operation get
   --check`: action and detail must agree, an export's are its `Reports-`
-  files, and no `Items.*.zip` part (`is_items_part`) ever is. A stopped
+  files, and no `Items.*.zip` or `PSTs.*.zip` part (`is_content_part`)
+  ever is. A stopped
   action resumes with `operation get --wait --check`, or `--check` alone
   after Ctrl-C during the download, never `download`. `zipread::zip_end`
   reads a zip as ending at its end record, allowing up to
@@ -298,8 +301,15 @@ run with `python3`.
   zip read as evidence (`Finished::evidence_path`), or exits 4 with
   `ProfileUnavailable`. The same
   file is `export create` (`Collect::Export`): the `ExportResultRequest`
-  body (`exportFormat: msg`), the plan's export warnings, and every part
-  downloaded, with only the `Reports-` part read; `export_size` puts
+  body (`exportFormat` from `--format`, `model::requests::ExportFormat`,
+  `msg` by default and then byte for byte as before), the plan's export
+  warnings, and every part downloaded, with only the `Reports-` part read.
+  With `--format pst` the export is report-only: the gate is
+  `ItemsGate::report_only`, which refuses every part beyond the report
+  before any limit (`ItemsNotDownloaded`), `volume_use()` is
+  `VolumeUse::ExportSize`, the plan adds `PST_WARNING` and the line
+  `export format: pst`, and `cli` refuses `--max-items` and `--max-size`
+  with it before sign-in; `export_size` puts
   `size` in the result (the estimate's size, the factor, and once every
   items part is downloaded their total and its ratio to the estimate).
   `commands/parse.rs` is `parse locations|failures|coverage|
@@ -339,7 +349,10 @@ run with `python3`.
   `parse_msg` lists them) written into an existing `--out` directory that
   is not a link, only when `kind_of` recognises an image, a PDF or plain
   text from its bytes; the file is named from the entry and index, created
-  new at 0600, and never replaces one. The attachment's name and declared
+  new at 0600, and never replaces one. An `--entry` ending in `.pst` is
+  refused first (`export::index::pst_entry`), then the zip is opened
+  through `export::index::Parts` and a PST export's part refused
+  (`refuse_pst_part`), both `PstPart` and before any entry is read. The attachment's name and declared
   type go out only as `attachmentName` and `declaredType`, which
   `--wrap-untrusted` wraps.
   `src/export/read.rs` is `export read`: local, a terminal stdout refused,

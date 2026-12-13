@@ -157,6 +157,7 @@
 .Op Fl -out Ar DIR
 .Op Fl -max-items Ar N
 .Op Fl -max-size Ar SIZE
+.Op Fl -format Cm msg | pst
 .Ar CASE Ar SEARCH
 .Nm
 .Cm export index
@@ -1202,7 +1203,7 @@ and
 .El
 .It Cm export create Ar CASE Ar SEARCH
 Run an item export
-.Pq Li exportResult , No format Li msg
+.Pq Li exportResult , No format Li msg No unless Fl -format Cm pst
 of
 .Ar SEARCH ,
 producing one or more
@@ -1316,6 +1317,39 @@ Conflicts with
 .Fl -no-download
 and
 .Fl -no-wait .
+.It Fl -format Cm msg | pst
+The
+.Li exportFormat
+sent.
+Default:
+.Cm msg ,
+whose request body is unchanged by the flag.
+.Cm pst
+asks for mail as Personal Storage Table (PST) files in
+.Pa PSTs.*.zip
+parts, which
+.Cm export index ,
+.Cm export read
+and
+.Cm export attachment
+do not read.
+Until a PST export made by this tool has been observed, a
+.Cm pst
+export downloads its
+.Pa Reports-*.zip
+part only, whatever the latest estimate or the
+.Li volume
+settings would allow, and exits 4 with
+.Li ItemsNotDownloaded
+and the
+.Cm download
+command when it lists any other part;
+.Li volume.export_items_per_estimated_item
+is not read.
+Refused with
+.Fl -max-items
+or
+.Fl -max-size .
 .El
 .It Cm export index Ar ITEMS_ZIP ...
 Local command.
@@ -1789,6 +1823,15 @@ in
 into an existing directory that is not a symbolic link so an unread
 .Li attachmentOnly
 item can be inspected.
+A part of a PST export is refused with
+.Li PstPart ,
+as by
+.Cm export index ,
+and so is an
+.Fl -entry
+whose name ends in
+.Pa .pst ,
+in any zip, before any entry is read.
 Only images
 .Pq PNG, JPEG, GIF, BMP, WebP, TIFF ,
 Portable Document Format (PDF) files, and UTF-8 plain text not starting with
@@ -1917,7 +1960,7 @@ Requires
 Default: 10s/30s/60s schedule.
 .It Fl -check
 Download the evidence file for an estimate, item report, or item export
-.Pq never an Pa Items.*.zip No part
+.Pq never an Pa Items.*.zip No or Pa PSTs.*.zip No part
 into the data directory and report
 .Li collection .
 For an estimate whose zip has a Settings file, the JSON record also has
@@ -3519,7 +3562,10 @@ same as
 .Cm estimate ,
 plus
 .Li ItemsNotDownloaded
-when report items or items parts' size exceed limits or cannot be gated.
+when report items or items parts' size exceed limits or cannot be gated, and
+with
+.Fl -format Cm pst
+when the run downloads and the export lists any part beyond the report.
 .It
 .Cm export index :
 with
@@ -3959,11 +4005,18 @@ A zip or folder lacks the CSV files expected by the
 .Cm parse
 subcommand; pass the report archive of the matching operation kind.
 .It Li PstPart
-.Cm export index
-or
+.Cm export index ,
 .Cm export read
-received a part or report of a PST export; use
-.Cm export create
+or
+.Cm export attachment
+received a part or report of a PST export, or
+.Cm export attachment
+received an
+.Fl -entry
+whose name ends in
+.Pa .pst ;
+use
+.Cm export create Fl -format Cm msg
 to create a
 .Pa .msg
 item export instead.

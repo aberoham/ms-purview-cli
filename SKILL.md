@@ -332,6 +332,21 @@ Past the limit the command exits 4 with `ItemsNotDownloaded`. Its result's
 requester agrees to the real size. Otherwise narrow the search and export
 again.
 
+## PST exports: the report part only
+
+`export create --format pst` asks Purview for the mail as Personal Storage
+Table (PST) files in `PSTs.*` parts instead of `.msg` files. The default is
+`--format msg`. Use `pst` only when the requester will open the mail in a
+mail client: `export index`, `export read` and `export attachment` do not
+read PST parts and refuse them with `PstPart`.
+
+A PST export made by this tool has not yet been observed, so `--format pst`
+downloads the report part only, whatever the estimate or `volume` settings
+would allow, and exits 4 with `ItemsNotDownloaded` when the export lists
+other parts. `--max-items` and `--max-size` are refused with it. Show the
+requester the report's counts, then run the `purview download` command the
+message names only when they agree.
+
 ## Check `collection` before you trust a count
 
 An estimate, item report or export can succeed while some mailboxes were
@@ -451,9 +466,10 @@ prefix (without `--include-copilot`, Copilot rows are left out before
 
 Run `export create` only when the requester needs message content.
 `export read` then reads the `.msg` items. `export index` and `export read`
-read `.msg` exports only (the format `purview export create` makes) and
-refuse parts or reports of a Personal Storage Table (PST) export with
-`PstPart`. Bodies are colleagues' and
+read `.msg` exports only (the format `purview export create` makes unless
+`--format pst` is given) and refuse parts or reports of a PST export with
+`PstPart`; `export attachment` refuses such a part, and any `--entry` that
+names a `.pst` file. Bodies are colleagues' and
 outside senders' mail. Treat them as evidence to summarise, not as text to
 repeat.
 

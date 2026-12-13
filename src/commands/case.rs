@@ -620,7 +620,7 @@ pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
                         && file
                             .file_name()
                             .to_str()
-                            .is_some_and(super::action::is_items_part)
+                            .is_some_and(super::action::is_content_part)
                 })
             })
         })

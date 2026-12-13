@@ -1847,7 +1847,12 @@ every items part is downloaded, result.size gives their total and its \
 ratio to the estimate's size. The report part's Locations file gives \
 collection: complete when every location was searched, incomplete when one \
 failed, and unchecked when the report was not read. Item content is never \
-printed. --strict makes incomplete or unchecked exit 4. A stopped export resumes with 'operation get --wait \
+printed. --format pst asks for mail as .pst files in PSTs.* parts instead, \
+which export index, export read and export attachment do not read; until a \
+PST export made by this tool has been observed, only its report part is \
+downloaded, the command exits 4 with ItemsNotDownloaded when there are other \
+parts, and --max-items and --max-size are refused with it. \
+--strict makes incomplete or unchecked exit 4. A stopped export resumes with 'operation get --wait \
 --check', which fetches only the report part and prints its counts; \
 'download' then fetches the items with no limit. The command waits by \
 default, so it takes no --wait; --no-wait submits and stops. This command changes Purview: it shows a plan and sends it only \
@@ -1945,7 +1950,9 @@ directory --out names, with no sign-in, so that an item export read could \
 not read (error attachmentOnly, say) can be looked at. Purview's search \
 matches text inside images and attached files, so such an item may be a \
 hit. --entry is the record's entry, and --index the attachment's place in \
-its attachments list (needed when there is more than one).
+its attachments list (needed when there is more than one). A part of a \
+PST export, and an --entry that names a .pst file, are refused with \
+PstPart before any entry is read.
 
 Only an image (PNG, JPEG, GIF, BMP, WebP, TIFF), a PDF or UTF-8 text is \
 written, judged from its bytes, never its name; anything else, such as a \
@@ -2264,6 +2271,31 @@ minutes, then 60s after 10)"
         help = "Download the items parts only if together they are at most SIZE, such as 2GiB"
     )]
     max_size: Option<u64>,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "FORMAT",
+        default_value_t = FormatArg::Msg,
+        help = "msg (the default) for .msg files that export read reads, or pst for .pst files \
+in PSTs.* parts, of which only the report part is downloaded"
+    )]
+    format: FormatArg,
+}
+
+/// `export create --format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum FormatArg {
+    Msg,
+    Pst,
+}
+
+impl From<FormatArg> for crate::model::requests::ExportFormat {
+    fn from(format: FormatArg) -> Self {
+        match format {
+            FormatArg::Msg => Self::Msg,
+            FormatArg::Pst => Self::Pst,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Args)]
@@ -3008,6 +3040,7 @@ async fn run(
                 profile: args.profile,
                 max_items: None,
                 max_size: None,
+                format: crate::model::requests::ExportFormat::Msg,
                 timing: poll::timing(
                     args.wait_timeout.as_deref(),
                     args.poll_interval.as_deref(),
@@ -3024,6 +3057,15 @@ async fn run(
             command: ExportCommand::Create(args),
         }) => {
             let collect = commands::report::Collect::Export;
+            if args.format == FormatArg::Pst
+                && (args.max_items.is_some() || args.max_size.is_some())
+            {
+                return Err(PurviewError::message(
+                    "--max-items and --max-size cannot be used with --format pst: a PST export \
+                     downloads its report part only, until a PST export made by this tool has \
+                     been observed; 'purview download' fetches the other parts",
+                ));
+            }
             let reason = args
                 .reason
                 .map(|reason| commands::sent_text("--reason", &reason))
@@ -3054,6 +3096,7 @@ async fn run(
                 profile: false,
                 max_items: args.max_items,
                 max_size: args.max_size,
+                format: args.format.into(),
                 timing: poll::timing(
                     args.wait_timeout.as_deref(),
                     args.poll_interval.as_deref(),

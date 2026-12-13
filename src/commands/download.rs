@@ -65,8 +65,9 @@ pub enum Keep {
     /// Every file: `download`, and `export create`, whose parts are what
     /// it collects.
     Every,
-    /// Every file but an export's items parts (`Items.….zip`): an
-    /// estimate's or item report's evidence.
+    /// Every file but an export's content parts (`Items.….zip` and
+    /// `PSTs.….zip`, `action::is_content_part`): an estimate's or item
+    /// report's evidence.
     NoItems,
     /// Only the `Reports-…` files: an export's evidence.
     Reports,
@@ -77,8 +78,8 @@ impl Keep {
     pub fn allows(self, name: &str) -> bool {
         match self {
             Self::Every => true,
-            Self::NoItems => !super::action::is_items_part(name),
-            Self::Reports => !super::action::is_items_part(name) && name.starts_with("Reports-"),
+            Self::NoItems => !super::action::is_content_part(name),
+            Self::Reports => !super::action::is_content_part(name) && name.starts_with("Reports-"),
         }
     }
 }

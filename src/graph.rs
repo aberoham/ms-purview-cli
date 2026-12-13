@@ -833,7 +833,8 @@ impl GraphClient {
             // diagnostic, JSON error or reason can repeat it: it could quote
             // tenant text. The error then reads as `GraphError`.
             // The check reads Graph's own text, before cleaning, which
-            // could turn a code with hidden characters into a plain one.
+            // could turn a code with hidden characters into a plain one,
+            // and the cleaned text too, which redaction could change.
             code: parsed
                 .error
                 .code
@@ -841,6 +842,7 @@ impl GraphClient {
                 .and_then(Value::as_str)
                 .filter(|code| crate::error::is_plain_code(code))
                 .map(|code| clean(Some(&Value::from(code))))
+                .filter(|code| crate::error::is_plain_code(code))
                 .unwrap_or_default(),
             message,
             request_id,

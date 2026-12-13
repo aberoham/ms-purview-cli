@@ -164,7 +164,7 @@ async fn match_case_name(
     log: &mut (dyn Write + Send),
 ) -> Result<CaseId> {
     let items = graph
-        .list_bound(&ReadRoute::Cases, &Query::new(), log)
+        .list(&ReadRoute::Cases, &Query::new(), log)
         .await?
         .complete()
         .map_err(|error| error.context("matching the case name"))?;
@@ -247,7 +247,7 @@ async fn match_search_name(
     log: &mut (dyn Write + Send),
 ) -> Result<SearchId> {
     let items = graph
-        .list_bound(&ReadRoute::Searches(case), &Query::new(), log)
+        .list(&ReadRoute::Searches(case), &Query::new(), log)
         .await?
         .complete()
         .map_err(|error| error.context("matching the search name"))?;

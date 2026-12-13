@@ -161,7 +161,7 @@ run with `python3`.
   (`resolve_case`), its searches and each one's three source lists, the
   operations (`operation::resolve`, as `operation list --resolve`), and the
   hold lists (`case::hold_reads`), every list read through
-  `GraphClient::list_bound_partial`, which refuses a paging link to another
+  `GraphClient::list_partial`, which refuses a paging link to another
   path and keeps the pages before it. A list that
   stops before its last page, or fails, is a reason under
   `outcome` (`ListIncomplete`; an operation that cannot be read is
@@ -475,11 +475,10 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `build_url`, which encodes each path segment on its own and refuses
   `.`, `..` and empty segments.
 - `src/graph.rs` is `GraphClient`, the only Graph transport: `get`,
-  `get_page`, `list` (paging), `list_bound` and `list_bound_partial`
-  (paging links to the collection's own path only; case and search name
-  lookups use `list_bound`) and `list_partial` (the pages read before
-  one failed or whose paging link was refused, with the failure, for
-  reconciliation), the origin and base-path check on every
+  `get_page`, `list` (paging, with paging links to the collection's own
+  path only) and `list_partial` (the pages read before one failed or
+  whose paging link was refused, with the failure, for reconciliation
+  and for reads that report how far a list was read), the origin and base-path check on every
   request and paging link, the retry loop of `docs/SPEC.md` section 4.3
   (with `Retry-After` honoured up to 60 seconds; a longer one ends the read
   with Graph's error), the 8 MiB body limit and the Graph error allow-list.
@@ -737,7 +736,8 @@ These rules apply to Graph and to downloads. Do not weaken them.
 - Requests go only to an exact origin: scheme, host and effective port. The
   Graph origin is `https://graph.microsoft.com:443`, and Graph requests must
   also lie below `/v1.0/`. Paging links and polling URLs are checked
-  against both too.
+  against both too, and a paging link must also keep to the collection's
+  own path.
 - Graph redirects are disabled. Downloads follow only same-origin redirects,
   at most 3, and refuse any other with `CrossOriginRedirect`.
 - A GET makes at most 3 attempts, on the conditions in `docs/SPEC.md`

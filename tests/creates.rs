@@ -381,6 +381,35 @@ async fn a_case_list_that_does_not_reach_its_last_page_refuses() {
     assert!(writes(&harness).await.is_empty());
 }
 
+/// A paging link to another collection is refused: the name-in-use check
+/// fails, and the other collection is never read.
+#[tokio::test]
+async fn a_case_list_paging_to_another_collection_refuses() {
+    let harness = signed_in().await;
+    let other = format!("{CASES}/{NEW_CASE}/searches");
+    let next = format!("{}{other}?$skiptoken=2", harness.graph.uri());
+    Mock::given(method("GET"))
+        .and(path(other.as_str()))
+        .respond_with(json_response(200, page(vec![])))
+        .mount(&harness.graph)
+        .await;
+    mount_get(
+        &harness,
+        CASES,
+        json!({"value": [], "@odata.nextLink": next}),
+    )
+    .await;
+    mount_post(&harness, CASES, created_case()).await;
+    let run = harness.run(&case_create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert!(writes(&harness).await.is_empty());
+    let requests = harness.graph.received_requests().await.unwrap();
+    assert!(
+        !requests.iter().any(|r| r.url.path() == other),
+        "the other collection was read"
+    );
+}
+
 #[tokio::test]
 async fn overrides_keep_the_marker_and_the_requester_is_used() {
     let harness = signed_in().await;

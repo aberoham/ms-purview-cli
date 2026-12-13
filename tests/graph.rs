@@ -264,26 +264,79 @@ async fn a_partial_list_keeps_the_entries_of_a_page_whose_link_is_refused() {
         .mount(&server)
         .await;
     let client = setup(&server).client;
-    for bound in [false, true] {
-        let (listing, error) = if bound {
-            client
-                .list_bound_partial(&ReadRoute::Cases, &Query::new(), &mut Vec::new())
-                .await
-        } else {
-            client
-                .list_partial(&ReadRoute::Cases, &Query::new(), &mut Vec::new())
-                .await
-        }
+    let (listing, error) = client
+        .list_partial(&ReadRoute::Cases, &Query::new(), &mut Vec::new())
+        .await
         .unwrap();
-        assert_eq!(listing.items, [json!(1), json!(2)], "bound: {bound}");
-        assert_eq!(error.unwrap().metadata(), ("ForeignOrigin", 0));
-    }
+    assert_eq!(listing.items, [json!(1), json!(2)]);
+    assert_eq!(error.unwrap().metadata(), ("ForeignOrigin", 0));
     // A full list still fails on the refused link.
     let error = client
         .list(&ReadRoute::Cases, &Query::new(), &mut Vec::new())
         .await
         .unwrap_err();
     assert_eq!(error.metadata(), ("ForeignOrigin", 0));
+}
+
+/// A paging link on the Graph origin and below `/v1.0/`, but to another
+/// collection, is refused by `list` and by `list_partial`, which keeps the
+/// page that carried it; a link differing only in case is followed.
+#[tokio::test]
+async fn a_paging_link_to_another_collection_is_refused() {
+    let server = MockServer::start().await;
+    let other = format!("{CASES}/00000000-0000-4000-8000-000000000041/searches");
+    Mock::given(method("GET"))
+        .and(path(other.as_str()))
+        .respond_with(status(200, json!({"value": [9]})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(CASES))
+        .respond_with(status(
+            200,
+            json!({"value": [1], "@odata.nextLink": format!("{}{other}", server.uri())}),
+        ))
+        .mount(&server)
+        .await;
+    let client = setup(&server).client;
+    let error = client
+        .list(&ReadRoute::Cases, &Query::new(), &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert_eq!(error.metadata().0, "CommandFailed");
+    let (listing, error) = client
+        .list_partial(&ReadRoute::Cases, &Query::new(), &mut Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(listing.items, [json!(1)]);
+    assert!(error.is_some());
+    let requests = server.received_requests().await.unwrap();
+    assert!(!requests.iter().any(|r| r.url.path() == other));
+}
+
+#[tokio::test]
+async fn a_paging_link_differing_only_in_case_is_followed() {
+    let server = MockServer::start().await;
+    let upper = CASES.to_ascii_uppercase().replace("/V1.0/", "/v1.0/");
+    Mock::given(method("GET"))
+        .and(path(upper.as_str()))
+        .respond_with(status(200, json!({"value": [2]})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(CASES))
+        .respond_with(status(
+            200,
+            json!({"value": [1], "@odata.nextLink": format!("{}{upper}?$skiptoken=2", server.uri())}),
+        ))
+        .mount(&server)
+        .await;
+    let listing = setup(&server)
+        .client
+        .list(&ReadRoute::Cases, &Query::new(), &mut Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(listing.items, [json!(1), json!(2)]);
 }
 
 #[tokio::test]

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `docs/SPEC.md` designs reading PST exports in `export index`, `export read` and `export attachment` (section 4.12, phase 9 PRs 9.2 to 9.7): a read-only PST reader of the tool's own with bounded walks and per-item budgets, a stored `.pst` read in place and a deflated one through an anonymous temporary file, a join by Internet message ID scoped to each `.pst`, and generated fixtures checked against `outlook-pst` and libpff. It explains why `outlook-pst` 1.2.0 is not a runtime dependency. Nothing is built; the readers still refuse PST parts with `PstPart` (#165).
 - `hold list` and `hold get` read only `naming.marker` from `config.json`, so a mistake in another naming template no longer stops these read-only commands. The marker is still refused when blank or holding a control or invisible character.
 
 ## v0.9.0 - 2026-12-13

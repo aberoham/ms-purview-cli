@@ -2501,6 +2501,8 @@ src/
     cfbread.rs   compound file container access through the cfb crate
     props.rs     MAPI property streams and the fixed-size property table
     body.rs      HTML and text body selection, cleaning, quote cutting
+  pst/           phase 9, designed (section 4.12): read-only Unicode PST reader (NDB, LTP,
+                 messaging subset) with bounded walks and per-item budgets
   output.rs      table, plain, JSON envelope, sanitise, wrap-untrusted (from entra)
 contrib/
   create-purview-app.sh   app registration; dry run by default, --apply to change (section 5.2)
@@ -3451,6 +3453,323 @@ A record with no text body read has `nearMatched` `null`: what its text says is 
 `matchSummary.near.bodyMatched` counts the other records with a term in `body`, and
 `nearMatched` how many of those are `true`; their ratio is what a proximity rule of `N`
 words would keep of the body matches, for these terms and this text.
+
+### 4.12 Reading PST exports (phase 9, issue #165; designed, not built)
+
+This section answers issue #165: what it would take for `export index`, `export read` and
+`export attachment` to read the parts of an `export create --format pst` export, as they
+read `.msg` exports today. Nothing here is built. Until phase 9's reading PRs land, the
+readers keep refusing PST parts with `PstPart`, as section 3.5 describes. No crate was
+built or run for this design: every claim about a crate below comes from reading its
+published source (crate files read 13 December 2026, treated as untrusted and never
+compiled), so none is Observed; they are Derived, from that source. Facts about a crate's
+repository (releases, commits, open pull requests, licence) were read through the GitHub
+API on 13 December 2026 and are given with that source rather than an evidence label,
+since the labels of this document describe the service. Docs claims about the PST format
+come from MS-PST revision 11.2 (18 February 2025) on Microsoft Learn. Claims about Graph's
+PST export are Observed only where section 3.5 already records the one PST export seen,
+which this tool did not make. Upstream issue and pull request numbers below are those of
+the `microsoft/outlook-pst-rs` repository, written `outlook-pst-rs#N` so that they are not
+read as this repository's.
+
+**Recommendation.**
+1. **Build it, in stages, behind PR 9.0's live check and a prototype (Derived).** The
+   record shape, the body selection and the matching of section 4.11 carry over to PST
+   items with small additions (question 5 below), so the value is high. What PST adds is a
+   new container format, larger inputs and a different join.
+2. **Do not ship `outlook-pst` 1.2.0 as a runtime dependency (Derived, from its source).**
+   It is the best starting point there is, and the right development-only cross-check, but
+   as published it can hang or exhaust memory on input the readers must treat as hostile,
+   and no released version fixes that (question 1).
+3. **Write a read-only PST reader of our own, `src/pst/`, for the subset the readers need,
+   as was done for `.msg` (section 4.11, "Parser choice") (Derived).** It reads only
+   Unicode PSTs, holds no write path, bounds every recursion and every allocation, and
+   produces owned values that can cross threads. `outlook-pst` and libpff check it during
+   development (question 7). If the maintainer prefers a dependency, the alternative is a
+   released `outlook-pst` that fixes the items listed under question 1, pinned exactly,
+   reached only through `read_from`, with the reading thread treated as able to hang
+   (section 12.5, question 13).
+
+**Question 1: which crate.** Each candidate was read from its crate file.
+
+| Crate | Version, licence, Rust | Source | Fit |
+|---|---|---|---|
+| `outlook-pst` | 1.2.0 (17 March 2026), MIT, `rust-version` 1.82, edition 2021 | `microsoft/outlook-pst-rs`, a clean-room reading of MS-PST, with doc links to the specification | Best candidate; defects below |
+| `outlook-pst-rw` | 1.2.14, MIT, 1.82 | a fork of `outlook-pst` adding Unicode-only creation and append; one maintainer | Writer, for fixtures at most |
+| `outlook-pst-fixed` | 1.2.0, MIT, 1.82 | `outlook-pst` 1.2.0 with two read fixes | Provenance unverifiable |
+| `outlook-pst-ost` | 1.3.0, MIT, 1.82; adds `flate2` | `outlook-pst` 1.2.0 with the same fixes and the Outlook 2013 OST layout | Provenance unverifiable |
+| `pst-markdown` | 0.2.0, MIT OR Apache-2.0, 1.88, edition 2024 | item-at-a-time reading over `Read + Seek` with a block cache, built on `outlook-pst-ost`; renders Markdown | Wrong output layer; inherits the fork |
+| `pstsmith` | 0.1.0, MIT, 1.88 | a reader and writer with EML and MBOX conversion, about 43,000 lines, of the same lineage: `outlook-pst`'s module layout and a licence that keeps Microsoft's copyright; `unsafe` only in an optional counting allocator | Too large and too new to depend on |
+
+The repository the three fork crates name returned 404 through the GitHub API on
+13 December 2026, so their changes cannot be traced to reviewed commits; each was
+published on 3 November 2026 by one account. The rest of this answer is about `outlook-pst`
+1.2.0.
+
+- **Licence and dependencies (Derived, from its `Cargo.toml`).** MIT, as this repository.
+  Runtime dependencies are `byteorder`, `thiserror` and `tracing`; `thiserror` is already a
+  dependency here, and `byteorder` and `tracing` are already in `Cargo.lock` through other
+  crates. Its `rust-version` 1.82 is below this repository's 1.100.
+- **Maintenance (GitHub API, 13 December 2026).** Not archived. The last release is 1.2.0
+  of 17 March 2026. The commits since then are CI and dependency updates and one fix,
+  merged in May 2026 and not released: a deadlock in `root_hierarchy_table`
+  (outlook-pst-rs#55). About a dozen fixes for real-world files were opened as pull
+  requests between July and November 2026 and are still open (outlook-pst-rs#61, #62, #63,
+  #65, #78, #86 to #91, #94 and #95), most with matching issues.
+- **`unsafe` (Derived).** None in the crate's source.
+- **Panics on malformed input (Derived).** No `unwrap`; ten `expect`s: eight on a heap
+  page's fill levels, where every 4-bit value is valid, and two on CRC chunks of fixed
+  length, none reachable from input as far as read; three `panic!`s in identifier range
+  checks. A table context whose 4-byte offset is 0 or 4 can pass
+  `TableContextInfo::new`, whose checks do not require 8, and then makes
+  `vec![0; end_4byte_values - 8]` underflow, a capacity-overflow panic in a release build.
+  Panics are caught by `catch_unwind`.
+- **Faults that `catch_unwind` cannot catch (Derived).** These decide against shipping it:
+  - *Deadlocks.* The reader is one `std::sync::Mutex`. `Store::root_hierarchy_table` holds
+    it while `TableContext::read` takes it again (fixed by outlook-pst-rs#55, unreleased).
+    The embedded-message arm of `Attachment::read` holds it while
+    `Message::read_embedded` takes it again (outlook-pst-rs#82; the fix,
+    outlook-pst-rs#65, is open). The Rust standard library's documentation says that
+    locking a `Mutex` again on the thread that holds it may deadlock or panic; either way
+    an attached message, which mail often has, stops the reader.
+  - *Unbounded recursion.* `DataTree::blocks` and the sub-node tree's `find_entry` follow
+    intermediate blocks without checking the level or remembering what they have seen, so
+    a block that lists itself recurses until the stack overflows, which aborts the process.
+  - *Memory amplification.* A property or attachment value is read whole with
+    `read_to_end`. The data tree's `total_size` is never compared with what is read; no
+    caller uses it. A data tree that lists one block many times yields that block each
+    time, so a small file can describe a value of several gigabytes, and an allocation
+    failure aborts.
+- **Silent property loss (Derived).** The heap-tree readers in `ltp/tree.rs` stop at the
+  first record that does not parse (`while let Ok(…)`, outlook-pst-rs#81), and
+  `PropertyType::try_from` does not accept `PtypObject` 0x000D (outlook-pst-rs#80), so one
+  such property can hide every property sorted after it with no error. A message without a
+  sub-node tree, which Outlook writes
+  for an item with no recipient and no attachment, fails with `MessageSubNodeTreeNotFound`
+  (outlook-pst-rs#78 and #62), and a stale `cFree` in a heap page map fails the whole heap
+  node (outlook-pst-rs#78).
+- **Input (Derived).** `UnicodePstFile::read_from` and `AnsiPstFile::read_from` take a
+  `Box<dyn Read + Seek>`. `open` and `open_store` also try to open the file for writing,
+  and on failure keep an error that holds the path; the readers would never call them.
+  The store, folders and messages are `Rc` values with `RefCell` caches, so they are not
+  `Send`: all PST reading has to stay on one thread.
+- **Coverage (Derived).** ANSI and Unicode PSTs are both read. String properties come back
+  raw, as `String8` bytes and `Unicode` UTF-16 units, so decoding stays with the caller,
+  as in `msg/props.rs`. Bodies are ordinary properties, 0x1000, 0x1013 and 0x1009; the
+  crate decodes none of them, and its examples decode compressed RTF with Microsoft's
+  separate `compressed-rtf` crate. Recipients are the rows of the recipient table, read
+  through `TableContext::read_column`. `Message::read` takes a property-id filter, but
+  `Attachment::read` reads every property of the attachment, 0x3701 included, and clones
+  the data, so even the attachment's MIME type costs its whole content. The low-level
+  property-context and heap traits are `pub(crate)`, so a caller cannot read one property
+  of an attachment on its own. A folder's contents table is read whole. The B-tree page
+  caches are `BTreeMap`s that only grow.
+
+libpff (LGPL-3.0) and libpst's `readpst` (GPL-2.0), licences as the GitHub API gives them,
+are C. They cannot ship (`AGENTS.md`), and serve only as
+development-only cross-checks (question 7).
+
+**What our reader reads (`src/pst/`, Derived from MS-PST).**
+- **Node database (NDB) layer:** the Unicode header (`wVer` 23 or more, Docs, MS-PST
+  2.2.2.6; ANSI files, `wVer` 14 or 15, are refused as `pstUnsupported`, and so are
+  `wVer` 37, which marks data that may be protected by Windows Information Protection (Docs),
+  and the 4 KiB-page layout of offline storage table (OST) files), the node and block
+  B-trees, blocks with their trailers, the
+  `NDB_CRYPT_PERMUTE` and `NDB_CRYPT_CYCLIC` encodings, data trees (XBLOCK, XXBLOCK) and
+  sub-node trees. Allocation maps, the density list and every write structure are not
+  read. Every tree walk is iterative or depth-limited by the levels MS-PST allows (a data
+  tree at most two levels, a B-tree at most its header's level), refuses a block or page
+  already on the current path, and checks a data tree's `lcbTotal` against the bytes it
+  yields.
+- **Lists, tables and properties (LTP) layer:** the heap-on-node, the B-tree-on-heap (an
+  unreadable record is an error, never
+  the end of the list), property contexts and table contexts, with each offset checked
+  before use and no arithmetic that can wrap.
+- **Messaging layer:** the store's interpersonal message (IPM) subtree, folder hierarchy
+  and contents tables, messages,
+  the recipient table, the attachment table and attachment objects. A message with no
+  sub-node tree has no recipients and no attachments.
+- **Budgets:** one byte budget per item, `--max-entry-bytes` reused: every property value
+  read for the item counts against it, and a value whose declared size would pass it is
+  not read (`entryTooLarge`, as today). A separate built-in limit on items per PST and on
+  folders bounds the walk. Page and block caches are bounded and evict.
+- **Threading:** the reader's types are owned and `Send`. An item leaves the reader as an
+  owned set of property values, so the `.msg` workers' body and matching code runs on it
+  unchanged.
+
+**Question 2: reading a PST inside an items zip.** A deflated zip entry offers no `Seek`,
+and PST reading seeks throughout the file (Derived), so a deflated `.pst` cannot be read in
+place. `zipread::Bounded` makes a seekable window over the zip file, but only over stored
+bytes. So:
+- **A stored entry** (method 0, no encryption, compressed size equal to uncompressed) is
+  read in place, through a `Bounded`-style window from the entry's data start to its end,
+  checked against the central directory and the local header. Nothing is extracted.
+- **A deflated entry** is decompressed once into an anonymous temporary file and read from
+  there. The file is created with `tempfile::tempfile_in` (moving `tempfile` from a
+  dev-dependency to a dependency), which unlinks it on Unix at once and opens it
+  delete-on-close on Windows, so no name exists for a link to replace and a crash leaves
+  no file. Its directory is `scratch/` in the data directory (section 5.4), created 0700
+  and refused if it or the data directory is a link, as `config::ensure_private_dir`
+  refuses links today. The root is `config::data_dir()`, the platform's own
+  (`dirs::data_local_dir()/purview`), not `defaults.data_dir` from `config.json`, so
+  `export read` and `export attachment` still read no configuration; `export index` reads
+  only `limits`, as today (Derived, from `src/config.rs` and `src/export/`). The
+  decompression runs under
+  `ZipLimits`: the entry's declared size, the bytes actually written and the 1,000:1 ratio
+  are all checked, and a new built-in limit caps one PST's size. A write that fails, such as
+  a full disk, ends the run with an error that names no path.
+- Which of the two Graph uses is Not checked: section 12.2 item 10 already lists the
+  compression methods of large exports as unobserved, and PR 9.0 records it for `.pst`
+  entries.
+- A `.pst` extracted by hand could be accepted as an input too; that is an interface
+  choice left to the maintainer (section 12.5, question 14).
+
+**Question 3: memory and speed.** No figure is given: nothing was run. Derived from the
+design:
+- Memory is the window of section 4.11 (`W = 2 × jobs` items, each bounded by the per-item
+  budget), the bounded page and block caches, the contents table of the folder being
+  walked, and the report's join map. A PST's size does not enter the bound, because items
+  are read one at a time; a multi-gigabyte PST costs disk (question 2), not memory.
+- PST reading is serial on the reader thread, because the B-tree walks share one file
+  position; the parse workers do the CPU-heavy part, HTML conversion and matching, as
+  today. Whether the serial walk limits throughput on a multi-gigabyte PST is the
+  prototype's first measurement (PR 9.2).
+- **Byte-identical output for every `--jobs`.** The reader alone fixes the order: zips in
+  argument order, `.pst` entries in central-directory order, folders depth-first in
+  hierarchy-table row order from the IPM subtree, and items in contents-table row order.
+  That order is a property of the file, so it is the same on every run. Workers only
+  transform owned values, and the reorder buffer, the window and `--thread-dedup` stay as
+  they are.
+- The memory test of section 8.7 gains a PST variant: 20,000 generated items of about
+  300 KB in one generated PST, peak resident memory under the same 300 MB, ignored by
+  default.
+
+**Question 4: joining items to report rows, and `export index`.**
+- An item in a PST has no `Target path` of its own (Docs, MS-PST: items are nodes). In the
+  one PST export observed, each mail row's `Target path` named a `.pst` inside the `PSTs.`
+  part (Observed, section 3.5); the form of the path inside the `.pst` was not recorded.
+  Today's code reads only a row's first component, the part name, to recognise a PST
+  export (`is_pst_part_name`); the folder-then-subject path in `tests/indexes.rs` is
+  synthetic, not an observation.
+- **Key.** An item joins a row only when the row's `Target path` names the item's part and
+  `.pst` entry, and the item's `PidTagInternetMessageId` (0x1035) equals the row's
+  `Internet message ID`. Scoping by `.pst` keeps one message held in several mailboxes
+  apart, since each mailbox has its own `.pst` (Docs, Learn's enum text; Assumption that it
+  holds for the tool's body). The Immutable ID is used only if PR 9.0 finds a property
+  that carries it; MS-PST names none (Assumption). The five-field hash of `report::items`
+  is not used: it hashes the report's own text for date and sender, which an item's
+  properties do not reproduce exactly (Derived, from `src/report/items.rs`).
+- **Ambiguity.** When two items of one `.pst` share an Internet message ID, or two rows
+  scoped to that `.pst` do, none of them joins; each counts as unjoined, so the command
+  exits 4, and a new reason, `JoinAmbiguous`, gives the count.
+- **No key.** An item or row with no Internet message ID cannot join, counts as unjoined
+  and makes the command exit 4, with a new reason, `JoinKeyMissing`, giving the count.
+  Items such as drafts and some Teams or calendar items may have none (Assumption), so a
+  PST export that holds them always exits 4 with `--report` (section 12.5, question 16).
+  If PR 9.0 shows that a
+  row's `Target path` gives the item's folder, the folder narrows the match first.
+- **`export index` on a PST part** lists one record per item, from a walk of each `.pst`'s
+  folders and contents tables that reads no message body: `entry` (the `.pst` entry name),
+  `part`, `item` (below), `folder`, the contents table's message class, `itemSize`
+  (`PidTagMessageSize` from the contents table) and delivery time, and with `--report` the
+  join and the row's fields as today. Section 4.8's `compressedSize` and `size` keep their
+  meaning, the `.pst` entry's sizes, so they repeat on every item of one `.pst`. A part
+  that holds a `.pst` that cannot be opened
+  exits 4 with `PstUnreadable`. A summary-only form that lists `.pst` entries without
+  opening them is an interface choice (section 12.5, question 14).
+- **Item identifier.** `item` is the message's node identifier (NID) as 8 hexadecimal
+  digits, unique and stable within one `.pst` (Docs, MS-PST). `entry` plus `item` names an
+  item as `entry` alone does in a `.msg` export, so `item` is kept wherever `entry` is: in
+  the `redactionFailed` record of section 4.11 and in the stderr list of items with an
+  error. `--entry` selects a `.pst`; a new
+  `--item` would select one item (section 12.5, question 14).
+
+**Question 5: one record shape for both formats.** PST and `.msg` both store MAPI
+properties of the same messages (Docs, MS-PST and MS-OXMSG), so section 4.11's properties
+come out of a PST message's property context with the same ids and types (Derived). The
+differences:
+- **Bodies.** `PidTagHtml` (binary, decoded with `PidTagInternetCodepage`), `PidTagBody`
+  and `PidTagRtfCompressed` are message properties as in `.msg` (Docs). `msg::body::select`
+  and `decode_html` already take values, not streams (Derived, from `src/msg/body.rs`), so
+  body selection, `rtfOnly`, `attachmentOnly`, `emptyBody` and `noBody` carry over.
+- **Strings.** A Unicode PST stores strings as UTF-16, as `.msg` does for type `001F`
+  (Docs). `PidTagSubject` can begin with 0x01 and a length character marking the prefix
+  (Derived, from `outlook-pst`'s example decoder); the reader strips that marker.
+- **Recipients.** In a PST they are rows of the recipient table, not storages, and only
+  the table's columns exist (Docs, MS-PST). `PidTagDisplayName`, `PidTagEmailAddress` and
+  `PidTagRecipientType` are in the table's template (Docs, MS-PST 2.4.5.3.1);
+  `PidTagSmtpAddress` is not, so an
+  internal recipient may show only an Exchange address unless Graph's writer adds the
+  column (Assumption; PR 9.0 checks). Where the SMTP address is missing, `address` holds
+  what the item records, as section 4.11 already says of any address type.
+- **Attachments.** The attachment table's template gives size, `PidTagAttachFilenameW`
+  (0x3704), method and rendering position (Docs, MS-PST 2.4.6.1.1). The long file name
+  (0x3707) and the MIME type (`PidTagAttachMimeTag`) are read from the attachment object,
+  without its data, since our reader reads properties one at a time (Derived).
+- **Transport headers, `PidTagConversationId` (0x3013), times and the senders** are
+  ordinary message properties (Derived).
+- **Named properties** live in the store's name-to-id map, not in each item (Docs). No
+  property section 4.11 reads is named, so none is needed now.
+- **Record additions.** A PST record keeps every field of section 4.11 and adds `item`
+  and `folder`. `folder` is the folder path as text from the tenant, so it joins
+  `output::UNTRUSTED_KEYS` and is sanitised for the terminal. A `.msg` record gains both
+  as `null`, so every record has the same keys. New `error` values: `pstItemUnreadable`
+  (the item's node or property context cannot be read; the walk continues) and, as an
+  exit-4 reason, `PstUnreadable` (a `.pst` that cannot be opened at all).
+- The Copilot exclusion keys on the message class (`is_copilot_class`), which a PST item
+  has as `.msg` does (Derived).
+
+**Question 6: what Graph's PST export holds.**
+- One `.pst` per mailbox: Docs (Learn's `exportFormat` enum, "Individual .pst files for
+  each mailbox").
+- Parts and names: Observed for one export not made by this tool (section 3.5): a
+  `PSTs.001.<export name>.zip` part holding `Exchange/<mailbox>.001.pst` files. How many
+  `.pst` files one mailbox fills, and how many `PSTs.` parts one export has: Not checked.
+- Folder layout inside a `.pst`: Not checked.
+- Unicode or ANSI, and the encoding (`bCryptMethod`): Not checked. Unicode is an
+  Assumption: ANSI PSTs are limited to 2 GB (Docs, MS-PST).
+- Whether items carry `PidTagInternetMessageId`, and whether recipient rows carry
+  `PidTagSmtpAddress`: Not checked.
+- Teams items: in the observed export, the `Items.` part held one Teams transcript as
+  `TeamsMessagesData/item.html`, outside any `.pst` (Observed, section 3.5). Whether Teams
+  items also appear inside a `.pst`, and in what class, is Not checked. Reading HTML
+  transcripts is outside this design.
+- Copilot conversations: Not checked.
+- Each of these is added to PR 9.0's scope (section 11).
+
+**Question 7: fixtures and cross-checks.**
+- **Fixtures are generated at test time.** The public-data lint refuses files it cannot
+  read as UTF-8 (`tests/fixture_lint.rs`), so no `.pst` is committed. A new
+  `tests/support/pstgen.rs`, like `msggen`, writes minimal Unicode PSTs with synthetic
+  `contoso.example` data: one store, an IPM subtree, nested folders, messages with HTML,
+  text or compressed-RTF bodies in several code pages, recipients and attachments,
+  embedded messages, and both crypt methods. It also writes the hostile cases a correct
+  writer never makes: a data tree or sub-node tree that refers to itself, a data tree
+  whose blocks repeat, a wrong `lcbTotal`, table offsets of 0 and 4, an unparseable
+  heap-tree record, and truncated files. Each must give an item error or `PstUnreadable`,
+  never a hang, abort or panic.
+- **Independent readers check `pstgen`.** `outlook-pst` is added as a dev-dependency only,
+  pinned exactly, to read the well-formed generated files (never the hostile ones) and
+  compare subjects, senders, recipients, attachment names and body bytes with our reader.
+  A writer crate such as `outlook-pst-rw` or `pstsmith` is not needed: a writer from the
+  same lineage as the checking reader would share its reading of the specification.
+- **Development-only cross-check against libpff or `readpst`**, as `msg-crosscheck.py`
+  does with `extract-msg`: a script, `tests/scripts/pst-crosscheck.py` (or a shell script
+  around `pffexport` or `readpst` if libpff's Python binding does not install under `uv`;
+  Assumption), reads a PST with the C tool and compares it with `export read`'s JSON
+  Lines. It prints counts only, never a value. CI runs it on generated PSTs with the C
+  tool from the runner's package manager (Assumption: available on the Linux runner); a
+  maintainer runs it by hand on a private export, reporting counts only. Neither tool
+  ships, so their licences do not reach the binary.
+
+**`export attachment` on a PST.** The same rules as section 4.11, with `--entry` naming
+the `.pst` and `--item` the item. The attachment's data is read under the item budget, and
+an embedded message is refused as today.
+
+**Refusals that stay.** Each reader keeps its `PstPart` refusal, exactly as section 3.5
+describes, until the PR that teaches it PST (section 11: PR 9.4 for `export index`, 9.5
+for `export read`, 9.6 for `export attachment`) removes it, and from then on that reader
+reads a PST export's report instead of refusing it.
 
 ---
 
@@ -5319,6 +5638,11 @@ The `aberoham/homebrew-tap` formula `purview` reads releases, as it does for `en
 Dev-dependencies: `wiremock`, `assert_cmd`, `predicates`, `tempfile`, and `libc` for the
 memory test's peak resident memory (PR 5.2a).
 
+Designed for phase 9's PST reading (section 4.12), not added: `tempfile` moves to the
+dependencies in PR 9.4 for the anonymous temporary file, and `outlook-pst`, pinned exactly,
+becomes a dev-dependency in PR 9.3 to check generated PSTs. No PST crate is a runtime
+dependency.
+
 The release profile is `lto = true`, `codegen-units = 1`, `strip = true`. `Cargo.toml` declares the
 minimum Rust version; local rustup builds and CI use the release pinned in
 `rust-toolchain.toml`, raised in its own pull request.
@@ -5770,7 +6094,7 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. The design
 
 **Release:** the next minor version after the PR that completes the phase.
 
-### Phase 9: PST export (PR 9.1 built; PR 9.0 not done)
+### Phase 9: PST export (PR 9.1 built; PR 9.0 not done; PRs 9.2 to 9.7 designed)
 
 Issue #60. The maintainer approved writing this design, which was written on 13 December
 2026 for review: `export create --format pst`. Section 3.5 (`export create`) and section
@@ -5787,6 +6111,15 @@ not been done; sections 3.5 and 7.5 describe it as built.
     `Locations` file gives `collection` as for `.msg`.
   - Where Teams items go (the observed PST export not made by this tool put a transcript in the `Items.`
     part).
+  - For the reading design of section 4.12 (issue #165), from the downloaded parts and
+    without parsing any message in the tool: the compression method of each `.pst` entry
+    (stored or deflated), each `.pst`'s header version (Unicode or ANSI) and crypt method,
+    how many `.pst` files each mailbox fills, the folder layout, whether items carry
+    `PidTagInternetMessageId` and recipient rows `PidTagSmtpAddress`, what a mail row's
+    `Target path` holds after the `.pst` name (its shape only, never a value), whether
+    Teams items or Copilot conversations appear inside a `.pst`, and with which classes.
+    These are read with a development-only tool, such as libpff's `pffinfo`, outside the
+    published tree.
 - Records each result in `docs/api-notes.md`, with counts only.
 
 **PR 9.1: `export create --format` (built, report-only mode).**
@@ -5803,6 +6136,49 @@ not been done; sections 3.5 and 7.5 describe it as built.
   `config.json`, a report-only PST export is not refused for it and still downloads the
   report part; `export attachment` refuses a PST part before reading an entry; `export index` and
   `export read` still refuse a PST-shaped zip with `PstPart`, with the new message.
+
+Reading PST parts (issue #165, section 4.12; designed 13 December 2026, not built). Each PR
+needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice after PR 9.2
+(section 12.5, questions 13 and 14).
+
+**PR 9.2: Prototype, outside the published tree.**
+- Scope: a private prototype reads the PR 9.0 export's `.pst` files with `outlook-pst`
+  1.2.0 (through `read_from`, patched locally for the deadlocks of section 4.12) and with
+  libpff, and compares item counts, keys and properties. It measures, on that export and
+  on a generated multi-gigabyte PST, the reader thread's throughput and the peak resident
+  memory, and checks the join of section 4.12 against the report.
+- Records counts, ratios and orders of magnitude only in `docs/api-notes.md`. Its result
+  decides whether phase 9 reads PSTs at all, and with which reader.
+
+**PR 9.3: PST reader (`src/pst/`).**
+- Scope: the read-only reader of section 4.12 (NDB, LTP and the messaging subset, Unicode
+  only, bounded walks and budgets, owned `Send` values), `tests/support/pstgen.rs`, and
+  `outlook-pst` as an exact-pinned dev-dependency. No command changes.
+- Tests: each `pstgen` case gives the expected properties; every hostile case of section
+  4.12 ends as an item error or `PstUnreadable` within a time limit, never a hang, abort or
+  panic; well-formed generated files read the same through `outlook-pst`.
+
+**PR 9.4: `export index` on PST parts.**
+- Scope: the stored-entry window and the anonymous temporary file (question 2 of section
+  4.12), the walk that lists items without bodies, `item` and `folder`, the scoped
+  Internet message ID join, `JoinAmbiguous`, `JoinKeyMissing` and `PstUnreadable`; the
+  PST refusal removed from `export index` only. The manual page and `SKILL.md`.
+- Tests: a stored and a deflated `.pst` give the same records; the temporary file is
+  never visible by name and the `scratch/` directory is refused through a link; a
+  decompression past the limits is refused; ambiguous keys exit 4.
+
+**PR 9.5: `export read` on PST parts.**
+- Scope: PST items through the window, workers and reorder buffer of section 4.11, the
+  record additions of section 4.12, `--item`; the PST refusal removed from `export read`.
+- Tests: byte-identical output for `--jobs 1` and `--jobs 8`; the record keys are the
+  same for `.msg` and PST items; the PST memory test of section 4.12 (ignored by default).
+
+**PR 9.6: `export attachment` on PST parts.**
+- Scope: `--item` and the item budget; the remaining PST refusal removed.
+
+**PR 9.7: CI cross-check.**
+- Scope: `tests/scripts/pst-crosscheck.py` (development only), a CI job that runs it on
+  generated PSTs, and the release smoke test reading a generated PST export.
 
 ---
 
@@ -5881,7 +6257,12 @@ that does not depend on whether the claim is true. The table says which:
 19. A PST export made by the tool (phase 9, PR 9.0): whether Graph accepts the tool's body
     with `pst`, the parts it lists, how many `.pst` files a mailbox's mail fills with the
     tool's body (no `splitSource`), and whether report rows still count exported items.
-    One PST export not made by this tool is Observed (section 3.5, `export index`).
+    One PST export not made by this tool is Observed (section 3.5, `export index`). For
+    reading PSTs (section 4.12): the compression method of `.pst` entries, the header
+    version and crypt method, the folder layout, whether items carry
+    `PidTagInternetMessageId` and recipient rows `PidTagSmtpAddress`, the shape of a row's
+    `Target path` inside a `.pst`, and whether Teams items and Copilot conversations
+    appear inside a `.pst`.
 
 ### 12.3 Risks
 
@@ -5990,3 +6371,33 @@ that needs it.
     search over a held person. Should it then accept `applied` for a source that a hold in
     the same case holds, or should holds and named searches stay in
     separate cases?
+13. Reading PST parts (section 4.12, issue #165): build it at all, and with which reader?
+    The design recommends a read-only reader of our own (`src/pst/`), with `outlook-pst` as
+    a development-only check, because `outlook-pst` 1.2.0 can deadlock, overflow its stack
+    or exhaust memory on hostile input, which `catch_unwind` cannot contain (Derived, from
+    its source). The alternative is to wait for a release that fixes those faults and pin
+    it. Not building keeps `PstPart` and its advice to export again with `--format msg`.
+    PR 9.2's prototype informs the choice.
+14. The PST interface proposed in section 4.12: `item` (the node identifier as 8
+    hexadecimal digits) and `folder` in every record, `null` for `.msg`; `--item` on
+    `export read` and `export attachment`; the exit-4 reasons `JoinAmbiguous`,
+    `JoinKeyMissing` and `PstUnreadable` and the item error `pstItemUnreadable`; `export
+    index` opening every `.pst` to list its items. Are these the right names? Should
+    `export index` also offer a
+    form that lists `.pst` entries without opening them, and should the readers accept a
+    `.pst` file extracted by hand?
+15. A deflated `.pst` is decompressed into an anonymous temporary file in `scratch/` under
+    the platform's data directory, ignoring `defaults.data_dir`, since `export read` and
+    `export attachment` read no `config.json`. Is that the right place,
+    or should it be beside the zip, or the system's temporary directory? And what built-in
+    limit on one PST's size should apply? No value is proposed: none has been measured.
+16. When two items of one `.pst`, or two rows scoped to it, share an Internet message ID,
+    none of them joins and the command exits 4 with `JoinAmbiguous`; an item or row with
+    no Internet message ID exits 4 with `JoinKeyMissing`. Is that acceptable, or should
+    ambiguous items be listed as joined to every candidate, and items without a key be
+    reported without making the run incomplete?
+17. ANSI PSTs are refused as `pstUnsupported`, on the Assumption that Graph writes Unicode
+    PSTs. Accept that unless PR 9.0 finds an ANSI file?
+18. In the one PST export observed, a Teams transcript came as HTML in the `Items.` part,
+    outside any `.pst`. Reading those transcripts is outside section 4.12. Should it be a
+    separate issue?

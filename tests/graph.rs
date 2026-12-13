@@ -780,6 +780,34 @@ async fn a_graph_error_keeps_only_allow_listed_fields_redacted() {
     );
 }
 
+/// A code that is a plain identifier but holds a secret the redactor knows
+/// is dropped too, rather than shown as `[redacted]`.
+#[tokio::test]
+async fn a_graph_error_code_that_redaction_changes_reads_as_graph_error() {
+    let server = MockServer::start().await;
+    let secret = "canarycode0001";
+    Mock::given(method("GET"))
+        .respond_with(status(
+            403,
+            json!({"error": {"code": secret, "message": "denied"}}),
+        ))
+        .mount(&server)
+        .await;
+    let setup = setup(&server);
+    setup.redactor.register(secret);
+    let error = setup
+        .client
+        .get(
+            &ReadRoute::Case(CaseId::parse("00000000-0000-4000-8000-000000000031").unwrap()),
+            &Query::new(),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.metadata(), ("GraphError", 403));
+    assert!(!error.to_string().contains("redacted"), "{error}");
+}
+
 #[tokio::test]
 async fn the_trace_and_verbose_log_hold_each_attempt_without_tokens() {
     let server = MockServer::start().await;

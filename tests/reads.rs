@@ -176,6 +176,56 @@ async fn bad_case_list_arguments_are_refused_before_sign_in() {
     assert!(requests(&harness).await.is_empty());
 }
 
+/// A Graph error code that is not a plain identifier never reaches the
+/// error document or stderr: it could quote an address.
+#[tokio::test]
+async fn an_error_code_that_is_not_an_identifier_reads_as_graph_error() {
+    let harness = signed_in().await;
+    let address = ["canary", "@", "contoso.example"].concat();
+    Mock::given(method("GET"))
+        .and(path(case_path("")))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": {"code": format!("Denied for {address}"), "message": "denied"}
+        })))
+        .mount(&harness.graph)
+        .await;
+    let run = harness.run(&["--json", "case", "get", CASE]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
+    assert_eq!(
+        run.json()["error"]["code"],
+        "GraphError",
+        "{}",
+        run.stdout()
+    );
+    assert!(!run.stdout().contains("canary"), "{}", run.stdout());
+    assert!(!run.stderr().contains("canary"), "{}", run.stderr());
+    let human = harness.run(&["case", "get", CASE]).await;
+    assert_eq!(human.outcome.exit_code, 1);
+    assert!(!human.stderr().contains("canary"), "{}", human.stderr());
+}
+
+/// The check reads Graph's own code: one that cleaning would turn into a
+/// plain identifier still reads as `GraphError`.
+#[tokio::test]
+async fn an_error_code_with_hidden_characters_reads_as_graph_error() {
+    let harness = signed_in().await;
+    Mock::given(method("GET"))
+        .and(path(case_path("")))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": {"code": "For\u{0}bidden", "message": "denied"}
+        })))
+        .mount(&harness.graph)
+        .await;
+    let run = harness.run(&["--json", "case", "get", CASE]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
+    assert_eq!(
+        run.json()["error"]["code"],
+        "GraphError",
+        "{}",
+        run.stdout()
+    );
+}
+
 #[tokio::test]
 async fn case_get_by_id_prints_the_case() {
     let harness = signed_in().await;
@@ -422,6 +472,50 @@ async fn search_get_adds_the_three_source_lists_under_graph_s_names() {
     }
 }
 
+/// Graph's error code is shown only when it is a plain identifier: a code
+/// holding other text, such as an address, could quote the tenant.
+#[tokio::test]
+async fn a_source_warning_never_repeats_a_code_that_is_not_an_identifier() {
+    let harness = signed_in().await;
+    let search = "00000000-0000-4000-8000-000000000052";
+    mount(
+        &harness,
+        &case_path(&format!("/searches/{search}")),
+        200,
+        "search-get-no-scope.json",
+    )
+    .await;
+    for segment in ["custodianSources", "noncustodialSources"] {
+        mount(
+            &harness,
+            &case_path(&format!("/searches/{search}/{segment}")),
+            200,
+            "search-sources-empty.json",
+        )
+        .await;
+    }
+    let address = ["canary", "@", "contoso.example"].concat();
+    Mock::given(method("GET"))
+        .and(path(case_path(&format!(
+            "/searches/{search}/additionalSources"
+        ))))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": {"code": format!("Denied for {address}"), "message": address}
+        })))
+        .mount(&harness.graph)
+        .await;
+    let run = harness.run(&["search", "get", CASE, search]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(
+        run.stderr().starts_with(
+            "warning: could not read the search's additionalSources: GraphError, HTTP 403\n"
+        ),
+        "{}",
+        run.stderr()
+    );
+    assert!(!run.stderr().contains("canary"), "{}", run.stderr());
+}
+
 #[tokio::test]
 async fn a_source_list_that_cannot_be_read_is_a_warning_and_shows_unknown() {
     let harness = signed_in().await;
@@ -457,9 +551,14 @@ async fn a_source_list_that_cannot_be_read_is_a_warning_and_shows_unknown() {
     assert!(run.stdout().contains("Additional sources:    unknown\n"));
     assert!(
         run.stderr().starts_with(
-            "warning: could not read the search's additionalSources: Microsoft Graph returned \
-             HTTP 403"
+            "warning: could not read the search's additionalSources: Forbidden, HTTP 403\n"
         ),
+        "{}",
+        run.stderr()
+    );
+    // Graph's message can quote tenant text; the warning never repeats it.
+    assert!(
+        !run.stderr().contains("eDiscovery role"),
         "{}",
         run.stderr()
     );
@@ -1602,6 +1701,12 @@ async fn an_incomplete_or_null_source_list_is_not_given_as_a_list() {
     assert!(
         run.stderr()
             .contains("warning: the additionalSources list is incomplete"),
+        "{}",
+        run.stderr()
+    );
+    assert!(
+        run.stderr()
+            .contains("entries were read and the list is left out"),
         "{}",
         run.stderr()
     );

@@ -14,7 +14,8 @@ use crate::sources::{Intended, IntendedList, SiteUrl};
 use super::{
     candidates, case_id, case_status, check_sent_text, cut, date_text, reconcile_notes,
     resolve_case, resolve_search, sent_text, shown, shown_fields, split_by_name, time_text,
-    unreadable_names, warn_incomplete, warn_unreadable, with_marker, Produced, Session,
+    unreadable_names, warn_incomplete, warn_source_incomplete, warn_unreadable, with_marker,
+    Produced, Session,
 };
 use crate::error::{PurviewError, Result};
 use crate::graph::WriteResponse;
@@ -171,14 +172,14 @@ pub async fn get(
                 let _ = writeln!(
                     session.env.stderr,
                     "warning: could not read the search's {key}: {}",
-                    sanitize(&error.to_string())
+                    super::case::failure_text(&error)
                 );
                 counts.push((label, "unknown".to_owned()));
                 continue;
             }
         };
         let complete = listing.stopped.is_none();
-        warn_incomplete(&mut session.env.stderr, key, &listing);
+        warn_source_incomplete(&mut session.env.stderr, key, &listing);
         counts.push((
             label,
             format!(

@@ -83,6 +83,23 @@ pub fn warn_incomplete(log: &mut dyn Write, what: &str, listing: &Listing) {
     );
 }
 
+/// Writes a warning when one of a record's lists stopped before its last
+/// page. Unlike a list command's, such a list is left out of the record,
+/// so the warning says how many entries were read, not that they are shown.
+pub fn warn_source_incomplete(log: &mut dyn Write, what: &str, listing: &Listing) {
+    let reason = match listing.stopped {
+        None => return,
+        Some(ListStop::RepeatedLink) => "Graph's paging repeated a link".to_owned(),
+        Some(ListStop::PageLimit) => format!("it did not end within {MAX_PAGES} pages"),
+    };
+    let _ = writeln!(
+        log,
+        "warning: the {what} list is incomplete: {reason}; {} entries were read and the list \
+         is left out",
+        listing.items.len()
+    );
+}
+
 /// Writes a warning for list entries that are not JSON objects; they are
 /// left out.
 pub fn warn_unreadable(log: &mut dyn Write, what: &str, count: usize) {

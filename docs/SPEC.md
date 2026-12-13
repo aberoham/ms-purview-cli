@@ -796,8 +796,8 @@ Settled in PR 2.3:
 - The answer must be 202, and the operation the `Location` header names must be an
   `estimateStatistics` operation with estimate detail before any file is fetched; anything
   else is `UnexpectedLocation`.
-- The concurrency check and the source lists use `GraphClient::list_bound`, which refuses a
-  paging link to another path. An operation entry whose action or status cannot be read
+- The concurrency check and the source lists, like every list read, refuse a paging link to
+  another path (`GraphClient::list`). An operation entry whose action or status cannot be read
   counts as a possible duplicate.
 - `--wait-timeout` covers the wait. The download has its own timeouts (section 4.7); Ctrl-C
   during it gives exit 130 with the time since the POST, as `operation get --check` does.
@@ -1824,7 +1824,9 @@ Adding a write needs a reviewed design, a change to that test and an update to
   should not happen.
 - No 429 has been observed (Observed). The retry path is tested with mocks only.
 
-**Paging.** The tool follows `@odata.nextLink` only on the Graph origin. It stops on a
+**Paging.** The tool follows `@odata.nextLink` only on the Graph origin, and only to the
+collection's own path (compared ignoring ASCII case; that a link keeps the path's form,
+not an OData key form, is an Assumption). It stops on a
 repeated link and after 200 pages. Paging has not been observed on cases or operations; it
 is handled anyway. A list read by `case close` preflight or `inventory` must reach its final
 page, or the command fails.

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Every list read now refuses a paging link to a path other than the collection's own, as `case record`, the action preflight's source lists and the concurrency check already did. Newly covered: the name-in-use checks of `case create` and `search create`, `case list`, `search list`, `operation list`, the three source lists of `search get`, and reconciliation after an unclear write. A link to another collection could otherwise add records from it or hide a name in use.
 - When Graph answers the read of a case with another case, `case get`, `search create`, `search source add` and `case record` now say so in a fixed message that names neither id; `case close` reports it, as before, as its precheck failure.
 - A case or search given by name is matched only against its own list: a paging link to another path ends the lookup with an error instead of being followed. This applies to every command that takes a case or search name.
 - The `ConcurrentOperation` refusal that `estimate`, `report` and `export create` give before approval now says why an operation of another search in the case blocks the run: Graph's operation records do not say which search an operation runs (Observed: `$expand=search` is refused), so the check is case-wide. It tells the operator to pass `--allow-concurrent` when they know every unfinished operation listed belongs to another search. The refusal for an operation started while approval was pending is unchanged, since that operation is treated as a possible duplicate of this run. The behaviour is unchanged.

@@ -1117,7 +1117,7 @@ impl WriteCommand for SearchCreate {
                 after
                     .session
                     .graph
-                    .list_bound(
+                    .list(
                         &ReadRoute::SearchSources(case, search, SearchSources::Additional),
                         &Query::new(),
                         &mut after.session.env.stderr,
@@ -1314,7 +1314,7 @@ async fn additional_sources(
     log: &mut (dyn Write + Send),
 ) -> Result<Vec<Value>> {
     graph
-        .list_bound(
+        .list(
             &ReadRoute::SearchSources(case, search, SearchSources::Additional),
             &Query::new(),
             log,

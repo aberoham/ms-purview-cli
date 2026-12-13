@@ -94,7 +94,7 @@ fn failed_text(error: &PurviewError) -> String {
 async fn read_list(session: &mut Session<'_>, route: &ReadRoute) -> Result<ListRead> {
     let read = session
         .graph
-        .list_bound_partial(route, &Query::new(), &mut session.env.stderr)
+        .list_partial(route, &Query::new(), &mut session.env.stderr)
         .await;
     match read {
         Ok((listing, None)) => Ok(ListRead {

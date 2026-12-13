@@ -505,7 +505,7 @@ pub async fn check_search(
     let mut additional = Vec::new();
     for (sources, name) in SOURCES {
         let items = graph
-            .list_bound(
+            .list(
                 &ReadRoute::SearchSources(case, search.id, sources),
                 &Query::new(),
                 log,
@@ -606,7 +606,7 @@ pub async fn active_operations(
     log: &mut (dyn Write + Send),
 ) -> Result<Vec<Active>> {
     let items = graph
-        .list_bound(&ReadRoute::Operations(case), &Query::new(), log)
+        .list(&ReadRoute::Operations(case), &Query::new(), log)
         .await?
         .complete()
         .map_err(|error| error.context("listing the case's operations"))?;

@@ -708,7 +708,7 @@ async fn hold_counts(
         // be this case's.
         let items = preflight
             .graph
-            .list_bound(&route, &Query::new(), preflight.log)
+            .list(&route, &Query::new(), preflight.log)
             .await
             .and_then(crate::graph::Listing::complete)
             .map_err(|error| precheck_failed(&what, error))?;

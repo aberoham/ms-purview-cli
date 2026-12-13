@@ -101,7 +101,7 @@ pub async fn find_person(
     // Paging links must stay on the users collection, and only a row whose
     // `mail` is the address counts as a match.
     let by_mail: Vec<Value> = graph
-        .list_bound(
+        .list(
             &ReadRoute::Users,
             &Query::new()
                 .with(QueryKey::Filter, mail_filter(address))
@@ -254,7 +254,7 @@ pub async fn find_team(
             .map_err(failed)?
     } else {
         let rows = graph
-            .list_bound(
+            .list(
                 &ReadRoute::Groups,
                 &query.with(QueryKey::Filter, mail_filter(value)),
                 log,

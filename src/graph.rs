@@ -227,60 +227,35 @@ impl GraphClient {
     }
 
     /// Every page of a collection, following `@odata.nextLink` on the Graph
-    /// origin only. It stops at a repeated link and after `MAX_PAGES`
-    /// pages, and says so in `Listing::stopped`.
+    /// origin whose path is the collection's own, compared ignoring ASCII
+    /// case. It
+    /// stops at a repeated link and after `MAX_PAGES` pages, and says so in
+    /// `Listing::stopped`.
     pub async fn list(
         &self,
         route: &ReadRoute,
         query: &Query,
         log: &mut (dyn Write + Send),
     ) -> Result<Listing> {
-        match self.list_pages(route, query, log, false).await? {
+        match self.list_pages(route, query, log).await? {
             (listing, None) => Ok(listing),
             (_, Some(error)) => Err(error),
         }
     }
 
-    /// `list`, keeping the items of the pages read before a page failed,
-    /// with that failure. For reconciliation after an unclear write, where
-    /// a candidate on an earlier page is worth showing; a decision that
-    /// needs the whole list uses `list`. A failure before any page was
-    /// read is the error itself: there is nothing partial to keep.
+    /// `list`, keeping the items of the pages read before a page failed or
+    /// a paging link was refused, with that failure: for reconciliation
+    /// after an unclear write, where a candidate on an earlier page is worth
+    /// showing, and for a read that reports how far a list was read rather
+    /// than act on it. A decision that needs the whole list uses `list`. A
+    /// failure before any page was read is the error itself.
     pub async fn list_partial(
         &self,
         route: &ReadRoute,
         query: &Query,
         log: &mut (dyn Write + Send),
     ) -> Result<(Listing, Option<PurviewError>)> {
-        self.list_pages(route, query, log, false).await
-    }
-
-    /// `list`, refusing a paging link to any path other than the
-    /// collection's own, ignoring case: for a check whose answer depends
-    /// on that collection being read to its end, such as a search's
-    /// sources.
-    pub async fn list_bound(
-        &self,
-        route: &ReadRoute,
-        query: &Query,
-        log: &mut (dyn Write + Send),
-    ) -> Result<Listing> {
-        match self.list_pages(route, query, log, true).await? {
-            (listing, None) => Ok(listing),
-            (_, Some(error)) => Err(error),
-        }
-    }
-
-    /// `list_bound`, keeping the items of the pages read before a page
-    /// failed or a paging link was refused, with that failure, for a read
-    /// that reports how far a list was read rather than act on it.
-    pub async fn list_bound_partial(
-        &self,
-        route: &ReadRoute,
-        query: &Query,
-        log: &mut (dyn Write + Send),
-    ) -> Result<(Listing, Option<PurviewError>)> {
-        self.list_pages(route, query, log, true).await
+        self.list_pages(route, query, log).await
     }
 
     async fn list_pages(
@@ -288,7 +263,6 @@ impl GraphClient {
         route: &ReadRoute,
         query: &Query,
         log: &mut (dyn Write + Send),
-        bound: bool,
     ) -> Result<(Listing, Option<PurviewError>)> {
         let mut items = Vec::new();
         let mut url = self.url(route, query)?;
@@ -314,7 +288,7 @@ impl GraphClient {
                 }
             };
             // The page's entries are kept even when its paging link is
-            // refused; `list` and `list_bound` still fail on that link.
+            // refused; `list` still fails on that link.
             items.extend(value);
             let next_link = match next_link {
                 Ok(next_link) => next_link,
@@ -338,7 +312,7 @@ impl GraphClient {
                         None,
                     ))
                 }
-                Some(next) if bound && next.path().to_ascii_lowercase() != own_path => {
+                Some(next) if next.path().to_ascii_lowercase() != own_path => {
                     return Ok((
                         Listing {
                             items,

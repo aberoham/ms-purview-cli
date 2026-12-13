@@ -1030,6 +1030,12 @@ and requires the search's latest estimate to be current, succeeded, and within
 .Pq default 10GiB
 unless overridden with
 .Fl -allow-large .
+With Teams context on and a query that can match Teams items, the estimate's
+size is first multiplied by
+.Li volume.size_factor_teams_context
+.Pq default 4 ;
+the plan shows the factor and the scaled size.
+An email-only query is not scaled.
 After polling, downloads the report zip and reads
 .Pa Locations-*.csv
 for
@@ -1129,6 +1135,27 @@ size limit; otherwise exits 4 with
 and prints the
 .Cm download
 command to fetch them after review.
+The item limit counts report rows, one per file to download; the unique items,
+keyed as
+.Cm parse items
+keys them and without Copilot conversations, are shown beside the rows on
+standard error and as
+.Li items.uniqueItems ,
+or
+.Li null
+with
+.Li items.uniqueItemsReason
+when the count cannot be completed;
+.Li items.uniqueHashKeyed
+counts the items keyed by a hash of their fields for want of a message
+identifier, which make the count approximate.
+Once every file the operation lists is named and downloaded,
+.Li size
+in the result gives the total of every downloaded file except the report parts
+.Pq Li downloadedSize ,
+and its
+.Li ratio
+to the estimate's size.
 Never prints item content.
 This is a write command; see
 .Sx WRITE SAFETY .
@@ -3221,9 +3248,16 @@ read no configuration file and use the built-in limits.
 .Pq default Li 100 ,
 .Li max_export_size
 .Pq default Li 10GiB ,
-and
 .Li export_items_per_estimated_item
-.Pq default Li 10 .
+.Pq default Li 10 ,
+and
+.Li size_factor_teams_context
+.Pq a number from 1 to 100 with at most three decimal places, default Li 4 ,
+read by
+.Cm report
+and
+.Cm export create
+alone.
 .El
 .It Pa accounts/<email>.json
 Per-account metadata
@@ -3918,7 +3952,9 @@ The destination file already exists and is not a verified download in
 move it aside or rerun with
 .Fl -overwrite .
 .It Li TooLarge
-The search's latest estimate exceeds
+The search's latest estimate, multiplied by
+.Li volume.size_factor_teams_context
+when Teams context is on and the query can match Teams items, exceeds
 .Li volume.max_export_size ;
 narrow the query and re-estimate, raise
 .Li volume.max_export_size ,

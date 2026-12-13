@@ -1251,12 +1251,15 @@ async fn the_items_are_downloaded_at_ten_times_the_estimate_and_not_above() {
     );
     let items = &run.json()["results"]["result"]["items"];
     assert_eq!(items["reportItems"], 20);
+    // The rows have no message ID, so all twenty hash alike.
+    assert_eq!(items["uniqueItems"], 1);
+    assert_eq!(items["uniqueHashKeyed"], 1);
     assert_eq!(items["maxItems"], 20);
     assert_eq!(items["itemsDownloaded"], true);
     assert_eq!(setup.downloaded_keys().await, ["report", "items1"]);
     assert!(
         run.stderr()
-            .contains("its report lists 20 items, in 1 items part of"),
+            .contains("its report lists 20 items; 1 unique item, Copilot conversations left out (1 keyed by a hash of their fields, with no message ID, so the count is approximate); in 1 items part of"),
         "{}",
         run.stderr()
     );
@@ -1673,7 +1676,8 @@ async fn the_resume_check_prints_the_export_s_counts_before_any_items_part() {
     let stderr = run.stderr();
     assert!(
         stderr.contains(
-            "its report lists 21 items (1 of them Copilot conversations), in 1 items part"
+            "its report lists 21 items (1 of them Copilot conversations); 1 unique item, \
+             Copilot conversations left out (1 keyed by a hash"
         ),
         "{stderr}"
     );
@@ -1787,4 +1791,193 @@ async fn after_running_stops_an_export_at_the_deadline_without_sending() {
         json!(["aaaaaaaaaaaaaaaaaaaaaaaaaaaa0005"])
     );
     assert!(setup.posts().await.is_empty());
+}
+
+/// A report part whose items file holds one row per id, keyed by its
+/// Internet message ID; ids that start with `copilot` are Copilot
+/// conversations.
+fn report_with_ids(ids: &[&str]) -> Vec<u8> {
+    let mut locations = String::from(LOCATIONS_HEADER);
+    locations.push_str("Exchange,Mailbox,alex@contoso.example,id-1,Mailbox,PrimaryMailBox,12,2048,Succeeded,,q\r\n");
+    let mut items = String::from("\u{feff}Internet message ID,Sender,Location,Item class\r\n");
+    for id in ids {
+        let class = if id.starts_with("copilot") {
+            "IPM.SkypeTeams.Message.Copilot.BizChat"
+        } else {
+            "IPM.Note"
+        };
+        items.push_str(&format!(
+            "<{id}@contoso.example>,alex@contoso.example,alex@contoso.example,{class}\r\n"
+        ));
+    }
+    zip_of(&[
+        ("Items_0_2026-01-05_09-00-00.csv", items.as_bytes()),
+        ("Locations-2026-01-05_09-00-00.csv", locations.as_bytes()),
+    ])
+}
+
+#[tokio::test]
+async fn unique_items_are_shown_beside_the_rows_and_the_gate_still_counts_rows() {
+    let mut setup = Setup::new().await;
+    // Two report parts with the same two items, and a Copilot row: six
+    // rows, two unique items without Copilot.
+    setup.parts.insert(
+        1,
+        Part {
+            name: "Reports-second.zip",
+            key: "report2",
+            bytes: report_with_ids(&["a", "b", "copilot-1"]),
+        },
+    );
+    setup.parts[0].bytes = report_with_ids(&["a", "b", "a"]);
+    setup.preflight(json!({"value": []}), estimate_of(1)).await;
+    setup.accept().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    setup.serve().await;
+    // The limit is on rows: five allowed, six listed, though two are
+    // unique.
+    let run = setup.run(&["--json", "--yes", "--max-items", "5"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let items = &run.json()["results"]["result"]["items"];
+    assert_eq!(items["reportItems"], 6);
+    assert_eq!(items["copilotItems"], 1);
+    assert_eq!(items["uniqueItems"], 2);
+    assert_eq!(items["uniqueItemsReason"], Value::Null);
+    assert_eq!(items["uniqueHashKeyed"], 0);
+    assert_eq!(items["uniqueExcludesCopilot"], true);
+    assert_eq!(items["itemsDownloaded"], false);
+    assert!(
+        run.stderr().contains(
+            "its report lists 6 items (1 of them Copilot conversations); 2 unique items, \
+             Copilot conversations left out; in 1 items part of"
+        ),
+        "{}",
+        run.stderr()
+    );
+    // Without the items, no downloaded size or ratio.
+    let size = &run.json()["results"]["result"]["size"];
+    assert_eq!(size["downloadedSize"], Value::Null);
+    assert_eq!(size["ratio"], Value::Null);
+    let run = setup.run(&["--json", "--yes", "--max-items", "6"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(
+        run.json()["results"]["result"]["items"]["itemsDownloaded"],
+        true
+    );
+}
+
+#[tokio::test]
+async fn a_unique_count_that_cannot_be_completed_is_null_with_a_reason() {
+    let mut setup = Setup::new().await;
+    setup.parts.insert(
+        1,
+        Part {
+            name: "Reports-hostile.zip",
+            key: "report2",
+            bytes: zip_of(&[("../Items_0_2026-01-05_09-00-00.csv", b"x\r\n")]),
+        },
+    );
+    setup.ready_with(2, 3, 0).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let items = &run.json()["results"]["result"]["items"];
+    assert_eq!(items["reportItems"], Value::Null);
+    assert_eq!(items["uniqueItems"], Value::Null);
+    assert_eq!(items["uniqueItemsReason"], "HostileZip");
+}
+
+#[tokio::test]
+async fn the_downloaded_size_and_its_ratio_to_the_estimate_are_recorded() {
+    let mut setup = Setup::new().await;
+    setup.ready_with(2, 1, 0).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let size = &run.json()["results"]["result"]["size"];
+    let downloaded = setup.parts[1].bytes.len() as u64;
+    assert_eq!(size["estimatedSize"], GIB);
+    assert_eq!(size["estimatePartial"], false);
+    assert_eq!(size["sizeFactor"], 4.0);
+    assert_eq!(size["scaledEstimate"], 4 * GIB);
+    assert_eq!(size["downloadedSize"], downloaded);
+    // A few hundred bytes against 1 GiB rounds to 0.
+    assert_eq!(size["ratio"], 0.0);
+    assert!(
+        run.stderr()
+            .contains(&format!("its items parts total {downloaded} B, 0 times")),
+        "{}",
+        run.stderr()
+    );
+    assert!(
+        run.stderr().contains("the plan scaled the estimate by 4"),
+        "{}",
+        run.stderr()
+    );
+
+    // Without Teams context the factor is 1; a smaller estimate gives a
+    // ratio above zero.
+    let mut setup = Setup::new().await;
+    setup.parts[0].bytes = report_with_rows(1, 0);
+    setup
+        .preflight(json!({"value": []}), {
+            let mut latest = estimate_of(2);
+            latest["indexedItemsSize"] = json!(downloaded / 2);
+            latest
+        })
+        .await;
+    setup.accept().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    setup.serve().await;
+    let run = setup.run(&["--json", "--yes", "--no-teams-context"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let size = &run.json()["results"]["result"]["size"];
+    assert_eq!(size["sizeFactor"], 1.0);
+    assert_eq!(size["ratio"], 2.0);
+}
+
+#[tokio::test]
+async fn a_bad_size_factor_stops_export_create_before_any_request() {
+    let setup = Setup::new().await;
+    set_config(
+        &setup.harness,
+        "volume",
+        json!({"size_factor_teams_context": "secret-value"}),
+    );
+    for flags in [
+        &["--json", "--dry-run"][..],
+        &["--json", "--dry-run", "--max-items", "5"],
+    ] {
+        let run = setup.run(flags).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        let message = run.json()["error"]["message"].to_string();
+        assert!(
+            message.contains("volume.size_factor_teams_context"),
+            "{message}"
+        );
+        assert!(!message.contains("secret-value"), "{message}");
+    }
+    assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_listed_file_with_no_name_withholds_the_downloaded_size() {
+    let mut setup = Setup::new().await;
+    setup.parts[0].bytes = report_with_rows(1, 0);
+    setup.preflight(json!({"value": []}), estimate_of(2)).await;
+    setup.accept().await;
+    let mut record = setup.succeeded();
+    record["exportFileMetadata"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"size": 10, "downloadUrl": setup.file_url("nameless")}));
+    setup.get(&operation_path(), record).await;
+    setup.serve().await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    let size = &run.json()["results"]["result"]["size"];
+    assert_eq!(size["downloadedSize"], Value::Null, "{}", run.stdout());
+    assert_eq!(size["ratio"], Value::Null);
+    assert!(
+        !run.stderr().contains("its items parts total"),
+        "{}",
+        run.stderr()
+    );
 }

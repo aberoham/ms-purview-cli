@@ -282,8 +282,10 @@ estimate: every tenant mailbox with no sources, or named sources equal to \
 its intended list, and a query that passes the guard (--allow-generic with \
 --reason overrides a query that is not narrowed).
 
-The size of the search's latest estimate must be within \
-volume.max_export_size in config.json (default 10GiB). A larger estimate, \
+The size of the search's latest estimate, times \
+volume.size_factor_teams_context (default 4) when Teams context is on and \
+the query can match Teams items, must \
+be within volume.max_export_size in config.json (default 10GiB). A larger estimate, \
 no estimate, a failed one or one older than the search's last change is \
 refused: run estimate first, narrow the query, or pass --allow-large with \
 --reason. In a script the order is: estimate, check its collection, then \
@@ -1746,9 +1748,11 @@ body and attachments, as .msg files in one or more Items.*.zip parts \
 part. The search gets the same checks as for report: every tenant mailbox \
 with no sources, or named sources equal to its intended list, a query that \
 passes the guard (--allow-generic with --reason \
-overrides a query that is not narrowed), and a latest estimate within \
-volume.max_export_size in config.json (default 10GiB), else --allow-large \
-with --reason. An export can hold more than the estimate counts, and its \
+overrides a query that is not narrowed), and a latest estimate whose size, \
+times volume.size_factor_teams_context (default 4) when Teams context is on \
+and the query can match Teams items, \
+is within volume.max_export_size in config.json (default 10GiB), else \
+--allow-large with --reason. An export can hold more than the estimate counts, and its \
 download is large. Choose Teams context for each run with exactly one of \
 --teams-context and --no-teams-context, which is checked before sign-in; \
 defaults.teams_context in config.json no longer decides. An item \
@@ -1761,8 +1765,12 @@ the items parts are downloaded only if the report lists at most --max-items \
 items, else volume.export_items_per_estimated_item (10) times the latest \
 estimate's count, and they total at most --max-size when given; otherwise \
 the command exits 4 with ItemsNotDownloaded and names the 'download' \
-command that fetches them. With Teams context on, exports held about 4 and \
-52 times the estimated count. The report part's Locations file gives \
+command that fetches them. The limit counts report rows, one per file to \
+download; the unique items, keyed as 'parse items' keys them and without \
+Copilot conversations, are shown beside them in result.items. With Teams \
+context on, exports held about 4 and 52 times the estimated count. Once \
+every items part is downloaded, result.size gives their total and its \
+ratio to the estimate's size. The report part's Locations file gives \
 collection: complete when every location was searched, incomplete when one \
 failed, and unchecked when the report was not read. Item content is never \
 printed. --strict makes incomplete or unchecked exit 4. A stopped export resumes with 'operation get --wait \

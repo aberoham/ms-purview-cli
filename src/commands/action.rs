@@ -1106,7 +1106,7 @@ fn items_parts_done(record: &OperationRecord, done: &[super::download::Done]) ->
 /// Whether the second fetch, not the report part's, downloads a file
 /// named `name`: every items part, and any other file that is not a
 /// `Reports-` one, so that the limits cover all of them.
-fn beyond_report(name: &str) -> bool {
+pub(crate) fn beyond_report(name: &str) -> bool {
     !name.is_empty() && !super::download::Keep::Reports.allows(name)
 }
 
@@ -1151,12 +1151,25 @@ pub(crate) fn export_count_notice(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ExportCount {
     /// The rows of the report part's `Items_N_*.csv` files: one per
-    /// exported file (Observed).
+    /// exported file (Observed). The items gate compares these, since they
+    /// measure the files to download.
     items: Option<u64>,
     /// Of those, Copilot conversations.
     copilot: u64,
     /// Why `items` is `None`.
     why: Option<String>,
+    /// The unique items of every report part, keyed as `parse items` keys
+    /// them (`report::items::Dedup`), Copilot conversations left out as
+    /// `parse items` leaves them out by default. `None` when the count
+    /// could not be completed: never a partial number.
+    unique: Option<u64>,
+    /// Why `unique` is `None`.
+    unique_why: Option<String>,
+    /// Of `unique`, the items keyed by a hash of their fields, for rows
+    /// with neither an Internet message ID nor an Immutable ID: copies of
+    /// one item may then count as different items, and different items
+    /// with the same fields as one.
+    unique_hashed: Option<u64>,
     /// The items parts the operation names.
     parts: usize,
     /// Their total size; `None` when one has no size.
@@ -1186,63 +1199,114 @@ impl ExportCount {
         let names = evidence_files(record)
             .map(|(_, names)| names)
             .unwrap_or_default();
-        let filters = crate::report::items::Filters {
-            include_copilot: true,
-            ..Default::default()
-        };
         // Every report part is counted, and the counts added, so that a
         // second part cannot hold items the limit did not see. A part that
         // is not an item report (no `Items_N_*.csv`) adds nothing; one that
         // was not downloaded, or cannot be read, leaves the count unknown.
         if names.is_empty() {
-            count.why = Some("no report part was downloaded".into());
+            count.set_unknown("no report part was downloaded");
             return count;
         }
-        let (mut items, mut copilot, mut counted) = (0u64, 0u64, false);
+        let mut paths = Vec::with_capacity(names.len());
         for name in &names {
             let Some(report) = done.iter().find(|done| done.server_name == *name) else {
-                count.why = Some("a report part was not downloaded".into());
+                count.set_unknown("a report part was not downloaded");
                 return count;
             };
-            let read = crate::report::items::read(&report.path, limits, &filters, |row| {
-                if row
-                    .item
-                    .class
-                    .as_deref()
-                    .is_some_and(crate::report::items::is_copilot_class)
-                {
-                    copilot += 1;
+            paths.push(report.path.as_path());
+        }
+        count.count_parts(&paths, limits, crate::report::items::DEFAULT_MAX_UNIQUE);
+        count
+    }
+
+    /// Both counts unknown, for `why`.
+    fn set_unknown(&mut self, why: &str) {
+        self.why = Some(why.to_owned());
+        self.unique_why = Some(why.to_owned());
+    }
+
+    /// Counts the rows, the Copilot rows and the unique items of the
+    /// report parts at `paths`. A failure of the unique count alone
+    /// (`TooManyUnique` past `max_unique`) leaves the rows counted, so
+    /// that it never changes what the items gate decides.
+    fn count_parts(&mut self, paths: &[&std::path::Path], limits: ReportLimits, max_unique: usize) {
+        use crate::report::items::{Dedup, Filters};
+        // Copilot rows are counted apart and kept out of the unique count,
+        // as `parse items` does by default; every row still counts.
+        let filters = Filters::default();
+        let mut dedup = Some(Dedup::new(max_unique));
+        let mut unique_failure: Option<PurviewError> = None;
+        let (mut items, mut copilot, mut counted) = (0u64, 0u64, false);
+        // Without `Item class` in every file, Copilot rows cannot be told
+        // apart, so a unique count could not keep its promise to leave them
+        // out.
+        let mut no_class = false;
+        for path in paths {
+            let read = crate::report::items::read(path, limits, &filters, |row| {
+                if let Some(unique) = dedup.as_mut() {
+                    if let Err(error) = unique.add(row) {
+                        unique_failure = Some(error);
+                        dedup = None;
+                    }
                 }
                 Ok(())
             });
             match read {
                 Ok(tally) => {
                     items = items.saturating_add(tally.rows);
+                    copilot = copilot.saturating_add(tally.copilot);
+                    no_class |= tally.missing_columns.contains("Item class");
                     counted = true;
                 }
                 // Only a part that holds no items file adds nothing; one
                 // that holds one but reads as another kind (with a
                 // Statistics file, say) leaves the count unknown.
-                Err(PurviewError::NotAReportZip(_)) if !has_items_file(&report.path, limits) => {}
+                Err(PurviewError::NotAReportZip(_)) if !has_items_file(path, limits) => {}
                 Err(error) => {
-                    count.why = Some(error.metadata().0.to_owned());
-                    return count;
+                    self.set_unknown(error.metadata().0);
+                    return;
                 }
             }
         }
-        if counted {
-            count.items = Some(items);
-            count.copilot = copilot;
-        } else {
-            count.why = Some("no report part holds an items file".into());
+        if !counted {
+            self.set_unknown("no report part holds an items file");
+            return;
         }
-        count
+        self.items = Some(items);
+        self.copilot = copilot;
+        match (dedup, unique_failure) {
+            _ if no_class => {
+                self.unique_why = Some(
+                    "a report part's Items file has no Item class column, so Copilot \
+                     conversations cannot be left out"
+                        .to_owned(),
+                )
+            }
+            (Some(dedup), None) => {
+                self.unique = Some(dedup.len() as u64);
+                self.unique_hashed = Some(dedup.hash_keys() as u64);
+            }
+            (_, failure) => {
+                self.unique_why = Some(match failure {
+                    Some(PurviewError::TooManyUnique(max)) => format!(
+                        "the report parts hold more than {} unique items (TooManyUnique)",
+                        grouped(max as u64)
+                    ),
+                    Some(error) => error.metadata().0.to_owned(),
+                    None => "the unique items could not be counted".to_owned(),
+                })
+            }
+        }
     }
 
     fn to_json(&self, gate: &ItemsGate, downloaded: bool) -> Value {
         json!({
             "reportItems": self.items,
             "copilotItems": self.items.map(|_| self.copilot),
+            "uniqueItems": self.unique,
+            "uniqueItemsReason": self.unique_why,
+            "uniqueHashKeyed": self.unique_hashed,
+            "uniqueExcludesCopilot": true,
             "itemsParts": self.parts,
             "itemsPartsSize": self.bytes,
             "maxItems": gate.max_items,
@@ -1265,12 +1329,33 @@ impl ExportCount {
             ),
             None => "its report could not be counted".into(),
         };
+        let unique = match (self.unique, &self.unique_why) {
+            (Some(unique), _) => format!(
+                "; {} unique item{}, Copilot conversations left out{}",
+                grouped(unique),
+                if unique == 1 { "" } else { "s" },
+                match self.unique_hashed {
+                    Some(hashed) if hashed > 0 => format!(
+                        " ({} keyed by a hash of their fields, with no message ID, so the \
+                         count is approximate)",
+                        grouped(hashed)
+                    ),
+                    _ => String::new(),
+                }
+            ),
+            // With no row count the reason is already given.
+            (None, Some(why)) if self.items.is_some() => {
+                format!("; unique items not counted: {why}")
+            }
+            (None, _) => String::new(),
+        };
         let size = match self.bytes {
             Some(bytes) => size_text(bytes),
             None => "a size the operation does not give".into(),
         };
         format!(
-            "export {operation}: {items}, in {} items part{} of {size}",
+            "export {operation}: {items}{unique}{} in {} items part{} of {size}",
+            if unique.is_empty() { "," } else { ";" },
             self.parts,
             if self.parts == 1 { "" } else { "s" }
         )
@@ -1733,6 +1818,106 @@ mod or_terms_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A report part whose items file holds `rows`, each an Internet
+    /// message ID and an item class; rows with one ID are one item.
+    fn report_part(rows: &[(&str, &str)]) -> tempfile::NamedTempFile {
+        use std::io::Write as _;
+        let mut items = String::from("\u{feff}Internet message ID,Sender,Item class\r\n");
+        for (id, class) in rows {
+            items.push_str(&format!(
+                "<{id}@contoso.example>,alex@contoso.example,{class}\r\n"
+            ));
+        }
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut writer = zip::ZipWriter::new(file.reopen().unwrap());
+        writer
+            .start_file(
+                "Items_0_2026-01-05_09-00-00.csv",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(items.as_bytes()).unwrap();
+        writer.finish().unwrap();
+        file
+    }
+
+    fn limits() -> ReportLimits {
+        ReportLimits::from_config(&Default::default()).unwrap()
+    }
+
+    #[test]
+    fn unique_items_are_counted_across_parts_without_copilot() {
+        const COPILOT: &str = "IPM.SkypeTeams.Message.Copilot.BizChat";
+        let first = report_part(&[("a", "IPM.Note"), ("b", "IPM.Note"), ("c", COPILOT)]);
+        let second = report_part(&[("a", "IPM.Note"), ("b", "IPM.Note"), ("d", "IPM.Note")]);
+        let mut count = ExportCount::default();
+        count.count_parts(&[first.path(), second.path()], limits(), 10);
+        assert_eq!(count.items, Some(6));
+        assert_eq!(count.copilot, 1);
+        assert_eq!(count.unique, Some(3));
+        assert_eq!(count.unique_hashed, Some(0));
+        assert_eq!(count.unique_why, None);
+    }
+
+    #[test]
+    fn without_an_item_class_column_the_unique_count_is_unknown_and_the_rows_still_count() {
+        use std::io::Write as _;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut writer = zip::ZipWriter::new(file.reopen().unwrap());
+        writer
+            .start_file(
+                "Items_0_2026-01-05_09-00-00.csv",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer
+            .write_all(
+                "\u{feff}Internet message ID,Sender\r\n<a@contoso.example>,alex@contoso.example\r\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        writer.finish().unwrap();
+        let with_class = report_part(&[("b", "IPM.Note")]);
+        let mut count = ExportCount::default();
+        count.count_parts(&[with_class.path(), file.path()], limits(), 10);
+        assert_eq!(count.items, Some(2));
+        assert_eq!(count.why, None);
+        assert_eq!(count.unique, None);
+        let why = count.unique_why.clone().unwrap();
+        assert!(why.contains("no Item class column"), "{why}");
+    }
+
+    #[test]
+    fn a_unique_count_past_its_limit_is_unknown_and_the_rows_still_count() {
+        let first = report_part(&[("a", "IPM.Note"), ("b", "IPM.Note")]);
+        let second = report_part(&[("c", "IPM.Note"), ("a", "IPM.Note")]);
+        let mut count = ExportCount::default();
+        count.count_parts(&[first.path(), second.path()], limits(), 2);
+        // The rows, which the items gate compares, are all counted.
+        assert_eq!(count.items, Some(4));
+        assert_eq!(count.why, None);
+        assert_eq!(count.unique, None);
+        let why = count.unique_why.clone().unwrap();
+        assert!(
+            why.contains("more than 2 unique items (TooManyUnique)"),
+            "{why}"
+        );
+        let gate = ItemsGate {
+            max_items: Some(4),
+            source: "--max-items".into(),
+            max_size: None,
+        };
+        let shown = count.to_json(&gate, false);
+        assert_eq!(shown["uniqueItems"], Value::Null);
+        assert_eq!(shown["uniqueItemsReason"], json!(why));
+        assert_eq!(shown["reportItems"], 4);
+        let line = count.line(&OperationId::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001").unwrap());
+        assert!(
+            line.contains("; unique items not counted: the report parts hold more than 2"),
+            "{line}"
+        );
+    }
 
     #[test]
     fn the_copilot_warning_follows_what_the_query_says() {

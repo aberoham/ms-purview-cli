@@ -359,7 +359,13 @@ waits for the operation, downloads its report zip and reads it:
     two sources, 66.7% of three; Assumption), because each person in a chat
     holds a copy of every message in it (Observed, in field use);
   - `max_export_size` (size string such as `10GiB`, default `10GiB`):
-    `indexedItemsSize`.
+    `indexedItemsSize`, unscaled, since `estimate` does not know the export
+    settings.
+
+  `size_factor_teams_context` (a number from 1 to 100 with at most three
+  decimal places, default 4) is read
+  by `report` and `export create` alone, below; a bad value stops neither
+  `estimate` nor any other command.
 
   Each limit passed produces a `warning: VOLUME:` line on stderr and an entry
   in `result.volume.over`. A count that is missing or unreadable leaves its
@@ -385,9 +391,18 @@ waits for the operation, downloads its report zip and reads it:
 
 `report` also compares the search's latest estimate with
 `volume.max_export_size` in `config.json` (default `10GiB`) before its plan,
-read from the search's `lastEstimateStatisticsOperation` (Observed). It
-refuses with `TooLarge` when the estimate's `indexedItemsSize` is above the
-limit, and with `VolumeUnchecked` when no size can be compared: Graph has no
+read from the search's `lastEstimateStatisticsOperation` (Observed). With
+Teams context on and a query that can match Teams items, the estimate's
+`indexedItemsSize` is first multiplied by
+`volume.size_factor_teams_context` (default 4; Assumption: one export with
+Teams context on held about four times its estimated item count, Observed,
+and the factor uses that count ratio for size). The plan's preflight line shows the size, the factor and
+the scaled size. The factor is 1 without Teams context, and with Teams
+context on a query that cannot match Teams items, for which the plan already
+says Teams context adds nothing; the preflight line then says the query
+cannot match Teams items. The tool never asks
+for cloud attachments, so no factor exists for them. It refuses with
+`TooLarge` when the scaled size is above the limit, and with `VolumeUnchecked` when no size can be compared: Graph has no
 estimate of the search or answers with no operation, the latest one is not
 finished or did not succeed, it only partly succeeded and its size is within
 the limit (a partial size is a lower bound), the search was changed after it
@@ -395,8 +410,8 @@ ran, or a time or the size is missing. `--allow-large` with `--reason`
 overrides both, and the plan then warns `VOLUME:`; the reason goes into the
 report's `description` with any `--allow-generic` one, since one `--reason`
 serves both. `--allow-concurrent` does not cover the size, and no flag covers
-a token that cannot be refreshed. Only `volume.max_export_size` is read for a
-report. A dry run shows the plan either way. The latest estimate is read
+a token that cannot be refreshed. Only `volume.max_export_size` and
+`volume.size_factor_teams_context` are read for a report. A dry run shows the plan either way. The latest estimate is read
 again after approval and must be the one the plan showed (`SearchChanged`).
 The report's default display name comes from `naming.export_name` (default
 `{action} {utc_date} {utc_hhmm}Z`). The estimate can undercount what a report
@@ -450,6 +465,24 @@ requester agrees. A stopped export resumes with `operation get --wait
 --check`, which prints the same counts on stderr before any items part is
 fetched, and then `download`, which checks no limit, so the counts go to the
 requester first.
+
+The stderr line and `result.items` also give the unique items
+(`uniqueItems`): every report part's rows keyed as `parse items` keys them,
+Copilot conversations left out (`uniqueExcludesCopilot`; `copilotItems`
+counts the rows left out). `uniqueHashKeyed` counts the items keyed by a
+hash of their fields, for rows with no Internet message ID or Immutable ID;
+when it is above zero the stderr line says the count is approximate. When that count cannot be completed it is `null`
+with `uniqueItemsReason`, never a partial number. The items limit still
+counts rows, not unique items: a row is one file in the items parts, so rows
+measure what is downloaded, and several mailbox copies of one item are
+several files. A unique count that fails (more than 2,000,000 unique items)
+does not change the limit's decision, and neither does a report part with no
+`Item class` column, which leaves `uniqueItems` `null` because Copilot rows
+cannot be told apart. Once every file the operation lists is named and downloaded,
+`result.size` records the total bytes of every downloaded file except
+the report parts (`downloadedSize`), beside the estimate's size, the
+factor the plan used and the ratio, and a `notice:` line says the same, so
+that the size factor can be tuned.
 
 The command reads only the `Reports-…zip` part's Locations file for
 `collection`. The download checks each zip's central directory, but no

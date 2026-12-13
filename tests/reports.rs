@@ -399,13 +399,16 @@ async fn an_estimate_above_the_size_limit_blocks_the_report_and_allow_large_send
         .contains("over volume.max_export_size"));
     assert!(setup.posts().await.is_empty());
 
-    // A higher limit lets it through.
+    // A higher limit lets it through, without Teams context, which would
+    // scale the estimate by volume.size_factor_teams_context.
     set_config(
         &setup.harness,
         "volume",
         json!({"max_export_size": "12GiB"}),
     );
-    let run = setup.run(&["--json", "--yes", "--no-download"]).await;
+    let run = setup
+        .run(&["--json", "--yes", "--no-download", "--no-teams-context"])
+        .await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert!(setup.post_body().await.get("description").is_none());
 
@@ -1346,10 +1349,158 @@ async fn a_size_just_over_the_limit_is_shown_in_bytes() {
         .with_priority(1)
         .mount(&setup.harness.graph)
         .await;
-    let run = setup.run(&["--json", "--yes"]).await;
+    let run = setup.run(&["--json", "--yes", "--no-teams-context"]).await;
     let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
     assert!(message.contains("10,737,418,241 bytes"), "{message}");
     assert!(message.contains("(10,737,418,240 bytes)"), "{message}");
+}
+
+#[tokio::test]
+async fn teams_context_scales_the_estimate_by_the_configured_factor() {
+    // 3 GiB is within 10 GiB, but four times it is not.
+    let setup = Setup::new().await;
+    setup
+        .preflight(
+            setup.search(),
+            json!({"value": []}),
+            estimate("succeeded", json!(3 * GIB)),
+        )
+        .await;
+    setup.accept().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let preflight = run.json()["results"]["plan"]["preflight"].to_string();
+    assert!(
+        preflight.contains(
+            "found 3.0 GiB; times 4 for Teams context (volume.size_factor_teams_context): \
+             12.0 GiB, over volume.max_export_size (10.0 GiB)"
+        ),
+        "{preflight}"
+    );
+    let run = setup.run(&["--json", "--yes", "--no-download"]).await;
+    assert_eq!(run.json()["error"]["code"], "TooLarge", "{}", run.stdout());
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.contains("found 3.0 GiB of items, 12.0 GiB when multiplied by 4 for Teams context"),
+        "{message}"
+    );
+    assert!(setup.posts().await.is_empty());
+
+    // Without Teams context no factor applies.
+    let run = setup
+        .run(&["--json", "--dry-run", "--no-teams-context"])
+        .await;
+    let preflight = run.json()["results"]["plan"]["preflight"].to_string();
+    assert!(
+        preflight.contains(
+            "found 3.0 GiB; times 1, as no export setting scales it: 3.0 GiB, within \
+             volume.max_export_size"
+        ),
+        "{preflight}"
+    );
+
+    // A smaller factor from config.json lets it through.
+    set_config(
+        &setup.harness,
+        "volume",
+        json!({"size_factor_teams_context": 2.5}),
+    );
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    let preflight = run.json()["results"]["plan"]["preflight"].to_string();
+    assert!(
+        preflight.contains(
+            "times 2.5 for Teams context (volume.size_factor_teams_context): 7.5 GiB, within"
+        ),
+        "{preflight}"
+    );
+    let run = setup.run(&["--json", "--yes", "--no-download"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+}
+
+#[tokio::test]
+async fn an_email_only_query_with_teams_context_is_not_scaled() {
+    // 3 GiB times 4 would pass 10 GiB, but the query cannot match Teams
+    // items, so Teams context adds nothing and the size is compared as is.
+    let setup = Setup::new().await;
+    let mut search = setup.search();
+    search["contentQuery"] = json!("\"orders-api\" AND kind:email");
+    setup
+        .preflight(
+            search,
+            json!({"value": []}),
+            estimate("succeeded", json!(3 * GIB)),
+        )
+        .await;
+    setup.accept().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    let run = setup.run(&["--json", "--dry-run", "--teams-context"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let preflight = run.json()["results"]["plan"]["preflight"].to_string();
+    assert!(
+        preflight.contains(
+            "found 3.0 GiB; times 1, as the query cannot match Teams items: 3.0 GiB, within \
+             volume.max_export_size"
+        ),
+        "{preflight}"
+    );
+    let run = setup
+        .run(&["--json", "--yes", "--no-download", "--teams-context"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(setup.posts().await.len(), 1);
+
+    // Above the limit unscaled, TooLarge gives the size as it is, with no
+    // factor.
+    let setup = Setup::new().await;
+    let mut search = setup.search();
+    search["contentQuery"] = json!("\"orders-api\" AND kind:email");
+    setup
+        .preflight(
+            search,
+            json!({"value": []}),
+            estimate("succeeded", json!(11 * GIB)),
+        )
+        .await;
+    let run = setup.run(&["--json", "--yes", "--teams-context"]).await;
+    assert_eq!(run.json()["error"]["code"], "TooLarge", "{}", run.stdout());
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.contains("found 11.0 GiB of items, more than"),
+        "{message}"
+    );
+    assert!(!message.contains("multiplied"), "{message}");
+}
+
+#[tokio::test]
+async fn a_bad_size_factor_stops_the_report_before_any_request_and_not_estimate() {
+    let setup = Setup::new().await;
+    for bad in [json!(0.5), json!(101), json!("secret-value")] {
+        set_config(
+            &setup.harness,
+            "volume",
+            json!({ "size_factor_teams_context": bad }),
+        );
+        let run = setup.run(&["--json", "--dry-run"]).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(
+            message.contains("volume.size_factor_teams_context must be a number from 1 to 100"),
+            "{message}"
+        );
+        assert!(!message.contains("secret-value"), "{message}");
+    }
+    assert!(setup.graph_requests().await.is_empty());
+    // estimate does not read it: its dry run gets as far as Graph.
+    let run = setup
+        .harness
+        .run(&["--json", "estimate", CASE, SEARCH, "--dry-run"])
+        .await;
+    assert!(
+        !run.stdout().contains("size_factor_teams_context"),
+        "{}",
+        run.stdout()
+    );
 }
 
 #[tokio::test]

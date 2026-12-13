@@ -34,6 +34,18 @@
 //!   one export held about four times the estimated count and another
 //!   about fifty-two times (Observed, two runs); ten lets the first through
 //!   and stops the second, whose approval was given on the estimate.
+//! - `size_factor_teams_context`, 4: `report` and `export create` multiply
+//!   the estimate's size by this before comparing it with
+//!   `max_export_size` when Teams context is on and the query can match
+//!   Teams items (Assumption). Its basis is
+//!   field use: one export with Teams context on held about four times its
+//!   estimated item count (Observed, two runs: the other held about
+//!   fifty-two times), a count ratio used as a size factor. `estimate` does not
+//!   know the export settings and compares the size unscaled. The tool
+//!   never asks for cloud attachments (`additionalOptions` holds only
+//!   `teamsAndYammerConversations` and `includeReport`), so no factor for
+//!   them exists; exports with cloud attachments on came out 1.2 to 2.5
+//!   times their estimated size in field use (Observed by a user, #15).
 
 use std::collections::BTreeMap;
 
@@ -48,6 +60,10 @@ pub const DEFAULT_WARN_LOCATION_SHARE: u64 = 50;
 pub const DEFAULT_WARN_LOCATION_SHARE_MIN_HITS: u64 = 100;
 pub const DEFAULT_MAX_EXPORT_SIZE: u64 = 10 << 30;
 pub const DEFAULT_EXPORT_ITEMS_PER_ESTIMATED_ITEM: u64 = 10;
+/// In thousandths: 4.
+pub const DEFAULT_SIZE_FACTOR_TEAMS_CONTEXT: u64 = 4_000;
+/// The values a size factor may take, in thousandths: 1 to 100.
+const FACTOR_RANGE: std::ops::RangeInclusive<u64> = 1_000..=100_000;
 
 /// The limits, from `config.json`'s `volume`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +78,11 @@ pub struct VolumeLimits {
     pub warn_location_share_min_hits: u64,
     pub max_export_size: u64,
     pub export_items_per_estimated_item: u64,
+    /// What the estimate's size is multiplied by, with Teams context on and
+    /// a query that can match Teams items,
+    /// before `report` and `export create` compare it with
+    /// `max_export_size`; in thousandths, so that the limits stay `Eq`.
+    pub size_factor_teams_context: u64,
 }
 
 impl Default for VolumeLimits {
@@ -73,6 +94,7 @@ impl Default for VolumeLimits {
             warn_location_share_min_hits: DEFAULT_WARN_LOCATION_SHARE_MIN_HITS,
             max_export_size: DEFAULT_MAX_EXPORT_SIZE,
             export_items_per_estimated_item: DEFAULT_EXPORT_ITEMS_PER_ESTIMATED_ITEM,
+            size_factor_teams_context: DEFAULT_SIZE_FACTOR_TEAMS_CONTEXT,
         }
     }
 }
@@ -122,16 +144,42 @@ impl VolumeLimits {
                     )
                 })?,
         };
+        // A factor is a number from 1 to 100 with at most three decimal
+        // places, kept in thousandths. A finer value is refused rather than
+        // rounded, so that rounding cannot let a size pass the limit.
+        let factor = |key: &str, default: u64| -> Result<u64> {
+            match get(key) {
+                None => Ok(default),
+                Some(value) => value
+                    .as_number()
+                    .and_then(thousandths)
+                    .filter(|factor| FACTOR_RANGE.contains(factor))
+                    .ok_or_else(|| {
+                        PurviewError::message(format!(
+                            "config.json: volume.{key} must be a number from 1 to 100 with at \
+                             most three decimal places"
+                        ))
+                    }),
+            }
+        };
         match used {
             VolumeUse::ExportSize => {
                 return Ok(Self {
                     max_export_size,
+                    size_factor_teams_context: factor(
+                        "size_factor_teams_context",
+                        DEFAULT_SIZE_FACTOR_TEAMS_CONTEXT,
+                    )?,
                     ..Self::default()
                 })
             }
             VolumeUse::Export => {
                 return Ok(Self {
                     max_export_size,
+                    size_factor_teams_context: factor(
+                        "size_factor_teams_context",
+                        DEFAULT_SIZE_FACTOR_TEAMS_CONTEXT,
+                    )?,
                     export_items_per_estimated_item: count(
                         "export_items_per_estimated_item",
                         DEFAULT_EXPORT_ITEMS_PER_ESTIMATED_ITEM,
@@ -171,12 +219,14 @@ impl VolumeLimits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VolumeUse {
     None,
-    /// `max_export_size` only: `report`.
+    /// `max_export_size` and `size_factor_teams_context`: `report`, and
+    /// `export create` when the ratio sets no limit.
     ExportSize,
-    /// `max_export_size` and `export_items_per_estimated_item`: `export
-    /// create`.
+    /// `max_export_size`, `size_factor_teams_context` and
+    /// `export_items_per_estimated_item`: `export create`.
     Export,
-    /// Every key `estimate` reads: all but `export_items_per_estimated_item`.
+    /// Every key `estimate` reads: all but `export_items_per_estimated_item`
+    /// and `size_factor_teams_context`.
     All,
 }
 
@@ -657,6 +707,64 @@ pub(crate) fn size_texts(value: u64, limit: u64) -> (String, String) {
     (shown, limit_shown)
 }
 
+/// `number` in thousandths, exactly, or `None` when it is negative, has
+/// more than three decimal places or is too large. Precision is decided
+/// from the number's decimal text, never with a float tolerance, so that
+/// `1.0000000005` is refused rather than read as 1. Without serde_json's
+/// `arbitrary_precision` the text is the shortest form of the parsed
+/// `f64`, so digits past what an `f64` holds are already gone (Derived).
+fn thousandths(number: &serde_json::Number) -> Option<u64> {
+    if let Some(whole) = number.as_u64() {
+        return whole.checked_mul(1000);
+    }
+    let text = number.to_string();
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
+        None => (text.as_str(), 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let fraction = fraction.trim_end_matches('0');
+    let digits = format!("{whole}{fraction}");
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    // The value is `digits` × 10^(exponent − decimals); in thousandths,
+    // × 10^(exponent − decimals + 3), which must not be a division.
+    let shift = exponent
+        .checked_add(3)?
+        .checked_sub(i32::try_from(fraction.len()).ok()?)?;
+    let digits: u128 = digits.parse().ok()?;
+    let value = if shift >= 0 {
+        digits.checked_mul(10u128.checked_pow(u32::try_from(shift).ok()?)?)?
+    } else {
+        let divisor = 10u128.checked_pow(shift.unsigned_abs())?;
+        digits.is_multiple_of(divisor).then_some(digits / divisor)?
+    };
+    u64::try_from(value).ok()
+}
+
+/// A factor kept in thousandths, as text: `4`, `2.5`, `1.125`.
+pub(crate) fn factor_text(thousandths: u64) -> String {
+    let (whole, fraction) = (thousandths / 1000, thousandths % 1000);
+    if fraction == 0 {
+        return whole.to_string();
+    }
+    format!("{whole}.{fraction:03}")
+        .trim_end_matches('0')
+        .to_owned()
+}
+
+/// `bytes` times a factor kept in thousandths, rounded up, in `u128` so
+/// that the comparison with a limit never saturates.
+pub(crate) fn scaled_exact(bytes: u64, thousandths: u64) -> u128 {
+    (u128::from(bytes) * u128::from(thousandths)).div_ceil(1000)
+}
+
+/// `scaled_exact` narrowed for display and JSON: `u64::MAX` past it.
+pub(crate) fn scaled(bytes: u64, thousandths: u64) -> u64 {
+    u64::try_from(scaled_exact(bytes, thousandths)).unwrap_or(u64::MAX)
+}
+
 pub(crate) fn size_text(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
     if bytes < 1 << 10 {
@@ -782,6 +890,109 @@ mod tests {
                 DEFAULT_EXPORT_ITEMS_PER_ESTIMATED_ITEM
             );
         }
+    }
+
+    #[test]
+    fn only_report_and_export_create_read_the_size_factor() {
+        let set = config(json!({"size_factor_teams_context": 2.5}));
+        for used in [VolumeUse::ExportSize, VolumeUse::Export] {
+            assert_eq!(
+                VolumeLimits::read(&set, used)
+                    .unwrap()
+                    .size_factor_teams_context,
+                2_500
+            );
+        }
+        let whole = config(json!({"size_factor_teams_context": 1}));
+        assert_eq!(
+            VolumeLimits::read(&whole, VolumeUse::ExportSize)
+                .unwrap()
+                .size_factor_teams_context,
+            1_000
+        );
+        let top = config(json!({"size_factor_teams_context": 100}));
+        assert!(VolumeLimits::read(&top, VolumeUse::ExportSize).is_ok());
+        // Three decimal places are kept exactly; a fourth is refused.
+        for (value, kept) in [
+            (json!(2.555), 2_555),
+            (json!(1.001), 1_001),
+            (json!(99.999), 99_999),
+        ] {
+            let set = config(json!({ "size_factor_teams_context": value }));
+            assert_eq!(
+                VolumeLimits::read(&set, VolumeUse::ExportSize)
+                    .unwrap()
+                    .size_factor_teams_context,
+                kept
+            );
+        }
+        // Exponent forms count when they resolve to three decimal places.
+        for (text, kept) in [
+            ("4.0", 4_000),
+            ("2.5e0", 2_500),
+            ("25e-1", 2_500),
+            ("1.25E1", 12_500),
+        ] {
+            let value: Value = serde_json::from_str(text).unwrap();
+            let set = config(json!({ "size_factor_teams_context": value }));
+            assert_eq!(
+                VolumeLimits::read(&set, VolumeUse::ExportSize)
+                    .unwrap()
+                    .size_factor_teams_context,
+                kept,
+                "{text}"
+            );
+        }
+        for bad in [
+            serde_json::from_str::<Value>("1.0000000005").unwrap(),
+            serde_json::from_str::<Value>("2.5000001").unwrap(),
+            serde_json::from_str::<Value>("2.5555e0").unwrap(),
+            json!(2.5004),
+            json!(1.0001),
+            json!(0.99),
+            json!(0),
+            json!(-4),
+            json!(100.5),
+            json!("secret-value"),
+            json!(true),
+        ] {
+            let bad = config(json!({ "size_factor_teams_context": bad }));
+            for used in [VolumeUse::ExportSize, VolumeUse::Export] {
+                let message = VolumeLimits::read(&bad, used).unwrap_err().to_string();
+                assert!(
+                    message.contains(
+                        "volume.size_factor_teams_context must be a number from 1 to 100"
+                    ),
+                    "{message}"
+                );
+                assert!(
+                    message.contains("at most three decimal places"),
+                    "{message}"
+                );
+                assert!(!message.contains("secret-value"), "{message}");
+            }
+            // A bad factor does not stop estimate.
+            for used in [VolumeUse::None, VolumeUse::All] {
+                assert_eq!(
+                    VolumeLimits::read(&bad, used)
+                        .unwrap()
+                        .size_factor_teams_context,
+                    DEFAULT_SIZE_FACTOR_TEAMS_CONTEXT
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_factor_scales_a_size_rounding_up_and_reads_as_a_number() {
+        assert_eq!(scaled(3, 2_500), 8);
+        assert_eq!(scaled(10, 1_000), 10);
+        assert_eq!(scaled(u64::MAX, 4_000), u64::MAX);
+        assert_eq!(scaled_exact(u64::MAX, 4_000), u128::from(u64::MAX) * 4);
+        assert_eq!(factor_text(4_000), "4");
+        assert_eq!(factor_text(2_500), "2.5");
+        assert_eq!(factor_text(1_125), "1.125");
+        assert_eq!(factor_text(1_010), "1.01");
     }
 
     #[test]

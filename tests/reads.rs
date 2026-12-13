@@ -422,6 +422,50 @@ async fn search_get_adds_the_three_source_lists_under_graph_s_names() {
     }
 }
 
+/// Graph's error code is shown only when it is a plain identifier: a code
+/// holding other text, such as an address, could quote the tenant.
+#[tokio::test]
+async fn a_source_warning_never_repeats_a_code_that_is_not_an_identifier() {
+    let harness = signed_in().await;
+    let search = "00000000-0000-4000-8000-000000000052";
+    mount(
+        &harness,
+        &case_path(&format!("/searches/{search}")),
+        200,
+        "search-get-no-scope.json",
+    )
+    .await;
+    for segment in ["custodianSources", "noncustodialSources"] {
+        mount(
+            &harness,
+            &case_path(&format!("/searches/{search}/{segment}")),
+            200,
+            "search-sources-empty.json",
+        )
+        .await;
+    }
+    let address = ["canary", "@", "contoso.example"].concat();
+    Mock::given(method("GET"))
+        .and(path(case_path(&format!(
+            "/searches/{search}/additionalSources"
+        ))))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": {"code": format!("Denied for {address}"), "message": address}
+        })))
+        .mount(&harness.graph)
+        .await;
+    let run = harness.run(&["search", "get", CASE, search]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(
+        run.stderr().starts_with(
+            "warning: could not read the search's additionalSources: GraphError, HTTP 403\n"
+        ),
+        "{}",
+        run.stderr()
+    );
+    assert!(!run.stderr().contains("canary"), "{}", run.stderr());
+}
+
 #[tokio::test]
 async fn a_source_list_that_cannot_be_read_is_a_warning_and_shows_unknown() {
     let harness = signed_in().await;

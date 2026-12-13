@@ -674,9 +674,16 @@ pub(crate) fn hold_reads(case: CaseId) -> [(&'static str, ReadRoute); 3] {
 }
 
 /// The error's code and HTTP status, never its message, which may quote
-/// tenant text: `GraphError, HTTP 403`.
+/// tenant text: `GraphError, HTTP 403`. Graph's code is shown only when it
+/// is a plain identifier, such as `Forbidden`; any other text could hold an
+/// address, so it becomes `GraphError`.
 pub(crate) fn failure_text(error: &PurviewError) -> String {
     let (code, status) = error.metadata();
+    let code = if code.len() <= 64 && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        code
+    } else {
+        "GraphError"
+    };
     if status == 0 {
         code.to_owned()
     } else {

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `search get` no longer repeats Graph's error message when one of the search's source lists cannot be read: the warning gives the error's code and HTTP status only, since the message can quote tenant text. Its warning for a source list that stopped before its last page now says the list is left out, as it is, rather than that its entries are shown.
+- The failure text that `search get`, `case close` and `case record` give for a failed read shows Graph's error code only when it is a plain identifier, such as `Forbidden`, and `GraphError` otherwise, since a code holding other text could quote an address.
 
 ## v0.8.0 - 2026-12-13
 

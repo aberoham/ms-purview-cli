@@ -2070,7 +2070,7 @@ information (`MARKED`, and a line in each plan), never as a condition.
 
 `GET …/{case}/legalHolds` to its last page. Columns: `ID`, `NAME`, `STATUS`, `ENABLED`,
 `CREATED`, `MARKED` (whether the description holds `naming.marker`, for information) and `QUERY` (cut to 80 characters in the
-table, `(all content)` when blank). JSON `results` is Graph's records as they came, with the
+table, `(all content)` when missing, `null` or blank, `(unreadable)` when of another type). JSON `results` is Graph's records as they came, with the
 changes of section 3.5's read commands. A list that stops before its
 last page is exit 4 with `ListIncomplete`, the pages read kept, as `case record` does.
 
@@ -2130,20 +2130,34 @@ As built in PR 8.1 (`src/holds.rs`, `src/commands/hold.rs`):
   read.
 - `sourceCheck` is `{"listed": [{"source": "mailbox #1", "namedSource", "state", "id",
   "holdStatus"}], "unlisted": [{"source": "user source #2", "id", "holdStatus"}]}`. Its
-  states are `present`, `absent`, `unread`, and `conflicting`: a user source with the
-  listed address whose `includedSources` is not exactly `mailbox`, as `search source add`
-  tells a conflicting user source from a missing one. Each source read is matched at most
-  once. A description with a hold-list marker but not exactly one well-formed list gives
-  `sourceCheck: null` and a warning.
+  states are `present`, `absent`, `unread`, and `conflicting`: for a listed mailbox, a user
+  source with the listed address whose `includedSources` is not exactly `mailbox`, as
+  `search source add` tells a conflicting user source from a missing one; for a listed
+  OneDrive that no site source has, a user source whose `includedSources` holds `site` and
+  whose `siteWebUrl` is the OneDrive's URL in `SiteUrl` form, even when that source was
+  already matched to the listed mailbox. Every other source read is matched at most once.
+  `absent` needs both lists read to their last pages: while either is unread, a listed
+  source not found is `unread`. A description with a hold-list marker but not exactly one
+  well-formed list gives `sourceCheck: null` and a warning.
 - `effective` is a boolean, with `effectiveReasons` (fixed text, empty when `true`). It
   also needs at least one source and an established scope, and it fails closed: a
   `status`, `isEnabled`, `errors` or `holdStatus` that is missing or undocumented is a
-  reason.
+  reason. `status` is compared ignoring ASCII case (Derived); `holdStatus` must be one of
+  the documented values exactly (`notApplied`, `applied`, `applying`, `removing`,
+  `partial`), so `APPLIED` is a value the tool does not know.
+- A source list that cannot be read is a warning naming the list and the error's code and
+  HTTP status only; one that stops after a page is a warning giving how many entries were
+  read and that the list is left out of the JSON and the table.
 - The hold list read for the lookup must be complete: a later page that fails, or a list
-  that stops early, is `HoldPrecheckFailed`, by code and status only. For `<hold>`, as
+  that stops early, is `HoldPrecheckFailed`, by code and status only; a first page that
+  fails is Graph's error, as in the case and search lookups. Every hold read drops Graph's
+  own message from its error (`without_graph_message`), since it can quote tenant text.
+  The notice of a match by name is written only after the hold and its source lists have
+  been read, so a failure under `--json` leaves stderr empty. For `<hold>`, as
   `split_by_name` does, a `displayName` that is missing or neither a string nor `null`
   refuses the lookup too. A listed id that `HoldId::parse` refuses is `HoldPrecheckFailed`
-  when it is the one matched, and `?` in an `AmbiguousHold` message.
+  when it is the one matched, and `?` in an `AmbiguousHold` message; an unmatched one is
+  ignored.
 - `HoldId::parse` trims nothing and still refuses `.` and `..`.
 - `hold list` shows an entry with no id as `?`, leaves out entries that are not objects
   with a warning, and fails on a first page that cannot be read, as `search list` does.

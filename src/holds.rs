@@ -292,13 +292,15 @@ pub fn scope(users: ReadList<'_>, sites: ReadList<'_>) -> Result<Value, String> 
     Ok(Value::Object(out))
 }
 
-/// The documented spelling of a `holdStatus`, compared ignoring ASCII case
-/// as `status` is (Derived), or `None` for any other value.
+/// A `holdStatus` that is exactly one of the documented values (Docs), or
+/// `None` for any other value. Unlike the policy's `status`, it is
+/// compared case-sensitively: Graph documents it as an enumeration in
+/// this spelling, so another spelling is a value the tool does not know.
 fn hold_status(value: Option<&Value>) -> Option<&'static str> {
     let found = value?.as_str()?;
     ["notApplied", "applied", "applying", "removing", "partial"]
         .into_iter()
-        .find(|known| known.eq_ignore_ascii_case(found))
+        .find(|known| *known == found)
 }
 
 /// Why the hold's own report does not show it effective: empty only when
@@ -309,16 +311,17 @@ fn hold_status(value: Option<&Value>) -> Option<&'static str> {
 /// Each reason is fixed text naming sources by kind and position.
 pub fn not_effective(hold: &Value, users: ReadList<'_>, sites: ReadList<'_>) -> Vec<String> {
     let mut reasons = Vec::new();
-    match hold.get("status").and_then(Value::as_str) {
-        Some(status) if status.eq_ignore_ascii_case("success") => {}
-        Some(status) if status.eq_ignore_ascii_case("pending") => {
+    match hold.get("status") {
+        Some(Value::String(status)) if status.eq_ignore_ascii_case("success") => {}
+        Some(Value::String(status)) if status.eq_ignore_ascii_case("pending") => {
             reasons.push("status is Pending".to_owned())
         }
-        Some(status) if status.eq_ignore_ascii_case("error") => {
+        Some(Value::String(status)) if status.eq_ignore_ascii_case("error") => {
             reasons.push("status is Error".to_owned())
         }
-        Some(_) => reasons.push("status is not one Graph documents".to_owned()),
-        None => reasons.push("status was not returned".to_owned()),
+        Some(Value::String(_)) => reasons.push("status is not one Graph documents".to_owned()),
+        None | Some(Value::Null) => reasons.push("status was not returned".to_owned()),
+        Some(_) => reasons.push("status is not a string".to_owned()),
     }
     if hold.get("isEnabled") != Some(&Value::Bool(true)) {
         reasons.push("the hold is not enabled (isEnabled is not true)".to_owned());
@@ -399,6 +402,21 @@ fn same_address(intended: &Intended, kind: Kind, item: &Value) -> bool {
     }
 }
 
+/// Whether `item` is a user source that already covers the listed
+/// OneDrive in another shape: its `includedSources` holds `site` and its
+/// `siteWebUrl` is the OneDrive's URL in `SiteUrl` form.
+fn covers_onedrive(intended: &Intended, item: &Value) -> bool {
+    let Intended::OneDrive { url, .. } = intended else {
+        return false;
+    };
+    item.is_object()
+        && type_agrees(item, Kind::User)
+        && included_sources(item).is_some_and(|set| set.contains("site"))
+        && text(item, "siteWebUrl")
+            .and_then(SiteUrl::from_graph)
+            .is_some_and(|found| url.same(&found))
+}
+
 /// The value a listed source names, for `namedSource`.
 fn named(intended: &Intended) -> &str {
     match intended {
@@ -407,34 +425,54 @@ fn named(intended: &Intended) -> &str {
     }
 }
 
+/// One listed source's entry: its state and the matched source's `id` and
+/// `holdStatus`, or `null` for both.
+fn listed_entry(label: String, intended: &Intended, state: &str, item: Option<&Value>) -> Value {
+    let field = |key: &str| {
+        item.map_or(Value::Null, |item| {
+            item.get(key).cloned().unwrap_or_default()
+        })
+    };
+    json!({
+        "source": label,
+        "namedSource": named(intended),
+        "state": state,
+        "id": field("id"),
+        "holdStatus": field("holdStatus"),
+    })
+}
+
 /// The source check of `list` against the sources read: one entry per
-/// listed source, `present`, `conflicting` (a user source for the listed
-/// address whose `includedSources` is not exactly `mailbox`), `absent` or
-/// `unread` (its list was not read to its last page), each with the
-/// matching source's `id` and `holdStatus`, then each source read that
-/// the list does not hold. Each
-/// source read is matched at most once. A listed mailbox matches a user
-/// source by `email` (ignoring ASCII case) whose `includedSources` is
-/// exactly `mailbox`; a listed OneDrive or site matches a site source by
-/// `site.webUrl` in `SiteUrl` form (Assumption until PR 8.0a and 8.0b).
+/// listed source, `present`, `conflicting`, `absent` or `unread`, each
+/// with the matching source's `id` and `holdStatus`, then each source read
+/// that the list does not hold.
+///
+/// A listed mailbox is `present` when a user source has its `email`
+/// (ignoring ASCII case) with `includedSources` exactly `mailbox`, and
+/// `conflicting` when one has its `email` with any other
+/// `includedSources`. A listed OneDrive or site is `present` when a site
+/// source has its URL as `site.webUrl` in `SiteUrl` form (Assumption until
+/// PR 8.0a and 8.0b); a listed OneDrive is `conflicting` when no site
+/// source has it but a user source that includes `site` gives it as
+/// `siteWebUrl`, even one already matched to the listed mailbox. Each
+/// other source read is matched at most once. `absent` needs both lists
+/// read to their last pages: a source the check cannot place while either
+/// list is unread is `unread`, since the unread list could hold it in
+/// either shape.
 pub fn source_check(list: &HoldList, users: ReadList<'_>, sites: ReadList<'_>) -> Value {
     let lists = [(Kind::User, users), (Kind::Site, sites)];
+    let both_read = users.is_some() && sites.is_some();
     let mut used: Vec<Vec<bool>> = lists
         .iter()
         .map(|(_, items)| vec![false; items.map_or(0, <[Value]>::len)])
         .collect();
     let mut listed = Vec::new();
     for (index, intended) in list.sources().iter().enumerate() {
+        let label = list.label(index);
         let slot = usize::from(intended.url().is_some());
         let (kind, items) = lists[slot];
-        let mut entry = Map::new();
-        entry.insert("source".into(), json!(list.label(index)));
-        entry.insert("namedSource".into(), json!(named(intended)));
         let Some(items) = items else {
-            entry.insert("state".into(), json!("unread"));
-            entry.insert("id".into(), Value::Null);
-            entry.insert("holdStatus".into(), Value::Null);
-            listed.push(Value::Object(entry));
+            listed.push(listed_entry(label, intended, "unread", None));
             continue;
         };
         let find = |rule: fn(&Intended, Kind, &Value) -> bool, used: &[bool]| {
@@ -443,29 +481,34 @@ pub fn source_check(list: &HoldList, users: ReadList<'_>, sites: ReadList<'_>) -
                 .enumerate()
                 .position(|(at, item)| !used[at] && rule(intended, kind, item))
         };
-        let hit = find(matches, &used[slot])
-            .map(|at| (at, "present"))
-            .or_else(|| find(same_address, &used[slot]).map(|at| (at, "conflicting")));
-        match hit {
-            Some((at, state)) => {
-                used[slot][at] = true;
-                entry.insert("state".into(), json!(state));
-                entry.insert(
-                    "id".into(),
-                    items[at].get("id").cloned().unwrap_or_default(),
-                );
-                entry.insert(
-                    "holdStatus".into(),
-                    items[at].get("holdStatus").cloned().unwrap_or_default(),
-                );
-            }
-            None => {
-                entry.insert("state".into(), json!("absent"));
-                entry.insert("id".into(), Value::Null);
-                entry.insert("holdStatus".into(), Value::Null);
-            }
+        if let Some(at) = find(matches, &used[slot]) {
+            used[slot][at] = true;
+            listed.push(listed_entry(label, intended, "present", Some(&items[at])));
+            continue;
         }
-        listed.push(Value::Object(entry));
+        if let Some(at) = find(same_address, &used[slot]) {
+            used[slot][at] = true;
+            listed.push(listed_entry(
+                label,
+                intended,
+                "conflicting",
+                Some(&items[at]),
+            ));
+            continue;
+        }
+        let covering = users.and_then(|user_items| {
+            user_items
+                .iter()
+                .position(|item| covers_onedrive(intended, item))
+                .map(|at| (at, &user_items[at]))
+        });
+        if let Some((at, item)) = covering {
+            used[0][at] = true;
+            listed.push(listed_entry(label, intended, "conflicting", Some(item)));
+            continue;
+        }
+        let state = if both_read { "absent" } else { "unread" };
+        listed.push(listed_entry(label, intended, state, None));
     }
     let mut unlisted = Vec::new();
     for (slot, (kind, items)) in lists.iter().enumerate() {
@@ -621,11 +664,22 @@ mod tests {
             ["the hold has no sources"]
         );
         let mut applying = users.clone();
-        applying[0]["holdStatus"] = json!("Applying");
+        applying[0]["holdStatus"] = json!("applying");
         assert_eq!(
             not_effective(&hold, Some(&applying), Some(&[])),
             ["user source #1 reads holdStatus applying"]
         );
+        // holdStatus is matched exactly; only the policy's status ignores
+        // case.
+        for odd in ["APPLIED", "Applied", "held"] {
+            let mut other = users.clone();
+            other[0]["holdStatus"] = json!(odd);
+            assert_eq!(
+                not_effective(&hold, Some(&other), Some(&[])),
+                ["user source #1 reads a holdStatus Graph does not document"],
+                "{odd}"
+            );
+        }
         let odd = json!({"status": "Pending", "isEnabled": false, "errors": ["x"]});
         let reasons = not_effective(&odd, Some(&users), None);
         assert_eq!(reasons.len(), 4, "{reasons:?}");
@@ -662,13 +716,61 @@ mod tests {
             json!([{"source": "user source #1", "id": "u1",
             "holdStatus": "applied"}])
         );
+        // Absent needs both lists read: either one unread leaves every
+        // unmatched entry unread.
         let check = source_check(&list, Some(&[]), None);
-        assert_eq!(check["listed"][0]["state"], "absent");
+        assert_eq!(check["listed"][0]["state"], "unread");
         assert_eq!(check["listed"][1]["state"], "unread");
+        let check = source_check(&list, None, Some(&[]));
+        assert_eq!(check["listed"][0]["state"], "unread");
+        assert_eq!(check["listed"][1]["state"], "unread");
+        let check = source_check(&list, Some(&users[1..]), None);
+        assert_eq!(check["listed"][0]["state"], "present");
+        assert_eq!(check["listed"][1]["state"], "unread");
+        let check = source_check(&list, Some(&[]), Some(&[]));
+        assert_eq!(check["listed"][0]["state"], "absent");
+        assert_eq!(check["listed"][1]["state"], "absent");
         let mut other_type = users[1].clone();
         other_type["@odata.type"] = json!("#microsoft.graph.security.siteSource");
         let check = source_check(&list, Some(&[other_type]), Some(&[]));
         assert_eq!(check["listed"][0]["state"], "absent");
         assert_eq!(check["unlisted"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_listed_onedrive_that_a_user_source_covers_is_conflicting() {
+        const DRIVE: &str = "https://contoso-my.sharepoint.example/personal/alex";
+        let onedrive = Intended::OneDrive {
+            id: ALEX.into(),
+            url: site(DRIVE),
+        };
+        let list = HoldList::new(vec![mailbox(), onedrive.clone()]).unwrap();
+        let mut wider = user("alex@contoso.example", "mailbox,site");
+        wider["siteWebUrl"] = json!(format!("{DRIVE}/"));
+        wider["holdStatus"] = json!("applying");
+        // The one user source is matched to the mailbox and also covers
+        // the OneDrive.
+        let check = source_check(&list, Some(&[wider.clone()]), Some(&[]));
+        for entry in 0..2 {
+            assert_eq!(check["listed"][entry]["state"], "conflicting");
+            assert_eq!(check["listed"][entry]["id"], "u1");
+            assert_eq!(check["listed"][entry]["holdStatus"], "applying");
+        }
+        assert_eq!(check["unlisted"], json!([]));
+        // A OneDrive listed alone is conflicting with that source too.
+        let only = HoldList::new(vec![onedrive]).unwrap();
+        let check = source_check(&only, Some(&[wider.clone()]), Some(&[]));
+        assert_eq!(check["listed"][0]["state"], "conflicting");
+        assert_eq!(check["unlisted"], json!([]));
+        // A site source for the OneDrive is present, and the user source
+        // is then not listed.
+        let check = source_check(&only, Some(&[wider.clone()]), Some(&[site_source(DRIVE)]));
+        assert_eq!(check["listed"][0]["state"], "present");
+        assert_eq!(check["unlisted"][0]["source"], "user source #1");
+        // A user source that does not include site does not cover it.
+        let mut mailbox_only = wider;
+        mailbox_only["includedSources"] = json!("mailbox");
+        let check = source_check(&only, Some(&[mailbox_only]), Some(&[]));
+        assert_eq!(check["listed"][0]["state"], "absent");
     }
 }

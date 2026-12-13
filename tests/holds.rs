@@ -873,3 +873,444 @@ async fn a_hold_list_whose_paging_repeats_a_link_is_incomplete() {
     assert_eq!(get.json()["error"]["code"], "HoldPrecheckFailed");
     assert!(!paths(&requests(&harness).await).contains(&hold_path(HOLD_A, "")));
 }
+
+#[tokio::test]
+async fn a_listed_onedrive_that_a_wider_user_source_covers_is_conflicting() {
+    let harness = signed_in().await;
+    let drive = "https://contoso-my.sharepoint.example/personal/alex";
+    let list = format!(
+        "[[purview-hold-sources v1: mailbox {ALEX} alex@contoso.example; onedrive {ALEX} {drive}]]"
+    );
+    let mut record = hold(HOLD_A, "Weekly");
+    record["description"] = json!(format!("Hold. {MARKER} {list}"));
+    let mut wider = user_source("u1", "alex@contoso.example");
+    wider["includedSources"] = json!("mailbox,site");
+    wider["siteWebUrl"] = json!(drive);
+    wider["holdStatus"] = json!("applying");
+    mount_hold(
+        &harness,
+        vec![record.clone()],
+        record,
+        page(vec![wider]),
+        page(vec![]),
+    )
+    .await;
+    let run = harness
+        .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(
+        run.json()["results"]["sourceCheck"],
+        json!({
+            "listed": [
+                {"source": "mailbox #1", "namedSource": "alex@contoso.example",
+                 "state": "conflicting", "id": "u1", "holdStatus": "applying"},
+                {"source": "onedrive #1", "namedSource": drive,
+                 "state": "conflicting", "id": "u1", "holdStatus": "applying"},
+            ],
+            "unlisted": [],
+        })
+    );
+}
+
+#[tokio::test]
+async fn absent_needs_both_source_lists_read_in_either_direction() {
+    let harness = signed_in().await;
+    let list =
+        format!("[[purview-hold-sources v1: mailbox {ALEX} alex@contoso.example; site {SITE}]]");
+    let mut record = hold(HOLD_A, "Weekly");
+    record["description"] = json!(format!("Hold. {MARKER} {list}"));
+    for failing in ["/userSources", "/siteSources"] {
+        harness.graph.reset().await;
+        mount(
+            &harness,
+            &case_path("/legalHolds"),
+            200,
+            page(vec![record.clone()]),
+        )
+        .await;
+        mount(&harness, &hold_path(HOLD_A, ""), 200, record.clone()).await;
+        for tail in ["/userSources", "/siteSources"] {
+            if tail == failing {
+                let denied = json!({"error": {"code": "Forbidden", "message": "denied"}});
+                mount(&harness, &hold_path(HOLD_A, tail), 403, denied).await;
+            } else {
+                mount(&harness, &hold_path(HOLD_A, tail), 200, page(vec![])).await;
+            }
+        }
+        let run = harness
+            .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        let listed = &run.json()["results"]["sourceCheck"]["listed"];
+        assert_eq!(listed[0]["state"], "unread", "{failing}");
+        assert_eq!(listed[1]["state"], "unread", "{failing}");
+    }
+}
+
+const GRAPH_CANARY: &str = "canary-graph-message-text";
+
+fn reflected() -> Value {
+    json!({"error": {"code": "Forbidden", "message": format!("No access to {GRAPH_CANARY}")}})
+}
+
+fn assert_no_graph_canary(run: &Run, what: &str) {
+    assert!(
+        !run.stdout().contains(GRAPH_CANARY) && !run.stderr().contains(GRAPH_CANARY),
+        "{what}: {} / {}",
+        run.stdout(),
+        run.stderr()
+    );
+}
+
+#[tokio::test]
+async fn graph_s_message_never_reaches_output_from_any_hold_read() {
+    let harness = signed_in().await;
+    let get = ["hold", "get", CASE, "--hold-id", HOLD_A];
+    // The hold list's first page, for both commands.
+    mount(&harness, &case_path("/legalHolds"), 403, reflected()).await;
+    for argv in [&["hold", "list", CASE][..], &get[..]] {
+        for json_flag in [true, false] {
+            let mut full = if json_flag { vec!["--json"] } else { vec![] };
+            full.extend(argv);
+            let run = harness.run(&full).await;
+            assert_eq!(run.outcome.exit_code, 1, "{full:?}");
+            assert_no_graph_canary(&run, &format!("{full:?}"));
+            if json_flag {
+                assert_eq!(run.json()["error"]["code"], "Forbidden", "{full:?}");
+                assert_eq!(run.stderr(), "", "{full:?}");
+            } else {
+                assert!(run.stderr().contains("Forbidden"), "{}", run.stderr());
+            }
+        }
+    }
+    // The read of the hold by its id.
+    harness.graph.reset().await;
+    mount(
+        &harness,
+        &case_path("/legalHolds"),
+        200,
+        page(vec![hold(HOLD_A, "Weekly")]),
+    )
+    .await;
+    mount(&harness, &hold_path(HOLD_A, ""), 403, reflected()).await;
+    for json_flag in [true, false] {
+        let mut full = if json_flag { vec!["--json"] } else { vec![] };
+        full.extend(get);
+        let run = harness.run(&full).await;
+        assert_eq!(run.outcome.exit_code, 1);
+        assert_no_graph_canary(&run, "get by id");
+    }
+    // A source list: a warning, by code and status.
+    harness.graph.reset().await;
+    mount(
+        &harness,
+        &case_path("/legalHolds"),
+        200,
+        page(vec![hold(HOLD_A, "Weekly")]),
+    )
+    .await;
+    mount(
+        &harness,
+        &hold_path(HOLD_A, ""),
+        200,
+        hold(HOLD_A, "Weekly"),
+    )
+    .await;
+    mount(
+        &harness,
+        &hold_path(HOLD_A, "/userSources"),
+        200,
+        page(vec![]),
+    )
+    .await;
+    mount(
+        &harness,
+        &hold_path(HOLD_A, "/siteSources"),
+        403,
+        reflected(),
+    )
+    .await;
+    for json_flag in [true, false] {
+        let mut full = if json_flag { vec!["--json"] } else { vec![] };
+        full.extend(get);
+        let run = harness.run(&full).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        assert_no_graph_canary(&run, "source warning");
+        assert!(
+            run.stderr()
+                .contains("could not read the hold's siteSources (Forbidden, HTTP 403)"),
+            "{}",
+            run.stderr()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_content_query_of_another_type_is_unreadable_never_all_content() {
+    let harness = signed_in().await;
+    let mut numbered = hold(HOLD_A, "Weekly");
+    numbered["contentQuery"] = json!(7);
+    let mut null = hold(HOLD_B, "Null");
+    null["contentQuery"] = Value::Null;
+    let mut missing = hold(HOLD_C, "Missing");
+    missing.as_object_mut().unwrap().remove("contentQuery");
+    mount_hold(
+        &harness,
+        vec![numbered.clone(), null, missing],
+        numbered,
+        page(vec![user_source("u1", "alex@contoso.example")]),
+        page(vec![]),
+    )
+    .await;
+    let list = harness
+        .run(&["--plain", "--select", "ID,QUERY", "hold", "list", CASE])
+        .await;
+    assert_eq!(
+        list.stdout(),
+        format!("{HOLD_A}\t(unreadable)\n{HOLD_B}\t(all content)\n{HOLD_C}\t(all content)\n")
+    );
+    let get = harness
+        .run(&["hold", "get", CASE, "--hold-id", HOLD_A])
+        .await;
+    assert!(
+        get.stdout().contains("Query:            (unreadable)\n"),
+        "{}",
+        get.stdout()
+    );
+    let json = harness
+        .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+        .await;
+    assert_eq!(json.json()["results"]["contentQuery"], 7);
+}
+
+#[tokio::test]
+async fn a_name_match_notice_waits_for_the_hold_to_be_read() {
+    let harness = signed_in().await;
+    mount(
+        &harness,
+        &case_path("/legalHolds"),
+        200,
+        page(vec![hold(HOLD_A, "Weekly")]),
+    )
+    .await;
+    mount(
+        &harness,
+        &hold_path(HOLD_A, ""),
+        200,
+        hold(HOLD_B, "Weekly"),
+    )
+    .await;
+    let run = harness
+        .run(&["--json", "hold", "get", CASE, "Weekly"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert!(run.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("another hold"));
+    assert_eq!(run.stderr(), "");
+
+    // A sign-in that breaks during the source reads, after the hold was
+    // read by id, fails the command with stderr still empty.
+    harness.graph.reset().await;
+    mount(
+        &harness,
+        &case_path("/legalHolds"),
+        200,
+        page(vec![hold(HOLD_A, "Weekly")]),
+    )
+    .await;
+    mount(
+        &harness,
+        &hold_path(HOLD_A, ""),
+        200,
+        hold(HOLD_A, "Weekly"),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .respond_with(json_response(
+            401,
+            json!({"error": {"code": "InvalidAuthenticationToken"}}),
+        ))
+        .with_priority(10)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(token_path("token")))
+        .respond_with(json_response(
+            400,
+            json!({"error": "invalid_grant", "error_description": "AADSTS70008: expired"}),
+        ))
+        .mount(&harness.identity)
+        .await;
+    let run = harness
+        .run(&["--json", "hold", "get", CASE, "Weekly"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "invalid_grant");
+    assert_eq!(run.stderr(), "");
+}
+
+#[tokio::test]
+async fn effective_fails_closed_on_each_missing_or_unknown_field() {
+    let harness = signed_in().await;
+    let applied = || page(vec![user_source("u1", "alex@contoso.example")]);
+    let mut held = user_source("u1", "alex@contoso.example");
+    held["holdStatus"] = json!("held");
+    let mut upper = user_source("u1", "alex@contoso.example");
+    upper["holdStatus"] = json!("APPLIED");
+    type Change = Box<dyn Fn(&mut Value)>;
+    let cases: Vec<(&str, Change, Value, &str)> = vec![
+        (
+            "no sources",
+            Box::new(|_| {}),
+            page(vec![]),
+            "the hold has no sources",
+        ),
+        (
+            "status missing",
+            Box::new(|hold| {
+                hold.as_object_mut().unwrap().remove("status");
+            }),
+            applied(),
+            "status was not returned",
+        ),
+        (
+            "status a number",
+            Box::new(|hold| hold["status"] = json!(5)),
+            applied(),
+            "status is not a string",
+        ),
+        (
+            "errors missing",
+            Box::new(|hold| {
+                hold.as_object_mut().unwrap().remove("errors");
+            }),
+            applied(),
+            "errors was not returned as a list",
+        ),
+        (
+            "errors not a list",
+            Box::new(|hold| hold["errors"] = json!("none")),
+            applied(),
+            "errors was not returned as a list",
+        ),
+        (
+            "unknown holdStatus",
+            Box::new(|_| {}),
+            page(vec![held]),
+            "user source #1 reads a holdStatus Graph does not document",
+        ),
+        (
+            "holdStatus in another case",
+            Box::new(|_| {}),
+            page(vec![upper]),
+            "user source #1 reads a holdStatus Graph does not document",
+        ),
+    ];
+    for (what, change, users, reason) in cases {
+        harness.graph.reset().await;
+        let mut record = hold(HOLD_A, "Weekly");
+        change(&mut record);
+        mount_hold(&harness, vec![record.clone()], record, users, page(vec![])).await;
+        let run = harness
+            .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{what}: {}", run.stderr());
+        let results = &run.json()["results"];
+        assert_eq!(results["effective"], false, "{what}");
+        assert_eq!(results["effectiveReasons"], json!([reason]), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_source_list_that_stops_after_a_page_is_left_out_and_not_effective() {
+    let harness = signed_in().await;
+    mount(
+        &harness,
+        &case_path("/legalHolds"),
+        200,
+        page(vec![hold(HOLD_A, "Weekly")]),
+    )
+    .await;
+    mount(
+        &harness,
+        &hold_path(HOLD_A, ""),
+        200,
+        hold(HOLD_A, "Weekly"),
+    )
+    .await;
+    mount(
+        &harness,
+        &hold_path(HOLD_A, "/userSources"),
+        200,
+        page(vec![user_source("u1", "alex@contoso.example")]),
+    )
+    .await;
+    // The paging link is the page's own URL, so the list stops after one
+    // successful page.
+    let next = format!(
+        "{}{}",
+        harness.graph.uri(),
+        hold_path(HOLD_A, "/siteSources")
+    );
+    mount(
+        &harness,
+        &hold_path(HOLD_A, "/siteSources"),
+        200,
+        json!({"value": [site_source("s1", SITE)], "@odata.nextLink": next}),
+    )
+    .await;
+    let run = harness
+        .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(
+        run.stderr().contains(
+            "the hold's siteSources list is incomplete: Graph's paging repeated a link; 1 \
+             entries were read and the list is left out"
+        ),
+        "{}",
+        run.stderr()
+    );
+    let results = &run.json()["results"];
+    assert!(results.get("siteSources").is_none());
+    assert_eq!(results["scope"], Value::Null);
+    assert_eq!(results["effective"], false);
+    assert_eq!(
+        results["effectiveReasons"],
+        json!(["the hold's siteSources were not read to their last page"])
+    );
+    let human = harness
+        .run(&["hold", "get", CASE, "--hold-id", HOLD_A])
+        .await;
+    assert!(human.stdout().contains("Site sources:     1 or more\n"));
+    assert!(!human.stdout().contains("Site source:  "));
+}
+
+#[tokio::test]
+async fn an_unusable_id_matters_only_when_it_is_the_match() {
+    let harness = signed_in().await;
+    mount_hold(
+        &harness,
+        vec![
+            hold(HOLD_A, "Weekly"),
+            json!({"id": "a/b", "displayName": "Slash"}),
+        ],
+        hold(HOLD_A, "Weekly"),
+        page(vec![user_source("u1", "alex@contoso.example")]),
+        page(vec![]),
+    )
+    .await;
+    for argv in [
+        &["--json", "hold", "get", CASE, "--hold-id", HOLD_A][..],
+        &["--json", "hold", "get", CASE, "Weekly"][..],
+    ] {
+        let run = harness.run(argv).await;
+        assert_eq!(run.outcome.exit_code, 0, "{argv:?}: {}", run.stderr());
+        assert_eq!(run.json()["results"]["id"], HOLD_A);
+    }
+    let run = harness.run(&["--json", "hold", "get", CASE, "Slash"]).await;
+    assert_eq!(run.json()["error"]["code"], "HoldPrecheckFailed");
+}

@@ -112,8 +112,9 @@ pub enum PurviewError {
     AmbiguousHold(String),
 
     /// The case's hold list, needed to find a hold, could not be read
-    /// cleanly: an entry that is not an object, or whose id is missing,
-    /// empty, not a string or not usable in a path.
+    /// cleanly: a later page failed or the list stopped early, an entry is
+    /// not an object or its id is missing, empty or not a string, or the
+    /// matched entry's id is not usable in a path.
     #[error("{0}")]
     HoldPrecheckFailed(String),
 

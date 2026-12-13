@@ -101,6 +101,23 @@ pub fn warn_source_incomplete(log: &mut dyn Write, what: &str, listing: &Listing
     );
 }
 
+/// The error with Graph's own message removed, at any depth of context:
+/// the message can quote tenant text. The code, status and support
+/// identifiers stay.
+pub(crate) fn without_graph_message(error: PurviewError) -> PurviewError {
+    match error {
+        PurviewError::Graph(mut details) => {
+            details.message.clear();
+            PurviewError::Graph(details)
+        }
+        PurviewError::Context { context, source } => PurviewError::Context {
+            context,
+            source: Box::new(without_graph_message(*source)),
+        },
+        other => other,
+    }
+}
+
 /// Writes a warning for list entries that are not JSON objects; they are
 /// left out.
 pub fn warn_unreadable(log: &mut dyn Write, what: &str, count: usize) {

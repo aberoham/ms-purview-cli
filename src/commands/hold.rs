@@ -6,12 +6,13 @@ use std::io::Write;
 
 use serde_json::{json, Value};
 
+use super::case::failure_text;
 use super::{
-    candidates, case_id, cut, date_text, shown, shown_fields, time_text, warn_unreadable, Produced,
-    Session,
+    candidates, case_id, cut, date_text, shown, shown_fields, time_text, warn_unreadable,
+    without_graph_message, Produced, Session,
 };
 use crate::error::{PurviewError, Result};
-use crate::graph::{GraphClient, ListStop, MAX_PAGES};
+use crate::graph::{GraphClient, ListStop, Listing, MAX_PAGES};
 use crate::holds::{self, HoldFound, Kind};
 use crate::model::valid::{CaseKey, HoldKey};
 use crate::model::wire::{identity, HoldRecord};
@@ -26,6 +27,28 @@ pub const QUERY_WIDTH: usize = 80;
 /// The `QUERY` cell of a hold with no query, which holds all content in
 /// its sources (Docs).
 const ALL_CONTENT: &str = "(all content)";
+/// The `QUERY` cell of a hold whose `contentQuery` is neither a string nor
+/// `null`: the tool cannot tell what it holds, so it never reads as all
+/// content.
+const UNREADABLE: &str = "(unreadable)";
+
+/// A hold's `contentQuery` as a human view reads it, from the raw record:
+/// missing, `null` or blank is no query; any other non-string is
+/// unreadable.
+enum QueryShown<'a> {
+    AllContent,
+    Text(&'a str),
+    Unreadable,
+}
+
+fn query_shown(hold: &HoldRecord) -> QueryShown<'_> {
+    match hold.raw.get("contentQuery") {
+        None | Some(Value::Null) => QueryShown::AllContent,
+        Some(Value::String(query)) if query.trim().is_empty() => QueryShown::AllContent,
+        Some(Value::String(query)) => QueryShown::Text(query),
+        Some(_) => QueryShown::Unreadable,
+    }
+}
 
 fn yes_no(value: Option<bool>) -> &'static str {
     match value {
@@ -70,17 +93,15 @@ pub async fn list(session: &mut Session<'_>, case: &CaseKey, marker: &str) -> Re
             &Query::new(),
             &mut session.env.stderr,
         )
-        .await?;
+        .await
+        .map_err(without_graph_message)?;
     // A broken sign-in on a later page is the command's error, not a gap.
     let failure = match failure {
         Some(error) if error.is_token_unavailable() => return Err(error),
         other => other,
     };
     let gap = match (&failure, listing.stopped) {
-        (Some(error), _) => Some(format!(
-            "a read failed ({})",
-            super::case::failure_text(error)
-        )),
+        (Some(error), _) => Some(format!("a read failed ({})", failure_text(error))),
         (None, Some(ListStop::RepeatedLink)) => Some("Graph's paging repeated a link".to_owned()),
         (None, Some(ListStop::PageLimit)) => {
             Some(format!("it did not end within {MAX_PAGES} pages"))
@@ -134,10 +155,6 @@ pub async fn list(session: &mut Session<'_>, case: &CaseKey, marker: &str) -> Re
 /// One row of `hold list`. The query is redacted and sanitised before it
 /// is cut, as `search list` does.
 fn list_row(session: &Session<'_>, hold: &HoldRecord, marker: &str) -> Vec<String> {
-    let query = hold
-        .content_query
-        .as_deref()
-        .filter(|query| !query.trim().is_empty());
     vec![
         shown(
             session,
@@ -157,31 +174,41 @@ fn list_row(session: &Session<'_>, hold: &HoldRecord, marker: &str) -> Vec<Strin
         yes_no(hold.is_enabled).to_owned(),
         date_text(hold.created_date_time),
         yes_no(Some(marked(hold, marker))).to_owned(),
-        match query {
-            Some(query) => cut(&sanitize(&shown(session, query)), QUERY_WIDTH),
-            None => ALL_CONTENT.to_owned(),
+        match query_shown(hold) {
+            QueryShown::Text(query) => cut(&sanitize(&shown(session, query)), QUERY_WIDTH),
+            QueryShown::AllContent => ALL_CONTENT.to_owned(),
+            QueryShown::Unreadable => UNREADABLE.to_owned(),
         },
     ]
 }
 
 /// The hold `key` names in the case, found in the case's hold list read to
 /// its last page, then read by its id. The list must read cleanly: an
-/// entry that is not an object or has no usable id refuses the lookup with
-/// `HoldPrecheckFailed`, as does a list that stops early. `--hold-id`
-/// matches ids only; `<hold>` one policy's id or one policy's name. No
-/// match is `HoldNotFound`; several are `AmbiguousHold`, listing ids,
-/// statuses and creation dates, never a name. An answer that carries
-/// another id refuses. From then on the id alone is used.
+/// entry that is not an object or whose `id` is not a non-empty string
+/// refuses the lookup with `HoldPrecheckFailed`, as does a later page that
+/// fails or a list that stops early. A matched id that `HoldId::parse`
+/// refuses is `HoldPrecheckFailed` too; an unmatched one does not matter.
+/// A first page that fails is Graph's error, as in the case and search
+/// lookups. `--hold-id` matches ids only; `<hold>` one policy's id or one
+/// policy's name. No match is `HoldNotFound`; several are `AmbiguousHold`,
+/// listing ids, statuses and creation dates, never a name. An answer that
+/// carries another id refuses. From then on the id alone is used. Graph's
+/// own message is dropped from every error here, since it can quote
+/// tenant text. The third value says whether the hold was matched by its
+/// name; the caller writes that notice once nothing more can fail, so
+/// that a failure under `--json` leaves stderr empty.
 pub async fn resolve_hold(
     graph: &GraphClient,
     case: CaseId,
     key: &HoldKey,
     log: &mut (dyn Write + Send),
-) -> Result<(HoldId, HoldRecord)> {
+) -> Result<(HoldId, HoldRecord, bool)> {
     let (listing, failure) = graph
         .list_partial(&ReadRoute::LegalHolds(case), &Query::new(), log)
         .await
-        .map_err(|error| error.context("finding the hold in the case's hold list"))?;
+        .map_err(|error| {
+            without_graph_message(error).context("finding the hold in the case's hold list")
+        })?;
     let incomplete = |why: String| {
         PurviewError::HoldPrecheckFailed(format!(
             "the hold list of case {case} cannot be read in full, so the hold cannot be found \
@@ -195,7 +222,7 @@ pub async fn resolve_hold(
         Some(error) => {
             return Err(incomplete(format!(
                 "a read failed ({})",
-                super::case::failure_text(&error)
+                failure_text(&error)
             )))
         }
         None => listing
@@ -228,16 +255,10 @@ pub async fn resolve_hold(
             )))
         }
     };
-    if by_name {
-        let _ = writeln!(
-            log,
-            "notice: matched hold {} by its display name",
-            sanitize(id.as_str())
-        );
-    }
     let body = graph
         .get(&ReadRoute::LegalHold(case, id.clone()), &Query::new(), log)
-        .await?;
+        .await
+        .map_err(without_graph_message)?;
     let record = HoldRecord::from_value(body)
         .ok_or_else(|| PurviewError::message("Graph returned a hold that is not an object"))?;
     if record.id.as_deref() != Some(id.as_str()) {
@@ -246,7 +267,7 @@ pub async fn resolve_hold(
              was read",
         ));
     }
-    Ok((id, record))
+    Ok((id, record, by_name))
 }
 
 /// The entries of the hold list that `key` selects, and whether the one
@@ -330,8 +351,18 @@ pub async fn get(
     marker: &str,
 ) -> Result<Produced> {
     let case = case_id(&session.graph, case, &mut session.env.stderr).await?;
-    let (id, hold) = resolve_hold(&session.graph, case, key, &mut session.env.stderr).await?;
+    let (id, hold, by_name) =
+        resolve_hold(&session.graph, case, key, &mut session.env.stderr).await?;
     let reads = read_sources(session, case, &id).await?;
+    // Written only now: a broken sign-in during the source reads is the
+    // command's error, and under `--json` a failure leaves stderr empty.
+    if by_name {
+        let _ = writeln!(
+            session.env.stderr,
+            "notice: matched hold {} by its display name",
+            sanitize(id.as_str())
+        );
+    }
     let mut record = hold.raw.clone();
     let [users, sites] = &reads;
     let (users_items, sites_items) = (users.items.as_deref(), sites.items.as_deref());
@@ -421,10 +452,12 @@ async fn read_sources(
         let key = kind.list_name();
         out.push(match read {
             Err(error) => {
+                // The code and status only: Graph's message can quote
+                // tenant text.
                 let _ = writeln!(
                     session.env.stderr,
-                    "warning: could not read the hold's {key}: {}",
-                    sanitize(&error.to_string())
+                    "warning: could not read the hold's {key} ({})",
+                    failure_text(&error)
                 );
                 SourceRead {
                     kind,
@@ -433,7 +466,7 @@ async fn read_sources(
                 }
             }
             Ok(listing) => {
-                super::warn_incomplete(&mut session.env.stderr, key, &listing);
+                warn_sources_incomplete(&mut session.env.stderr, key, &listing);
                 let count = listing.items.len();
                 match listing.stopped {
                     None => SourceRead {
@@ -456,6 +489,24 @@ async fn read_sources(
     Ok([users, sites])
 }
 
+/// Writes a warning when a source list stopped before its last page. Unlike
+/// `search get`'s list views, `hold get` shows none of the entries read,
+/// so that neither the JSON nor the table shows a list that was not read
+/// to its end.
+fn warn_sources_incomplete(log: &mut dyn Write, key: &str, listing: &Listing) {
+    let reason = match listing.stopped {
+        None => return,
+        Some(ListStop::RepeatedLink) => "Graph's paging repeated a link".to_owned(),
+        Some(ListStop::PageLimit) => format!("it did not end within {MAX_PAGES} pages"),
+    };
+    let _ = writeln!(
+        log,
+        "warning: the hold's {key} list is incomplete: {reason}; {} entries were read and the \
+         list is left out",
+        listing.items.len()
+    );
+}
+
 /// The human view of `hold get`: the policy, each source with its kind,
 /// position, `holdStatus` and address or URL, the scope, the source check
 /// and whether the policy reports itself effective.
@@ -471,11 +522,11 @@ fn human(
         Some(Value::Array(errors)) => errors.len().to_string(),
         _ => "(not returned)".to_owned(),
     };
-    let query = hold
-        .content_query
-        .clone()
-        .filter(|query| !query.trim().is_empty())
-        .unwrap_or_else(|| ALL_CONTENT.to_owned());
+    let query = match query_shown(hold) {
+        QueryShown::Text(query) => query.to_owned(),
+        QueryShown::AllContent => ALL_CONTENT.to_owned(),
+        QueryShown::Unreadable => UNREADABLE.to_owned(),
+    };
     let mut fields = vec![
         ("ID", hold.id.clone().unwrap_or_default()),
         ("Case", case.to_string()),

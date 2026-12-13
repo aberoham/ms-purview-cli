@@ -218,9 +218,10 @@ auth status --verbose` logs the request on standard error.
   another's name, or none; `--hold-id` matches ids only, never a name. The
   message lists ids, statuses and creation dates. Pass one id with
   `--hold-id`; `purview hold list <case>` lists them. `HoldPrecheckFailed`
-  means the case's hold list could not be read in full or holds an entry
-  with no usable id (or, for `<hold>`, no readable name); retry once reads
-  succeed.
+  means a later page of the case's hold list failed, the list stopped
+  early, or it holds an entry with no usable id (or, for `<hold>`, no
+  readable name); retry once reads succeed. A first page that fails gives
+  Graph's own error code instead.
 - **`ResolveRequired`**: `purview operation list` was given `--action report`
   or `--action export` without `--resolve`. The operation list shows both
   item reports and exports as `exportResult` (Observed), so `purview` needs

@@ -739,9 +739,11 @@ says whether the description holds
 .Li naming.marker ,
 for information only;
 .Li QUERY
-is cut to 80 characters and reads
+is cut to 80 characters, reads
 .Li (all content)
-when the hold has no query.
+when the hold has no query, and reads
+.Li (unreadable)
+when the query is neither text nor null.
 JSON results are Graph's records as they came.
 A list that stops before its last page exits 4 with the entries read
 .Pq Li ListIncomplete .
@@ -754,22 +756,27 @@ matches a policy's id only, never a name;
 .Ar HOLD
 matches one policy's id or one policy's exact display name.
 Either way the hold is found in the case's full hold list first: an entry
-with no usable id, or, for
+that is not an object or whose id is not a non-empty string, a matched id
+that cannot be used in a request path, or, for
 .Ar HOLD ,
-a display name that cannot be read, or a list that cannot be read in full,
-fails with
+a display name that cannot be read, or a list whose later page fails or that
+stops early, fails with
 .Li HoldPrecheckFailed ;
+a first page that fails is Graph's error;
 no match fails with
 .Li HoldNotFound ,
 and several with
 .Li AmbiguousHold .
-A match by name prints a notice with the id.
+Errors from these reads give Graph's code and HTTP status, never its message.
+A match by name prints a notice with the id once the hold and its sources
+have been read.
 The policy is then read by its id, and an answer with another id is refused.
 .Pp
-A source list that cannot be read to its last page is a warning: the table
+A source list that cannot be read to its last page is a warning, which gives
+the error's code and HTTP status or how many entries were read: the table
 shows it as unknown or as
-.Dq N or more ,
-and the JSON leaves it out.
+.Dq N or more
+and lists none of its sources, and the JSON leaves it out.
 The JSON record gains
 .Li scope
 .Po
@@ -790,6 +797,9 @@ when a source's shape is missing, unknown or typed as another kind;
 .Li sourceCheck ,
 when the description holds the hold's intended list
 .Pq each listed source Li present , conflicting , absent No or Li unread , No and the sources the list does not hold ;
+a listed source is
+.Li absent
+only when both source lists were read in full;
 and
 .Li effective
 with

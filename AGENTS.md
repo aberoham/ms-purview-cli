@@ -174,15 +174,23 @@ run with `python3`.
   `config.json` before sign-in, for information only. `resolve_hold`
   finds a `HoldKey` (`model/valid.rs`: `--hold-id`, an id only, or
   `<hold>`, one policy's id or exact name) in the case's hold list read to
-  its last page: a list that cannot be read in full, an entry that is not
-  an object or has no non-empty string `id`, a listed id that
-  `HoldId::parse` refuses, or (for `<hold>`) a `displayName` that is
-  missing or neither a string nor `null` is `HoldPrecheckFailed`; no match
-  `HoldNotFound`; several `AmbiguousHold` (ids, statuses, dates, never a
-  name). The policy is read by id (`ReadRoute::LegalHold`) and an answer
-  with another id refuses. `hold get` then reads both source lists as
-  `search get` does and adds `scope`/`scopeReason`, `sourceCheck` and
-  `effective`/`effectiveReasons` from `src/holds.rs`.
+  its last page: a later page that fails or a list that stops early, an
+  entry that is not an object or has no non-empty string `id`, the
+  matched entry's id when `HoldId::parse` refuses it, or (for `<hold>`) a
+  `displayName` that is missing or neither a string nor `null` is
+  `HoldPrecheckFailed`; a first page that fails is Graph's error, as in
+  the case and search lookups; no match `HoldNotFound`; several
+  `AmbiguousHold` (ids, statuses, dates, never a name). The policy is read
+  by id (`ReadRoute::LegalHold`) and an answer with another id refuses;
+  the name-match notice is written only after that read and the source
+  reads. Every hold read
+  drops Graph's message (`commands::without_graph_message`, shared with
+  `case record`), and a source-list warning gives the code and status
+  only (`case::failure_text`). `hold get` then reads both source lists as
+  `search get` does, leaving out a list that stops early, and adds
+  `scope`/`scopeReason`, `sourceCheck` and `effective`/`effectiveReasons`
+  from `src/holds.rs`. `QUERY` and the human `Query` read `(unreadable)`
+  for a `contentQuery` that is neither a string nor `null`.
 - `src/holds.rs` is a hold's intended list and state: `HoldList` and
   `find` (`[[purview-hold-sources v1: …]]`, the entry format of
   `sources::Intended`, sites alone allowed, read only: rendering comes with
@@ -190,9 +198,10 @@ run with `python3`.
   `@odata.type` optional but never another type; a user source's `email`,
   `includedSources` as a set of `mailbox` and `site`, and `siteWebUrl`
   when it includes `site`; a site source's `site.webUrl`), `not_effective`
-  (fixed reasons, failing closed) and `source_check` (`present`,
-  `conflicting`, `absent`, `unread`, and the sources the list does not
-  hold). Reasons name sources by kind and position only.
+  (fixed reasons, failing closed; `holdStatus` matched exactly) and
+  `source_check` (`present`, `conflicting`, including a listed OneDrive
+  that a user source's `siteWebUrl` covers, `absent` only when both lists
+  were read, `unread`, and the sources the list does not hold). Reasons name sources by kind and position only.
 - `src/commands/record.rs` is `case record`, read-only: the case
   (`resolve_case`), its searches and each one's three source lists, the
   operations (`operation::resolve`, as `operation list --resolve`), and the

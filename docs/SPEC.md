@@ -5563,7 +5563,7 @@ a file.
 
 **PR 6.3: `inventory holds`.** `WriteRoute::ALL` is unchanged.
 
-**Release:** a minor version after v0.8.0; phase 7 and later work shipped first. Smoke test adds `inventory --help`. The inventory itself has no offline mode.
+**Release:** a minor version after v0.9.0; phase 7 and later work shipped first. Smoke test adds `inventory --help`. The inventory itself has no offline mode.
 
 Hold commands are designed in phase 8 below; only the read-only `hold list` and `hold get`
 (PR 8.1) are built. The design proposes dropping PR 6.3 now that PR 8.1 has shipped, since `hold list` and `hold get` would cover `inventory

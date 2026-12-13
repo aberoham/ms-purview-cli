@@ -2204,3 +2204,39 @@ async fn an_unknown_format_is_refused_without_repeating_it() {
     );
     assert!(setup.posts().await.is_empty());
 }
+
+#[tokio::test]
+async fn a_pst_plan_words_each_download_for_what_the_run_does() {
+    let setup = Setup::new().await;
+    setup.ready().await;
+    let warnings = |run: &Run| run.json()["results"]["plan"]["warnings"].to_string();
+    // A run that downloads nothing warns only about a later download.
+    for other in ["--no-download", "--no-wait"] {
+        let run = setup
+            .run(&["--json", "--dry-run", "--format", "pst", other])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{other} {}", run.stdout());
+        let shown = warnings(&run);
+        assert!(
+            shown.contains("a later 'purview download' of the PSTs.* and Items.* parts"),
+            "{other} {shown}"
+        );
+        assert!(!shown.contains("this run downloads"), "{other} {shown}");
+        assert!(!shown.contains("the download is large"), "{other} {shown}");
+    }
+    // Copilot conversations: Purview collects them; only an explicit
+    // download brings them.
+    let run = setup.run(&["--json", "--dry-run", "--format", "pst"]).await;
+    let shown = warnings(&run);
+    assert!(
+        shown.contains("Purview collects them into the export, and a later explicit 'purview download' brings them"),
+        "{shown}"
+    );
+    assert!(!shown.contains("an export downloads them"), "{shown}");
+    // The .msg plan keeps its wording.
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    let shown = warnings(&run);
+    assert!(shown.contains("but an export downloads them"), "{shown}");
+    assert!(shown.contains("the download is large"), "{shown}");
+    assert!(setup.posts().await.is_empty());
+}

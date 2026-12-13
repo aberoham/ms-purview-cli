@@ -93,6 +93,23 @@ impl CopilotAsk {
 /// the plan never says that the conversations are left out, only that the
 /// query asks for it and how to check.
 pub fn copilot_warning(query: &str) -> Option<String> {
+    copilot_warning_in(query, false)
+}
+
+/// `copilot_warning` for a plan whose run downloads no content part
+/// (`export create --format pst`): Purview still collects the
+/// conversations into the export, and only a later explicit `purview
+/// download` would bring them to this computer.
+pub fn copilot_warning_in(query: &str, report_only: bool) -> Option<String> {
+    let (treat, downloads) = if report_only {
+        (
+            "as collecting them, for a later explicit 'purview download' to bring",
+            "Purview collects them into the export, and a later explicit 'purview download' \
+             brings them",
+        )
+    } else {
+        ("as downloading them", "an export downloads them")
+    };
     let node = crate::kql::parser::parse(query).ok()?;
     match CopilotAsk::of(&node) {
         CopilotAsk::Nothing => {
@@ -104,38 +121,36 @@ pub fn copilot_warning(query: &str) -> Option<String> {
             )
         }
         CopilotAsk::Exclude => {
-            return Some(
+            return Some(format!(
                 "the query asks Purview to leave out Microsoft 365 Copilot conversations by \
                  item class (NOT itemclass:IPM.SkypeTeams.Message.Copilot*); this is \
                  documented but not yet observed to take effect, so check the Item class \
                  column of an item report before relying on it (copilotItems in an export's \
                  result counts the same column, and is 0 too when the report has no such \
                  column); until it is observed, treat an export of a search that can match \
-                 Teams messages as downloading them, and Teams context is not filtered by \
+                 Teams messages {treat}, and Teams context is not filtered by \
                  the query"
-                    .to_owned(),
-            )
+            ))
         }
         CopilotAsk::Only => {
-            return Some(
+            return Some(format!(
                 "the query asks Purview for Microsoft 365 Copilot conversations only (a \
                  person's prompts and Copilot's answers), by item class \
                  (itemclass:IPM.SkypeTeams.Message.Copilot*); this is documented but not yet \
-                 observed to take effect; an export downloads them, and parse items, parse \
+                 observed to take effect; {downloads}, and parse items, parse \
                  profile, export index and export read leave these items out unless \
                  --include-copilot is given"
-                    .to_owned(),
-            )
+            ))
         }
         CopilotAsk::Unrestricted => {}
     }
     (!crate::kql::parser::excludes_teams(&node)).then(|| {
-        "a search that can match Teams messages also finds Microsoft 365 Copilot \
-         conversations (a person's prompts and Copilot's answers, Item class \
-         IPM.SkypeTeams.Message.Copilot.*); parse items, parse profile, export index and \
-         export read leave them out unless --include-copilot is given, but an export \
-         downloads them"
-            .to_owned()
+        format!(
+            "a search that can match Teams messages also finds Microsoft 365 Copilot \
+             conversations (a person's prompts and Copilot's answers, Item class \
+             IPM.SkypeTeams.Message.Copilot.*); parse items, parse profile, export index and \
+             export read leave them out unless --include-copilot is given, but {downloads}"
+        )
     })
 }
 
@@ -2009,6 +2024,27 @@ mod tests {
             line.contains("; unique items not counted: the report parts hold more than 2"),
             "{line}"
         );
+    }
+
+    #[test]
+    fn a_report_only_copilot_warning_says_purview_collects_them() {
+        let class = "itemclass:IPM.SkypeTeams.Message.Copilot*";
+        for query in [
+            "orders-api".to_owned(),
+            format!("orders-api AND {class}"),
+            format!("orders-api AND NOT {class}"),
+        ] {
+            let msg = copilot_warning(&query).unwrap();
+            let pst = copilot_warning_in(&query, true).unwrap();
+            assert!(!pst.contains("downloads them"), "{pst}");
+            assert!(!pst.contains("as downloading them"), "{pst}");
+            assert!(pst.contains("a later explicit 'purview download'"), "{pst}");
+            assert_eq!(copilot_warning_in(&query, false).unwrap(), msg);
+        }
+        assert!(copilot_warning("orders-api")
+            .unwrap()
+            .ends_with("but an export downloads them"));
+        assert_eq!(copilot_warning_in("orders-api AND kind:email", true), None);
     }
 
     #[test]

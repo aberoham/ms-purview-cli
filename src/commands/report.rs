@@ -826,13 +826,16 @@ fn items_gate(
 /// The warnings of an export's plan (`docs/SPEC.md` section 3.5): the
 /// estimate undercounts, and the download is large and holds content.
 /// `teams_context` is the choice; `growth` is as for `row_warning`;
-/// `report_only` says that this run downloads the report part only
-/// (`--format pst`), so the content download is a later `purview download`.
+/// `report_only` says that this export's content parts are never
+/// downloaded by the command (`--format pst`), so the content download is a
+/// later `purview download`; `downloads` says whether this run downloads
+/// the report part (not under `--no-download` or `--no-wait`).
 fn export_warnings(
     basis: &Basis,
     teams_context: bool,
     growth: bool,
     report_only: bool,
+    downloads: bool,
 ) -> Vec<String> {
     let counted = match basis {
         Basis::Sized {
@@ -856,18 +859,22 @@ fn export_warnings(
         "an export without Teams context held about one report row per estimated item in \
          field use, and the estimate can still undercount"
     };
-    let download = if report_only {
-        "this run downloads the report part only; a later 'purview download' of the PSTs.* and \
-         Items.* parts is large and holds message bodies and attachments: keep it in the data \
-         directory and remove it when the work is done"
+    let later = "a later 'purview download' of the PSTs.* and Items.* parts is large and holds \
+                 message bodies and attachments: keep it in the data directory and remove it \
+                 when the work is done";
+    let download = if report_only && downloads {
+        format!("this run downloads the report part only; {later}")
+    } else if report_only {
+        later.to_owned()
     } else {
         "the download is large, on the order of a few hundred kilobytes per item in one run, \
          and holds message bodies and attachments: keep it in the data directory and remove it \
          when the work is done"
+            .to_owned()
     };
     vec![
         format!("an export can hold many times the items the estimate counts: {ratio}{counted}"),
-        download.into(),
+        download,
     ]
 }
 
@@ -1068,7 +1075,10 @@ impl WriteCommand for Report {
                 "every mailbox"
             },
         ));
-        warnings.extend(super::action::copilot_warning(&query));
+        warnings.extend(super::action::copilot_warning_in(
+            &query,
+            self.report_only(),
+        ));
         warnings.extend(crate::kql::guard::participants_warning(&query, &guard));
         warnings.extend(super::action::channel_warning(
             &query,
@@ -1089,6 +1099,7 @@ impl WriteCommand for Report {
                 teams_context,
                 growth,
                 self.report_only(),
+                self.downloads(),
             )),
         }
         if self.report_only() {

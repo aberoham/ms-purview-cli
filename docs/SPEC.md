@@ -3673,7 +3673,8 @@ design:
   record size. A PST's item count is not known before its walk, so `export read`'s check
   before admission (`inputs.items` against the limit, `src/export/read.rs`) cannot see
   it: for PST parts the count is taken while reading, and the run is refused once it
-  passes 10,000, before anything is written, since the document is still buffered.
+  passes 10,000, before any record is written, since the document is still buffered:
+  exit 1, the error document alone on stdout, and nothing on stderr.
 - PST reading is serial on the reader thread, because the B-tree walks share one file
   position. That thread runs outside the workers' `catch_unwind` today, so the PST open
   and walk, and each item's read, run under their own `catch_unwind`: a panic opening or
@@ -6335,7 +6336,8 @@ needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice af
   entry name, and its advice names no `export attachment` command for a PST item; a
   panic injected on the reader thread gives `PstUnreadable` or `pstItemUnreadable`;
   `--item` with no or two `--entry` is refused; a PST of more than 10,000 items under
-  `--json` without `--force-buffer` is refused with nothing written; the `PstPart`
+  `--json` without `--force-buffer` exits 1 with only the error document on stdout and
+  nothing on stderr; the `PstPart`
   message test; the PST
   memory test of section 4.12 (ignored by default).
 

@@ -4685,8 +4685,7 @@ a file.
 
 **PR 6.3: `inventory holds`.** `WriteRoute::ALL` is unchanged.
 
-**Release:** the minor version after v0.7.0, which phase 7 and later work took by shipping
-first. Smoke test adds `inventory --help`. The inventory itself has no offline mode.
+**Release:** a minor version after v0.8.0; phase 7 and later work shipped first. Smoke test adds `inventory --help`. The inventory itself has no offline mode.
 
 Any later hold-release command needs its own design and review. It is not in this plan.
 

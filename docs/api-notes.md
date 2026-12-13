@@ -1092,7 +1092,7 @@ only; nothing was sent.
 
 ### #78: inactive mailboxes
 
-In field use of the release after v0.7.2:
+In field use of a build of v0.8.0 before its release:
 
 - A search over every mailbox, whose Settings file had `"All people and groups" including
   departed users` set to true, listed no inactive mailbox in its Locations file; every

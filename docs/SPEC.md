@@ -3752,7 +3752,8 @@ design:
   still ends the run with an error after any records already written. A PST's item count is known only from its walk:
   `--json` without `--force-buffer` counts items as they are listed, and refuses the run
   once the count passes 10,000; since `--json` buffers the whole document and its warnings,
-  nothing has been written when it refuses. A part
+  no record or warning has been written when it refuses, and the error document is all
+  it prints. A part
   that holds a `.pst` that cannot be opened
   exits 4 with `PstUnreadable`. A summary-only form that lists `.pst` entries without
   opening them is an interface choice (section 12.5, question 14).
@@ -6319,7 +6320,8 @@ needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice af
   skipped with a warning beside a `PSTs.` part; `--wrap-untrusted` wraps `folder` and
   `itemClass`; a `.pst` that fails mid-walk exits 4 with `PstUnreadable` after the
   earlier records; a PST of more than 10,000 items under `--json` without
-  `--force-buffer` is refused with nothing written on stdout or stderr.
+  `--force-buffer` is refused with only the error document on stdout and nothing on
+  stderr.
 
 **PR 9.5: `export read` on PST parts.**
 - Scope: PST items through the window, workers and reorder buffer of section 4.11, the

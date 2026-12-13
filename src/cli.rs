@@ -2028,6 +2028,12 @@ struct ExportReadArgs {
     )]
     match_query: Option<String>,
     #[arg(
+        long = "match-weak",
+        value_name = "TERM",
+        help = "With --match or --match-query, a weaker form such as a forename: a record it alone finds counts as weakOnly, never addressOnly; may be repeated"
+    )]
+    match_weak: Vec<String>,
+    #[arg(
         long,
         help = "Write JSON Lines, the default; refused with --json or PURVIEW_JSON"
     )]
@@ -3456,7 +3462,11 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
             "the filters and --immutable-id read the report's rows; give the report with --report",
         ));
     }
-    let matcher = crate::export::hits::Matcher::new(&args.matches, args.match_query.as_deref())?;
+    let matcher = crate::export::hits::Matcher::new(
+        &args.matches,
+        args.match_query.as_deref(),
+        &args.match_weak,
+    )?;
     let options = crate::msg::ParseOptions {
         body: match args.body {
             BodyArg::Text => crate::msg::BodyWanted::Text,

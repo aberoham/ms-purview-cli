@@ -7,6 +7,10 @@
 //! attachments, images and metadata the item's text does not show. So a
 //! miss is `notMatched` only when nothing was left unread and the query
 //! could not have matched the item without a term; otherwise `unchecked`.
+//!
+//! Beside the mark, each item gets the fields its terms were found in
+//! (`matchedFields`) and one `Category`, which tells mail that names a
+//! person only as a sender or recipient from mail whose text names them.
 
 use std::collections::VecDeque;
 
@@ -31,6 +35,12 @@ struct Term {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Matcher {
     terms: Vec<Term>,
+    /// `--match-weak`: forms such as a forename, which never mark an item
+    /// `matched` and only keep it out of `addressOnly`.
+    weak: Vec<Term>,
+    /// Whether `--match-weak` was given, though every value duplicated a
+    /// term: records then still carry `weakFields`.
+    weak_given: bool,
     /// False when the query could match an item that holds none of its
     /// terms (`orders-api OR participants:…`, `orders-api OR NOT x`): a
     /// miss is then `unchecked`.
@@ -66,6 +76,193 @@ impl Mark {
             Self::NotMatched => "notMatched",
             Self::Unchecked(_) => "unchecked",
         }
+    }
+}
+
+/// A field that `matchedFields` names, in the order it lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// The text body, cut under `--cut-quoted`, and the HTML body's link
+    /// targets when no cut was made.
+    Body,
+    /// The subject and conversation topic, and the report row's title and
+    /// conversation name.
+    Subject,
+    /// The `from` and `sender` mailboxes, and the report row's sender.
+    From,
+    To,
+    Cc,
+    Bcc,
+    AttachmentNames,
+}
+
+impl Field {
+    pub const ALL: [Self; 7] = [
+        Self::Body,
+        Self::Subject,
+        Self::From,
+        Self::To,
+        Self::Cc,
+        Self::Bcc,
+        Self::AttachmentNames,
+    ];
+
+    /// The name `matchedFields` gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Body => "body",
+            Self::Subject => "subject",
+            Self::From => "from",
+            Self::To => "to",
+            Self::Cc => "cc",
+            Self::Bcc => "bcc",
+            Self::AttachmentNames => "attachmentNames",
+        }
+    }
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// The address fields.
+const ADDRESSES: [Field; 4] = [Field::From, Field::To, Field::Cc, Field::Bcc];
+
+/// A set of fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Fields(u8);
+
+impl Fields {
+    pub fn insert(&mut self, field: Field) {
+        self.0 |= field.bit();
+    }
+
+    pub fn contains(self, field: Field) -> bool {
+        self.0 & field.bit() != 0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    fn any(self, fields: &[Field]) -> bool {
+        fields.iter().any(|field| self.contains(*field))
+    }
+
+    /// The names of the fields held, in `Field::ALL` order.
+    pub fn names(self) -> Vec<&'static str> {
+        Field::ALL
+            .into_iter()
+            .filter(|field| self.contains(*field))
+            .map(Field::name)
+            .collect()
+    }
+}
+
+/// What a record's local match says about it, for the summary's counts by
+/// field (`docs/SPEC.md` section 4.11, "Counting by field"). Each record
+/// marked has exactly one, the first that `Evidence::category` finds; the
+/// order of this list, and of `Category::ALL`, is the order the summary
+/// shows them in, not that precedence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    /// A term is in the body.
+    BodyMatched,
+    /// A term is in the subject or an attachment's name, not the body.
+    SubjectOnly,
+    /// No term is in the body, the subject or an attachment's name, but a
+    /// weak term is in one of them; or, with no term found anywhere, a weak
+    /// term is in an address field.
+    WeakOnly,
+    /// A term is in an address field alone, the text was read, and the item
+    /// has no file attachment.
+    AddressOnly,
+    /// A term was found only in the quoted history `--cut-quoted` removed,
+    /// or in a link target of a body it cut, and in no address field.
+    QuotedOnly,
+    /// Nothing in the text matched, and the text was not read or the item
+    /// has a file attachment (or, listing none, a report row that says it
+    /// has one); or nothing was found and `localMatch` is `unchecked`, as
+    /// for an attached message or a query that can match without a term.
+    Unchecked,
+    NotMatched,
+}
+
+impl Category {
+    pub const ALL: [Self; 7] = [
+        Self::BodyMatched,
+        Self::SubjectOnly,
+        Self::WeakOnly,
+        Self::AddressOnly,
+        Self::QuotedOnly,
+        Self::Unchecked,
+        Self::NotMatched,
+    ];
+
+    /// The name the summary gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::BodyMatched => "bodyMatched",
+            Self::SubjectOnly => "subjectOnly",
+            Self::WeakOnly => "weakOnly",
+            Self::AddressOnly => "addressOnly",
+            Self::QuotedOnly => "quotedOnly",
+            Self::Unchecked => "unchecked",
+            Self::NotMatched => "notMatched",
+        }
+    }
+}
+
+/// What was found in one item, from which its category follows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Evidence {
+    /// The fields a term was found in: the record's `matchedFields`.
+    pub strong: Fields,
+    /// The fields a weak term was found in: the record's `weakFields`.
+    pub weak: Fields,
+    /// Whether any term was found anywhere, the quoted history a cut
+    /// removed among it: `localMatch` is `matched`.
+    pub matched: bool,
+    /// Whether a text body was read.
+    pub text_read: bool,
+    /// Whether the item has an attachment that is not an attached message
+    /// (`embedded`), or lists no attachment while its report row says it
+    /// has one, of a kind unknown.
+    pub files: bool,
+    /// Whether `localMatch` is `unchecked`.
+    pub unchecked: bool,
+}
+
+impl Evidence {
+    pub fn category(&self) -> Category {
+        let (strong, weak) = (self.strong, self.weak);
+        let text = [Field::Body, Field::Subject, Field::AttachmentNames];
+        if strong.contains(Field::Body) {
+            Category::BodyMatched
+        } else if strong.any(&[Field::Subject, Field::AttachmentNames]) {
+            Category::SubjectOnly
+        } else if weak.any(&text) {
+            Category::WeakOnly
+        } else if !self.text_read || self.files {
+            Category::Unchecked
+        } else if strong.any(&ADDRESSES) {
+            Category::AddressOnly
+        } else if self.matched {
+            // A term in the text a cut removed outranks a weak term in an
+            // address field.
+            Category::QuotedOnly
+        } else if !weak.is_empty() {
+            Category::WeakOnly
+        } else if self.unchecked {
+            Category::Unchecked
+        } else {
+            Category::NotMatched
+        }
+    }
+
+    /// Whether a term was found in the `from` field: mail the person sent.
+    pub fn sender(&self) -> bool {
+        self.strong.contains(Field::From)
     }
 }
 
@@ -155,16 +352,24 @@ impl Term {
 }
 
 impl Matcher {
-    /// The matcher for `--match` values and a `--match-query`, or `None`
-    /// when neither is given. Every refusal names the flag, never the value.
-    pub fn new(matches: &[String], query: Option<&str>) -> Result<Option<Self>> {
+    /// The matcher for `--match` values, a `--match-query` and
+    /// `--match-weak` values, or `None` when neither of the first two is
+    /// given; `--match-weak` alone is refused. A weak term that folds to the
+    /// same words as a term is dropped, as the term already covers it.
+    /// Every refusal names the flag, never the value.
+    pub fn new(matches: &[String], query: Option<&str>, weak: &[String]) -> Result<Option<Self>> {
         if matches.is_empty() && query.is_none() {
+            if !weak.is_empty() {
+                return Err(PurviewError::message(
+                    "--match-weak goes with --match or --match-query, whose terms it adds to",
+                ));
+            }
             return Ok(None);
         }
         let mut terms: Vec<Term> = Vec::new();
         let count = matches.len();
         for (index, value) in matches.iter().enumerate() {
-            let term = match_term(value, index, count)?;
+            let term = match_term("--match", value, index, count)?;
             if !terms.iter().any(|seen| seen.same(&term)) {
                 terms.push(term);
             }
@@ -179,7 +384,29 @@ impl Matcher {
                 }
             }
         }
-        Ok(Some(Self { terms, decidable }))
+        let mut weak_terms: Vec<Term> = Vec::new();
+        for (index, value) in weak.iter().enumerate() {
+            let term = match_term("--match-weak", value, index, weak.len())?;
+            if !terms.iter().chain(&weak_terms).any(|seen| seen.same(&term)) {
+                weak_terms.push(term);
+            }
+        }
+        Ok(Some(Self {
+            terms,
+            weak: weak_terms,
+            weak_given: !weak.is_empty(),
+            decidable,
+        }))
+    }
+
+    /// Whether `--match-weak` left any weak term.
+    pub fn has_weak(&self) -> bool {
+        !self.weak.is_empty()
+    }
+
+    /// Whether `--match-weak` was given.
+    pub fn weak_given(&self) -> bool {
+        self.weak_given
     }
 
     /// Whether a miss can be decided from the item's text.
@@ -189,43 +416,63 @@ impl Matcher {
 
     /// The terms found in any of `fields`, each matched on its own so that
     /// a phrase never runs from one field into the next, as shown.
-    ///
-    /// Words are read one at a time, keeping only as many as the longest
-    /// term has, so that a long body costs one folded copy and no more.
     pub fn found<'a>(&self, fields: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-        let mut found = vec![false; self.terms.len()];
-        let longest = self.terms.iter().map(|term| term.words.len()).max();
-        let longest = longest.unwrap_or(1);
-        for field in fields {
-            if found.iter().all(|found| *found) {
-                break;
-            }
-            let folded = fold(field);
-            let mut recent = VecDeque::with_capacity(longest);
-            for word in split(&folded) {
-                if recent.len() == longest {
-                    recent.pop_front();
-                }
-                recent.push_back(word);
-                for (term, found) in self.terms.iter().zip(found.iter_mut()) {
-                    if !*found && term.ends(&recent) {
-                        *found = true;
-                    }
-                }
-            }
-        }
+        self.shown(&scan(&self.terms, fields))
+    }
+
+    /// Which terms are found in any of `fields`, one flag per term, in the
+    /// matcher's order; as `found`, without naming them.
+    pub fn hits<'a>(&self, fields: impl IntoIterator<Item = &'a str>) -> Vec<bool> {
+        scan(&self.terms, fields)
+    }
+
+    /// The terms `hits` flags, as shown.
+    pub fn shown(&self, hits: &[bool]) -> Vec<String> {
         self.terms
             .iter()
-            .zip(found)
-            .filter(|(_, found)| *found)
+            .zip(hits)
+            .filter(|(_, found)| **found)
             .map(|(term, _)| term.shown.clone())
             .collect()
     }
+
+    /// Whether any weak term is found in any of `fields`.
+    pub fn weak_found<'a>(&self, fields: impl IntoIterator<Item = &'a str>) -> bool {
+        self.has_weak() && scan(&self.weak, fields).contains(&true)
+    }
 }
 
-/// One `--match` value, checked as `search create --term` checks a term,
-/// but with a trailing `*` allowed.
-fn match_term(value: &str, index: usize, count: usize) -> Result<Term> {
+/// Which of `terms` are found in any of `fields`, each field matched on
+/// its own. Words are read one at a time, keeping only as many as the
+/// longest term has, so that a long body costs one folded copy and no more.
+fn scan<'a>(terms: &[Term], fields: impl IntoIterator<Item = &'a str>) -> Vec<bool> {
+    let mut found = vec![false; terms.len()];
+    let longest = terms.iter().map(|term| term.words.len()).max();
+    let longest = longest.unwrap_or(1);
+    for field in fields {
+        if found.iter().all(|found| *found) {
+            break;
+        }
+        let folded = fold(field);
+        let mut recent = VecDeque::with_capacity(longest);
+        for word in split(&folded) {
+            if recent.len() == longest {
+                recent.pop_front();
+            }
+            recent.push_back(word);
+            for (term, found) in terms.iter().zip(found.iter_mut()) {
+                if !*found && term.ends(&recent) {
+                    *found = true;
+                }
+            }
+        }
+    }
+    found
+}
+
+/// One value of `flag` (`--match` or `--match-weak`), checked as `search
+/// create --term` checks a term, but with a trailing `*` allowed.
+fn match_term(flag: &str, value: &str, index: usize, count: usize) -> Result<Term> {
     let which = ordinal(index, count);
     // Checked before trimming, which would remove a control character at
     // either end.
@@ -234,26 +481,26 @@ fn match_term(value: &str, index: usize, count: usize) -> Result<Term> {
         .any(|character| character.is_control() || is_hidden(character))
     {
         return Err(PurviewError::message(format!(
-            "--match{which} contains a control or invisible character, such as a tab or a \
+            "{flag}{which} contains a control or invisible character, such as a tab or a \
              zero-width space"
         )));
     }
     let value = value.trim();
     if value.is_empty() {
         return Err(PurviewError::message(format!(
-            "--match was given an empty value{which}"
+            "{flag} was given an empty value{which}"
         )));
     }
     if web_url_at(value).is_some() {
         return Err(PurviewError::message(format!(
-            "--match{which} contains a web address (an http or https link); match its host \
+            "{flag}{which} contains a web address (an http or https link); match its host \
              name or path without the scheme"
         )));
     }
     let stars = value.matches('*').count();
     if stars > 1 || (stars == 1 && !value.ends_with('*')) {
         return Err(PurviewError::message(format!(
-            "--match{which} has a * that is not its last character; a * may only end a term"
+            "{flag}{which} has a * that is not its last character; a * may only end a term"
         )));
     }
     // Folded first, so that a combining mark before the `*` is not taken
@@ -265,12 +512,12 @@ fn match_term(value: &str, index: usize, count: usize) -> Result<Term> {
             .is_none_or(|last| !last.is_alphanumeric())
     }) {
         return Err(PurviewError::message(format!(
-            "--match{which} has a * that does not follow a letter or digit"
+            "{flag}{which} has a * that does not follow a letter or digit"
         )));
     }
     Term::new(value).ok_or_else(|| {
         PurviewError::message(format!(
-            "--match{which} holds no letter or digit, so it can match no word"
+            "{flag}{which} holds no letter or digit, so it can match no word"
         ))
     })
 }
@@ -383,7 +630,7 @@ mod tests {
 
     fn matcher(matches: &[&str], query: Option<&str>) -> Matcher {
         let matches: Vec<String> = matches.iter().map(|term| (*term).to_owned()).collect();
-        Matcher::new(&matches, query).unwrap().unwrap()
+        Matcher::new(&matches, query, &[]).unwrap().unwrap()
     }
 
     fn shown(matcher: &Matcher) -> Vec<&str> {
@@ -396,7 +643,7 @@ mod tests {
 
     #[test]
     fn no_option_gives_no_matcher() {
-        assert_eq!(Matcher::new(&[], None).unwrap(), None);
+        assert_eq!(Matcher::new(&[], None, &[]).unwrap(), None);
     }
 
     #[test]
@@ -524,13 +771,144 @@ mod tests {
             ("---", "no letter or digit"),
         ] {
             let values = vec!["fine".to_owned(), value.to_owned()];
-            let error = Matcher::new(&values, None).unwrap_err().to_string();
+            let error = Matcher::new(&values, None, &[]).unwrap_err().to_string();
             assert!(error.contains(reason), "{value:?}: {error}");
             assert!(error.contains("(value 2 of 2)"), "{value:?}: {error}");
             if value.trim().len() > 3 {
                 assert!(!error.contains(value.trim()), "{value:?}: {error}");
             }
         }
+    }
+
+    fn fields(list: &[Field]) -> Fields {
+        let mut fields = Fields::default();
+        for field in list {
+            fields.insert(*field);
+        }
+        fields
+    }
+
+    #[test]
+    fn fields_are_named_in_a_fixed_order() {
+        let set = fields(&[Field::AttachmentNames, Field::To, Field::Body]);
+        assert_eq!(set.names(), ["body", "to", "attachmentNames"]);
+        assert!(Fields::default().names().is_empty());
+    }
+
+    #[test]
+    fn each_record_gets_the_first_category_that_fits() {
+        use Field::*;
+        let read = Evidence {
+            matched: true,
+            text_read: true,
+            ..Evidence::default()
+        };
+        let with = |strong: &[Field], weak: &[Field]| Evidence {
+            strong: fields(strong),
+            weak: fields(weak),
+            ..read
+        };
+        for (evidence, category) in [
+            (with(&[Body, From, To], &[]), Category::BodyMatched),
+            (with(&[Subject, To], &[Body]), Category::SubjectOnly),
+            (with(&[AttachmentNames], &[]), Category::SubjectOnly),
+            (with(&[To], &[Body]), Category::WeakOnly),
+            (with(&[To], &[To]), Category::AddressOnly),
+            (with(&[From], &[]), Category::AddressOnly),
+            (
+                Evidence {
+                    matched: false,
+                    ..with(&[], &[Cc])
+                },
+                Category::WeakOnly,
+            ),
+            (with(&[], &[]), Category::QuotedOnly),
+            // A term only in cut quoted history beats a weak term in an
+            // address field.
+            (with(&[], &[To]), Category::QuotedOnly),
+            (
+                Evidence {
+                    files: true,
+                    ..with(&[To], &[])
+                },
+                Category::Unchecked,
+            ),
+            (
+                Evidence {
+                    files: true,
+                    ..with(&[To], &[Subject])
+                },
+                Category::WeakOnly,
+            ),
+            (
+                Evidence {
+                    files: true,
+                    ..with(&[], &[])
+                },
+                Category::Unchecked,
+            ),
+            (
+                Evidence {
+                    text_read: false,
+                    ..with(&[Bcc], &[])
+                },
+                Category::Unchecked,
+            ),
+            (
+                Evidence {
+                    text_read: false,
+                    ..with(&[Subject], &[])
+                },
+                Category::SubjectOnly,
+            ),
+            // An attached message alone, or a query that can match
+            // without a term, leaves `localMatch` unchecked.
+            (
+                Evidence {
+                    matched: false,
+                    unchecked: true,
+                    ..with(&[], &[])
+                },
+                Category::Unchecked,
+            ),
+            (
+                Evidence {
+                    matched: false,
+                    ..with(&[], &[])
+                },
+                Category::NotMatched,
+            ),
+            (Evidence::default(), Category::Unchecked),
+        ] {
+            assert_eq!(evidence.category(), category, "{evidence:?}");
+        }
+        assert!(with(&[From], &[]).sender());
+        assert!(!with(&[To], &[From]).sender());
+    }
+
+    #[test]
+    fn weak_terms_need_a_term_and_never_repeat_one() {
+        let error = Matcher::new(&[], None, &["Pat".to_owned()])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--match-weak goes with"), "{error}");
+        assert!(!error.contains("Pat"), "{error}");
+        let weak = ["pat".to_owned(), "Brindlewick".to_owned(), "PAT".to_owned()];
+        let m = Matcher::new(&["brindlewick".to_owned()], None, &weak)
+            .unwrap()
+            .unwrap();
+        // The weak term a term already covers is dropped, and so is a repeat.
+        assert_eq!(m.weak.len(), 1);
+        assert!(m.weak_found(["Thanks Pat"]));
+        assert!(!m.weak_found(["Brindlewick"]));
+        assert_eq!(m.found(["Thanks Pat"]), Vec::<String>::new());
+        let none = Matcher::new(&["x".to_owned()], None, &[]).unwrap().unwrap();
+        assert!(!none.has_weak() && !none.weak_found(["pat"]) && !none.weak_given());
+        // Every weak value duplicating a term leaves none, but it was given.
+        let covered = Matcher::new(&["pat".to_owned()], None, &["Pat".to_owned()])
+            .unwrap()
+            .unwrap();
+        assert!(!covered.has_weak() && covered.weak_given());
     }
 
     #[test]
@@ -542,7 +920,7 @@ mod tests {
             ("NOT orders-api", "no word, phrase"),
             ("kind:email AND \"---\"", "no word, phrase"),
         ] {
-            let error = Matcher::new(&[], Some(query)).unwrap_err().to_string();
+            let error = Matcher::new(&[], Some(query), &[]).unwrap_err().to_string();
             assert!(error.contains(reason), "{query:?}: {error}");
             assert!(!error.contains("orders-api"), "{query:?}: {error}");
             assert!(!error.contains("contoso"), "{query:?}: {error}");

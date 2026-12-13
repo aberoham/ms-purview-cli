@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 use crate::commands::Produced;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
-use crate::export::hits::{Mark, Matcher, Unchecked};
+use crate::export::hits::{Category, Evidence, Field, Mark, Matcher, Unchecked};
 use crate::export::index::{
     read_report, refuse_pst_part, refuse_report_files, unreadable_zip, Parts,
 };
@@ -159,6 +159,13 @@ struct Tally {
     matched: usize,
     not_matched: usize,
     unchecked: BTreeMap<Unchecked, usize>,
+    /// The same records by `Category`, in `Category::ALL` order, each split
+    /// into those whose sender matched and the rest.
+    categories: [[usize; 2]; Category::ALL.len()],
+    /// Whether `--cut-quoted` was given, and how many of the records
+    /// counted it cut.
+    cut_quoted: bool,
+    bodies_cut: usize,
 }
 
 /// The summary lists at most this many items with an error.
@@ -262,6 +269,14 @@ struct Walked {
     unusable: usize,
 }
 
+/// A worker's mark of one item beyond its record: why it is `unchecked`,
+/// when it is, and what was found, for its category.
+#[derive(Debug, Clone, Copy)]
+struct Marked {
+    unchecked: Option<Unchecked>,
+    evidence: Evidence,
+}
+
 /// A `.msg` read into memory, for a worker to parse.
 struct Job {
     index: usize,
@@ -277,9 +292,9 @@ type Row = Option<Option<ItemRow>>;
 
 /// What reaches the output thread.
 enum Event {
-    /// The record of the item at `index`, and why it is `unchecked` when
-    /// the worker marked it so.
-    Record(usize, Value, Option<Unchecked>),
+    /// The record of the item at `index`, and the worker's mark when it
+    /// marked the item.
+    Record(usize, Value, Option<Marked>),
     /// The reader's counts, sent once, when it has walked every zip.
     Walked(Walked),
     /// An items zip that could not be opened again; the items before
@@ -346,6 +361,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     let mut tally = Tally {
         marking: request.matcher.is_some(),
         dedup: request.thread_dedup,
+        cut_quoted: request.cut_quoted,
         ..Tally::default()
     };
     // Parts are numbered in the order the zips were given, whatever the
@@ -418,6 +434,9 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         };
         let mut document =
             options.untrusted_json_value(Value::Array(buffered), count, &env.redactor)?;
+        if let (true, Value::Object(object)) = (tally.marking, &mut document) {
+            object.insert("matchSummary".into(), match_summary(&tally));
+        }
         if let (false, Value::Object(object)) = (reasons.is_empty(), &mut document) {
             object.insert(
                 "outcome".into(),
@@ -806,7 +825,7 @@ fn parse_jobs(
             }
             parse_item(&job, request, redactor)
         }));
-        let (record, unchecked) = parsed.unwrap_or_else(|_| {
+        let (record, marked) = parsed.unwrap_or_else(|_| {
             let record = failed(
                 base_record(&job.entry, &job.part, &job.row),
                 "cfbInvalid",
@@ -815,7 +834,7 @@ fn parse_jobs(
             (record, None)
         });
         if events
-            .send(Event::Record(job.index, record, unchecked))
+            .send(Event::Record(job.index, record, marked))
             .is_err()
         {
             return;
@@ -838,20 +857,20 @@ fn write_in_order(
     let mut next = 0;
     // Records that arrived before an earlier one; the permits bound it to
     // the window.
-    let mut waiting: BTreeMap<usize, Result<(Value, Option<Unchecked>)>> = BTreeMap::new();
+    let mut waiting: BTreeMap<usize, Result<(Value, Option<Marked>)>> = BTreeMap::new();
     let mut threads = Threads::default();
     for event in events.iter() {
         match event {
             Event::Walked(walked) => tally.walked = walked,
-            Event::Record(index, record, unchecked) => {
-                waiting.insert(index, Ok((record, unchecked)));
+            Event::Record(index, record, marked) => {
+                waiting.insert(index, Ok((record, marked)));
             }
             Event::Failed(index, error) => {
                 waiting.insert(index, Err(error));
             }
         }
         while let Some(record) = waiting.remove(&next) {
-            let (mut record, unchecked) = record?;
+            let (mut record, marked) = record?;
             // An item with no row is known to be a Copilot conversation only
             // once read; its record is dropped here, never written. It was
             // read, so it counts as read, and an error it had still counts,
@@ -879,8 +898,8 @@ fn write_in_order(
                 next += 1;
                 continue;
             }
-            if request.matcher.is_some() {
-                count_mark(tally, &mut record, unchecked);
+            if let Some(matcher) = &request.matcher {
+                count_mark(tally, &mut record, marked, matcher.weak_given());
             }
             let class = class_label(record["class"].as_str());
             let mut failed = !record["error"].is_null();
@@ -1167,6 +1186,9 @@ fn base_record(entry: &str, part: &str, row: &Row) -> Map<String, Value> {
     // marked `unchecked` by the writer.
     record.insert("localMatch".into(), Value::Null);
     record.insert("matchedTerms".into(), Value::Null);
+    record.insert("matchedFields".into(), Value::Null);
+    record.insert("weakFields".into(), Value::Null);
+    record.insert("matchCategory".into(), Value::Null);
     let row = row.as_ref().and_then(Option::as_ref);
     let fields = row.map(|row| {
         let mut fields = row.record();
@@ -1235,72 +1257,116 @@ pub(crate) fn read_entry_bytes(
     })
 }
 
-/// One record: the item's fields, or its error; and why it is
-/// `unchecked`, when it is.
-fn parse_item(job: &Job, request: &ReadRequest, redactor: &Redactor) -> (Value, Option<Unchecked>) {
+/// One record: the item's fields, or its error; and its mark, when
+/// matching.
+fn parse_item(job: &Job, request: &ReadRequest, redactor: &Redactor) -> (Value, Option<Marked>) {
     let mut record = base_record(&job.entry, &job.part, &job.row);
     let item = match parse_msg_with(&job.bytes, request.options) {
         Ok(item) => item,
         Err(error) => return (failed(record, error.code(), error.detail()), None),
     };
     fill(&mut record, &item, request, redactor);
-    let mut unchecked = None;
+    let mut marked = None;
     if let Some(matcher) = &request.matcher {
         let row = job.row.as_ref().and_then(Option::as_ref);
-        let mark = mark(matcher, &item, row);
-        if let Mark::Unchecked(why) = mark {
-            unchecked = Some(why);
-        }
-        set_mark(&mut record, mark);
+        let (mark, evidence) = mark(matcher, &item, row, request.cut_quoted);
+        let unchecked = match mark {
+            Mark::Unchecked(why) => Some(why),
+            _ => None,
+        };
+        set_mark(&mut record, mark, &evidence, matcher.weak_given());
+        marked = Some(Marked {
+            unchecked,
+            evidence,
+        });
     }
-    (Value::Object(record), unchecked)
+    (Value::Object(record), marked)
 }
 
 /// An item's local match (`docs/SPEC.md` section 4.11, "Marking local
-/// matches"). Every field is matched on its own: the subject, the
-/// conversation topic, the text body before any cut, the HTML body's link
-/// targets, the attachments' names, each sender's and recipient's name and
-/// address, and the report row's title, sender and conversation name.
-fn mark(matcher: &Matcher, item: &MsgItem, row: Option<&ItemRow>) -> Mark {
+/// matches"), and what it found, by field ("Counting by field"). Every
+/// field is matched on its own: the subject, the conversation topic, the
+/// text body before any cut, the HTML body's link targets, the attachments'
+/// names, each sender's and recipient's name and address, and the report
+/// row's title, sender and conversation name.
+fn mark(matcher: &Matcher, item: &MsgItem, row: Option<&ItemRow>, cut: bool) -> (Mark, Evidence) {
     let text = item.match_body.as_ref().unwrap_or(&item.body).text();
-    let mailboxes = item
-        .from
-        .iter()
-        .chain(&item.sender)
-        .chain(&item.to)
-        .chain(&item.cc)
-        .chain(&item.bcc)
-        .flat_map(|mailbox| [mailbox.name.as_deref(), mailbox.address.as_deref()]);
-    let row_fields = row.into_iter().flat_map(|row| {
+    let links = item.link_targets.iter().map(String::as_str);
+    let whole: Vec<&str> = text.into_iter().chain(links).collect();
+    // The body field is the body as `--cut-quoted` writes it. A cut body
+    // leaves out the link targets, which cannot be placed before or after
+    // the cut.
+    let cut_text = text.filter(|_| cut).and_then(cut_quoted);
+    let body = cut_text.map_or_else(|| whole.clone(), |cut| vec![cut]);
+    let mut from = names(item.from.iter().chain(&item.sender));
+    from.extend(row.and_then(|row| row.item.sender.as_deref()));
+    let mut subject: Vec<&str> = [item.subject.as_deref(), item.conversation_topic.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    subject.extend(row.into_iter().flat_map(|row| {
         [
             row.item.title.as_deref(),
-            row.item.sender.as_deref(),
             row.item.conversation_name.as_deref(),
         ]
-    });
-    let fields = [
-        item.subject.as_deref(),
-        item.conversation_topic.as_deref(),
-        text,
-    ]
-    .into_iter()
-    .chain(item.link_targets.iter().map(|target| Some(target.as_str())))
-    .chain(
-        item.attachments
+        .into_iter()
+        .flatten()
+    }));
+    let attachments: Vec<&str> = item
+        .attachments
+        .iter()
+        .filter_map(|attachment| attachment.name.as_deref())
+        .collect();
+    let (to, cc, bcc) = (names(&item.to), names(&item.cc), names(&item.bcc));
+    let fields: [(Field, &[&str]); 7] = [
+        (Field::Body, &body),
+        (Field::Subject, &subject),
+        (Field::From, &from),
+        (Field::To, &to),
+        (Field::Cc, &cc),
+        (Field::Bcc, &bcc),
+        (Field::AttachmentNames, &attachments),
+    ];
+    // The terms found anywhere: the whole body, and every field but the
+    // body as cut. Without a cut the body field's hits are the whole body's.
+    let whole_hits = matcher.hits(whole.iter().copied());
+    let mut hits = whole_hits.clone();
+    let has_row_attachment = row.is_some_and(|row| row.item.has_attachment == Some(true));
+    let mut evidence = Evidence {
+        text_read: text.is_some(),
+        // The `.msg` is the primary evidence: the row's `Has attachment`
+        // counts only when the `.msg` lists no attachment at all.
+        files: item
+            .attachments
             .iter()
-            .map(|attachment| attachment.name.as_deref()),
-    )
-    .chain(mailboxes)
-    .chain(row_fields)
-    .flatten();
-    let found = matcher.found(fields);
-    if !found.is_empty() {
+            .any(|attachment| !attachment.embedded)
+            || (item.attachments.is_empty() && has_row_attachment),
+        ..Evidence::default()
+    };
+    for (field, values) in fields {
+        let found = match (field, cut_text) {
+            (Field::Body, None) => whole_hits.clone(),
+            _ => matcher.hits(values.iter().copied()),
+        };
+        if found.contains(&true) {
+            evidence.strong.insert(field);
+        }
+        if field != Field::Body {
+            for (hit, found) in hits.iter_mut().zip(found) {
+                *hit |= found;
+            }
+        }
+        if matcher.weak_found(values.iter().copied()) {
+            evidence.weak.insert(field);
+        }
+    }
+    let found = matcher.shown(&hits);
+    evidence.matched = !found.is_empty();
+    let mark = if !found.is_empty() {
         Mark::Matched(found)
-    } else if text.is_none() {
+    } else if !evidence.text_read {
         Mark::Unchecked(Unchecked::NoText)
-    } else if !item.attachments.is_empty()
-        || row.is_some_and(|row| row.item.has_attachment == Some(true))
-    {
+    } else if !item.attachments.is_empty() || has_row_attachment {
         // The report's `Has attachment` counts too: an attachment it lists
         // and the `.msg` lacks may be where the hit was.
         Mark::Unchecked(Unchecked::Attachments)
@@ -1308,29 +1374,61 @@ fn mark(matcher: &Matcher, item: &MsgItem, row: Option<&ItemRow>) -> Mark {
         Mark::Unchecked(Unchecked::Query)
     } else {
         Mark::NotMatched
-    }
+    };
+    evidence.unchecked = matches!(mark, Mark::Unchecked(_));
+    (mark, evidence)
 }
 
-fn set_mark(record: &mut Map<String, Value>, mark: Mark) {
+/// Each mailbox's name and address, those it has.
+fn names<'a>(mailboxes: impl IntoIterator<Item = &'a Mailbox>) -> Vec<&'a str> {
+    mailboxes
+        .into_iter()
+        .flat_map(|mailbox| [mailbox.name.as_deref(), mailbox.address.as_deref()])
+        .flatten()
+        .collect()
+}
+
+/// Sets a record's `localMatch`, `matchedTerms`, `matchedFields`,
+/// `matchCategory` and, with `--match-weak`, `weakFields`.
+fn set_mark(record: &mut Map<String, Value>, mark: Mark, evidence: &Evidence, weak: bool) {
     record.insert("localMatch".into(), json!(mark.name()));
     let terms = match mark {
         Mark::Matched(terms) => terms,
         _ => Vec::new(),
     };
     record.insert("matchedTerms".into(), json!(terms));
+    record.insert("matchedFields".into(), json!(evidence.strong.names()));
+    record.insert("matchCategory".into(), json!(evidence.category().name()));
+    if weak {
+        record.insert("weakFields".into(), json!(evidence.weak.names()));
+    }
 }
 
-/// Counts a record's mark; one the worker did not mark could not be read,
-/// and is marked `unchecked` here.
-fn count_mark(tally: &mut Tally, record: &mut Value, unchecked: Option<Unchecked>) {
+/// Counts a record's mark and category; one the worker did not mark could
+/// not be read, and is marked `unchecked` here.
+fn count_mark(tally: &mut Tally, record: &mut Value, marked: Option<Marked>, weak: bool) {
+    // Nothing was read of a record the worker did not mark, which makes it
+    // `unchecked` in its category too.
+    let evidence = marked.map_or_else(Evidence::default, |marked| marked.evidence);
+    let category = evidence.category();
+    let at = Category::ALL
+        .iter()
+        .position(|known| *known == category)
+        .expect("every category is listed");
+    tally.categories[at][usize::from(!evidence.sender())] += 1;
+    if record["quotedCut"] == Value::Bool(true) {
+        tally.bodies_cut += 1;
+    }
     match record["localMatch"].as_str() {
         Some("matched") => tally.matched += 1,
         Some("notMatched") => tally.not_matched += 1,
         _ => {
-            let why = unchecked.unwrap_or(Unchecked::NoText);
+            let why = marked
+                .and_then(|marked| marked.unchecked)
+                .unwrap_or(Unchecked::NoText);
             if let Value::Object(record) = record {
                 if record["localMatch"].is_null() {
-                    set_mark(record, Mark::Unchecked(why));
+                    set_mark(record, Mark::Unchecked(why), &evidence, weak);
                 }
             }
             *tally.unchecked.entry(why).or_default() += 1;
@@ -1466,8 +1564,77 @@ fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool
         &env.redactor,
         marker,
         record,
-        &["entry", "part", "localMatch", "matchedTerms"],
+        &[
+            "entry",
+            "part",
+            "localMatch",
+            "matchedTerms",
+            "matchedFields",
+            "weakFields",
+            "matchCategory",
+        ],
     )
+}
+
+/// What `addressOnly` bounds (Derived): with `--cut-quoted` a reply whose
+/// quoted history names the person can be `addressOnly`, so the count is an
+/// upper bound; without it, any quoted message naming them makes the reply
+/// `bodyMatched`, so it is a lower bound. Either holds only for the terms
+/// given, the quote markers the cut recognises and the text read: quoted
+/// history in another style, an attached message, or a form of the name
+/// not searched for can each hide a mention.
+fn address_bound(tally: &Tally) -> &'static str {
+    if tally.cut_quoted {
+        "upper"
+    } else {
+        "lower"
+    }
+}
+
+/// The `--json` document's `matchSummary`: the counts by field, numbers and
+/// fixed words only.
+fn match_summary(tally: &Tally) -> Value {
+    let mut categories = Map::new();
+    for (category, [sender, other]) in Category::ALL.iter().zip(tally.categories) {
+        categories.insert(
+            category.name().into(),
+            json!({"senderMatched": sender, "senderNotMatched": other}),
+        );
+    }
+    json!({
+        "cutQuoted": tally.cut_quoted,
+        "bodiesCut": tally.bodies_cut,
+        "addressOnlyBound": address_bound(tally),
+        "categories": categories,
+    })
+}
+
+/// The summary's counts by field, after the marks line.
+fn category_lines(log: &mut dyn Write, tally: &Tally) {
+    let cut = if tally.cut_quoted {
+        format!(
+            "with --cut-quoted, which cut {} bod{}",
+            tally.bodies_cut,
+            if tally.bodies_cut == 1 { "y" } else { "ies" }
+        )
+    } else {
+        "without --cut-quoted, so quoted history counts as body".to_owned()
+    };
+    let _ = writeln!(
+        log,
+        "  local match by field, {cut}; addressOnly is a{} {} bound only for the terms given, \
+         the quote markers recognised and the text read:",
+        if tally.cut_quoted { "n" } else { "" },
+        address_bound(tally)
+    );
+    for (category, [sender, other]) in Category::ALL.iter().zip(tally.categories) {
+        let _ = writeln!(
+            log,
+            "    {}: {} ({sender} where the sender matched)",
+            category.name(),
+            sender + other
+        );
+    }
 }
 
 /// The exit-4 reasons, with counts only.
@@ -1634,6 +1801,7 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
             unchecked(Unchecked::Attachments),
             unchecked(Unchecked::Query),
         );
+        category_lines(log, tally);
     }
     if tally.repeats > 0 && tally.dedup {
         let _ = writeln!(

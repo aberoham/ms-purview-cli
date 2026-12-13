@@ -128,8 +128,9 @@ impl Intended {
         }
     }
 
-    /// The entry as the list writes it.
-    fn encode(&self) -> String {
+    /// The entry as the list writes it. A hold's list (`holds::HoldList`)
+    /// shares this format.
+    pub(crate) fn encode(&self) -> String {
         match self {
             Self::Mailbox { id, mail } | Self::Team { id, mail } => {
                 format!("{} {id} {mail}", self.kind())
@@ -151,7 +152,8 @@ impl Intended {
         }
     }
 
-    fn decode(entry: &str) -> Option<Self> {
+    /// One entry of a list, as `encode` writes it.
+    pub(crate) fn decode(entry: &str) -> Option<Self> {
         let parts: Vec<&str> = entry.split(' ').collect();
         match parts.as_slice() {
             ["team", id, mail] => Some(Self::Team {
@@ -184,7 +186,18 @@ impl Intended {
         }
     }
 
-    fn url(&self) -> Option<&SiteUrl> {
+    /// The place of the entry's kind in send order: people's mailboxes,
+    /// teams, OneDrives, then sites.
+    pub(crate) fn rank(&self) -> u8 {
+        match self {
+            Self::Mailbox { .. } => 0,
+            Self::Team { .. } => 1,
+            Self::OneDrive { .. } => 2,
+            Self::Site { .. } => 3,
+        }
+    }
+
+    pub(crate) fn url(&self) -> Option<&SiteUrl> {
         match self {
             Self::OneDrive { url, .. } | Self::Site { url } => Some(url),
             Self::Mailbox { .. } | Self::Team { .. } => None,
@@ -217,13 +230,7 @@ impl IntendedList {
     /// search with sites alone still searches every mailbox (Observed,
     /// PR 7.0), or when two entries name one source.
     pub fn new(mut sources: Vec<Intended>) -> Option<Self> {
-        let rank = |source: &Intended| match source {
-            Intended::Mailbox { .. } => 0,
-            Intended::Team { .. } => 1,
-            Intended::OneDrive { .. } => 2,
-            Intended::Site { .. } => 3,
-        };
-        sources.sort_by_key(rank);
+        sources.sort_by_key(Intended::rank);
         let has_mailbox = sources
             .iter()
             .any(|source| matches!(source, Intended::Mailbox { .. } | Intended::Team { .. }));

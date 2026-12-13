@@ -19,13 +19,14 @@ Scope from [docs/SPEC.md](docs/SPEC.md), all built except the last item:
 - run estimates, item reports and item exports, poll the resulting operations and download their files;
 - turn report zip archives into summaries (hit counts per location, failed locations and a profile of unique items);
 - join a `.msg` item export to its report and stream message headers and body text from the zip archive;
-- list old cases with their hold policies and ages, read-only.
+- list a case's hold policies and show one with its sources, its effective scope and whether the policy reports itself applied, read-only (`hold list`, `hold get`).
 
 The read commands:
 
 ```bash
 purview case list --status active
 purview search get "Records research - Orders review 2026-11" <search>
+purview hold get <case> --hold-id <id>
 purview operation list <case> --resolve --action report
 purview operation get <case> <op> --wait --wait-timeout 30m
 ```
@@ -67,7 +68,7 @@ Existing tools leave gaps across the eDiscovery workflow (recorded in [docs/SPEC
 **What `purview` does:**
 
 - **Authentication (`auth`):** sign in with a device code or in the system browser (`--browser`, Proof Key for Code Exchange (PKCE) on a loopback redirect), refresh both the Microsoft Graph token and the Purview download token, check token expiry and the Purview role (`auth status`), list accounts and sign out. `--read-only` requests `eDiscovery.Read.All` and records a read-only session that refuses every write.
-- **Read commands (`case`, `search`, `operation`, `download`):** list and show cases, searches (with their source lists) and operations (`--resolve` reads each operation for its true action, keeping any that could not be read marked on exit 4); poll an operation with `--wait` and check its evidence file with `--check`; print a case's scope record with `case record` (each search's query and sources, the operations matched to it through downloaded reports, the hold lists, and what the record cannot show; `--markdown` for a document); download files into the user data directory with size, zip and SHA-256 checks recorded in `manifest.json`.
+- **Read commands (`case`, `search`, `hold`, `operation`, `download`):** list and show cases, searches (with their source lists), hold policies (with their sources, effective scope and whether the policy reports itself applied) and operations (`--resolve` reads each operation for its true action, keeping any that could not be read marked on exit 4); poll an operation with `--wait` and check its evidence file with `--check`; print a case's scope record with `case record` (each search's query and sources, the operations matched to it through downloaded reports, the hold lists, and what the record cannot show; `--markdown` for a document); download files into the user data directory with size, zip and SHA-256 checks recorded in `manifest.json`.
 - **Write commands (`case create`, `case close`, `search create`, `search source add`, `estimate`, `report`, `export create`):** plan and approve every Purview write before sending, with `--dry-run`, `--yes`, `--no-write` and `--expect-digest`. `search create` supports tenant-wide mailbox searches and searches over named people (`--person`), their OneDrives (`--with-onedrive`), SharePoint sites (`--site`) and teams (`--team`), sending the create and each source add as one approved series; `search source add` adds a missing source from a search's intended list. `estimate`, `report` and `export create` check search scope, the query guard and concurrency (`--after-running` or `--allow-concurrent`); `estimate` warns on hit counts after it runs, and `report` and `export create` refuse when the latest estimate is too large or unusable; `report` and `export create` require `--teams-context` or `--no-teams-context`, and `export create` checks the export's item count before downloading items parts.
 - **Local query check (`kql`):** build and check a KQL query offline against the guard, with `--agreed-term` and `config.json` overrides.
 - **Local report and export readers (`parse`, `export index`, `export read`, `export attachment`):** read estimate and item report zips, unzipped report folders, or downloaded operations (`<case-id> <op-id>`) for locations, failures, cross-run failure coverage (`parse coverage`), summaries, deduplicated items (`parse items`) and profiles (`parse profile`), with `--also` to pool several item reports; join `.msg` export parts to their report (`export index`), stream message headers and bodies as JavaScript Object Notation (JSON) Lines (`export read`, refusing terminal standard output and Personal Storage Table (PST) exports), and extract recognised image, Portable Document Format (PDF) or plain-text attachments (`export attachment`). Local item readers leave out Microsoft 365 Copilot conversations unless `--include-copilot` is given.
@@ -77,7 +78,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each release and what is un
 
 **Planned roadmap (not yet built, no dates):**
 
-- **Next:** read-only inventory of old cases and holds.
+- **Next:** read-only inventory of old cases.
 
 ## Safety
 

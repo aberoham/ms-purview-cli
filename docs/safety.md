@@ -530,15 +530,18 @@ operation at once.
 
 ## Designed, not built: holds and PST export
 
-This section describes rules for commands that do not exist yet. They are designed in
+This section describes rules for commands that do not exist yet, apart from the
+read-only `hold list` and `hold get`. They are designed in
 `docs/SPEC.md` (section 6.10 for holds, section 3.5 for `export create --format`) and
 planned as phases 8 and 9. Until they ship, everything above still holds: the tool places,
 changes and releases no hold, and `export create` asks for `.msg` only.
 
 ### Holds (phase 8)
 
-The planned commands are `hold list` and `hold get` (read), `hold create` and `hold source
-add` (place), and `hold release` (release). The tenant's eDiscovery administrators are
+`hold list` and `hold get` are built and only read: they list a case's hold policies and
+show one with its sources, its effective scope and whether the policy reports itself
+applied. The planned commands are `hold create` and `hold source add` (place), and `hold
+release` (release). The tenant's eDiscovery administrators are
 trusted, so these commands work on any hold in any active case; the tool does not require
 that it created the case or the hold. `naming.marker` in a hold's description is shown for
 information only.

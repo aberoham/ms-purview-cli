@@ -100,6 +100,23 @@ pub enum PurviewError {
     #[error("{0}")]
     SearchNotFound(String),
 
+    /// No hold policy in the case has the id (or, for `hold get <hold>`,
+    /// the exact display name) given.
+    #[error("{0}")]
+    HoldNotFound(String),
+
+    /// A `<hold>` that matches more than one hold policy: several names, or
+    /// one policy's id and another's name. The message lists ids, statuses
+    /// and creation dates, never a name.
+    #[error("{0}")]
+    AmbiguousHold(String),
+
+    /// The case's hold list, needed to find a hold, could not be read
+    /// cleanly: an entry that is not an object, or whose id is missing,
+    /// empty, not a string or not usable in a path.
+    #[error("{0}")]
+    HoldPrecheckFailed(String),
+
     /// A filter that needs each operation read on its own (`--resolve`),
     /// because the operation list cannot tell the actions apart.
     #[error("{0}")]
@@ -509,6 +526,9 @@ impl PurviewError {
             Self::AmbiguousSearch(_) => ("AmbiguousSearch", 0),
             Self::CaseNotFound(_) => ("CaseNotFound", 0),
             Self::SearchNotFound(_) => ("SearchNotFound", 0),
+            Self::HoldNotFound(_) => ("HoldNotFound", 0),
+            Self::AmbiguousHold(_) => ("AmbiguousHold", 0),
+            Self::HoldPrecheckFailed(_) => ("HoldPrecheckFailed", 0),
             Self::ResolveRequired(_) => ("ResolveRequired", 0),
             Self::DownloadRefused { status } => ("DownloadRefused", *status),
             Self::DownloadBadRequest { rerun: Some(_) } => ("DownloadLinkExpired", 400),

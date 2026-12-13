@@ -11,6 +11,7 @@ pub mod env;
 pub mod error;
 pub mod export;
 pub mod graph;
+pub mod holds;
 pub mod kql;
 pub mod model;
 pub mod msg;

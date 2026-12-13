@@ -56,9 +56,10 @@ the notes and follows the same rule.
   planned.
 
 The tool never places a hold. Phase 8 (section 11) designs commands that place, extend and
-release holds; until it is built, this sentence and the non-goal below describe the tool.
-The design is in sections 3.5 (`hold`), 4.3, 5.5, 6.2, 6.10, 7.5, 11 and 12.5, each marked
-"designed, not built".
+release holds; until they are built, this sentence and the non-goal below describe the
+tool. The design is in sections 3.5 (`hold`), 4.3, 5.5, 6.2, 6.10, 7.5, 11 and 12.5, each
+marked "designed, not built", apart from the read-only `hold list` and `hold get`, built in
+PR 8.1.
 
 ### Non-goals
 
@@ -1910,15 +1911,18 @@ with 4.
 Each hold policy: status, whether it is enabled, created date, `contentQuery`, and counts of
 user and site sources (Docs).
 
-Designed, not built (phase 8): `hold list` and `hold get` (below) read the same records.
+Built in PR 8.1: `hold list` and `hold get` (below) read the same records.
 `hold list` gives each policy's status, whether it is enabled, its created date and its
 query, and `hold get` its sources, so the design proposes not building this command once PR
 8.1 ships (section 12.5, question 6); `inventory cases` keeps its hold counts.
 
-#### Hold commands (designed, not built; phase 8)
+#### Hold commands (phase 8; `hold list` and `hold get` built in PR 8.1)
 
-Nothing in this subsection exists yet. It is the design for phase 8 (section 11), which
-replaces the non-goal of section 1. The safety rules are in section 6.10, the routes in
+`hold list` and `hold get` are built (PR 8.1), read-only, as their subsections below
+describe; `--hold-id`, the `<hold>` resolution, the tightened `HoldId::parse`, the
+effective scope and the hold list's parser are built with them. `hold create`, `hold
+source add`, `hold release` and every write rule here are designed, not built. This is
+the design for phase 8 (section 11), which replaces the non-goal of section 1. The safety rules are in section 6.10, the routes in
 section 4.3, the bodies in section 7.5 and the templates in section 5.5. Every Graph fact
 here comes from Microsoft Learn (Docs) unless it is labelled otherwise. The pages read on
 13 December 2026 were "ediscoveryHoldPolicy resource type", "Create ediscoveryHoldPolicy",
@@ -2062,7 +2066,7 @@ hold in an active case may be read, extended from its own list, or released; the
 not require that it placed the hold. `naming.marker` in a hold's description is shown as
 information (`MARKED`, and a line in each plan), never as a condition.
 
-##### `purview hold list <case>` (read)
+##### `purview hold list <case>` (read; built in PR 8.1)
 
 `GET …/{case}/legalHolds` to its last page. Columns: `ID`, `NAME`, `STATUS`, `ENABLED`,
 `CREATED`, `MARKED` (whether the description holds `naming.marker`, for information) and `QUERY` (cut to 80 characters in the
@@ -2070,7 +2074,7 @@ table, `(all content)` when blank). JSON `results` is Graph's records as they ca
 changes of section 3.5's read commands. A list that stops before its
 last page is exit 4 with `ListIncomplete`, the pages read kept, as `case record` does.
 
-##### `purview hold get <case> (<hold> | --hold-id ID)` (read)
+##### `purview hold get <case> (<hold> | --hold-id ID)` (read; built in PR 8.1)
 
 The policy, read again by id, with its `userSources` and `siteSources` read to their last
 pages and put on the record under those names, as `search get` does for a search's sources.
@@ -2117,6 +2121,32 @@ identity sets is wrapped, on holds, sources, cases and the other records that ca
 get`. A record's or source's own `id` is not under those keys and
 stays unwrapped. The human view lists each source with its kind, position, `holdStatus`
 and address or URL, shown as other tenant text is.
+
+As built in PR 8.1 (`src/holds.rs`, `src/commands/hold.rs`):
+
+- `scope` is `{"users": [{"id", "email", "includedSources": [...], "siteWebUrl"?}],
+  "sites": [{"id", "webUrl"}]}`; when it cannot be established it is `null` and
+  `scopeReason` names the first source that fails, by kind and position, or the list not
+  read.
+- `sourceCheck` is `{"listed": [{"source": "mailbox #1", "namedSource", "state", "id",
+  "holdStatus"}], "unlisted": [{"source": "user source #2", "id", "holdStatus"}]}`. Its
+  states are `present`, `absent`, `unread`, and `conflicting`: a user source with the
+  listed address whose `includedSources` is not exactly `mailbox`, as `search source add`
+  tells a conflicting user source from a missing one. Each source read is matched at most
+  once. A description with a hold-list marker but not exactly one well-formed list gives
+  `sourceCheck: null` and a warning.
+- `effective` is a boolean, with `effectiveReasons` (fixed text, empty when `true`). It
+  also needs at least one source and an established scope, and it fails closed: a
+  `status`, `isEnabled`, `errors` or `holdStatus` that is missing or undocumented is a
+  reason.
+- The hold list read for the lookup must be complete: a later page that fails, or a list
+  that stops early, is `HoldPrecheckFailed`, by code and status only. For `<hold>`, as
+  `split_by_name` does, a `displayName` that is missing or neither a string nor `null`
+  refuses the lookup too. A listed id that `HoldId::parse` refuses is `HoldPrecheckFailed`
+  when it is the one matched, and `?` in an `AmbiguousHold` message.
+- `HoldId::parse` trims nothing and still refuses `.` and `..`.
+- `hold list` shows an entry with no id as `?`, leaves out entries that are not objects
+  with a warning, and fails on a first page that cannot be read, as `search list` does.
 
 ##### `purview hold create <case> (--person ADDRESS | --team TEAM | --site URL)... [--with-onedrive] [--name NAME] [--description TEXT] [--requester TEXT]` (write: create)
 
@@ -2389,9 +2419,12 @@ src/
   poll.rs        operation polling state machine with a deadline
   commands/      bodies of the read commands (case.rs, search.rs, operation.rs, record.rs) and key
                  resolution (mod.rs); cli.rs checks arguments, signs in and dispatches;
-                 directory.rs is the directory lookup behind --person (phase 7)
+                 directory.rs is the directory lookup behind --person (phase 7);
+                 hold.rs is hold list and hold get (PR 8.1)
   sources.rs     a search's named sources: SiteUrl, the intended list in a description,
                  and its comparison with additionalSources (phase 7)
+  holds.rs       a hold's intended list (HoldList), effective scope, source check and
+                 effective state (PR 8.1)
   download.rs    DownloadClient: origin binding, streaming, temporary files, publishing, manifest
   trace.rs       TraceSink: redacted JSON exchange recording
   redact.rs      Redactor applied to every output sink
@@ -2505,8 +2538,8 @@ route. `WriteRoute::all()` (below) then returns eleven variants.
 | `AddHoldSiteSource(case, hold)` | `POST …/{case}/legalHolds/{hold}/siteSources` | 201 and the source |
 | `ReleaseHold(case, hold)` | `DELETE …/{case}/legalHolds/{hold}`, no body | 204 |
 
-`ReadRoute` gains `LegalHold(case, hold)`, the `GET` of one policy; `LegalHolds` and
-`LegalHoldSources` exist already. `HoldId` stays an opaque string that addresses one path
+`ReadRoute` has `LegalHold(case, hold)`, the `GET` of one policy (built in PR 8.1);
+`LegalHolds` and `LegalHoldSources` existed already. `HoldId` stays an opaque string that addresses one path
 segment, since the documented ids take two forms (Docs), tightened as section 3.5 says.
 Because `HoldId` holds a `String`, `WriteRoute` loses `Copy` (it keeps `Clone`), and the
 constant `WriteRoute::ALL` becomes `WriteRoute::all()`, built with a `HoldId::nil()` used
@@ -5485,8 +5518,8 @@ a file.
 
 **Release:** a minor version after v0.8.0; phase 7 and later work shipped first. Smoke test adds `inventory --help`. The inventory itself has no offline mode.
 
-Hold commands, release included, are designed in phase 8 below, not built. The design proposes
-dropping PR 6.3 when PR 8.1 ships, since `hold list` and `hold get` would cover `inventory
+Hold commands are designed in phase 8 below; only the read-only `hold list` and `hold get`
+(PR 8.1) are built. The design proposes dropping PR 6.3 now that PR 8.1 has shipped, since `hold list` and `hold get` would cover `inventory
 holds` (section 12.5, question 6).
 
 ### Phase 7: searches over named people and sites
@@ -5560,11 +5593,12 @@ phase 6.
 - Tests: generated exports holding documents, a `.zip` document among them, next to
   `.msg` items.
 
-### Phase 8: holds (designed, not built)
+### Phase 8: holds (designed; PR 8.1 built)
 
 Issue #61. The maintainer approved writing this design, which was written on 13 December
 2026 for review: commands that place a hold on named people, teams and sites, add listed
-sources to it, and release a hold in an active case. It is a design for review; nothing in it is built. Sections 3.5 (`hold`),
+sources to it, and release a hold in an active case. It is a design for review; only PR
+8.1, the read-only `hold list` and `hold get`, is built. Sections 3.5 (`hold`),
 4.3, 5.5, 6.2, 6.10, 7.5 and 12.5 describe it. Phase 8 and phase 9 are independent, and
 either may ship first, as phase 7 shipped before phase 6.
 
@@ -5598,7 +5632,7 @@ Results go into `docs/api-notes.md` with counts and timings only.
 - **PR 8.0d: a name in two cases.** Two cases, each with a hold of the same name and one
   mailbox, to see whether Graph refuses the second.
 
-**PR 8.1: `hold list` and `hold get`.**
+**PR 8.1: `hold list` and `hold get`.** Built.
 - Scope: `ReadRoute::LegalHold`; `commands/hold.rs` with `--hold-id`, the `<hold>`
   resolution and id pinning, the tightened `HoldId::parse`, `HoldNotFound`,
   `AmbiguousHold`, the effective scope, `src/holds.rs` with the `HoldList` parser (which

@@ -12,6 +12,7 @@ implements one item of its section 11 and nothing from later items. Today
 the binary has `purview version`, `purview auth login` (device code, or
 `--browser`), `auth refresh`, `auth status`, `auth list` and `auth logout`,
 `case list`, `case get`, `case record`, `case create`, `search list`, `search get`,
+`hold list`, `hold get` (with `--hold-id`),
 `case close`, `search create` (with `--person`, `--team`, `--with-onedrive` and
 `--site`), `search source add`, `estimate`, `report`, `export create`,
 `export index`, `export read`,
@@ -27,16 +28,17 @@ run through the safety
 framework (`src/safety.rs`) with `--yes`, `--dry-run` and `--no-write`. Do not add
 stubs for commands that a later pull request owns.
 
-The tool never places, changes or releases a hold, never deletes or reopens a
-case, and sends a Purview write only after a plan has been approved
+The tool never places, changes or releases a hold (`hold list` and `hold
+get` only read), never deletes or reopens a case, and sends a Purview write only after a plan has been approved
 (`docs/SPEC.md` section 6). Keep it that way unless a change introduces a
 reviewed design.
 
 `docs/SPEC.md` phases 8 (holds: place, add listed sources, release) and 9
-(`export create --format pst`) are such designs, written for review and not
-built. Until a pull request implements one, the rules in this file describe
-the tool. The phase 8 pull requests change this paragraph, the write allow
-list below and `SKILL.md`'s "Never place holds".
+(`export create --format pst`) are such designs, written for review. PR 8.1
+(`hold list` and `hold get`, read-only) is built; the writes of PR 8.2 and
+8.3 and phase 9 are not. Until a pull request implements one, the rules in
+this file describe the tool. The phase 8 write pull requests change this
+paragraph, the write allow list below and `SKILL.md`'s "Never place holds".
 
 ## Public repository data rules
 
@@ -163,6 +165,34 @@ run with `python3`.
   `cli` prints the document. `commands/kql.rs` is `purview kql`, which is
   local: `cli` builds the query and reads `guard` from `config.json`, with
   no sign-in.
+- `src/commands/hold.rs` is `hold list` and `hold get`, read-only
+  (`docs/SPEC.md` section 3.5, phase 8). `hold list` reads
+  `ReadRoute::LegalHolds` through `list_partial`; a list that stops early
+  is exit 4 with `ListIncomplete` (the envelope whole, as `case record`
+  prints it), a first page that fails the command's error. `MARKED` shows
+  whether the description holds `naming.marker`, which `cli` reads from
+  `config.json` before sign-in, for information only. `resolve_hold`
+  finds a `HoldKey` (`model/valid.rs`: `--hold-id`, an id only, or
+  `<hold>`, one policy's id or exact name) in the case's hold list read to
+  its last page: a list that cannot be read in full, an entry that is not
+  an object or has no non-empty string `id`, a listed id that
+  `HoldId::parse` refuses, or (for `<hold>`) a `displayName` that is
+  missing or neither a string nor `null` is `HoldPrecheckFailed`; no match
+  `HoldNotFound`; several `AmbiguousHold` (ids, statuses, dates, never a
+  name). The policy is read by id (`ReadRoute::LegalHold`) and an answer
+  with another id refuses. `hold get` then reads both source lists as
+  `search get` does and adds `scope`/`scopeReason`, `sourceCheck` and
+  `effective`/`effectiveReasons` from `src/holds.rs`.
+- `src/holds.rs` is a hold's intended list and state: `HoldList` and
+  `find` (`[[purview-hold-sources v1: …]]`, the entry format of
+  `sources::Intended`, sites alone allowed, read only: rendering comes with
+  `hold create`), `scope` (each source's kind from its collection;
+  `@odata.type` optional but never another type; a user source's `email`,
+  `includedSources` as a set of `mailbox` and `site`, and `siteWebUrl`
+  when it includes `site`; a site source's `site.webUrl`), `not_effective`
+  (fixed reasons, failing closed) and `source_check` (`present`,
+  `conflicting`, `absent`, `unread`, and the sources the list does not
+  hold). Reasons name sources by kind and position only.
 - `src/commands/record.rs` is `case record`, read-only: the case
   (`resolve_case`), its searches and each one's three source lists, the
   operations (`operation::resolve`, as `operation list --resolve`), and the
@@ -387,10 +417,11 @@ run with `python3`.
   as `redact::urls_in_text` detects one) is refused anywhere in a query,
   so `kql` never prints a URL and prints its JSON `kql` as given.
 - `src/model/wire.rs` holds the wire records (`CaseRecord`,
-  `SearchRecord`, `OperationRecord` and its typed details), each read field
+  `SearchRecord`, `HoldRecord`, `OperationRecord` and its typed details), each read field
   by field from the JSON so that no field is required and a field of the
   wrong type is `None`; each keeps the JSON it came from in `raw`.
   `src/model/valid.rs` holds the validated inputs (`CaseKey`, `SearchKey`,
+  `HoldKey`,
   `CaseRef`, `SearchRef`, `PollTarget`). `src/model/requests.rs` holds the
   request bodies (`CreateCase`, `CreateSearch`); a search's
   `dataSourceScopes` is `AllTenantMailboxes`, which serialises only as
@@ -493,6 +524,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
 - `src/routes.rs` defines the id types, `DirectoryKey` (a full address
   or an object id, one segment below `/users`), `ReadRoute` (every Graph
   read, each a `GET`, the directory reads `Groups`, `Group`, `Users` and `User` among them),
+  `HoldId` (opaque, 1 to 128 characters, no white space, control or
+  invisible character, `/ \ ? # % { }`, no leading `-`, never `.` or
+  `..`, nothing trimmed), `LegalHold` among the reads,
   `WriteRoute` with `WriteRoute::ALL`, `Query` and
   `build_url`, which encodes each path segment on its own and refuses
   `.`, `..` and empty segments.
@@ -596,7 +630,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   section 8.5); `tests/sources.rs` runs `search create --person`, the
   directory lookup and the series, `search source add`, and the action
   preflight's named shape through `estimate`; `tests/closes.rs` runs `case close` the same way (flow
-  8); `tests/records.rs` runs `case record` with a data directory holding
+  8); `tests/holds.rs` runs `hold list` and `hold get` (the lookup and id
+  pinning, the scope, the source check, `effective`, and the wrapping in
+  both and in `search get`); `tests/records.rs` runs `case record` with a data directory holding
   a hand-written `manifest.json` and an estimate zip built in the test; `tests/actions.rs` runs `estimate` and `operation get
   --check` against the mock Graph and a mock download origin (flows 3, 4
   and 5); `tests/reports.rs` runs `report` the same way, and
@@ -734,7 +770,11 @@ check whether the other repository needs the same fix.
   estimate's Settings file; otherwise the key is absent from an estimate's
   record), and the three source lists that `search get` adds under Graph's
   navigation property names, replacing any list Graph sent inline, when
-  the list reached its last page; otherwise the key is removed.
+  the list reached its last page; otherwise the key is removed. `hold get`
+  adds `userSources` and `siteSources` by the same rule, and `scope` (with
+  `scopeReason` when it is `null`), `sourceCheck` (when the description
+  holds a hold list; `null` when it holds a malformed one) and
+  `effective` with `effectiveReasons`.
 - Diagnostics never repeat an argument value (`--select`, `<op>`, a case or
   search name, `--account`, a `--client-id` or `--tenant-id` that is not a
   GUID, or the `PURVIEW_*` variable behind any of them) or tenant text: a

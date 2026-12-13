@@ -58,6 +58,13 @@
 .Cm search get
 .Ar CASE Ar SEARCH
 .Nm
+.Cm hold list
+.Ar CASE
+.Nm
+.Cm hold get
+.Ar CASE
+.Ar HOLD | Fl -hold-id Ar ID
+.Nm
 .Cm search create
 .Fl -name Ar NAME
 .Op Fl -term Ar TEXT
@@ -334,7 +341,7 @@ and account metadata
 .It Em read
 Sends HTTP GET requests to Microsoft Graph or the Purview download host, plus
 token refreshes when needed
-.Pq Cm auth status , case list , case get , case record , search list , search get , operation list , operation get , download .
+.Pq Cm auth status , case list , case get , case record , search list , search get , hold list , hold get , operation list , operation get , download .
 .It Em write
 Runs read-only preflight checks, builds a plan, requires approval, and sends
 one HTTP POST to Microsoft Graph
@@ -721,6 +728,80 @@ shows it as unknown or as
 and the JSON leaves that list out.
 A sign-in that cannot supply a token during those reads fails the command.
 Accepts no subcommand-specific flags.
+.It Cm hold list Ar CASE
+List the hold policies in
+.Ar CASE ,
+read to the last page.
+Table columns:
+.Li ID , NAME , STATUS , ENABLED , CREATED , MARKED , QUERY .
+.Li MARKED
+says whether the description holds
+.Li naming.marker ,
+for information only;
+.Li QUERY
+is cut to 80 characters and reads
+.Li (all content)
+when the hold has no query.
+JSON results are Graph's records as they came.
+A list that stops before its last page exits 4 with the entries read
+.Pq Li ListIncomplete .
+Read-only: no command places, changes, or releases a hold.
+.It Cm hold get Ar CASE Ar HOLD | Fl -hold-id Ar ID
+Show one hold policy with its user and site sources, each read to the last
+page.
+.Fl -hold-id
+matches a policy's id only, never a name;
+.Ar HOLD
+matches one policy's id or one policy's exact display name.
+Either way the hold is found in the case's full hold list first: an entry
+with no usable id, or, for
+.Ar HOLD ,
+a display name that cannot be read, or a list that cannot be read in full,
+fails with
+.Li HoldPrecheckFailed ;
+no match fails with
+.Li HoldNotFound ,
+and several with
+.Li AmbiguousHold .
+A match by name prints a notice with the id.
+The policy is then read by its id, and an answer with another id is refused.
+.Pp
+A source list that cannot be read to its last page is a warning: the table
+shows it as unknown or as
+.Dq N or more ,
+and the JSON leaves it out.
+The JSON record gains
+.Li scope
+.Po
+each user source's
+.Li email
+and
+.Li includedSources ,
+with
+.Li siteWebUrl
+when it includes a site, and each site source's
+.Li webUrl
+.Pc ,
+or
+.Li null
+with
+.Li scopeReason
+when a source's shape is missing, unknown or typed as another kind;
+.Li sourceCheck ,
+when the description holds the hold's intended list
+.Pq each listed source Li present , conflicting , absent No or Li unread , No and the sources the list does not hold ;
+and
+.Li effective
+with
+.Li effectiveReasons :
+true only when the status is Success, the hold is enabled, its errors are an
+empty list, the scope is established, it has at least one source and every
+source reads
+.Li holdStatus
+.Li applied .
+.Li effective
+is the policy's own report, not what each workload has done; a hold can take
+up to 24 hours to apply.
 .It Cm search create Ar CASE
 Create a search over every tenant mailbox
 .Pq Li dataSourceScopes: allTenantMailboxes
@@ -2378,7 +2459,7 @@ Environment:
 .Ev PURVIEW_TRACE_DIR .
 .It Fl -wrap-untrusted
 In JSON and JSONL output, wrap non-empty strings under user-controlled keys
-.Pq names, descriptions, queries, file names, locations, subjects, senders, bodies, headers, and related fields
+.Pq names, descriptions, queries, file names, locations, subjects, senders, bodies, headers, identity sets such as Li createdBy , No hold errors, source addresses and URLs, and related fields
 in
 .Li [UNTRUSTED:<id>]...[/UNTRUSTED:<id>]
 markers using one random per-run identifier.
@@ -3386,6 +3467,10 @@ or an unknown terminal status
 an operation could not be read
 .Pq Li OperationNotRead .
 .It
+.Cm hold list :
+the hold list could not be read to its last page
+.Pq Li ListIncomplete .
+.It
 .Cm case record :
 a list could not be read to its last page
 .Pq Li ListIncomplete ,
@@ -3677,6 +3762,12 @@ Error codes emitted by
 More than one case matches the display name; pass the case GUID from the error
 message or
 .Cm case list .
+.It Li AmbiguousHold
+More than one hold policy in the case matches
+.Ar HOLD
+.Pq several names, or one policy's id and another's name ;
+pass one id from the error message with
+.Fl -hold-id .
 .It Li AmbiguousSearch
 More than one search in the case matches the display name; pass the search GUID
 from the error message or
@@ -3812,6 +3903,21 @@ Microsoft Graph returned an HTTP error without an
 .Li error.code
 field, or with one that is not a plain identifier, which the tool does not show;
 check the status and message, and retry transient 5xx responses.
+.It Li HoldNotFound
+No hold policy in the case has that id
+.Pq or, for Ar HOLD , No that exact display name ;
+.Fl -hold-id
+never matches a name.
+Check
+.Cm hold list .
+.It Li HoldPrecheckFailed
+.Cm hold get
+could not find the hold with certainty: the case's hold list stopped before
+its last page, or holds an entry that is not an object, has no usable id, or
+.Pq for Ar HOLD
+has a display name that cannot be read.
+Retry once reads succeed, or pass
+.Fl -hold-id .
 .It Li HostileZip
 A zip archive failed validation
 .Pq invalid zip, too many entries, path traversal name, size over limit, or compression ratio over 1,000:1 past 1 MiB ;
@@ -4154,7 +4260,12 @@ including ordinary words in other languages.
 .It
 National clouds, the tenant-wide SharePoint and OneDrive scope
 .Pq Li allTenantSites ; No individual OneDrives and SharePoint sites are supported via named searches ,
-review sets, legal holds, and deleting or reopening cases are not supported.
+review sets, placing, changing or releasing legal holds, and deleting or
+reopening cases are not supported;
+.Cm hold list
+and
+.Cm hold get
+only read them.
 .El
 .Sh BUGS
 Report issues at

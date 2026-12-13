@@ -136,6 +136,42 @@ impl CaseRecord {
     }
 }
 
+/// A hold policy in a case (`ediscoveryHoldPolicy`, Docs).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HoldRecord {
+    pub id: Option<String>,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub content_query: Option<String>,
+    /// `Pending`, `Error` or `Success` (Docs), in any case.
+    pub status: Option<String>,
+    pub is_enabled: Option<bool>,
+    pub created_date_time: Option<DateTime<Utc>>,
+    pub last_modified_date_time: Option<DateTime<Utc>>,
+    pub created_by: Option<Value>,
+    pub last_modified_by: Option<Value>,
+    pub raw: Value,
+}
+
+impl HoldRecord {
+    pub fn from_value(value: Value) -> Option<Self> {
+        let object = value.as_object()?;
+        Some(Self {
+            id: text(object, "id"),
+            display_name: text(object, "displayName"),
+            description: text(object, "description"),
+            content_query: text(object, "contentQuery"),
+            status: text(object, "status"),
+            is_enabled: field(object, "isEnabled").and_then(Value::as_bool),
+            created_date_time: graph_time(field(object, "createdDateTime")),
+            last_modified_date_time: graph_time(field(object, "lastModifiedDateTime")),
+            created_by: field(object, "createdBy").cloned(),
+            last_modified_by: field(object, "lastModifiedBy").cloned(),
+            raw: value,
+        })
+    }
+}
+
 /// A search in a case.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SearchRecord {

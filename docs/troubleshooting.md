@@ -213,6 +213,14 @@ auth status --verbose` logs the request on standard error.
 - **`CaseNotFound` and `SearchNotFound`**: no case, or no search in the case,
   has that exact display name. Check the spelling or find the id with
   `purview case list --name <text>` or `purview search list <case>`.
+- **`AmbiguousHold`, `HoldNotFound` and `HoldPrecheckFailed`** (`hold get`):
+  a `<hold>` matched several hold policies, by name or by one policy's id and
+  another's name, or none; `--hold-id` matches ids only, never a name. The
+  message lists ids, statuses and creation dates. Pass one id with
+  `--hold-id`; `purview hold list <case>` lists them. `HoldPrecheckFailed`
+  means the case's hold list could not be read in full or holds an entry
+  with no usable id (or, for `<hold>`, no readable name); retry once reads
+  succeed.
 - **`ResolveRequired`**: `purview operation list` was given `--action report`
   or `--action export` without `--resolve`. The operation list shows both
   item reports and exports as `exportResult` (Observed), so `purview` needs

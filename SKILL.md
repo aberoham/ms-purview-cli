@@ -164,6 +164,15 @@ When the requester names the people, search only them:
 The tool has no command to place, change or release a hold. Do not try
 another way. A requester who needs a hold must ask a person to place it.
 
+You may read holds: `purview hold list <case>` lists a case's hold
+policies, and `purview hold get <case> --hold-id <id>` shows one with its
+sources, `scope` (what it covers, as read), `sourceCheck` and `effective`.
+`effective` is the policy's own report, not proof that every location is
+held; a hold can take up to 24 hours to apply. `--hold-id` matches ids
+only; a positional `<hold>` also matches an exact name. Pass
+`--wrap-untrusted`: hold errors, source addresses and URLs, and identity
+sets are wrapped.
+
 ## Name cases from the templates, and close them
 
 - Let the `naming` templates in `config.json` make case names, report and

@@ -145,6 +145,17 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     // `case record`: a mailbox address or site URL read from the intended
     // list in a search's description, which tenant users can edit.
     "namedSource",
+    // A hold's errors, and the address or URL of a hold's or a search's
+    // source, wherever Graph's record puts it.
+    "errors",
+    "email",
+    "siteWebUrl",
+    "webUrl",
+    // Identity sets: Learn's example puts a display name in `user.id`
+    // (Docs), so every string under them is tenant text.
+    "createdBy",
+    "lastModifiedBy",
+    "closedBy",
 ];
 
 /// The keys of a request body whose text is the operator's own when the
@@ -563,7 +574,7 @@ mod tests {
                 "description": "",
                 "createdBy": {"user": {
                     "displayName": "[UNTRUSTED:abcd]Alex[/UNTRUSTED:abcd]",
-                    "userPrincipalName": "a@contoso.example",
+                    "userPrincipalName": "[UNTRUSTED:abcd]a@contoso.example[/UNTRUSTED:abcd]",
                 }},
                 "files": [{"fileName": "[UNTRUSTED:abcd]a.zip[/UNTRUSTED:abcd]", "size": 3}],
                 "contentQuery": [

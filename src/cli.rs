@@ -2300,6 +2300,27 @@ fn explicit(flag: &str, value: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
+/// `word` when it is exactly `--` and the long name of a flag of some
+/// command in the tree, compared with the tree's own names.
+fn known_long_flag(word: &str) -> Option<String> {
+    fn walk(command: &clap::Command, word: &str) -> Option<String> {
+        command
+            .get_arguments()
+            .filter_map(clap::Arg::get_long)
+            .map(|long| format!("--{long}"))
+            .find(|flag| flag == word)
+            .or_else(|| {
+                command
+                    .get_subcommands()
+                    .find_map(|subcommand| walk(subcommand, word))
+            })
+    }
+    // Building adds Clap's own `--help` and `--version`.
+    let mut tree = command();
+    tree.build();
+    walk(&tree, word)
+}
+
 /// The whole Clap tree, for the test that keeps `docs/purview.1` in step
 /// with the flags the binary accepts.
 #[doc(hidden)]
@@ -2602,7 +2623,7 @@ impl Printer {
                 }
                 _ => String::new(),
             };
-            // The one word that is said: `--wait` exactly, on a command
+            // `--wait` exactly, on a command
             // that waits by default. It is compared with a constant, so
             // nothing of the input is printed (#83).
             let wait = matches!(
@@ -2615,10 +2636,25 @@ impl Printer {
                     .and_then(|rest| rest.strip_prefix(command))
                     .is_some_and(|rest| rest.starts_with(' '))
             });
+            // A word equal to a long flag of some command in the tree is
+            // the tool's own text, not the input's, so it may be named: an
+            // agent that passed a flag to the wrong command learns which.
+            // Clap gives `--flag` for `--flag=value`, and anything else is
+            // withheld as before.
+            let known = match error.get(clap::error::ContextKind::InvalidArg) {
+                Some(clap::error::ContextValue::String(word)) => known_long_flag(word),
+                _ => None,
+            };
             if wait {
                 format!(
                     "this command waits by default and takes no --wait; leave it out, or give \
                      --no-wait to submit and stop{usage}\n\nFor more information, try '--help'."
+                )
+            } else if let Some(flag) = known {
+                format!(
+                    "{flag} is not accepted here; it is a flag of this tool, so check which \
+                     command takes it, and that it comes before any --{usage}\n\nFor more \
+                     information, try '--help'."
                 )
             } else {
                 format!(
@@ -5573,12 +5609,12 @@ mod tests {
         let text = captured.stderr.text();
         assert!(text.starts_with(&format!("Error: {said}")), "{text}");
         assert!(!text.contains("now"), "{text}");
-        // Any other spelling, and --wait where it means nothing, get the
-        // general refusal, which repeats no word of the input.
+        // Any other spelling gets the general refusal, which repeats no
+        // word of the input.
         for args in [
             &["purview", "estimate", "c", "s", "--waits"][..],
-            &["purview", "version", "--wait"],
-            &["purview", "export", "index", "--wait"],
+            &["purview", "estimate", "c", "s", "--wait-timeouts"],
+            &["purview", "version", "--secret-value"],
         ] {
             let (env, captured) = Env::in_memory();
             let outcome = execute_with(env, args.iter().copied()).await;
@@ -5591,6 +5627,52 @@ mod tests {
             let word = args.last().copied().unwrap();
             assert!(!text.contains(word) && !text.contains("waits by"), "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_flag_of_another_command_is_named_but_not_its_value() {
+        // `--teams-context` belongs to report, `--wait` to case close and
+        // operation get.
+        for (args, flag) in [
+            (
+                &["purview", "estimate", "c", "s", "--teams-context"][..],
+                "--teams-context",
+            ),
+            (&["purview", "version", "--wait"], "--wait"),
+            (&["purview", "case", "list", "--strict=hunter2"], "--strict"),
+            // After `--`, a flag of the command itself is a stray word.
+            (
+                &["purview", "operation", "get", "c", "o", "--", "--check"],
+                "--check",
+            ),
+            // Clap's own flags count too.
+            (&["purview", "version", "--", "--help"], "--help"),
+        ] {
+            let (env, captured) = Env::in_memory();
+            let outcome = execute_with(env, args.iter().copied()).await;
+            assert_eq!(outcome, Outcome::failure(None));
+            let text = captured.stderr.text();
+            assert!(
+                text.starts_with(&format!(
+                    "Error: {flag} is not accepted here; it is a flag of this tool, so check \
+                     which command takes it, and that it comes before any --"
+                )),
+                "{args:?} {text}"
+            );
+            assert!(!text.contains("hunter2"), "{text}");
+        }
+        // Under --json the message is the same.
+        let (env, captured) = Env::in_memory();
+        execute_with(
+            env,
+            ["purview", "--json", "kql", "--term", "x", "--no-download"],
+        )
+        .await;
+        let printed: Value = serde_json::from_str(&captured.stdout.text()).unwrap();
+        assert!(printed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("--no-download is not accepted here; it is a flag of this tool"));
     }
 
     #[tokio::test]

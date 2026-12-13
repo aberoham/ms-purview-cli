@@ -412,11 +412,14 @@ create`):
     at a terminal without `--no-input`.
   - `Declined`: the interactive prompt (`Apply? [y/N]` or the typed case name
     for `case close`) was declined. Re-run and confirm when ready.
-  - `DigestMismatch`: on `report` or `export create` with `--expect-digest`,
-    the plan's digest differed from the approved one. Because the default
-    name (`naming.export_name`) includes the time, running again a minute
-    after a dry run produces another request; pass the exact `--name` and
-    `--expect-digest` printed on the dry run's plan.
+  - `DigestMismatch`: with `--expect-digest` on any write command, the
+    plan's digest differed from the approved one. Compare the two plans. On
+    `report` and `export create` the default name (`naming.export_name`)
+    includes the time, so running again a minute after a dry run produces
+    another request; pass the exact `--name` and `--expect-digest` printed on
+    the dry run's plan. A `case create` default name holds the month, and any
+    `naming` template with a date or time variable changes the same way: pass
+    the value explicitly, or approve the new plan.
 - **`GenericQuery` and `KqlNotUnderstood`**:
   - `GenericQuery`: the query guard found a branch of the Keyword Query
     Language (KQL) query that can match messages without a specific term or a

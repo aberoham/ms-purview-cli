@@ -275,6 +275,8 @@ pub struct SearchCreate {
     sites: Vec<SiteUrl>,
     /// The sources the plan adds, once the directory lookup has run.
     list: Option<IntendedList>,
+    /// `--expect-digest`, checked.
+    expect_digest: Option<String>,
 }
 
 /// The flags of `search create`, with the query already built.
@@ -396,6 +398,7 @@ impl SearchCreate {
             with_onedrive: flags.with_onedrive,
             sites,
             list: None,
+            expect_digest: None,
             case: flags.case,
             name: sent_text("--name", &flags.name)?,
             kql: flags.kql,
@@ -487,6 +490,12 @@ impl SearchCreate {
             &description,
         )?;
         Ok(description)
+    }
+    /// Holds a run to an earlier plan's digest (`--expect-digest`,
+    /// already checked).
+    pub fn expecting(mut self, digest: Option<String>) -> Self {
+        self.expect_digest = digest;
+        self
     }
 }
 
@@ -791,6 +800,10 @@ fn search_candidates(searches: &[SearchRecord]) -> String {
 
 #[async_trait]
 impl WriteCommand for SearchCreate {
+    fn expected_digest(&self) -> Option<&str> {
+        self.expect_digest.as_deref()
+    }
+
     /// The guard, with `guard` from `config.json`. A query that is not
     /// narrowed is refused unless `--allow-generic` gives a reason; a
     /// query outside the grammar is always refused.
@@ -1160,6 +1173,8 @@ pub struct SourceAdd {
     source: RepairSource,
     /// The case, search, list and the listed source the plan adds.
     planned: Option<(CaseId, SearchId, IntendedList, usize)>,
+    /// `--expect-digest`, checked.
+    expect_digest: Option<String>,
 }
 
 enum RepairSource {
@@ -1196,6 +1211,7 @@ impl SourceAdd {
             search,
             source,
             planned: None,
+            expect_digest: None,
         })
     }
 
@@ -1240,6 +1256,12 @@ impl SourceAdd {
             RepairSource::Team(_) => "--team #1",
             RepairSource::Site(_) => "--site",
         }
+    }
+    /// Holds a run to an earlier plan's digest (`--expect-digest`,
+    /// already checked).
+    pub fn expecting(mut self, digest: Option<String>) -> Self {
+        self.expect_digest = digest;
+        self
     }
 }
 
@@ -1303,6 +1325,10 @@ async fn additional_sources(
 
 #[async_trait]
 impl WriteCommand for SourceAdd {
+    fn expected_digest(&self) -> Option<&str> {
+        self.expect_digest.as_deref()
+    }
+
     async fn plan(&mut self, preflight: &mut Preflight<'_>) -> Result<Planned> {
         let case = resolve_case(preflight.graph, &self.case, preflight.log).await?;
         if case.record.status != CaseStatus::Active {

@@ -644,8 +644,9 @@ impl NotApplied {
             Self::DigestMismatch => {
                 "the write was not sent: the plan's digest is not the one given with \
                  --expect-digest, so this is not the request that was approved. Compare the \
-                 plan with the approved one; a default name holds the time, so give the \
-                 approved plan's displayName with --name"
+                 plan with the approved one. A name rendered from a naming template with a \
+                 date or time changes with it; for report and export create, whose default \
+                 name holds the time, give the approved plan's displayName with --name"
             }
         }
     }

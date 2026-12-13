@@ -239,8 +239,13 @@ candidate was listed, because Purview may not list a new operation at once
 Follow the action order: run `estimate`, check its `collection` and volume,
 and then run `report` or `export create`. Run `estimate` again after any
 change to a search. `report` and `export create` check the search's latest
-estimate against `volume.max_export_size` (default `10GiB`): an estimate
-over the limit refuses with `TooLarge` (a partial estimate too), and a
+estimate against `volume.max_export_size` (default `10GiB`). With Teams
+context on and a query that can match Teams items, the estimate's size is
+first multiplied by `volume.size_factor_teams_context` (default 4), so an
+estimate above about 2.5 GiB is refused. An email-only query is not
+scaled. The plan's preflight line shows the factor and the
+scaled size. An estimate over the limit refuses with `TooLarge` (a partial
+estimate too), and a
 missing, failed or stale estimate, or a partial one under the limit, refuses
 with `VolumeUnchecked`. Narrow the search or run
 `estimate` first; pass `--allow-large --reason <text>` only when the
@@ -297,6 +302,17 @@ the items parts only when the report lists at most 10 times the estimated
 count (`volume.export_items_per_estimated_item`), or at most `--max-items
 N` when given. `--max-size SIZE` also limits their total size. The plan's
 preflight shows the limit.
+
+The limit counts report rows, one per file to download. The stderr line
+and `items.uniqueItems` also give the unique items, keyed as `parse items`
+keys them, with Copilot conversations left out. Give the requester the
+unique count as the number of distinct items. When `items.uniqueHashKeyed`
+is above zero, those items had no message ID and were keyed by a hash of
+their fields, so say the count is approximate. When `uniqueItems` is
+`null`, `items.uniqueItemsReason` says why; do not estimate it. Once the items are
+downloaded, the result's `size` gives `downloadedSize` and its `ratio` to
+the estimate's size. Record the ratio with the case: it is the evidence for
+tuning `volume.size_factor_teams_context`.
 
 Past the limit the command exits 4 with `ItemsNotDownloaded`. Its result's
 `items` gives the counts. Show them to the requester. Run the

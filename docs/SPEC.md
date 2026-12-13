@@ -945,6 +945,56 @@ within a limit the plan states.
   `--check` on an export therefore prints the same count line on stderr, with a notice to
   show the counts to the requester before `download`.
 
+Settled in the export-unique-and-size PR (#79, #15):
+- After the report parts are read, the count line on stderr and `result.items` also give the
+  unique items: every report part's rows keyed as `parse items` keys them
+  (`report::items::Dedup`, section 4.8) into one set, with Copilot conversations left out as
+  `parse items` leaves them out by default. `result.items` adds `uniqueItems`,
+  `uniqueItemsReason`, `uniqueHashKeyed` and `uniqueExcludesCopilot` (always `true`);
+  `copilotItems` is the Copilot rows left out. `uniqueHashKeyed` is the unique items keyed
+  by a hash of their fields (rows with neither an Internet message ID nor an Immutable ID),
+  `null` with `uniqueItems`; copies of one item may then count as different items, so when
+  it is above zero the stderr line says the count is approximate. When the count cannot be completed, `uniqueItems` is `null` and
+  `uniqueItemsReason` says why: the rows could not be counted (the same reason as for
+  `reportItems`), a report part's Items file has no `Item class` column, so Copilot
+  conversations cannot be left out, or the parts hold more than 2,000,000 unique items
+  (`TooManyUnique`). A partial number is never shown; the rows and the limit are unchanged. `operation get --check` on an export prints the same line.
+- The items limit still compares rows, not unique items. Rows measure the files the items
+  parts hold, one per exported file (Observed), so they predict the download; several
+  mailbox copies of one item are several files. Unique items show the requester how many
+  distinct items `parse items` will find. The unique count can also fail where the row count
+  does not (`TooManyUnique`), and the limit must not depend on it.
+- `report` and `export create` multiply the latest estimate's `indexedItemsSize` by
+  `volume.size_factor_teams_context` (default 4) when Teams context is on and the query can
+  match Teams items, before comparing it with `volume.max_export_size` (section 6.9). The
+  plan's preflight line gives the size, the factor, the key that set it and the scaled size.
+  Otherwise the factor is 1: without Teams context the line says no export setting scales
+  it, and with Teams context on a query that cannot match Teams items
+  (`action::excludes_teams`, the condition under which the plan already says Teams context
+  is expected to add nothing) it says the query cannot match Teams items. `TooLarge` and the
+  `--allow-large` warning name the factor and the scaled size, or give the size unscaled when
+  the factor is 1. A scaled size too large for a 64-bit count is shown as `more than` the
+  largest one, and `scaledEstimate` is then `null`. A partial estimate whose scaled size is within the limit is still
+  `VolumeUnchecked`, and its line gives the factor and the scaled lower bound, with or
+  without `--allow-large`. The factor is a number from 1 to 100 with at most three decimal
+  places, judged from the number's decimal text (`2.5e0` counts as 2.5), never with a float
+  tolerance; a finer value such as `1.0000000005` is refused, not rounded, so that rounding
+  cannot let a size pass. The scaled size is compared with the limit without saturating. The
+  recheck after approval uses the same factor. The tool never asks
+  for cloud attachments (`additionalOptions` is `teamsAndYammerConversations,includeReport`
+  or `includeReport` for an export, `teamsAndYammerConversations` or nothing for a report),
+  so there is no factor for them.
+- An export's result has `size`: `estimatedSize` (the plan's estimate, `null` when it had
+  none), `estimatePartial`, `sizeFactor`, `scaledEstimate`, `downloadedSize` and `ratio`.
+  `downloadedSize` is the total bytes of every downloaded file except the report parts, the zip files on disk,
+  given only when `itemsDownloaded` is true and every file the operation lists has a name
+  and was downloaded in the run; an entry with no name, or one that is not an object, leaves
+  it `null`. `ratio` is `downloadedSize` over `estimatedSize` in hundredths, rounded half up
+  in integers, given only when the estimate succeeded in full and
+  its size is above zero: a partial success's size is a lower bound. A `notice:` line on
+  stderr gives the same, so that the factors can be tuned from field use. `operation get
+  --check` downloads no items part and gives no ratio.
+
 Settled in PR 4.1:
 - `export create` runs the preflight, the size limit, the recheck and the reconciliation of
   `report`, with the same flags (`--name`, the Teams context choice, `--allow-generic`,
@@ -2960,7 +3010,7 @@ repository on purpose. Every command that writes a file prints its full path.
   "limits": { "report_zip_entries": 1000, "export_zip_entries": 1000000, "csv_max_record_bytes": "64MiB" },
   "volume": { "warn_hits": 5000, "warn_hits_per_location": 1000, "warn_location_share": 50,
               "warn_location_share_min_hits": 100, "max_export_size": "10GiB",
-              "export_items_per_estimated_item": 10 }
+              "export_items_per_estimated_item": 10, "size_factor_teams_context": 4 }
 }
 ```
 
@@ -3592,9 +3642,9 @@ person can work with, so that the query is narrowed or the scope confirmed befor
 or an export collects it. The limits are under `volume` in `config.json` (section 5.5), each
 read as `limits` is: `null` or missing keeps the default, any other value of the wrong type
 is an error before sign-in that names the key and not the value. `estimate` reads the first
-five keys, `report` only `max_export_size` (from PR 2.4), and `export create`
-`max_export_size` and `export_items_per_estimated_item`, so a bad value there stops no other
-write.
+five keys, `report` `max_export_size` (from PR 2.4) and `size_factor_teams_context`, and
+`export create` those two and `export_items_per_estimated_item`, so a bad value there stops
+no other write.
 
 | Key | Default | Compared with | Evidence |
 |---|---|---|---|
@@ -3604,6 +3654,7 @@ write.
 | `warn_location_share_min_hits` | 100 | the sum of the rows' `Count` | A floor, so that a search with a handful of hits does not warn (Assumption) |
 | `max_export_size` | `10GiB` | `indexedItemsSize` | The size threshold of the same team; an export held items on the order of gigabytes for a few thousand items (Observed) |
 | `export_items_per_estimated_item` | 10 | the export report's rows, against `indexedItemCount` | Exports with Teams context on held about 4 and 52 times the estimated count (Observed, two runs); 10 lets the first through and stops the second (section 3.5) |
+| `size_factor_teams_context` | 4 | multiplies `indexedItemsSize` for `report` and `export create` with Teams context on and a query that can match Teams items, before `max_export_size`; a number from 1 to 100 with at most three decimal places | One export with Teams context on held about four times its estimated item count, another about fifty-two times (Observed, two runs); using that count ratio as a size factor is an Assumption. Exports with cloud attachments on came out 1.2 to 2.5 times their estimated size (Observed by a user, #15), but the tool never asks for cloud attachments, so no factor exists for them |
 
 A value above its limit, not equal to it, passes it. Each limit passed is a line on stderr
 starting `warning: VOLUME:`, then one line on what to do; the lines give counts, never a
@@ -3652,8 +3703,11 @@ used. The warning never changes the exit code, `--strict` included.
 
 The estimate undercounts what a report or export collects. With Teams context on, exports
 held about 4 and 52 times the estimated count (Observed, two runs), and a report about 10 to 37
-rows per estimated item (section 6.6). So `max_export_size` compares the estimate's size, and
-the export can be several times larger.
+rows per estimated item (section 6.6). So `estimate` compares the estimate's size unscaled,
+since it does not know the export settings, and the export can be several times larger;
+`report` and `export create` scale it by `size_factor_teams_context` when Teams context is on
+and the query can match Teams items
+(section 3.5).
 
 Settled in PR 2.4: `report` refuses a search whose latest estimate passes `max_export_size`
 unless `--allow-large --reason` is given (`TooLarge`; `export create` does the same from PR 4.1). The
@@ -3670,8 +3724,8 @@ another query), either time missing, no readable id, or no `indexedItemsSize`. R
 estimate does not change the search's `lastModifiedDateTime` (Observed). `--allow-large
 --reason` overrides all of these, and the plan warns `VOLUME:`. A read that gets no answer
 from Graph, or a token that cannot be refreshed, is the command's error, which no flag
-overrides. `report` reads only `volume.max_export_size`, so a bad estimate-only key does not
-stop it.
+overrides. `report` reads only `volume.max_export_size` and
+`volume.size_factor_teams_context`, so a bad estimate-only key does not stop it.
 
 ---
 

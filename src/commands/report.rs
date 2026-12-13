@@ -34,7 +34,9 @@ use crate::model::wire::{Action, OperationRecord, OperationStatus, Source};
 use crate::naming::{Naming, Values};
 use crate::poll::Timing;
 use crate::report::estimate::Collection;
-use crate::report::volume::{grouped, size_text, size_texts, VolumeLimits, VolumeUse};
+use crate::report::volume::{
+    factor_text, grouped, scaled, scaled_exact, size_text, size_texts, VolumeLimits, VolumeUse,
+};
 use crate::report::{EvidenceOf, ReportLimits};
 use crate::routes::{CaseId, OperationId, Query, ReadRoute, SearchId, WriteRoute};
 use crate::safety::{
@@ -225,6 +227,15 @@ impl Report {
         self.flags.teams_context
     }
 
+    /// The size factor for this run's export settings and `query`.
+    fn size_factor(&self, query: &str) -> SizeFactor {
+        SizeFactor::of(
+            self.volume.unwrap_or_default(),
+            self.teams_context(),
+            super::action::excludes_teams(query),
+        )
+    }
+
     /// The reason the overrides given carry, for the plan and the
     /// operation's `description`.
     fn description(&self) -> Option<String> {
@@ -408,11 +419,73 @@ pub(crate) async fn latest_estimate(
     }
 }
 
+/// What the size limit multiplies the estimate's size by before comparing
+/// it with `volume.max_export_size`, for the export settings of this run
+/// (`docs/SPEC.md` section 6.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SizeFactor {
+    /// In thousandths, as `VolumeLimits` keeps it.
+    pub thousandths: u64,
+    /// The key under `volume` that set it; `None` when the factor is 1.
+    pub setting: Option<&'static str>,
+    /// Why the factor is 1, when `setting` is `None`.
+    pub unscaled: &'static str,
+}
+
+impl SizeFactor {
+    /// 1 when no export setting scales the size.
+    pub const NONE: Self = Self {
+        thousandths: 1_000,
+        setting: None,
+        unscaled: "no export setting scales it",
+    };
+
+    /// The factor for a run with Teams context on or off: Teams context
+    /// scales the size only when the query can match Teams items
+    /// (`excludes_teams` false), the condition under which the plan says
+    /// it adds nothing. The tool never asks for cloud attachments, so no
+    /// factor for them exists.
+    pub fn of(volume: VolumeLimits, teams_context: bool, excludes_teams: bool) -> Self {
+        match (teams_context, excludes_teams) {
+            (true, false) => Self {
+                thousandths: volume.size_factor_teams_context,
+                setting: Some("size_factor_teams_context"),
+                unscaled: "",
+            },
+            (true, true) => Self {
+                unscaled: "the query cannot match Teams items",
+                ..Self::NONE
+            },
+            (false, _) => Self::NONE,
+        }
+    }
+
+    /// `4`, `2.5`.
+    pub fn text(self) -> String {
+        factor_text(self.thousandths)
+    }
+
+    /// `times 4 for Teams context (volume.size_factor_teams_context)`.
+    fn phrase(self) -> String {
+        match self.setting {
+            Some(setting) => format!("times {} for Teams context (volume.{setting})", self.text()),
+            None => format!("times 1, as {}", self.unscaled),
+        }
+    }
+
+    /// The factor as a JSON number.
+    pub fn to_json(self) -> Value {
+        json!(self.thousandths as f64 / 1000.0)
+    }
+}
+
 /// The size limit's verdict: a block without `--allow-large`, a warning
-/// with it, and a line for the plan's preflight.
+/// with it, and a line for the plan's preflight. The estimate's size is
+/// multiplied by `factor` before it is compared.
 pub(crate) fn size_check(
     basis: &Basis,
     limit: u64,
+    factor: SizeFactor,
     allow_large: bool,
     search: SearchId,
 ) -> (Option<Blocked>, Option<String>, String) {
@@ -427,31 +500,45 @@ pub(crate) fn size_check(
             size,
             partial,
             ..
-        } if *size > limit => {
-            // Rounded alike, the two would read as equal.
-            let (size_shown, limit_text) = size_texts(*size, limit);
+        } if scaled_exact(*size, factor.thousandths) > u128::from(limit) => {
+            let at_least = if *partial { "at least " } else { "" };
+            // Rounded alike, the two would read as equal. A scaled size past
+            // u64 is shown as more than the largest, never as that value.
+            let (scaled_shown, limit_text) =
+                match u64::try_from(scaled_exact(*size, factor.thousandths)) {
+                    Ok(scaled_size) => {
+                        let (shown, limit_text) = size_texts(scaled_size, limit);
+                        (format!("{at_least}{shown}"), limit_text)
+                    }
+                    Err(_) => (beyond_u64(), size_text(limit)),
+                };
+            let found = match factor.setting {
+                None => format!("{scaled_shown} of items"),
+                Some(setting) => format!(
+                    "{at_least}{} of items, {scaled_shown} when multiplied by {} for \
+                     Teams context (volume.{setting})",
+                    size_text(*size),
+                    factor.text()
+                ),
+            };
             let message = format!(
-                "the latest estimate of search {search} ({operation}) found {}{} of items, more \
-                 than volume.max_export_size ({limit_text}), and a report or export collects \
-                 more than the estimate counts; nothing was sent. Narrow the query, or pass \
-                 --allow-large --reason to collect it anyway",
-                if *partial { "at least " } else { "" },
-                size_shown
+                "the latest estimate of search {search} ({operation}) found {found}, more than \
+                 volume.max_export_size ({limit_text}), and a report or export collects more \
+                 than the estimate counts; nothing was sent. Narrow the query, or pass \
+                 --allow-large --reason to collect it anyway"
             );
             let line = format!(
-                "size: the latest estimate {operation} found {}{}, over volume.max_export_size \
-                 ({limit_text})",
-                if *partial { "at least " } else { "" },
-                size_shown
+                "size: the latest estimate {operation} found {at_least}{}; {}: {scaled_shown}, \
+                 over volume.max_export_size ({limit_text})",
+                size_text(*size),
+                factor.phrase()
             );
             if allow_large {
                 (
                     None,
                     Some(format!(
-                        "VOLUME: the latest estimate found {}{} of items, over \
-                         volume.max_export_size ({limit_text}); --allow-large overrides it",
-                        if *partial { "at least " } else { "" },
-                        size_shown
+                        "VOLUME: the latest estimate found {found}, over volume.max_export_size \
+                         ({limit_text}); --allow-large overrides it"
                     )),
                     line,
                 )
@@ -468,26 +555,42 @@ pub(crate) fn size_check(
             // A partial success's size is only a lower bound.
             let why = format!(
                 "its latest estimate ({operation}) only partly succeeded, so its {} is a lower \
-                 bound",
-                size_text(*size)
+                 bound; {}: at least {}",
+                size_text(*size),
+                factor.phrase(),
+                scaled_text(*size, factor.thousandths)
             );
             unknown_verdict(&why, &limit_text, &rerun, allow_large, search)
         }
         Basis::Sized {
             operation, size, ..
-        } => (
-            None,
-            None,
-            format!(
-                "size: the latest estimate {operation} found {}, within volume.max_export_size \
-                 ({limit_text})",
-                size_text(*size)
-            ),
-        ),
+        } => {
+            let (scaled_shown, limit_text) = size_texts(scaled(*size, factor.thousandths), limit);
+            (
+                None,
+                None,
+                format!(
+                    "size: the latest estimate {operation} found {}; {}: {scaled_shown}, within \
+                     volume.max_export_size ({limit_text})",
+                    size_text(*size),
+                    factor.phrase()
+                ),
+            )
+        }
         Basis::Unknown { why, .. } => {
             unknown_verdict(why, &limit_text, &rerun, allow_large, search)
         }
     }
+}
+
+/// The text of a scaled size too large for a u64.
+fn beyond_u64() -> String {
+    format!("more than {}", size_text(u64::MAX))
+}
+
+/// A scaled size as text, or `beyond_u64` past a u64.
+fn scaled_text(bytes: u64, thousandths: u64) -> String {
+    u64::try_from(scaled_exact(bytes, thousandths)).map_or_else(|_| beyond_u64(), size_text)
 }
 
 fn unknown_verdict(
@@ -517,6 +620,101 @@ fn unknown_verdict(
             line,
         )
     }
+}
+
+/// `size` in an export's result: the latest estimate's indexed size, the
+/// factor the plan scaled it by and the scaled size, and, once every items
+/// part was downloaded, their total bytes and its ratio to the estimate,
+/// so that the factors can be tuned (`docs/SPEC.md` section 3.5). The
+/// ratio needs an estimate that succeeded in full with a size above zero:
+/// a partial success's size is a lower bound.
+fn export_size(basis: &Basis, factor: SizeFactor, complete: bool, files: &[Value]) -> Value {
+    let (estimated, partial) = match basis {
+        Basis::Sized { size, partial, .. } => (Some(*size), *partial),
+        Basis::Unknown { .. } => (None, false),
+    };
+    let downloaded = complete.then(|| {
+        files
+            .iter()
+            .filter(|file| {
+                file["fileName"]
+                    .as_str()
+                    .is_some_and(super::action::beyond_report)
+            })
+            .filter_map(|file| file["size"].as_u64())
+            .fold(0u64, u64::saturating_add)
+    });
+    let ratio = match (downloaded, estimated) {
+        (Some(downloaded), Some(estimated)) if estimated > 0 && !partial => {
+            Some(hundredths(downloaded, estimated) as f64 / 100.0)
+        }
+        _ => None,
+    };
+    json!({
+        "estimatedSize": estimated,
+        "estimatePartial": estimated.map(|_| partial),
+        "sizeFactor": factor.to_json(),
+        // `null` when the scaled size does not fit a u64; the comparison
+        // in `size_check` is exact either way.
+        "scaledEstimate": estimated
+            .and_then(|size| u64::try_from(scaled_exact(size, factor.thousandths)).ok()),
+        "downloadedSize": downloaded,
+        "ratio": ratio,
+    })
+}
+
+/// `value / of` in hundredths, rounded half up, in integers so that a tie
+/// such as 1,015 / 1,000 rounds to 102 and not to a float's 101.
+fn hundredths(value: u64, of: u64) -> u128 {
+    let (value, of) = (u128::from(value), u128::from(of));
+    (value * 200 + of) / (of * 2)
+}
+
+/// Whether every file `record` lists has a name and was downloaded in this
+/// run, so that the items parts' total is the export's whole. An entry
+/// that is not an object, or has no name, cannot be shown downloaded.
+fn every_file_downloaded(record: &OperationRecord, files: &[Value]) -> bool {
+    let listed = record
+        .detail()
+        .map(|detail| detail.files().to_vec())
+        .unwrap_or_default();
+    let entries = record
+        .raw
+        .get("exportFileMetadata")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    entries == listed.len()
+        && listed.iter().all(|file| {
+            file.file_name.as_deref().is_some_and(|name| {
+                !name.is_empty()
+                    && files
+                        .iter()
+                        .any(|done| done["fileName"].as_str() == Some(name))
+            })
+        })
+}
+
+/// The stderr line for `size`, once the items parts were downloaded.
+fn size_line(operation: &OperationId, size: &Value) -> Option<String> {
+    let downloaded = size["downloadedSize"].as_u64()?;
+    let factor = size["sizeFactor"].as_f64().unwrap_or(1.0);
+    let compared = match (size["estimatedSize"].as_u64(), size["ratio"].as_f64()) {
+        (Some(estimated), Some(ratio)) => format!(
+            ", {ratio} times the latest estimate's indexed size ({}); the plan scaled the \
+             estimate by {factor}",
+            size_text(estimated)
+        ),
+        (Some(estimated), None) if size["estimatePartial"] == true => format!(
+            "; the latest estimate only partly succeeded, so its indexed size ({}) is a lower \
+             bound and no ratio is given",
+            size_text(estimated)
+        ),
+        _ => "; the latest estimate gave no size above zero to compare it with".into(),
+    };
+    Some(format!(
+        "notice: export {operation}: its items parts total {}{compared}",
+        size_text(downloaded)
+    ))
 }
 
 /// The download window of an item report's or export's files. The
@@ -784,8 +982,13 @@ impl WriteCommand for Report {
         };
         let basis = latest_estimate(preflight.graph, case, &search, preflight.log).await?;
         let limit = self.volume.unwrap_or_default().max_export_size;
-        let (size_block, size_warning, size_line) =
-            size_check(&basis, limit, self.flags.allow_large, search.id);
+        let (size_block, size_warning, size_line) = size_check(
+            &basis,
+            limit,
+            self.size_factor(&query),
+            self.flags.allow_large,
+            search.id,
+        );
         let teams_context = self.teams_context();
         let excludes_teams = super::action::excludes_teams(&query);
         let growth = teams_context && !excludes_teams;
@@ -1066,7 +1269,13 @@ impl WriteCommand for Report {
                 ))
             })?;
         let limit = self.volume.unwrap_or_default().max_export_size;
-        if let (Some(blocked), _, _) = size_check(&basis, limit, self.flags.allow_large, search) {
+        if let (Some(blocked), _, _) = size_check(
+            &basis,
+            limit,
+            self.size_factor(&again.query),
+            self.flags.allow_large,
+            search,
+        ) {
             return Err(blocked.error());
         }
         // Another estimate, or the same one with another size, status or
@@ -1180,7 +1389,19 @@ impl WriteCommand for Report {
                 "files": finished.files,
         });
         if let Some(items) = finished.items.take() {
+            let complete = items["itemsDownloaded"] == true
+                && every_file_downloaded(&finished.record, &finished.files);
+            let size = export_size(
+                &shown.basis,
+                self.size_factor(&shown.query),
+                complete,
+                &finished.files,
+            );
+            if let Some(line) = size_line(&finished.operation, &size) {
+                let _ = writeln!(after.session.env.stderr, "{line}");
+            }
             result["items"] = items;
+            result["size"] = size;
         }
         let mut reasons = std::mem::take(&mut finished.reasons);
         if self.flags.profile {
@@ -1294,13 +1515,23 @@ mod tests {
 
     #[test]
     fn a_size_above_the_limit_blocks_and_one_equal_to_it_does_not() {
-        let (blocked, warning, line) =
-            size_check(&sized(10 * GIB + 1, false), 10 * GIB, false, search());
+        let (blocked, warning, line) = size_check(
+            &sized(10 * GIB + 1, false),
+            10 * GIB,
+            SizeFactor::NONE,
+            false,
+            search(),
+        );
         assert!(matches!(blocked, Some(Blocked::TooLarge(_))), "{blocked:?}");
         assert!(warning.is_none());
         assert!(line.contains("over volume.max_export_size"), "{line}");
-        let (blocked, warning, line) =
-            size_check(&sized(10 * GIB, false), 10 * GIB, false, search());
+        let (blocked, warning, line) = size_check(
+            &sized(10 * GIB, false),
+            10 * GIB,
+            SizeFactor::NONE,
+            false,
+            search(),
+        );
         assert!(blocked.is_none() && warning.is_none(), "{blocked:?}");
         assert!(line.contains("within"), "{line}");
     }
@@ -1315,9 +1546,10 @@ mod tests {
                 why: "Graph found no estimate of the search (HTTP 404)".into(),
             },
         ] {
-            let (blocked, _, _) = size_check(&basis, 10 * GIB, false, search());
+            let (blocked, _, _) = size_check(&basis, 10 * GIB, SizeFactor::NONE, false, search());
             assert!(blocked.is_some(), "{basis:?}");
-            let (blocked, warning, _) = size_check(&basis, 10 * GIB, true, search());
+            let (blocked, warning, _) =
+                size_check(&basis, 10 * GIB, SizeFactor::NONE, true, search());
             assert!(blocked.is_none(), "{basis:?}");
             assert!(warning.unwrap().starts_with("VOLUME:"), "{basis:?}");
         }
@@ -1325,16 +1557,253 @@ mod tests {
 
     #[test]
     fn a_partial_estimate_below_the_limit_is_unchecked_and_above_it_too_large() {
-        let (blocked, _, _) = size_check(&sized(GIB, true), 10 * GIB, false, search());
+        let (blocked, _, _) = size_check(
+            &sized(GIB, true),
+            10 * GIB,
+            SizeFactor::NONE,
+            false,
+            search(),
+        );
         assert!(
             matches!(blocked, Some(Blocked::VolumeUnchecked(_))),
             "{blocked:?}"
         );
-        let (blocked, _, _) = size_check(&sized(11 * GIB, true), 10 * GIB, false, search());
+        let (blocked, _, _) = size_check(
+            &sized(11 * GIB, true),
+            10 * GIB,
+            SizeFactor::NONE,
+            false,
+            search(),
+        );
         let Some(Blocked::TooLarge(message)) = blocked else {
             panic!("{blocked:?}");
         };
         assert!(message.contains("at least"), "{message}");
+    }
+
+    #[test]
+    fn the_factor_scales_the_estimate_before_the_comparison_and_is_shown() {
+        let teams = SizeFactor {
+            thousandths: 4_000,
+            setting: Some("size_factor_teams_context"),
+            unscaled: "",
+        };
+        // 3 GiB times 4 passes 10 GiB.
+        let (blocked, _, line) =
+            size_check(&sized(3 * GIB, false), 10 * GIB, teams, false, search());
+        let Some(Blocked::TooLarge(message)) = blocked else {
+            panic!("{blocked:?}");
+        };
+        assert!(
+            message.contains(
+                "3.0 GiB of items, 12.0 GiB when multiplied by 4 for Teams context \
+                 (volume.size_factor_teams_context), more than volume.max_export_size (10.0 GiB)"
+            ),
+            "{message}"
+        );
+        assert!(
+            line.contains(
+                "found 3.0 GiB; times 4 for Teams context \
+                 (volume.size_factor_teams_context): 12.0 GiB, over"
+            ),
+            "{line}"
+        );
+        // Without a factor the same estimate is within the limit.
+        let (blocked, _, line) = size_check(
+            &sized(3 * GIB, false),
+            10 * GIB,
+            SizeFactor::NONE,
+            false,
+            search(),
+        );
+        assert!(blocked.is_none(), "{blocked:?}");
+        assert!(
+            line.contains("times 1, as no export setting scales it: 3.0 GiB, within"),
+            "{line}"
+        );
+        // Teams context on a query that cannot match Teams items adds
+        // nothing, so the size is not scaled.
+        let email_only = SizeFactor::of(VolumeLimits::default(), true, true);
+        let (blocked, _, line) = size_check(
+            &sized(3 * GIB, false),
+            10 * GIB,
+            email_only,
+            false,
+            search(),
+        );
+        assert!(blocked.is_none(), "{blocked:?}");
+        assert!(
+            line.contains("times 1, as the query cannot match Teams items: 3.0 GiB, within"),
+            "{line}"
+        );
+        assert_eq!(
+            SizeFactor::of(VolumeLimits::default(), true, false).thousandths,
+            4_000
+        );
+        assert_eq!(
+            SizeFactor::of(VolumeLimits::default(), false, false),
+            SizeFactor::NONE
+        );
+        // 2.5 GiB times 4 is exactly the limit.
+        let (blocked, _, _) = size_check(
+            &sized(10 * GIB / 4, false),
+            10 * GIB,
+            teams,
+            false,
+            search(),
+        );
+        assert!(blocked.is_none(), "{blocked:?}");
+    }
+
+    #[test]
+    fn the_export_size_gives_a_ratio_only_after_every_items_part_and_a_full_estimate() {
+        let teams = SizeFactor {
+            thousandths: 4_000,
+            setting: Some("size_factor_teams_context"),
+            unscaled: "",
+        };
+        let files = vec![
+            json!({"fileName": "Reports-x.zip", "size": 100}),
+            json!({"fileName": "Items.1.001.x.zip", "size": 3 * GIB}),
+            json!({"fileName": "Items.1.002.x.zip", "size": GIB}),
+        ];
+        let size = export_size(&sized(2 * GIB, false), teams, true, &files);
+        assert_eq!(
+            size,
+            json!({
+                "estimatedSize": 2 * GIB,
+                "estimatePartial": false,
+                "sizeFactor": 4.0,
+                "scaledEstimate": 8 * GIB,
+                "downloadedSize": 4 * GIB,
+                "ratio": 2.0,
+            })
+        );
+        let line = size_line(
+            &OperationId::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001").unwrap(),
+            &size,
+        )
+        .unwrap();
+        assert!(
+            line.contains(
+                "its items parts total 4.0 GiB, 2 times the latest estimate's indexed \
+                 size (2.0 GiB); the plan scaled the estimate by 4"
+            ),
+            "{line}"
+        );
+        let size = export_size(&sized(2 * GIB, false), teams, false, &files);
+        assert_eq!(size["downloadedSize"], Value::Null);
+        assert_eq!(size["ratio"], Value::Null);
+        let size = export_size(&sized(2 * GIB, true), teams, true, &files);
+        assert_eq!(size["downloadedSize"], 4 * GIB);
+        assert_eq!(size["ratio"], Value::Null);
+        let size = export_size(&sized(0, false), teams, true, &files);
+        assert_eq!(size["ratio"], Value::Null);
+    }
+
+    #[test]
+    fn a_scaled_size_past_u64_is_still_over_the_largest_limit() {
+        let teams = SizeFactor {
+            thousandths: 4_000,
+            setting: Some("size_factor_teams_context"),
+            unscaled: "",
+        };
+        let (blocked, _, line) = size_check(
+            &sized(u64::MAX / 2, false),
+            u64::MAX,
+            teams,
+            false,
+            search(),
+        );
+        let Some(Blocked::TooLarge(message)) = blocked else {
+            panic!("{blocked:?}");
+        };
+        let beyond = format!("more than {}", size_text(u64::MAX));
+        assert!(message.contains(&beyond), "{message}");
+        assert!(line.contains(&format!(": {beyond}, over")), "{line}");
+        let size = export_size(&sized(u64::MAX / 2, false), teams, false, &[]);
+        assert_eq!(size["scaledEstimate"], Value::Null);
+        assert_eq!(size["estimatedSize"], u64::MAX / 2);
+        let (blocked, _, _) = size_check(
+            &sized(u64::MAX / 4, false),
+            u64::MAX,
+            teams,
+            false,
+            search(),
+        );
+        assert!(blocked.is_none(), "{blocked:?}");
+    }
+
+    #[test]
+    fn the_ratio_rounds_half_up_in_hundredths() {
+        assert_eq!(hundredths(1_015, 1_000), 102);
+        assert_eq!(hundredths(1_014, 1_000), 101);
+        assert_eq!(hundredths(1_005, 1_000), 101);
+        assert_eq!(hundredths(2, 3), 67);
+        assert_eq!(hundredths(u64::MAX, 1), u128::from(u64::MAX) * 100);
+    }
+
+    fn export_record(files: Value) -> OperationRecord {
+        OperationRecord::from_value(json!({
+            "@odata.type": "#microsoft.graph.security.ediscoverySearchExportOperation",
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+            "action": "exportResult",
+            "status": "succeeded",
+            "exportFileMetadata": files,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn completeness_needs_every_listed_file_named_and_downloaded() {
+        let done = vec![
+            json!({"fileName": "Reports-x.zip", "size": 1}),
+            json!({"fileName": "Items.1.001.x.zip", "size": 2}),
+        ];
+        let both = json!([{"fileName": "Reports-x.zip"}, {"fileName": "Items.1.001.x.zip"}]);
+        assert!(every_file_downloaded(&export_record(both), &done));
+        // An entry with no name, an empty name, an entry that is not an
+        // object, and a listed file not downloaded each leave it unknown.
+        for files in [
+            json!([{"fileName": "Reports-x.zip"}, {"fileName": "Items.1.001.x.zip"}, {"size": 3}]),
+            json!([{"fileName": "Reports-x.zip"}, {"fileName": ""}]),
+            json!([{"fileName": "Reports-x.zip"}, {"fileName": "Items.1.001.x.zip"}, 7]),
+            json!([{"fileName": "Reports-x.zip"}, {"fileName": "Items.1.002.x.zip"}]),
+        ] {
+            assert!(
+                !every_file_downloaded(&export_record(files.clone()), &done),
+                "{files}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_partial_estimate_within_the_scaled_limit_shows_the_factor_and_the_lower_bound() {
+        let teams = SizeFactor {
+            thousandths: 4_000,
+            setting: Some("size_factor_teams_context"),
+            unscaled: "",
+        };
+        for allow_large in [false, true] {
+            let (blocked, warning, line) =
+                size_check(&sized(GIB, true), 10 * GIB, teams, allow_large, search());
+            assert!(
+                line.contains(
+                    "1.0 GiB is a lower bound; times 4 for Teams context \
+                     (volume.size_factor_teams_context): at least 4.0 GiB"
+                ),
+                "{line}"
+            );
+            if allow_large {
+                assert!(blocked.is_none());
+                assert!(warning.unwrap().contains("at least 4.0 GiB"));
+            } else {
+                assert!(
+                    matches!(blocked, Some(Blocked::VolumeUnchecked(_))),
+                    "{blocked:?}"
+                );
+            }
+        }
     }
 
     #[test]

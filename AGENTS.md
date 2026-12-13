@@ -213,8 +213,11 @@ run with `python3`.
   action sent, the download through `commands::download::fetch` and the
   collection check, with `Finished::finish` for `--strict`. An export
   downloads its `Reports-` parts first (`download::Keep::Reports`), counts
-  their items (`ExportCount`), and downloads every part
-  (`download::Keep::Every`) only when its `ItemsGate` allows, else exits 4
+  their rows and their unique items (`ExportCount`: one `report::items::Dedup`
+  over every part, Copilot rows left out; a failed unique count, such as
+  `TooManyUnique`, is `null` with a reason and never stops the row count),
+  and downloads every part (`download::Keep::Every`) only when its
+  `ItemsGate` allows, which compares rows alone, else exits 4
   with `ItemsNotDownloaded`; an estimate or item report never downloads an
   items part (`Keep::NoItems`). `evidence_files` is the
   one rule for which files may be evidence, shared with `operation get
@@ -235,7 +238,10 @@ run with `python3`.
   a volume reason. `commands/report.rs` is `report`: the same preflight
   over item reports and exports, then the size limit against the search's
   latest estimate (`ReadRoute::LastEstimate`, `latest_estimate`,
-  `size_check`), which blocks the plan with `TooLarge` or
+  `size_check`), scaled first by `SizeFactor` (`volume.size_factor_teams_context`
+  with Teams context on and a query that `action::excludes_teams` does not
+  exclude, else 1; the plan and the recheck use the same),
+  which blocks the plan with `TooLarge` or
   `VolumeUnchecked` unless `--allow-large`; the Teams context choice,
   exactly one of `--teams-context` and `--no-teams-context`, checked in
   `cli` before sign-in (`defaults.teams_context` is ignored), and the
@@ -248,7 +254,9 @@ run with `python3`.
   `ProfileUnavailable`. The same
   file is `export create` (`Collect::Export`): the `ExportResultRequest`
   body (`exportFormat: msg`), the plan's export warnings, and every part
-  downloaded, with only the `Reports-` part read.
+  downloaded, with only the `Reports-` part read; `export_size` puts
+  `size` in the result (the estimate's size, the factor, and once every
+  items part is downloaded their total and its ratio to the estimate).
   `commands/parse.rs` is `parse locations|failures|coverage|
   summary|items|profile`, local (`coverage` reads several estimates of one
   query through `report::estimate::coverage`, where only a row with the status `Succeeded`, in a run whose collection

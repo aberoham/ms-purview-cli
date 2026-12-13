@@ -2919,7 +2919,8 @@ export with several thousand items stayed far below the export entry limit (Obse
 
 Entry names must pass `zip`'s `enclosed_name()`. A name that fails is `HostileZip`. Entries
 are never extracted to disk, with one designed exception (section 4.12, question 2, not
-built): a deflated `.pst` is decompressed into a temporary file under these limits. Report
+built): a deflated `.pst` is decompressed into a temporary file under these limits, with the built-in
+cap on one `.pst` in place of the per-entry byte limit. Report
 zips are recognised by `Locations-*.csv`,
 `Statistics-*.csv`, `Summary-*.csv`, `Settings-*.csv` and `Items_(\d+)_.*\.csv`. Items files
 are read in numeric order of N. A large report was split into several items files of about
@@ -3874,7 +3875,9 @@ text that names the readers that do not read PST: the shared `PstPart` message
 (`export::index::pst_export`), the plan's warning for `--format pst`
 (`commands/report.rs`, `PST_WARNING`), the Clap help in `src/cli.rs` (`export create`'s
 sentence that the three readers do not read PST, and `export read`'s and `export
-attachment`'s help, which promise reading in memory with nothing extracted),
+attachment`'s help, which promise reading in memory with nothing extracted, and, in PR 9.4,
+`export index`'s help, which promises a listing of the central directory with one record
+per entry),
 `docs/safety.md`, the manual page and `SKILL.md`, with a test of the message. The action
 advice in `export read`'s stderr summary, which
 gives `export attachment <items.zip> --entry <entry> --out <dir>` for items with an

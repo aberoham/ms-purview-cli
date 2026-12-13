@@ -101,6 +101,7 @@ async fn without_a_match_option_the_fields_are_null() {
         assert_eq!(record.get("matchedFields"), Some(&Value::Null), "{record}");
         assert_eq!(record.get("weakFields"), Some(&Value::Null), "{record}");
         assert_eq!(record.get("matchCategory"), Some(&Value::Null), "{record}");
+        assert_eq!(record.get("nearMatched"), Some(&Value::Null), "{record}");
     }
     assert!(!run.stderr().contains("by field"), "{}", run.stderr());
     assert!(!run.stderr().contains("local match"), "{}", run.stderr());
@@ -423,6 +424,70 @@ async fn copilot_items_are_not_counted_and_repeats_are() {
     );
     // The counts by field are taken where the marks are.
     assert!(stderr.contains("    bodyMatched: 2 (0 where"), "{stderr}");
+    // So are the --near counts: the Copilot conversation is left out of
+    // both, and the repeat counted before it is dropped.
+    let run = harness
+        .run(&[
+            "--json",
+            "export",
+            "read",
+            &zip,
+            "--match",
+            "orders-api",
+            "--near",
+            "notes",
+            "--within",
+            "2",
+            "--thread-dedup",
+        ])
+        .await;
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert_eq!(
+        document["results"].as_array().unwrap().len(),
+        1,
+        "{document}"
+    );
+    assert_eq!(
+        document["matchSummary"]["near"],
+        json!({"within": 2, "bodyMatched": 2, "nearMatched": 0}),
+        "{document}"
+    );
+    let near_copilot = note("Prompt", "orders-api notes")
+        .with(0x001A, P::Unicode(COPILOT.into()))
+        .build();
+    let near_one = note("One", "orders-api notes")
+        .with(0x1035, P::Unicode("<m1@contoso.example>".into()))
+        .build();
+    let zip = items(
+        &harness,
+        &[(1, near_one.clone()), (2, near_one), (3, near_copilot)],
+    );
+    let run = harness
+        .run(&[
+            "--json",
+            "export",
+            "read",
+            &zip,
+            "--match",
+            "orders-api",
+            "--near",
+            "notes",
+            "--within",
+            "2",
+            "--thread-dedup",
+        ])
+        .await;
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert_eq!(
+        document["results"].as_array().unwrap().len(),
+        1,
+        "{document}"
+    );
+    assert_eq!(
+        document["matchSummary"]["near"],
+        json!({"within": 2, "bodyMatched": 2, "nearMatched": 2}),
+        "{document}"
+    );
 }
 
 /// The marks, and the whole output, are the same for every `--jobs`.
@@ -1574,4 +1639,436 @@ async fn weak_fields_are_not_wrapped_and_survive_replacement() {
     let record = &lines(&run)[0];
     assert_eq!(record["error"], "redactionFailed", "{record}");
     assert_eq!(record["weakFields"], json!(["body"]), "{record}");
+}
+
+/// `count` filler words.
+fn gap(count: usize) -> String {
+    vec!["filler"; count].join(" ")
+}
+
+fn near_marks(run: &Run) -> Vec<Value> {
+    lines(run)
+        .iter()
+        .map(|record| record["nearMatched"].clone())
+        .collect()
+}
+
+/// `--near` sets `nearMatched` by the words between a term and a `--near`
+/// term, at most `--within`, in either order, with phrases occupying their
+/// span and case folded; the summary counts it.
+#[tokio::test]
+async fn near_marks_records_by_the_words_between() {
+    let harness = Harness::new().await;
+    let zip = items(
+        &harness,
+        &[
+            (
+                1,
+                note("One", &format!("Pat Brindlewick {} invoice", gap(2))).build(),
+            ),
+            (
+                2,
+                note("Two", &format!("pat brindlewick {} INVOICE", gap(3))).build(),
+            ),
+            (
+                3,
+                note("Three", &format!("Invoice {} PAT BRINDLEWICK", gap(4))).build(),
+            ),
+            (4, note("Four", "Pat Brindlewick, nothing else").build()),
+            (5, note("Pat Brindlewick invoice", "Nothing here").build()),
+            (
+                6,
+                note("Six", &format!("Final  Bill {} pat brindlewick", gap(3))).build(),
+            ),
+            (7, b"not a compound file".to_vec()),
+        ],
+    );
+    let run = harness
+        .run(&[
+            "--json",
+            "export",
+            "read",
+            &zip,
+            "--match",
+            "pat brindlewick",
+            "--near",
+            "invoice",
+            "--near",
+            "final bill",
+            "--within",
+            "3",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    let near: Vec<Value> = document["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["nearMatched"].clone())
+        .collect();
+    // Two and three words between are within 3; four are not; a term only
+    // in the subject is not in the body; an item not read is null.
+    assert_eq!(
+        near,
+        [
+            json!(true),
+            json!(true),
+            json!(false),
+            json!(false),
+            json!(false),
+            json!(true),
+            Value::Null,
+        ],
+        "{document}"
+    );
+    let summary = &document["matchSummary"];
+    assert_eq!(
+        summary["near"],
+        json!({"within": 3, "bodyMatched": 5, "nearMatched": 3}),
+        "{document}"
+    );
+    // The body count is the bodyMatched category's.
+    let body = &summary["categories"]["bodyMatched"];
+    let total =
+        body["senderMatched"].as_u64().unwrap() + body["senderNotMatched"].as_u64().unwrap();
+    assert_eq!(total, 5, "{document}");
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains(
+            "  near: of the 5 records with a term in the body, 3 have a --near term within 3 \
+             words of one\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("invoice") && !stderr.contains("brindlewick"),
+        "{stderr}"
+    );
+    // Without --near the summary's near is null and no line is printed.
+    let plain = harness
+        .run(&[
+            "--json",
+            "export",
+            "read",
+            &zip,
+            "--match",
+            "pat brindlewick",
+        ])
+        .await;
+    let document: Value = serde_json::from_str(&plain.stdout()).unwrap();
+    assert_eq!(document["matchSummary"]["near"], Value::Null, "{document}");
+    assert!(document["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|record| record["nearMatched"].is_null()));
+    assert!(!plain.stderr().contains("  near:"), "{}", plain.stderr());
+}
+
+/// `--within 1`: adjacent and one word between are near, two are not.
+#[tokio::test]
+async fn within_one_allows_one_word_between() {
+    let harness = Harness::new().await;
+    let zip = items(
+        &harness,
+        &[
+            (1, note("One", "brindlewick invoice").build()),
+            (2, note("Two", "brindlewick filler invoice").build()),
+            (
+                3,
+                note("Three", "brindlewick filler filler invoice").build(),
+            ),
+        ],
+    );
+    let args = [
+        "export",
+        "read",
+        &zip,
+        "--match",
+        "brindlewick",
+        "--near",
+        "invoice",
+        "--within",
+        "1",
+    ];
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(near_marks(&run), [json!(true), json!(true), json!(false)]);
+}
+
+/// The body is the body as `--cut-quoted` leaves it: a `--near` term only
+/// in the quoted history does not count.
+#[tokio::test]
+async fn cut_quoted_removes_a_near_term_in_quoted_history() {
+    let harness = Harness::new().await;
+    let reply = "Brindlewick here.\n\nFrom: Sam\nthe invoice";
+    let zip = items(&harness, &[(1, note("Re: plan", reply).build())]);
+    let args = [
+        "export",
+        "read",
+        &zip,
+        "--match",
+        "brindlewick",
+        "--near",
+        "invoice",
+        "--within",
+        "5",
+    ];
+    let whole = harness.run(&args).await;
+    assert_eq!(near_marks(&whole), [json!(true)], "{}", whole.stderr());
+    let cut = harness.run(&[&args[..], &["--cut-quoted"]].concat()).await;
+    assert_eq!(near_marks(&cut), [json!(false)], "{}", cut.stderr());
+    assert!(
+        cut.stderr()
+            .contains("of the 1 record with a term in the body, 0 have"),
+        "{}",
+        cut.stderr()
+    );
+}
+
+/// `--near` and `--within` go together and need a match option; a bad
+/// distance or term is refused before any zip is opened, and no value is
+/// repeated.
+#[tokio::test]
+async fn near_and_within_are_refused_without_their_partners() {
+    let harness = Harness::new().await;
+    let missing = harness.root.path().join("missing.zip");
+    let missing = missing.to_string_lossy();
+    let matching = ["--match", "brindlewick"];
+    for (args, reason) in [
+        (
+            vec!["--near", "quixotic", "--within", "5"],
+            "--near and --within go with --match or --match-query",
+        ),
+        (
+            vec!["--within", "5"],
+            "--near and --within go with --match or --match-query",
+        ),
+        (
+            [&matching[..], &["--near", "quixotic"]].concat(),
+            "--near needs --within",
+        ),
+        (
+            [&matching[..], &["--within", "5"]].concat(),
+            "--within goes with --near",
+        ),
+        (
+            [&matching[..], &["--near", "quixotic", "--within", "0"]].concat(),
+            "--within must be a whole number from 1 to 50",
+        ),
+        (
+            [&matching[..], &["--near", "quixotic", "--within", "51"]].concat(),
+            "--within must be a whole number from 1 to 50",
+        ),
+        (
+            [&matching[..], &["--near", "quixotic", "--within", "777"]].concat(),
+            "--within must be a whole number from 1 to 50",
+        ),
+        (
+            [
+                &matching[..],
+                &["--near", "quixotic", "--within", "quixotic"],
+            ]
+            .concat(),
+            "--within must be a whole number from 1 to 50",
+        ),
+        (
+            [&matching[..], &["--near", "quixotic", "--within", " "]].concat(),
+            "--within",
+        ),
+        (
+            [&matching[..], &["--near", "BRINDLEWICK", "--within", "5"]].concat(),
+            "--near has the same words as a --match or --match-query term",
+        ),
+        (
+            [
+                &matching[..],
+                &["--near", "quixotic", "--near", "quix*otic", "--within", "5"],
+            ]
+            .concat(),
+            "--near (value 2 of 2) has a * that is not its last character",
+        ),
+    ] {
+        let run = harness
+            .run(&[&["export", "read", &missing][..], &args].concat())
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{args:?}");
+        let stderr = run.stderr();
+        assert!(stderr.contains(reason), "{args:?}: {stderr}");
+        for value in [
+            "quixotic",
+            "quix",
+            "brindlewick",
+            "BRINDLEWICK",
+            "777",
+            "missing.zip",
+        ] {
+            assert!(!stderr.contains(value), "{args:?}: {stderr}");
+        }
+        assert!(run.stdout().is_empty());
+    }
+}
+
+/// `nearMatched` and the counts are the same for every `--jobs`.
+#[tokio::test]
+async fn near_marks_are_the_same_for_every_jobs_value() {
+    let harness = Harness::new().await;
+    let all: Vec<(u32, Vec<u8>)> = (1..=40)
+        .map(|n| {
+            let body = format!("brindlewick {} invoice", gap((n % 7) as usize));
+            (n, note(&format!("Item {n}"), &body).build())
+        })
+        .collect();
+    let zip = items(&harness, &all);
+    let mut outputs = Vec::new();
+    for jobs in ["1", "16"] {
+        let run = harness
+            .run(&[
+                "export",
+                "read",
+                &zip,
+                "--match",
+                "brindlewick",
+                "--near",
+                "invoice",
+                "--within",
+                "3",
+                "--jobs",
+                jobs,
+            ])
+            .await;
+        outputs.push((run.stdout(), run.stderr()));
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    // Gaps 0 to 3 of each 7: n % 7 in 0..=3.
+    assert!(
+        outputs[0]
+            .1
+            .contains("of the 40 records with a term in the body, 23 have"),
+        "{}",
+        outputs[0].1
+    );
+}
+
+/// `nearMatched` is a boolean, which `--wrap-untrusted` leaves as it is,
+/// and a record replaced for a secret keeps it.
+#[tokio::test]
+async fn near_marks_are_not_wrapped_and_survive_replacement() {
+    let harness = Harness::new().await;
+    let args = |zip: &str| -> Vec<String> {
+        [
+            "export",
+            "read",
+            zip,
+            "--match",
+            "brindlewick",
+            "--near",
+            "invoice",
+            "--within",
+            "2",
+        ]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect()
+    };
+    let zip = items(&harness, &[(1, note("One", "brindlewick invoice").build())]);
+    let wrapped: Vec<String> = [vec!["--wrap-untrusted".to_owned()], args(&zip)].concat();
+    let wrapped: Vec<&str> = wrapped.iter().map(String::as_str).collect();
+    let run = harness.run(&wrapped).await;
+    assert_eq!(lines(&run)[0]["nearMatched"], true, "{}", run.stdout());
+    let mut message = note("One", "brindlewick invoice");
+    message
+        .attachments
+        .push(attachment("a.bin", &vec![0_u8; 43_210]));
+    let zip = items(&harness, &[(1, message.build())]);
+    let plain = args(&zip);
+    let plain: Vec<&str> = plain.iter().map(String::as_str).collect();
+    let run = harness
+        .run_with(&plain, |env, _| {
+            env.redactor.register("43210");
+        })
+        .await;
+    let record = &lines(&run)[0];
+    assert_eq!(record["error"], "redactionFailed", "{record}");
+    assert_eq!(record["nearMatched"], true, "{record}");
+}
+
+/// A record the reader refused unread, or whose text body was not read,
+/// has `nearMatched` null and is not counted.
+#[tokio::test]
+async fn a_record_not_read_has_no_near_mark() {
+    let harness = Harness::new().await;
+    let big = note("Big", &"brindlewick invoice ".repeat(2_000)).build();
+    let small = note("Two", "brindlewick invoice").build();
+    let limit = format!("{}", small.len() + 100);
+    let rtf_only = Message::note("Brindlewick invoice").with(RTF, P::Binary(vec![1, 2, 3]));
+    let zip = items(&harness, &[(1, big), (2, small), (3, rtf_only.build())]);
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--match",
+            "brindlewick",
+            "--near",
+            "invoice",
+            "--within",
+            "1",
+            "--max-entry-bytes",
+            &limit,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    assert_eq!(near_marks(&run), [Value::Null, json!(true), Value::Null]);
+    assert_eq!(lines(&run)[2]["error"], "rtfOnly");
+    assert!(
+        run.stderr()
+            .contains("of the 1 record with a term in the body, 1 has"),
+        "{}",
+        run.stderr()
+    );
+}
+
+/// The terms of `--match-query` are measured from, and `--within 50` is
+/// the largest distance taken.
+#[tokio::test]
+async fn match_query_terms_are_measured_from_up_to_fifty_words() {
+    let harness = Harness::new().await;
+    let zip = items(
+        &harness,
+        &[
+            (
+                1,
+                note("One", &format!("Pat Brindlewick {} invoice", gap(50))).build(),
+            ),
+            (
+                2,
+                note("Two", &format!("Pat Brindlewick {} invoice", gap(51))).build(),
+            ),
+            (3, note("Three", "invoice brindlewick").build()),
+        ],
+    );
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--match-query",
+            r#""pat brindlewick" AND kind:email"#,
+            "--near",
+            "invoice",
+            "--within",
+            "50",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    // The third item holds only part of the query's phrase.
+    assert_eq!(near_marks(&run), [json!(true), json!(false), json!(false)]);
+    assert!(
+        run.stderr()
+            .contains("of the 2 records with a term in the body, 1 has"),
+        "{}",
+        run.stderr()
+    );
 }

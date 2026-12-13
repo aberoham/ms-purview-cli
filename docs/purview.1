@@ -2277,6 +2277,10 @@ duplicate
 .Pq unfinished estimates for Cm estimate ; No unfinished item reports or item exports for Cm report No and Cm export create ,
 which otherwise fails with
 .Li ConcurrentOperation .
+Graph's operation records do not say which search an operation runs
+.Pq Observed ,
+so the check covers every search in the case; pass this flag when every
+operation listed is another search's.
 .It Fl -after-running
 Wait until the case has no unfinished operation of the same kind
 .Pq estimates for Cm estimate ; No item reports or item exports for Cm report No and Cm export create ,

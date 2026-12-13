@@ -224,7 +224,10 @@ if the case has an unfinished operation of the same kind (estimates for
 `--after-running` to wait for them to finish before planning and asking
 (conflicts with `--no-wait` and `--allow-concurrent`; a dry run does not
 wait; exits 5 at the deadline or 130 on Ctrl-C with nothing sent), or
-`--allow-concurrent` to start another.
+`--allow-concurrent` to start another. Graph's operation records do not
+say which search an operation runs (Observed), so another search's
+operation blocks too; pass `--allow-concurrent` only when you know every
+operation listed is another search's.
 
 Read the plan warnings too. On `estimate`, a query that ORs several terms
 or groups of terms warns that the estimate gives one total for the whole

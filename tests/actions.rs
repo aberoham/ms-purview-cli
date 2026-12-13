@@ -443,6 +443,10 @@ async fn an_estimate_not_yet_finished_needs_allow_concurrent() {
     let message = error["message"].as_str().unwrap();
     assert!(message.contains(OTHER_OP), "{message}");
     assert!(
+        message.contains("do not say which search an operation runs"),
+        "{message}"
+    );
+    assert!(
         !message.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003"),
         "{message}"
     );

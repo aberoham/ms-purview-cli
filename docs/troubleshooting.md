@@ -495,7 +495,10 @@ create`):
   create`). Wait for it with `purview operation get <case> <op> --wait`, pass
   `--after-running` to wait before planning (dry runs do not wait, and
   `--after-running` conflicts with `--no-wait`), or pass `--allow-concurrent`
-  to start another.
+  to start another. Graph's operation records do not say which search an
+  operation runs (Observed), so the check covers the whole case: pass
+  `--allow-concurrent` when you know every operation listed is another
+  search's.
 - **`TooLarge` and `VolumeUnchecked`**: run `purview estimate <case>
   <search>`, check `collection` and any volume warnings, then run `purview
   report` or `purview export create`.

@@ -18,8 +18,11 @@
 //!   own mailbox searched by their name and for busy shared mailboxes
 //!   (Observed, #15); a fixed count misses the same pattern in a modest
 //!   search. Both numbers are Assumptions. On a search over named
-//!   sources the hits are summed by source first, and one source alone
-//!   is not checked (`ShareOver`, #132).
+//!   sources the hits are summed by source first, one source alone is
+//!   not checked (`ShareOver`, #132), and the largest must also pass
+//!   halfway between an even split and every hit, since each person in a
+//!   chat holds a copy of it (Observed in field use; the halfway point is
+//!   an Assumption).
 //! - `max_export_size`, 10 GiB of `indexedItemsSize`: the size threshold
 //!   of the same report. An export held items on the order of gigabytes
 //!   for a few thousand items (Observed), and, with Teams context on,
@@ -453,9 +456,22 @@ impl Volume {
                         "'purview parse locations' on the estimate's zip, or result.volume \
                          under --json, names it"
                     };
+                    let even = match share {
+                        Some(share) if share.by_source => {
+                            let (tenths, exact) = even_split_tenths(share.of);
+                            format!(
+                                " and more than halfway between an even split and every hit \
+                                 ({}{}%)",
+                                if exact { "" } else { "about " },
+                                tenths_text(tenths)
+                            )
+                        }
+                        _ => String::new(),
+                    };
                     format!(
                         "warning: VOLUME: {holder} {} of the {} hits of {} {among} \
-                         ({}%){counted}, more than volume.warn_location_share ({}%); {names}",
+                         ({}%){counted}, more than volume.warn_location_share ({}%){even}; \
+                         {names}",
                         grouped(share.map_or(0, |share| share.hits)),
                         grouped(share.map_or(0, |share| share.total)),
                         share.map_or(0, |share| share.of),
@@ -489,7 +505,9 @@ impl Volume {
 /// equal largest, the first is named. `partial` says some location's hits
 /// are not known, so the total is of the hits counted. By source, the
 /// rows are first summed by their label, compared without regard to case,
-/// and "two or more" is of labels; a search over one source is skipped.
+/// and "two or more" is of labels; a search over one source is skipped,
+/// and the largest must also pass halfway between an even split and every
+/// hit (`over_even_split`).
 fn share_over_limit(
     limits: VolumeLimits,
     locations: &Locations,
@@ -500,6 +518,7 @@ fn share_over_limit(
         .rows
         .iter()
         .filter_map(|row| Some((row.location.as_str(), row.count?)));
+    let by_source = matches!(share_over, ShareOver::Sources(_));
     let counted: Vec<(&str, u64)> = match share_over {
         ShareOver::Locations => rows.collect(),
         ShareOver::Sources(sources) if sources < 2 => return Shared::Within,
@@ -549,6 +568,16 @@ fn share_over_limit(
     if hits_wide * 100 <= u128::from(limits.warn_location_share) * total_wide {
         return Shared::Within;
     }
+    // By source, an even split is the expected shape: every person in a
+    // chat holds a copy of each message in it, so two people searched
+    // for their conversations each hold about half (Observed, in field
+    // use). The share must also pass halfway between an even split and
+    // every hit: 75% of two sources, 66.7% of three, 55% of ten. That is
+    // always more than half, so under the default setting of 50% it is
+    // the bound that applies by source (Assumption).
+    if by_source && !over_even_split(hits_wide, total_wide, counted.len()) {
+        return Shared::Within;
+    }
     // Tenths of a percent, rounded up: 51 of 101 hits shows as 50.5%.
     let tenths = (hits_wide * 1000).div_ceil(total_wide);
     Shared::Over(Box::new(Over {
@@ -562,9 +591,29 @@ fn share_over_limit(
             total,
             of: counted.len(),
             partial,
-            by_source: matches!(share_over, ShareOver::Sources(_)),
+            by_source,
         }),
     }))
+}
+
+/// Whether `hits` of `total` is more than halfway between an even split
+/// of `of` sources and every hit: `hits / total > (of + 1) / (2 × of)`,
+/// compared exactly.
+fn over_even_split(hits: u128, total: u128, of: usize) -> bool {
+    let of = of as u128;
+    hits * 2 * of > (of + 1) * total
+}
+
+/// Halfway between an even split of `of` sources and every hit, in
+/// tenths of a percent rounded to the nearest, and whether that is exact:
+/// `(750, true)` for two sources, `(667, false)` for three. A share shown
+/// as 66.7% can pass a bound shown as about 66.7%.
+fn even_split_tenths(of: usize) -> (u64, bool) {
+    let of = of.max(1) as u64;
+    (
+        ((of + 1) * 1000 + of) / (2 * of),
+        ((of + 1) * 1000).is_multiple_of(2 * of),
+    )
 }
 
 /// What the share check found.
@@ -987,25 +1036,91 @@ mod tests {
         assert!(one.unchecked.is_empty());
         // Two sources, and the rows carry one label: one source's rows.
         assert!(!check(person(), 2).exceeded());
-        // No row is over half; the first label's two rows together are.
+        // No row is over half; the first label's two rows together hold
+        // 76 of 100, more than the 75% halfway between an even split of
+        // two sources and every hit.
         let mut rows = vec![
             named("a@contoso.example", 40),
-            named("b@contoso.example", 45),
+            named("b@contoso.example", 24),
         ];
-        rows.push(named("A@CONTOSO.example", 15));
+        rows.push(named("A@CONTOSO.example", 36));
         let two = check(rows.clone(), 2);
         let share = two.over[0].share.as_ref().unwrap();
         assert_eq!(
             (share.location.as_str(), share.hits, share.total, share.of),
-            ("a@contoso.example", 55, 100, 2)
+            ("a@contoso.example", 76, 100, 2)
         );
         assert!(share.by_source);
-        // The same rows by location: the largest row has 45 of 100.
+        assert!(two.warnings()[0].contains("halfway between an even split and every hit (75.0%)"));
+        // The same rows by location: the largest row has 40 of 100.
         let locations = Locations {
             rows,
             ..Locations::default()
         };
         assert!(!Volume::check(limits, Some(1), Some(1), Some(&locations), true).exceeded());
+        // A search over every mailbox names no halfway point.
+        let wide = Locations {
+            rows: vec![
+                named("a@contoso.example", 80),
+                named("b@contoso.example", 20),
+            ],
+            ..Locations::default()
+        };
+        let wide = Volume::check(limits, Some(1), Some(1), Some(&wide), true);
+        assert!(!wide.warnings()[0].contains("halfway"));
+        // Two people's conversations: each holds a copy of every message
+        // (Observed, in field use), so a near-even split is expected and
+        // not warned about, nor is exactly 75%.
+        let pair = |a, b| vec![named("a@contoso.example", a), named("b@contoso.example", b)];
+        assert!(!check(pair(52, 48), 2).exceeded());
+        assert!(!check(pair(75, 25), 2).exceeded());
+        assert!(check(pair(76, 24), 2).exceeded());
+        // Three sources: halfway is two thirds, compared exactly.
+        let three = |a| {
+            vec![
+                named("a@contoso.example", a),
+                named("b@contoso.example", (300 - a) / 2),
+                named("c@contoso.example", (300 - a) / 2),
+            ]
+        };
+        assert!(!check(three(200), 3).exceeded());
+        let over = check(three(202), 3);
+        assert!(over.exceeded());
+        assert!(over.warnings()[0].contains("(about 66.7%)"));
+        // 669 of 1,003 is 66.6999%: over two thirds, though both show as
+        // 66.7%, and 668 of 1,002 is exactly two thirds.
+        let rows = |a, b| {
+            vec![
+                named("a@contoso.example", a),
+                named("b@contoso.example", b),
+                named("c@contoso.example", b),
+            ]
+        };
+        assert!(check(rows(669, 167), 3).exceeded());
+        assert!(!check(rows(668, 167), 3).exceeded());
+        // Six sources round down: 583.3 tenths is shown as about 58.3%.
+        assert_eq!(even_split_tenths(6), (583, false));
+        assert_eq!(even_split_tenths(2), (750, true));
+        // A setting above halfway still applies by source: 80% of two.
+        let strict = VolumeLimits {
+            warn_location_share: 80,
+            ..limits
+        };
+        let strict_check = |a: u64, b: u64| {
+            let locations = Locations {
+                rows: pair(a, b),
+                ..Locations::default()
+            };
+            Volume::check_named(strict, (Some(1), Some(1)), Some(&locations), true, 2)
+        };
+        assert!(!strict_check(80, 20).exceeded());
+        assert!(strict_check(81, 19).exceeded());
+        // Ten sources: halfway is 55%, above the default setting of 50%.
+        let mut ten = vec![named("a@contoso.example", 55)];
+        ten.extend((0..9).map(|n| named(&format!("p{n}@contoso.example"), 5)));
+        assert!(!check(ten.clone(), 10).exceeded());
+        ten[0] = named("a@contoso.example", 56);
+        assert!(check(ten, 10).exceeded());
         // A source's sum past u64 is unchecked, and so is a missing file,
         // except over one source, where there is no check to make.
         let huge = check(vec![named("a", u64::MAX), named("a", 1), named("b", 1)], 2);

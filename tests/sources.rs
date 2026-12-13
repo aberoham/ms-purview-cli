@@ -547,6 +547,10 @@ async fn refused(harness: &Harness, args: &[&str]) -> Value {
     assert_eq!(error["code"], "SourceRefused", "{error}");
     let message = error["message"].as_str().unwrap();
     assert!(!message.contains("@contoso"), "{message}");
+    // Nothing else is printed that could hold an address either.
+    for output in [run.stdout(), run.stderr()] {
+        assert!(!output.contains("@contoso"), "{output}");
+    }
     error
 }
 
@@ -555,25 +559,41 @@ async fn a_person_the_directory_does_not_have_is_refused_by_position() {
     let harness = signed_in().await;
     ready(&harness).await;
     person(&harness, ALEX, ALEX_ID, None).await;
+    directory_lacks(&harness, SAM).await;
+    let error = refused(&harness, &named_create(&["--json", "--yes"])).await;
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("--person #2 matches no user"),
+        "{message}"
+    );
+    assert!(message.contains(DELETED_LEAVER), "{message}");
+}
+
+/// The fixed sentence the not-found refusal ends with.
+const DELETED_LEAVER: &str = "A person who has left and whose account was deleted cannot be \
+     named here: search their inactive mailbox in the Purview portal; nothing was sent";
+
+/// A directory with no user for `address`: the `mail` filter finds none, and
+/// the read by sign-in name answers 404 with Graph's text quoting the
+/// address, which the refusal must not repeat.
+async fn directory_lacks(harness: &Harness, address: &str) {
     Mock::given(method("GET"))
         .and(path("/v1.0/users"))
-        .and(query_param("$filter", format!("mail eq '{SAM}'")))
+        .and(query_param("$filter", format!("mail eq '{address}'")))
         .respond_with(json_response(200, page(Vec::new())))
         .mount(&harness.graph)
         .await;
     Mock::given(method("GET"))
-        .and(path(format!("/v1.0/users/{SAM}")))
+        .and(path(format!("/v1.0/users/{address}")))
         .respond_with(json_response(
             404,
-            json!({"error": {"code": "Request_ResourceNotFound", "message": "User not found"}}),
+            json!({"error": {
+                "code": "Request_ResourceNotFound",
+                "message": format!("Resource '{address}' does not exist")
+            }}),
         ))
         .mount(&harness.graph)
         .await;
-    let error = refused(&harness, &named_create(&["--json", "--yes"])).await;
-    assert!(error["message"]
-        .as_str()
-        .unwrap()
-        .starts_with("--person #2 matches no user"));
 }
 
 #[tokio::test]
@@ -1381,6 +1401,18 @@ fn add_alex() -> Vec<&'static str> {
     vec![
         "search", "source", "add", CASE, SEARCH, "--person", ALEX, "--json", "--yes",
     ]
+}
+
+#[tokio::test]
+async fn source_add_refuses_a_person_the_directory_does_not_have() {
+    let harness = signed_in().await;
+    ready_for_person_add(&harness).await;
+    get(&harness, &sources_path(SEARCH), page(Vec::new())).await;
+    directory_lacks(&harness, ALEX).await;
+    let error = refused(&harness, &add_alex()).await;
+    let message = error["message"].as_str().unwrap();
+    assert!(message.starts_with("--person matches no user"), "{message}");
+    assert!(message.contains(DELETED_LEAVER), "{message}");
 }
 
 #[tokio::test]

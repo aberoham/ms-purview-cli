@@ -132,8 +132,8 @@ impl Serialize for TeamsConversations {
 }
 
 /// `POST …/searches/{search}/exportResult` (`docs/SPEC.md` section 7.5):
-/// every hit, from the locations with hits, as `.msg` files with the
-/// item report beside them.
+/// every hit, from the locations with hits, as `.msg` files (or, with
+/// `--format pst`, `.pst` files) with the item report beside them.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportResultRequest<'a> {
@@ -143,7 +143,7 @@ pub struct ExportResultRequest<'a> {
     pub export_criteria: SearchHits,
     pub export_location: ResponsiveLocations,
     pub additional_options: ExportOptions,
-    pub export_format: MsgFormat,
+    pub export_format: ExportFormat,
 }
 
 /// An export's `additionalOptions`: the report always, and the
@@ -165,13 +165,30 @@ impl Serialize for ExportOptions {
     }
 }
 
-/// Serialises only as `"msg"`: the format `export read` reads.
+/// An export's `exportFormat`: `msg`, the format `export read` reads, or
+/// `pst`, one or more `.pst` files per mailbox (Docs). It serialises only
+/// as one of the two; `eml`, which the documentation calls deprecated, is
+/// never sent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct MsgFormat;
+pub enum ExportFormat {
+    #[default]
+    Msg,
+    Pst,
+}
 
-impl Serialize for MsgFormat {
+impl ExportFormat {
+    /// The value sent, also shown in the plan.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Msg => "msg",
+            Self::Pst => "pst",
+        }
+    }
+}
+
+impl Serialize for ExportFormat {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str("msg")
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -215,7 +232,7 @@ mod tests {
             export_criteria: SearchHits,
             export_location: ResponsiveLocations,
             additional_options: ExportOptions::TeamsAndReport,
-            export_format: MsgFormat,
+            export_format: ExportFormat::Msg,
         })
         .unwrap();
         assert_eq!(
@@ -234,11 +251,39 @@ mod tests {
             export_criteria: SearchHits,
             export_location: ResponsiveLocations,
             additional_options: ExportOptions::ReportOnly,
-            export_format: MsgFormat,
+            export_format: ExportFormat::Msg,
         })
         .unwrap();
         assert_eq!(body["additionalOptions"], "includeReport");
         assert_eq!(body["description"], "why");
+    }
+
+    #[test]
+    fn an_export_body_asks_for_pst_only_when_told_to() {
+        let body = |format| {
+            serde_json::to_value(ExportResultRequest {
+                display_name: "n",
+                description: None,
+                export_criteria: SearchHits,
+                export_location: ResponsiveLocations,
+                additional_options: ExportOptions::ReportOnly,
+                export_format: format,
+            })
+            .unwrap()
+        };
+        assert_eq!(ExportFormat::default(), ExportFormat::Msg);
+        assert_eq!(body(ExportFormat::default())["exportFormat"], "msg");
+        let pst = body(ExportFormat::Pst);
+        assert_eq!(
+            pst,
+            json!({
+                "displayName": "n",
+                "exportCriteria": "searchHits",
+                "exportLocation": "responsiveLocations",
+                "additionalOptions": "includeReport",
+                "exportFormat": "pst",
+            })
+        );
     }
 
     #[test]

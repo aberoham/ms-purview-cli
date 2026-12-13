@@ -674,3 +674,126 @@ async fn a_copilot_conversation_left_out_is_counted_but_not_listed() {
     assert!(!stderr.contains("not read, so look at each"), "{stderr}");
     assert!(!stderr.contains("'purview export attachment"), "{stderr}");
 }
+
+/// `export attachment --json` on `zip` and `entry`, writing into `out`.
+async fn attachment_run(harness: &Harness, zip: &str, entry: &str, out: &std::path::Path) -> Run {
+    let out_text = out.to_string_lossy().into_owned();
+    harness
+        .run(&[
+            "--json",
+            "export",
+            "attachment",
+            zip,
+            "--entry",
+            entry,
+            "--out",
+            &out_text,
+        ])
+        .await
+}
+
+/// The refusal's code and message, checked to name no file and nothing
+/// written.
+fn pst_refusal(run: &Run, zip: &str, out: &std::path::Path) -> String {
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "PstPart", "{error}");
+    let message = error["message"].as_str().unwrap().to_owned();
+    assert!(!message.contains(zip), "{message}");
+    assert_eq!(std::fs::read_dir(out).unwrap().count(), 0);
+    message
+}
+
+#[tokio::test]
+async fn export_attachment_refuses_a_part_of_a_pst_export_before_reading_an_entry() {
+    let harness = Harness::new().await;
+    let out = harness.root.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    // A part of `.pst` files, in any case.
+    for (n, name) in ["Exchange/mailbox-alex.001.pst", "Exchange/ALEX.001.PST"]
+        .into_iter()
+        .enumerate()
+    {
+        let zip = write_zip(
+            &harness,
+            &format!("PSTs.00{n}.export.zip"),
+            items_zip(&[(name, b"!BDN".to_vec())]),
+        );
+        let run = attachment_run(&harness, &zip, ENTRY, &out).await;
+        let message = pst_refusal(&run, &zip, &out);
+        assert!(message.contains("belongs to a PST export"), "{message}");
+        assert!(message.contains("export attachment"), "{message}");
+        assert!(message.contains("--format msg"), "{message}");
+    }
+
+    // The items part of a PST export holds no `.pst` file (Observed: a
+    // Teams transcript); the manifest beside it lists the PST part.
+    const CASE: &str = "00000000-0000-4000-8000-000000000001";
+    const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
+    let dir = harness.root.path().join("export");
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = "Items.1.001.export.zip";
+    let zip_path = dir.join(part);
+    std::fs::write(
+        &zip_path,
+        items_zip(&[(
+            "Exchange/alex@contoso.example/TeamsMessagesData/item.html",
+            b"<html></html>".to_vec(),
+        )]),
+    )
+    .unwrap();
+    let size = std::fs::metadata(&zip_path).unwrap().len();
+    let entry = |server: &str, size: u64| {
+        serde_json::json!({
+            "caseId": CASE,
+            "operationId": OP,
+            "action": "export",
+            "serverFileName": server,
+            "fileName": server,
+            "size": size,
+            "sha256": "00",
+            "downloadedAt": "2026-07-01T09:00:00Z"
+        })
+    };
+    let manifest = serde_json::json!({
+        "version": 1,
+        "files": [entry(part, size), entry("PSTs.001.export.zip", 10)],
+    });
+    std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    let zip = zip_path.to_string_lossy().into_owned();
+    let run = attachment_run(&harness, &zip, ENTRY, &out).await;
+    let message = pst_refusal(&run, &zip, &out);
+    assert!(message.contains("belongs to a PST export"), "{message}");
+}
+
+#[tokio::test]
+async fn export_attachment_refuses_a_pst_entry_in_any_zip() {
+    let harness = Harness::new().await;
+    // A zip with a `.msg` item is not a PST export's part, but its `.pst`
+    // entry is still not read.
+    let zip = write_zip(
+        &harness,
+        "Items.1.001.export.zip",
+        items_zip(&[
+            (
+                ENTRY,
+                with_attachments(Message::note("Image"), vec![png()]).build(),
+            ),
+            ("Exchange/mailbox.001.PST", b"!BDN".to_vec()),
+        ]),
+    );
+    let out = harness.root.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    for entry in ["Exchange/mailbox.001.PST", "Exchange/absent.pst"] {
+        let run = attachment_run(&harness, &zip, entry, &out).await;
+        let message = pst_refusal(&run, &zip, &out);
+        assert!(
+            message.contains("the entry given to --entry is a PST file"),
+            "{message}"
+        );
+        assert!(!message.contains("mailbox"), "{message}");
+    }
+    // The `.msg` item beside it is read as before.
+    let run = attachment_run(&harness, &zip, ENTRY, &out).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+}

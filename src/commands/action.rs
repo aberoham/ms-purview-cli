@@ -990,11 +990,38 @@ pub struct ItemsGate {
     pub source: String,
     /// `--max-size`.
     pub max_size: Option<u64>,
+    /// Set only by `report_only`: no part beyond the report is downloaded,
+    /// whatever the limits say.
+    pub report_only: bool,
 }
 
 impl ItemsGate {
+    /// The gate of `export create --format pst` until a PST export made by
+    /// the tool is observed (`docs/SPEC.md` section 3.5): the report part
+    /// is downloaded and counted, and every other part is refused before
+    /// any limit is looked at, so that neither the latest estimate nor the
+    /// `volume` settings can open the second fetch.
+    pub fn report_only() -> Self {
+        Self {
+            max_items: None,
+            source: "--format pst downloads the report part only, until a PST export made by \
+                     this tool has been observed to list one report row per exported item"
+                .to_owned(),
+            max_size: None,
+            report_only: true,
+        }
+    }
+
     /// The plan's preflight line.
     pub fn plan_line(&self) -> String {
+        if self.report_only {
+            return format!(
+                "items download: none; the report part alone is downloaded and counted, because \
+                 {}. The PSTs.* and Items.* parts are not downloaded: once the export has \
+                 finished, 'purview download <case> <op>' fetches them",
+                self.source
+            );
+        }
         let size = self.max_size.map_or(String::new(), |size| {
             format!(
                 ", and the items parts total at most {} (--max-size)",
@@ -1021,6 +1048,9 @@ impl ItemsGate {
     fn refusal(&self, counted: &ExportCount) -> Option<String> {
         if counted.parts == 0 {
             return None;
+        }
+        if self.report_only {
+            return Some(self.source.clone());
         }
         let Some(max_items) = self.max_items else {
             return Some(format!("no item limit is set: {}", self.source));
@@ -1700,11 +1730,14 @@ impl Finished {
 pub const NO_EVIDENCE_FILE: &str =
     "the operation lists no file that can hold its evidence (for an export, a Reports- file)";
 
-/// Whether `name` is an export's items part (`Items.….zip`, Observed),
-/// which holds item content and is never fetched or read as evidence.
-pub fn is_items_part(name: &str) -> bool {
+/// Whether `name` is an export's content part, which holds item content
+/// and is never fetched or read as evidence: an items part (`Items.….zip`,
+/// Observed) or a part of `.pst` files (`PSTs.….zip`, Observed, one export
+/// not made by this tool), in any ASCII case. Nothing is asked of the text
+/// between prefix and suffix, so `Items.zip` is a content part too.
+pub fn is_content_part(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.starts_with("items.") && lower.ends_with(".zip")
+    (lower.starts_with("items.") || lower.starts_with("psts.")) && lower.ends_with(".zip")
 }
 
 /// The one rule for which files of a finished operation may hold the
@@ -1819,6 +1852,64 @@ mod or_terms_tests {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_pst_part_is_content_and_no_items_never_fetches_it() {
+        use super::super::download::Keep;
+        for name in [
+            "PSTs.001.export 2026-01-05 0900Z.zip",
+            "psts.001.EXPORT.ZIP",
+            "Items.1.001.export.zip",
+            "Items.zip",
+        ] {
+            assert!(is_content_part(name), "{name}");
+            assert!(!Keep::NoItems.allows(name), "{name}");
+            assert!(!Keep::Reports.allows(name), "{name}");
+            assert!(Keep::Every.allows(name), "{name}");
+            assert!(beyond_report(name), "{name}");
+        }
+        for name in [
+            "Reports-export-2026-01-05.zip",
+            "PSTs.001.export.zip.part",
+            "Exchange/mailbox.001.pst",
+        ] {
+            assert!(!is_content_part(name), "{name}");
+            assert!(Keep::NoItems.allows(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_report_only_gate_refuses_every_part_beyond_the_report_before_any_limit() {
+        let gate = ItemsGate::report_only();
+        // Counts and sizes that any limit would allow change nothing.
+        let counted = ExportCount {
+            items: Some(1),
+            parts: 2,
+            bytes: Some(1),
+            ..Default::default()
+        };
+        let why = gate.refusal(&counted).unwrap();
+        assert!(
+            why.contains("--format pst downloads the report part only"),
+            "{why}"
+        );
+        // Nothing beyond the report: nothing to refuse.
+        assert_eq!(gate.refusal(&ExportCount::default()), None);
+        // A limit that would allow the parts does not open them either.
+        let limited = ItemsGate {
+            max_items: Some(10),
+            max_size: None,
+            ..ItemsGate::report_only()
+        };
+        assert_eq!(limited.refusal(&counted), Some(why));
+        let line = gate.plan_line();
+        assert!(line.contains("items download: none"), "{line}");
+        assert!(line.contains("'purview download <case> <op>'"), "{line}");
+        assert!(!line.contains("--max-items"), "{line}");
+        assert!(!line.contains("--max-size"), "{line}");
+        assert_eq!(gate.max_items, None);
+        assert_eq!(gate.max_size, None);
+    }
+
     /// A report part whose items file holds `rows`, each an Internet
     /// message ID and an item class; rows with one ID are one item.
     fn report_part(rows: &[(&str, &str)]) -> tempfile::NamedTempFile {
@@ -1907,6 +1998,7 @@ mod tests {
             max_items: Some(4),
             source: "--max-items".into(),
             max_size: None,
+            report_only: false,
         };
         let shown = count.to_json(&gate, false);
         assert_eq!(shown["uniqueItems"], Value::Null);

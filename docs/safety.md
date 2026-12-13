@@ -90,7 +90,7 @@ build if `PATCH`, `PUT` or `DELETE` appears anywhere in the crate, or if an
 HTTP POST is built anywhere outside `GraphClient::send_write` and the identity
 platform's token and device-code client (`src/auth.rs`).
 The hold commands designed for phase 8 would change this rule; see "Designed,
-not built: holds and PST export" below.
+not built: holds" below.
 
 Under JavaScript Object Notation (JSON) output (`--json`), exit 0 prints
 `{"results": {"applied", "plan", "result"}, "count": 1}`, with `applied` false
@@ -496,6 +496,25 @@ an items part, and gives a `trash` command for it (on Windows, it says
 to delete the folder in File Explorer). Remove the folder when
 the work is done.
 
+`export create --format pst` asks Graph for the mail as `.pst` files in
+`PSTs.*` parts; the default, `--format msg`, sends the body as before. How
+many files one mailbox fills is not yet observed, and neither is whether a
+PST export's report still counts one row per exported item. Until a live
+check confirms that, `--format pst` downloads only the report part, whatever
+the latest estimate or the `volume` settings would allow: its gate refuses
+every other part before it looks at any limit, and the command exits 4 with
+`ItemsNotDownloaded` and the `download` command for the rest. `--max-items`
+and `--max-size` are refused with it, before sign-in. The plan says that
+`export index`, `export read` and `export attachment` do not read PST parts,
+and `case close` counts a `PSTs.*` part as message content.
+
+`export index` and `export read` refuse a part of a PST export with
+`PstPart`, from its entry names, and a report of one from the report's
+`Target path` column, before they write anything. `export attachment`
+refuses the same parts, reading the `manifest.json` beside the zip as they
+do, and also refuses any `--entry` whose name ends in `.pst`, in any zip,
+before it reads an entry. None of them names a file in the error.
+
 `purview operation get <case> <op> --check` runs the same collection
 check on an existing operation, downloading its evidence file into the
 data directory; a later `download` reuses that file.
@@ -528,13 +547,14 @@ candidate: check it with `purview case get` or `purview search get` before
 running the command again. Purview may not list a new case, search or
 operation at once.
 
-## Designed, not built: holds and PST export
+## Designed, not built: holds
 
 This section describes rules for commands that do not exist yet, apart from the
-read-only `hold list` and `hold get`. They are designed in
-`docs/SPEC.md` (section 6.10 for holds, section 3.5 for `export create --format`) and
-planned as phases 8 and 9. Until they ship, everything above still holds: the tool places,
-changes and releases no hold, and `export create` asks for `.msg` only.
+read-only `hold list` and `hold get`. They are designed in `docs/SPEC.md` section 6.10 and
+planned as phase 8. Until they ship, everything above still holds: the tool places, changes
+and releases no hold. Phase 9's `export create --format` is built in report-only mode and
+described above; the live check that would let it download a PST export's other parts
+(PR 9.0) has not been done.
 
 ### Holds (phase 8)
 
@@ -632,23 +652,6 @@ forbidden everywhere.
 
 **`case close`.** It still refuses a case with any hold, because closing a case turns its
 holds off without these checks. Its message will name `purview hold release`.
-
-### PST export (phase 9)
-
-- `export create --format pst` asks Graph for the mail as `.pst` files. How many files one
-  mailbox fills is not yet observed. The plan says that `export index`, `export read` and
-  `export attachment` do not read PST parts.
-- `export index` and `export read` refuse a part of a PST export with `PstPart`, from its
-  entry names, and a report of one from the report's `Target path` column, before they
-  write anything. `export attachment` gains the same refusal of a part, reading the
-  `manifest.json` beside the zip as they do, and also refuses any `--entry` whose name ends
-  in `.pst`, in any zip, before reading it. None of them names a
-  file in the error.
-- The item limit, the size limit and the collection check apply to a PST export as to a
-  `.msg` one. Until a live check confirms that a PST export's report still counts one row
-  per exported item, `--format pst` downloads only the report part, whatever the latest
-  estimate or the `volume` settings would allow, and prints the `download` command for the
-  rest; `--max-items` and `--max-size` are refused with it.
 
 ## The guard against generic tenant-wide searches
 

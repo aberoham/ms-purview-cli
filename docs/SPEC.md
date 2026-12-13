@@ -1055,7 +1055,10 @@ Settled in PR 4.1:
   whatever operation the `Location` header named. The volume warning is not repeated by the
   check.
 
-Designed, not built (phase 9, issue #60): PST export.
+PST export (phase 9, issue #60). PR 9.1 built what follows in report-only mode: the flag,
+`ExportFormat`, the plan, `is_content_part`, the readers' refusals and the report-only
+gate. PR 9.0's live check has not been done, so nothing below is Observed for an export
+made by the tool, and the rule that lifts report-only mode is still designed.
 
 - **Graph (Docs, "ediscoverySearch: exportResult" and "ediscoverySearchExportOperation
   resource type", read 13 December 2026).** `exportFormat` is required and takes `pst`
@@ -1075,7 +1078,7 @@ Designed, not built (phase 9, issue #60): PST export.
   `teamsAndYammerConversations,includeReport`, the tool's body. That Graph accepts the
   tool's body with `pst` is Not checked.
 - **What a PST export holds (Observed, one export not made by this tool (Derived: the
-  tool asks only for `.msg`); `export index` below).** A `PSTs.001.<export name>.zip` part holds
+  tool asked only for `.msg` then); `export index` below).** A `PSTs.001.<export name>.zip` part holds
   `Exchange/<mailbox>.001.pst` files; the same export's `Items.1.001.<export name>.zip` part
   held only a Teams transcript; the report part's `Target path` puts each mail item inside
   a `.pst` in the `PSTs.` part. Learn's enum text says "Individual .pst files for each
@@ -1087,7 +1090,7 @@ Designed, not built (phase 9, issue #60): PST export.
   variable and no `config.json` default: like the Teams context choice (section 6.6), the
   format belongs to one export, and no action flag has a `PURVIEW_*` variable: the
   variables belong to the global flags (section 3.1) and to `auth login`'s `--client-id`
-  and `--tenant-id` (Derived, from the code). `ExportResultRequest.export_format` becomes
+  and `--tenant-id` (Derived, from the code). `ExportResultRequest.export_format` is
   `ExportFormat`, which serialises only as `msg` or `pst` (section 7.5); `eml` is never
   sent. The rest of the body is unchanged.
 - **Plan.** Shows the format. With `pst` it adds: "Mail is delivered as .pst files in PSTs.*
@@ -1144,6 +1147,22 @@ Designed, not built (phase 9, issue #60): PST export.
 - **Out of scope here.** `--include-partially-indexed` and `--advanced-indexing` (issue #60)
   are a separate item, since what partially indexed items add to a report's rows is not
   observed. Further `additionalOptions` values come only as each is observed.
+
+Settled in PR 9.1:
+- Without `--format`, or with `--format msg`, the body, the plan and its digest are as
+  before. The `.msg` plan shows its format as it did, in the effects (".msg files") and the
+  body's `exportFormat`. A `pst` plan adds the preflight line `export format: pst
+  (exportFormat pst)` and the warning above, and its effects say that mail comes as `.pst`
+  files in `PSTs.*` parts and that only the report part is downloaded.
+- `--max-items` or `--max-size` with `--format pst` is refused in `cli` before sign-in,
+  naming the flags only. An unknown `--format` value is Clap's error, without the value.
+- The report-only gate's plan line names `purview download <case> <op>`; the
+  `ItemsNotDownloaded` reason after the export names the full command, as for a `.msg`
+  export over its limit. `result.items.maxItems` is `null`.
+- `export attachment` refuses an `--entry` ending in `.pst` before it opens the zip, then
+  opens the zip through `export::index::Parts` and refuses a PST export's part, both before
+  it reads an entry. A `manifest.json` beside the zip that cannot be read is a warning on
+  stderr, as in `export index`.
 
 #### `purview operation list <case>` (read)
 
@@ -4794,8 +4813,13 @@ pub struct ExportResultRequest<'a> {
     pub export_criteria: &'static str,
     pub export_location: &'static str,
     pub additional_options: &'static str, // "teamsAndYammerConversations,includeReport" or "includeReport"
-    pub export_format: MsgFormat,         // serialises only as "msg"
+    pub export_format: ExportFormat,      // serialises only as "msg" (the default) or "pst"
 }
+
+/// Built in PR 9.1. Serialises only as "msg" or "pst"; "eml" is deprecated (Docs) and never
+/// sent.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum ExportFormat { #[default] Msg, Pst }
 ```
 
 Since phase 7, `CreateSearch` keeps `AllTenantMailboxes`, since a search with sources is
@@ -4805,7 +4829,7 @@ serialises as exactly one of
 "mailbox"}` or `{"@odata.type": "microsoft.graph.security.siteSource", "site": {"webUrl":
 …}}`; no other source type exists in the crate.
 
-Designed, not built (phases 8 and 9):
+Designed, not built (phase 8):
 
 ```rust
 /// Phase 8. No contentQuery: the hold holds all content in its sources.
@@ -4816,13 +4840,9 @@ pub struct CreateHold<'a> { pub display_name: &'a str, pub description: &'a str 
 /// send it (Docs): {"email": …, "includedSources": "mailbox"} or {"site": {"webUrl": …}},
 /// with no @odata.type. Whether Graph also accepts @odata.type here is Not checked.
 pub enum HoldSource<'a> { Mailbox { email: &'a str }, Site { web_url: &'a str } }
-
-/// Phase 9. Serialises only as "msg" or "pst"; "eml" is deprecated (Docs) and never sent.
-#[derive(Debug, Clone, Copy, Default)]
-pub enum ExportFormat { #[default] Msg, Pst }
 ```
 
-`ExportResultRequest.export_format` becomes `ExportFormat`. `HoldSource` is a separate type
+`HoldSource` is a separate type
 from `AdditionalSource`, so a search body cannot be sent to a hold route or the reverse.
 
 ### 7.6 Report and export types
@@ -5744,11 +5764,12 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. The design
 
 **Release:** the next minor version after the PR that completes the phase.
 
-### Phase 9: PST export (designed, not built)
+### Phase 9: PST export (PR 9.1 built; PR 9.0 not done)
 
 Issue #60. The maintainer approved writing this design, which was written on 13 December
 2026 for review: `export create --format pst`. Section 3.5 (`export create`) and section
-7.5 describe it.
+7.5 describe it. PR 9.1 built `--format` in report-only mode, since PR 9.0's live check has
+not been done; sections 3.5 and 7.5 describe it as built.
 
 **PR 9.0: Observation: a PST export made by the tool.**
 - Scope: live check only, on a small named search in a case created for the check, with a
@@ -5762,7 +5783,7 @@ Issue #60. The maintainer approved writing this design, which was written on 13 
     part).
 - Records each result in `docs/api-notes.md`, with counts only.
 
-**PR 9.1: `export create --format`.**
+**PR 9.1: `export create --format` (built, report-only mode).**
 - Scope: the flag, `ExportFormat`, the plan line, `is_content_part`, the `PstPart` message
   (`pst_export`), `export attachment` opened through `export::index::Parts` with both
   refusals, `--max-items` and `--max-size` refused with `--format pst` until PR 9.0, the manual page and `SKILL.md`. If PR 9.0 has not

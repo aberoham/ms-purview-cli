@@ -12,7 +12,9 @@
 //! it, and a PDF's result names the active-content markers found in it.
 //! The attachment's own name decides nothing: the file is named from the
 //! entry and the index, with the extension of the kind found, and an
-//! existing file is never replaced.
+//! existing file is never replaced. A part of a PST export, and an
+//! `--entry` that names a `.pst` file, are refused before any entry is
+//! read (`PstPart`).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -189,7 +191,20 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &AttachmentRequest) -
         total_bytes: u64::MAX,
         ratio: MAX_RATIO,
     };
-    let mut zip = ZipReader::open(&request.zip, limits)?;
+    // A `.pst` entry is refused in any zip, a mixed one included, before
+    // the zip is read.
+    if crate::export::index::is_pst_entry(&request.entry) {
+        return Err(crate::export::index::pst_entry());
+    }
+    // Opened as `export index` and `export read` open a part, so that the
+    // `manifest.json` beside it can show a part of a PST export.
+    let mut parts = crate::export::index::Parts::default();
+    let (file, _part, in_pst_export) = parts.open(&request.zip)?;
+    let mut zip = ZipReader::from_file(file, limits).map_err(|error| match error {
+        PurviewError::Io(io) => crate::export::index::unreadable_zip(io),
+        other => other,
+    })?;
+    crate::export::index::refuse_pst_part(zip.names(), in_pst_export)?;
     // The entry is matched exactly, as `export read` writes it; it is not
     // repeated in a message, since it is a name from the zip.
     let Some(at) = zip.names().iter().position(|name| *name == request.entry) else {
@@ -267,6 +282,10 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &AttachmentRequest) -
         "activeContent": (kind == Kind::Pdf).then_some(&markers),
         "caution": caution,
     });
+    // Written on success only: a failure under --json leaves stderr empty.
+    for warning in parts.warnings() {
+        let _ = writeln!(env.stderr, "warning: {warning}");
+    }
     let _ = writeln!(env.stderr, "warning: {caution}");
     if output.format == OutputFormat::Json {
         return Ok(Produced::success(Some(output.untrusted_json_value(

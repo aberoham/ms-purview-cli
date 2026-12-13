@@ -7,8 +7,9 @@
 //! `…/exportResult`; then, unless `--no-wait`, the operation is polled to
 //! its end, and, unless `--no-download`, its files are downloaded and the
 //! report's `Locations` file read for the collection check. An export's
-//! report is its `Reports-…zip` part; its `Items.*.zip` parts are item
-//! content, downloaded and never read here. `report --profile` then reads
+//! report is its `Reports-…zip` part; its `Items.*.zip` and `PSTs.*.zip`
+//! parts are item content, downloaded and never read here. With `--format
+//! pst` only the report part is downloaded (`ItemsGate::report_only`). `report --profile` then reads
 //! the report's items for `report::profile`.
 
 use std::io::Write;
@@ -26,7 +27,7 @@ use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, WriteResponse};
 use crate::kql::GuardConfig;
 use crate::model::requests::{
-    ExportOptions, ExportReportRequest, ExportResultRequest, MsgFormat, ResponsiveLocations,
+    ExportFormat, ExportOptions, ExportReportRequest, ExportResultRequest, ResponsiveLocations,
     SearchHits, TeamsConversations,
 };
 use crate::model::valid::{CaseKey, SearchKey, SearchRef};
@@ -51,6 +52,12 @@ const CLOCK_SKEW: chrono::Duration = chrono::Duration::minutes(5);
 /// Candidates reconciliation reads one by one to tell a report from an
 /// export (`docs/SPEC.md` section 6.7).
 const RESOLVE_AT_MOST: usize = 10;
+/// The plan's warning for `export create --format pst` (`docs/SPEC.md`
+/// section 3.5).
+const PST_WARNING: &str = "Mail is delivered as .pst files in PSTs.* parts. export index, \
+                           export read and export attachment do not read PST parts; open them \
+                           in a mail client, or export again with --format msg to read items \
+                           here.";
 /// The rows per estimated item seen in item reports with Teams context on
 /// (`docs/SPEC.md` section 6.6; Observed, one tenant).
 const ROWS_PER_ITEM: (u64, u64) = (10, 37);
@@ -114,9 +121,12 @@ pub struct ReportFlags {
     pub strict: bool,
     /// `--profile`, which `report` alone has.
     pub profile: bool,
-    /// `--max-items` and `--max-size`, which `export create` alone has.
+    /// `--max-items` and `--max-size`, which `export create` alone has;
+    /// `cli` refuses both with `--format pst`.
     pub max_items: Option<u64>,
     pub max_size: Option<u64>,
+    /// `--format`, which `export create` alone has; `msg` for `report`.
+    pub format: ExportFormat,
     pub timing: Timing,
     pub out: Option<PathBuf>,
 }
@@ -225,6 +235,13 @@ impl Report {
 
     fn teams_context(&self) -> bool {
         self.flags.teams_context
+    }
+
+    /// Whether only the export's report part may be downloaded: `export
+    /// create --format pst`, until a PST export made by the tool is
+    /// observed (`docs/SPEC.md` section 3.5).
+    fn report_only(&self) -> bool {
+        self.flags.collect == Collect::Export && self.flags.format == ExportFormat::Pst
     }
 
     /// The size factor for this run's export settings and `query`.
@@ -802,6 +819,7 @@ fn items_gate(
         max_items,
         source,
         max_size,
+        report_only: false,
     }
 }
 
@@ -880,9 +898,12 @@ impl WriteCommand for Report {
     }
 
     fn volume_use(&self) -> VolumeUse {
-        // The ratio is read only when it sets the item limit.
+        // The ratio is read only when it sets the item limit, which a
+        // report-only export never has.
         match self.flags.collect {
-            Collect::Export if self.downloads() && self.flags.max_items.is_none() => {
+            Collect::Export
+                if self.downloads() && self.flags.max_items.is_none() && !self.report_only() =>
+            {
                 VolumeUse::Export
             }
             _ => VolumeUse::ExportSize,
@@ -1052,8 +1073,15 @@ impl WriteCommand for Report {
             Collect::Report => warnings.push(row_warning(&basis, growth)),
             Collect::Export => warnings.extend(export_warnings(&basis, teams_context, growth)),
         }
+        if self.report_only() {
+            warnings.push(PST_WARNING.into());
+        }
         warnings.push(EXPIRY_WARNING.into());
+        let report_only = self.report_only();
         self.gate = (collect == Collect::Export && self.downloads()).then(|| {
+            if report_only {
+                return ItemsGate::report_only();
+            }
             items_gate(
                 &basis,
                 self.flags.max_items,
@@ -1102,7 +1130,7 @@ impl WriteCommand for Report {
                     } else {
                         ExportOptions::ReportOnly
                     },
-                    export_format: MsgFormat,
+                    export_format: self.flags.format,
                 })?,
                 WriteRoute::ExportResult(case, search.id),
             ),
@@ -1120,6 +1148,26 @@ impl WriteCommand for Report {
                  hold."
                     .into(),
             ],
+            Collect::Export if self.report_only() => {
+                let mut effects = vec![format!(
+                    "Runs search {} over {}, and adds an export operation to case {case} that \
+                     collects a copy of every item found, with its message body and \
+                     attachments: mail as .pst files in PSTs.* parts, and the item report \
+                     beside them.",
+                    search.id,
+                    checked.scope_text()
+                )];
+                if self.downloads() {
+                    effects.push(
+                        "Downloads the export's report part only, into the directory the result \
+                         names; the PSTs.* and Items.* parts stay in Purview until 'purview \
+                         download' fetches them."
+                            .into(),
+                    );
+                }
+                effects.push("Changes no mailbox and places no hold.".into());
+                effects
+            }
             Collect::Export => {
                 let mut effects = vec![format!(
                     "Runs search {} over {}, and adds an export operation to case {case} that \
@@ -1183,6 +1231,10 @@ impl WriteCommand for Report {
                     self.gate
                         .as_ref()
                         .map(|gate| Value::String(gate.plan_line())),
+                )
+                .chain(
+                    self.report_only()
+                        .then(|| Value::String("export format: pst (exportFormat pst)".into())),
                 )
                 .chain([
                     Value::String(teams_line.into()),

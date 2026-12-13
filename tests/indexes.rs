@@ -1012,3 +1012,25 @@ async fn a_csv_that_is_not_an_items_file_is_skipped_not_refused() {
         "export index: 1 entry listed; 1 other entry skipped\n"
     );
 }
+
+#[tokio::test]
+async fn the_pst_refusal_names_every_msg_reader_and_export_create_format_msg() {
+    let dir = tempfile::tempdir().unwrap();
+    let part = zip_at(
+        &dir.path().join("PSTs.001.export.zip"),
+        &[("Exchange/mailbox.001.pst".to_owned(), b"!BDN".to_vec())],
+    );
+    for command in ["index", "read"] {
+        let run = run(dir.path(), &["--json", "export", command, path(&part)]).await;
+        assert_eq!(run.code, 1, "{command}");
+        let error = &run.document.unwrap()["error"];
+        assert_eq!(error["code"], "PstPart", "{command}");
+        assert_eq!(
+            error["message"],
+            "an items zip or report given belongs to a PST export: export index, export read \
+             and export attachment read exports of .msg items only. Make one with purview \
+             export create --format msg, the default",
+            "{command}"
+        );
+    }
+}

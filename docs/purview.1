@@ -3362,6 +3362,12 @@ General failure without a narrower code: invalid arguments, configuration, or
 environment variable; network, I/O, JSON, or credential-store error; non-object
 Graph body; or a refresh whose Graph permission set changed
 .Pq run Cm auth login No again .
+An argument the command does not take is not repeated, unless it is exactly a
+long flag of this tool, such as
+.Fl -expect-digest
+given to a command without it or a flag after
+.Li \-\- :
+the message then names the flag, never a value given with it.
 .It Li ConcurrentOperation
 An unfinished estimate
 .Pq or, for Cm report No and Cm export create , No an unfinished item report or item export

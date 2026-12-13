@@ -598,6 +598,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   exactly the flags of the Clap tree (`cli::command`), and that each
   command's SYNOPSIS lists exactly its own flags. A change to a flag
   needs the same change in the page; check it with `mandoc -T lint`.
+  The page describes the current build only: no version numbers, and no
+  wording such as "no longer", "as before" or "an earlier release".
+  History goes in `CHANGELOG.md`.
 - `contrib/resign.sh` gives local macOS builds a stable signing identity.
   `contrib/install.sh` tests, builds, signs and installs the per-user
   `~/.local/bin/purview`. It keeps a `PURVIEW_BUILD_COMMIT` it is given

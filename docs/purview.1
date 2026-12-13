@@ -1059,7 +1059,7 @@ no flag or both is an argument error.
 .Li defaults.teams_context
 in
 .Pa config.json
-no longer decides and is ignored.
+is ignored.
 When the search cannot match Teams items, the plan says so and gives no growth
 estimate.
 .It Fl -no-teams-context
@@ -2359,7 +2359,8 @@ from their own flags and
 a string in the command's document that equals, byte for byte, the one its
 plan's request body has under the same key.
 An answer from the service that differs from what was sent is wrapped.
-Every other command wraps as before, a write command whose request can hold
+Every other command wraps as described above, a write command whose
+request can hold
 text read from the tenant among them, such as
 .Cm report ,
 whose name can hold part of the search's query when
@@ -2742,7 +2743,7 @@ loads relevant
 settings, checks command-line queries with the guard, and verifies the stored
 credential records a read-write sign-in whose Microsoft Graph scope includes
 .Li eDiscovery.ReadWrite.All
-.Pq a Fl -read-only No sign-in, a credential from an earlier release that records no access mode, or a read-write credential whose Graph scope lacks Li eDiscovery.ReadWrite.All No fails with Li ReadOnlySession .
+.Pq a Fl -read-only No sign-in, a stored credential that records no access mode, or a read-write credential whose Graph scope lacks Li eDiscovery.ReadWrite.All No fails with Li ReadOnlySession .
 .It
 Read-only preflight sends only HTTP GET requests to Microsoft Graph
 .Pq plus token refreshes to the identity platform
@@ -3283,7 +3284,7 @@ Failure: argument or configuration error, invalid
 value,
 .Fl -no-write
 .Pq Li WriteRefused ,
-a read-only sign-in, an unrecorded-access credential from an earlier release,
+a read-only sign-in, a stored credential that records no access mode,
 or a Graph scope lacking
 .Li eDiscovery.ReadWrite.All
 on a write
@@ -3819,8 +3820,7 @@ or choose a local directory with
 .It Li ReadOnlySession
 A write was refused before any network call because the account signed in with
 .Fl -read-only ,
-its credential records no access mode
-.Pq from an earlier release ,
+its credential records no access mode,
 or its Graph scope lacks
 .Li eDiscovery.ReadWrite.All ;
 grant the permission if needed and run
@@ -4070,9 +4070,14 @@ because context covers whole days of matching conversations
 was observed in field use: the export's report held about one row per
 estimated item
 .Pq Observed .
-.Li defaults.teams_context ,
-which used to switch context off, is ignored since the
-choice became required on each run.
+.Li defaults.teams_context
+in
+.Pa config.json
+is ignored; pass
+.Fl -teams-context
+or
+.Fl -no-teams-context
+on each run.
 .It
 Searches that can match Teams messages also match Microsoft 365 Copilot
 conversations

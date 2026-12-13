@@ -645,8 +645,12 @@ fn export_warnings(basis: &Basis, teams_context: bool, growth: bool) -> Vec<Stri
 fn concurrent_message(case: CaseId, active: &[Active]) -> String {
     format!(
         "case {case} has {} item report{} or export{} not yet finished that may be a duplicate \
-         ({}); nothing was sent. Wait for {} with 'purview operation get {case} <op> --wait' or \
-         run the command with --after-running, or pass --allow-concurrent to start another",
+         ({}); nothing was sent. Graph's operation records do not say which search an operation \
+         runs (Observed), so an item report or export of another search in the case counts \
+         too. Wait for {} \
+         with 'purview operation get {case} <op> --wait' or run the command with \
+         --after-running, or, when you know every one listed is another search's, pass \
+         --allow-concurrent to start this one",
         active.len(),
         if active.len() == 1 { "" } else { "s" },
         if active.len() == 1 { "" } else { "s" },

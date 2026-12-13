@@ -811,6 +811,10 @@ async fn a_report_or_export_not_yet_finished_needs_allow_concurrent() {
             !message.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004"),
             "{message}"
         );
+        assert!(
+            message.contains("when you know every one listed is another search's, pass"),
+            "{message}"
+        );
         assert!(setup.posts().await.is_empty());
         // The plan itself is blocked, and names the operation.
         let run = setup.run(&["--json"]).await;

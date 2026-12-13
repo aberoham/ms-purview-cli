@@ -162,7 +162,7 @@ nothing else on stdout, whatever the exit code; their summary and any reasons go
 | 0 | Success, including a write applied or a `--dry-run` | `{"results": …, "count": …}`. For a write, `results` is `{"applied": true|false, "plan": {…}, "result": {…}|null}` and `count` is 1. `--results-only` prints that inner object |
 | 1 | Failure, including argument errors, guard refusals and `WriteRefused` | `{"error": {"code", "status", "message"}}` |
 | 3 | Write not applied: no `--yes` in a non-interactive run, the user declined, or the plan's digest is not the one given with `--expect-digest` | `{"plan": {…}, "applied": false, "error": {"code": "ConfirmationRequired", "Declined" or "DigestMismatch", "status": 0, "message"}}` |
-| 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, items that failed to parse or join, or an operation `operation list --resolve` could not read | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, with `resultInfo` in the message. The envelope is printed whole even under `--results-only` |
+| 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, items that failed to parse or join, an operation `operation list --resolve` could not read, or a list `case record` could not read to its last page | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, with `resultInfo` in the message. The envelope is printed whole even under `--results-only` |
 | 5 | Wait deadline reached | The wait of `--after-running`: `{"caseId", "waitingFor", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`, with nothing sent. Operation waits: `{"caseId", "operationId", "status", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`. Case-close waits: `{"caseId", "caseStatus", "elapsedSeconds", "resume": ["purview case get <case>"], "error": {"code": "WaitTimeout", …}}` |
 | 130 | Interrupted (Ctrl-C) while waiting or downloading (`download`, `operation get --check`, and the download of `estimate`, `report` and `export create`) | As exit 5, with code `Interrupted`. `download` alone prints `results` and `count` for the files already published, with `error` beside them, whole even under `--results-only` (section 3.5) |
 
@@ -325,6 +325,111 @@ a warning.
 #### `purview case get <case>` (read)
 
 The full case, with the original JSON preserved in `--json`.
+
+#### `purview case record <case>` (read)
+
+Flags: `--markdown`. A read-only scope record of a case, for handing over with an
+investigation or a data subject access request export (#129). Nothing is downloaded and
+nothing is sent but GETs. The record never claims coverage or a match that its evidence
+does not support: what it cannot show is `null` in JSON and "unknown" in the human and
+Markdown views.
+
+- The case is matched as `case get` matches it. Graph's own message in a failed read of
+  the case is left out of the error, which keeps Graph's code, status and support
+  identifiers: the message can quote tenant text. A read of the case answered with
+  another case fails with a fixed message that names neither id.
+- Every list (searches, source lists, operations, hold lists) is read through paging
+  links to that list alone: a link to any other path, or one that is malformed or off
+  the Graph origin or base path, stops the list there, keeps the pages already read
+  (the page that carried the link included), and is `ListIncomplete`. A case or search
+  given by name is matched, by every command, against its own list read the same way,
+  and a refused link fails the lookup.
+- Its searches are listed; for each, the three source lists are read to the last page,
+  through paging links to that list alone, and the intended list in its description is
+  read with `sources::find` and compared with `additionalSources` as the action
+  preflight compares them. `intendedSourcesState` is `listed`, `malformed`,
+  `tenantWide` or `unlisted`. `tenantWide` needs what the action preflight needs of a
+  search over every mailbox: a description that is a string or `null` and holds no list,
+  the scope `allTenantMailboxes`, and every source list read and empty. Any other search
+  without a list, including one whose description is absent or not a string, or whose
+  source lists were not read to their end, is `unlisted`.
+- Each intended source's address or URL is `namedSource`, and so is each additional
+  source's (`email`, or `site.webUrl`), which `--wrap-untrusted` wraps: both are tenant
+  text. Graph's source records are not printed whole.
+- `teamsCoverage` says what the search covers of Teams, in the words of the action
+  plans' channel warning, only when its scope and sources are verified as the action
+  preflight verifies them: `tenantWide`, or `listed` with the scope
+  `allTenantMailboxes`, empty custodian and non-custodial lists, and additional sources
+  equal to the list. A search over teams alone searches no one-to-one or group chats
+  (Derived, #89: chats are held in people's mailboxes, and a team names only its group
+  mailbox). An
+  unverified search, or a query that cannot be parsed, gives "unknown: …";
+  `excludesTeams` is `null` for a query that cannot be parsed.
+- The operations are listed and each is read, as `operation list --resolve` reads them,
+  so that an item report and an export are told apart (Observed: the list shows both as
+  `exportResult`).
+- Graph's operation records do not name their search (`$expand=search` is refused,
+  Observed). An operation is put under a search only through its report already in the
+  data directory, found as `parse <case> <op>` finds it. The Summary must give a `Job ID`
+  equal to the operation's id: the Summary files of estimates and other reports read in
+  field use carried it, and it always equalled the operation's id (Observed, #140). A
+  missing or blank one is `noJobId`. A report with more than one Summary file is
+  `severalSummaries`. Then exactly one listed search must have the Summary's `Search
+  Name` and `Query`, compared with surrounding white space removed. A listed search
+  whose `displayName` is missing or not a string, or a search of that name whose
+  `contentQuery` is missing or not a string, cannot be ruled out, and no operation is
+  matched (`searchNotRuledOut`). A Summary that gives `Job ID`, `Search Name` or `Query`
+  more than once with different values is `summaryConflict`.
+  That the Summary gives the query as the search's `contentQuery` is an Assumption; when
+  it does not, the operation is listed as not matched (`queryDiffers`). When the search
+  list was not read to its end, no operation is matched (`searchListIncomplete`), since
+  a match cannot be shown to be the only one.
+- An estimate shows Graph's item count and size, how many locations its Locations file
+  lists and how many had hits, `collection` and the failed locations, as `operation get
+  --check` reads them. `locationCount` is `null` without a Locations file, without its
+  `Location` column (every row is then discarded), with a row dropped for an empty
+  `Location`, or with two Locations files; `locationsWithHits`, the rows that did not
+  fail with a `Count` above zero, is also `null` without the `Count` column, when a row
+  has no `Status`, or when a row that did not fail has no readable `Count`. A failed
+  location, failed in Locations or, for an estimate, with a Statistics error, is never
+  counted as a hit, whatever its `Count`, and appears under the failed locations. Each failed location's name and
+  subtype are under `location`, which `--wrap-untrusted` wraps. Locations rows are not
+  listed: a search over every mailbox has thousands.
+- An operation not matched carries `unmatchedReason`: `notAReport`, `noLocalFiles`,
+  `localFilesUnusable`, `noJobId`, `jobIdUnreadable`, `otherOperation`, `noSearchName`,
+  `noSearchWithName`, `queryDiffers`, `severalSearches`, `searchListIncomplete`,
+  `searchNotRuledOut`, `severalSummaries` or `summaryConflict`. `noLocalFiles` is given only when the
+  operation's download directory does not exist; a link, a file in its place, or a
+  directory with no report that reads is `localFilesUnusable`. Both carry the `purview
+  operation get <case> <op> --check` command, with `--wait` before `--check` for an
+  operation that is `notStarted` or `running`.
+- An operation that cannot be read is `OperationNotRead`; the reason says that it may be
+  an item report or an export only when the list gave the action both share.
+- The custodian, non-custodial data source and legal hold lists are counted, each read to
+  the last page; `holds.none` is false when any page read holds an entry, even when
+  another list was not read; otherwise null when any list was not read to its end, and
+  true when all three were read and are empty.
+- `notes` are fixed statements of what the record cannot show: that a search over every
+  mailbox is not shown to cover channel posts unless a team was named (Observed, #80,
+  #89), that a query without `kind:email` or `kind:microsoftteams` can match both mail
+  and Teams messages and that its sources decide which it searches (Derived from the
+  `kind` restriction, section 6.3, and the channel warning), that an operation not
+  matched has no local evidence that ties it to one listed search, and that the record
+  does not show approvals. When the search list was not read to its end, a fifth note
+  says that an unmatched operation may belong to a search not listed and that a match
+  is not shown to be unique.
+
+`--json` prints `{"results": {"case", "searches": […], "unmatchedOperations": […],
+"holds": {…}, "notes": […]}, "count": 1}`; each search keeps Graph's fields and adds
+`excludesTeams`, `teamsCoverage`, `intendedSourcesState`, `intendedSources`, `sources`,
+`sourceDifferences` and its matched `operations`. Exit 4 when a list did not reach its
+last page or an operation could not be read: the envelope is printed whole, with
+`outcome: {"code": "Incomplete", "reasons": [ … ]}`, each reason `ListIncomplete` or
+`OperationNotRead`, and each reason is also a `warning:` line on stderr in every format,
+so that a record written to a file is not taken for a complete one.
+`--markdown` prints a Markdown document with tenant text escaped, including `:`, `@`
+and the `.` after `www`, so that no address in it becomes a link; it cannot be combined
+with `--json` or `--plain`. `--select` is refused, since the record has several tables.
 
 #### `purview case create --topic TEXT` (write: create)
 
@@ -1593,7 +1698,7 @@ src/
   graph.rs       GraphClient: the only Graph transport; GET, paging, send_write(ApprovedWrite)
   routes.rs      ReadRoute and WriteRoute enums: every method and path the tool may use
   poll.rs        operation polling state machine with a deadline
-  commands/      bodies of the read commands (case.rs, search.rs, operation.rs) and key
+  commands/      bodies of the read commands (case.rs, search.rs, operation.rs, record.rs) and key
                  resolution (mod.rs); cli.rs checks arguments, signs in and dispatches;
                  directory.rs is the directory lookup behind --person (phase 7)
   sources.rs     a search's named sources: SiteUrl, the intended list in a description,

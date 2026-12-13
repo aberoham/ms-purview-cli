@@ -30,6 +30,10 @@
 .Cm case get
 .Ar CASE
 .Nm
+.Cm case record
+.Op Fl -markdown
+.Ar CASE
+.Nm
 .Cm case create
 .Fl -topic Ar TEXT
 .Op Fl -name Ar NAME
@@ -325,7 +329,7 @@ and account metadata
 .It Em read
 Sends HTTP GET requests to Microsoft Graph or the Purview download host, plus
 token refreshes when needed
-.Pq Cm auth status , case list , case get , search list , search get , operation list , operation get , download .
+.Pq Cm auth status , case list , case get , case record , search list , search get , operation list , operation get , download .
 .It Em write
 Runs read-only preflight checks, builds a plan, requires approval, and sends
 one HTTP POST to Microsoft Graph
@@ -526,6 +530,82 @@ redacted and, under
 .Fl -wrap-untrusted ,
 tenant text wrapped.
 Accepts no subcommand-specific flags.
+.It Cm case record Ar CASE
+Show a read-only record of what a case searched, where, and with what result,
+for handing over with an investigation.
+For each search it shows the query, scope, creation, the named sources written
+into its description, and the counts of its custodian, non-custodial and
+additional sources.
+It lists the case's operations and reads each one, as
+.Cm operation list Fl -resolve
+does, to tell item reports from exports.
+Microsoft Graph's operation records do not name their search
+.Pq Observed ,
+so an operation is shown under a search only when its report is already in
+the data directory and the report's Summary file gives the operation's id as
+.Li Job ID
+and the name and query of exactly one listed search.
+A report with more than one Summary file, or whose Summary gives its
+.Li Job ID ,
+.Li Search Name
+or
+.Li Query
+more than once with different values, is not matched, and nor is any
+operation when a listed search's name, or the query of a search with that
+name, cannot be read.
+Every list is read through paging links to that list alone.
+Such an estimate shows its item count and size, how many locations it lists
+and how many that did not fail had hits, its collection check and its failed
+locations.
+The Summary must give a
+.Li Job ID .
+Every other operation is listed as not matched, with the reason and, when it
+has no usable download, the
+.Cm operation get Ar CASE OP Fl -check
+command that downloads it, with
+.Fl -wait
+for an operation not yet finished.
+A search's Teams coverage is given only when its scope and sources are
+verified as an action's preflight verifies them; otherwise, and for a query
+that cannot be parsed, it is shown as unknown.
+A count the report does not give, or does not give for every location that did
+not fail, is shown as unknown.
+Nothing is downloaded.
+The case's custodians, non-custodial data sources and legal holds are counted,
+each read to the last page; holds are shown as present when any list read
+holds an entry, and as unknown when no entry was seen and a list was not read
+to its end.
+The record ends with fixed statements of what it cannot show.
+Under
+.Fl -json ,
+prints one document whose results hold
+.Li case ,
+.Li searches
+.Pq each with its matched Li operations ,
+.Li unmatchedOperations ,
+.Li holds
+and
+.Li notes .
+Exits 4 when any list could not be read to its last page, or an operation
+could not be read; the JSON document then holds
+.Li outcome
+with the reasons
+.Pq Li ListIncomplete No or Li OperationNotRead ,
+even under
+.Fl -results-only ,
+and each reason is also a warning on standard error.
+.Fl -select
+is refused.
+Accepts:
+.Bl -tag -width Ds -compact
+.It Fl -markdown
+Print the record as a Markdown document on standard output, with tenant text
+escaped.
+Cannot be combined with
+.Fl -json
+or
+.Fl -plain .
+.El
 .It Cm case create
 Create an active eDiscovery case with no custodians, data sources, or holds.
 Lists all existing cases first and refuses with
@@ -3076,6 +3156,12 @@ or an unknown terminal status
 .It
 .Cm operation list Fl -resolve :
 an operation could not be read
+.Pq Li OperationNotRead .
+.It
+.Cm case record :
+a list could not be read to its last page
+.Pq Li ListIncomplete ,
+or an operation could not be read
 .Pq Li OperationNotRead .
 .It
 .Cm download :

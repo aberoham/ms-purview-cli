@@ -11,7 +11,7 @@ downloads, and offline parsing of the resulting zips.
 implements one item of its section 11 and nothing from later items. Today
 the binary has `purview version`, `purview auth login` (device code, or
 `--browser`), `auth refresh`, `auth status`, `auth list` and `auth logout`,
-`case list`, `case get`, `case create`, `search list`, `search get`,
+`case list`, `case get`, `case record`, `case create`, `search list`, `search get`,
 `case close`, `search create` (with `--person`, `--team`, `--with-onedrive` and
 `--site`), `search source add`, `estimate`, `report`, `export create`,
 `export index`, `export read`,
@@ -157,6 +157,40 @@ run with `python3`.
   `cli` prints the document. `commands/kql.rs` is `purview kql`, which is
   local: `cli` builds the query and reads `guard` from `config.json`, with
   no sign-in.
+- `src/commands/record.rs` is `case record`, read-only: the case
+  (`resolve_case`), its searches and each one's three source lists, the
+  operations (`operation::resolve`, as `operation list --resolve`), and the
+  hold lists (`case::hold_reads`), every list read through
+  `GraphClient::list_bound_partial`, which refuses a paging link to another
+  path and keeps the pages before it. A list that
+  stops before its last page, or fails, is a reason under
+  `outcome` (`ListIncomplete`; an operation that cannot be read is
+  `OperationNotRead`), exit 4, the pages read kept, each reason also a
+  stderr warning; a broken sign-in stays the command's error. A search is
+  `tenantWide` only with a description that is a string or `null` and holds
+  no intended list, the scope `allTenantMailboxes` and every source list
+  read and empty (`every_mailbox`), else `unlisted`; `teamsCoverage` comes
+  from `action::channel_warning` only for a search verified as the action
+  preflight verifies it (`sources_equal`), else it is unknown. A failed
+  case read loses Graph's message (`without_graph_message`). An operation is put under a search
+  only through its report in the data directory (`parse::downloaded`, then
+  `ReportFiles::read` for the Summary): the Summary must give a `Job ID`
+  equal to the operation's id, the report must hold one Summary file
+  that gives no matching key twice with different values
+  (`SummaryFile::conflicts`),
+  exactly one search must have its `Search Name` and `Query`
+  (`match_search`), no search may have an unreadable name (or, of that
+  name, query), and the search list must be complete;
+  every other operation is listed with an `Unmatched` reason, and one with
+  no usable download with the `operation get --check` command (`--wait
+  --check` while it runs). `holds.none` is false when any entry was seen,
+  else null when a hold list is incomplete. Nothing is
+  downloaded. Tenant text in the JSON sits under keys of
+  `output::UNTRUSTED_KEYS` (`summary`, `location` (a failed location's name
+  and subtype), `failureMessage`, and `namedSource` for the addresses and
+  URLs of the intended list and of the additional sources), the
+  `notes` are fixed text, and `--markdown` escapes tenant text (`md`,
+  `md_code`).
 - `src/commands/action.rs` is the action preflight of `docs/SPEC.md`
   sections 6.4 and 6.7: `check_search` (the search by id or unique name,
   `dataSourceScopes` exactly `allTenantMailboxes` or `ScopeUnverified` /
@@ -441,8 +475,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `build_url`, which encodes each path segment on its own and refuses
   `.`, `..` and empty segments.
 - `src/graph.rs` is `GraphClient`, the only Graph transport: `get`,
-  `get_page`, `list` (paging) and `list_partial` (the pages read before
-  one failed, with the failure, for reconciliation), the origin and base-path check on every
+  `get_page`, `list` (paging), `list_bound` and `list_bound_partial`
+  (paging links to the collection's own path only; case and search name
+  lookups use `list_bound`) and `list_partial` (the pages read before
+  one failed or whose paging link was refused, with the failure, for
+  reconciliation), the origin and base-path check on every
   request and paging link, the retry loop of `docs/SPEC.md` section 4.3
   (with `Retry-After` honoured up to 60 seconds; a longer one ends the read
   with Graph's error), the 8 MiB body limit and the Graph error allow-list.
@@ -533,7 +570,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   section 8.5); `tests/sources.rs` runs `search create --person`, the
   directory lookup and the series, `search source add`, and the action
   preflight's named shape through `estimate`; `tests/closes.rs` runs `case close` the same way (flow
-  8); `tests/actions.rs` runs `estimate` and `operation get
+  8); `tests/records.rs` runs `case record` with a data directory holding
+  a hand-written `manifest.json` and an estimate zip built in the test; `tests/actions.rs` runs `estimate` and `operation get
   --check` against the mock Graph and a mock download origin (flows 3, 4
   and 5); `tests/reports.rs` runs `report` the same way, and
   `tests/exports.rs` `export create`; `tests/msgs.rs` runs the `.msg`

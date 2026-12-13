@@ -10,6 +10,7 @@ pub mod estimate;
 pub mod kql;
 pub mod operation;
 pub mod parse;
+pub mod record;
 pub mod report;
 pub mod search;
 
@@ -148,10 +149,11 @@ pub async fn resolve_case(
         .ok_or_else(|| PurviewError::message("Graph returned a case that is not an object"))?;
     let case = CaseRef::new(record)?;
     if case.id != id {
-        return Err(PurviewError::message(format!(
-            "Graph answered the read of case {id} with case {}; nothing more was read",
-            case.id
-        )));
+        // Neither id is named: the one asked for may be the operator's
+        // argument, which a diagnostic never repeats.
+        return Err(PurviewError::message(
+            "Graph answered the read of the case with another case; nothing more was read",
+        ));
     }
     Ok(case)
 }
@@ -162,7 +164,7 @@ async fn match_case_name(
     log: &mut (dyn Write + Send),
 ) -> Result<CaseId> {
     let items = graph
-        .list(&ReadRoute::Cases, &Query::new(), log)
+        .list_bound(&ReadRoute::Cases, &Query::new(), log)
         .await?
         .complete()
         .map_err(|error| error.context("matching the case name"))?;
@@ -245,7 +247,7 @@ async fn match_search_name(
     log: &mut (dyn Write + Send),
 ) -> Result<SearchId> {
     let items = graph
-        .list(&ReadRoute::Searches(case), &Query::new(), log)
+        .list_bound(&ReadRoute::Searches(case), &Query::new(), log)
         .await?
         .complete()
         .map_err(|error| error.context("matching the search name"))?;

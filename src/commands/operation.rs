@@ -99,12 +99,12 @@ pub fn status_filter(text: &str) -> Result<String> {
 }
 
 /// One entry of the list, and where its record came from.
-struct Entry {
-    record: OperationRecord,
-    source: Source,
+pub(crate) struct Entry {
+    pub(crate) record: OperationRecord,
+    pub(crate) source: Source,
     /// Why `--resolve` could not read it: the error's code and HTTP status.
     /// The entry keeps its list record.
-    not_read: Option<(String, u16)>,
+    pub(crate) not_read: Option<(String, u16)>,
 }
 
 /// What a table's ACTION shows after the label of an entry `--resolve`
@@ -291,7 +291,11 @@ pub async fn list(
 /// no valid id, keeps its list record and is marked `not_read`, and the
 /// other reads go on. A token that cannot be had fails the command: reads
 /// not yet sent are skipped, since each would fail the same way.
-async fn resolve(session: &mut Session<'_>, case: CaseId, entries: &mut [Entry]) -> Result<()> {
+pub(crate) async fn resolve(
+    session: &mut Session<'_>,
+    case: CaseId,
+    entries: &mut [Entry],
+) -> Result<()> {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(RESOLVE_CONCURRENCY));
     let mut tasks = tokio::task::JoinSet::new();
     let mut unresolvable = 0;

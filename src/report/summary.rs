@@ -79,6 +79,21 @@ impl SummaryFile {
         Ok(summary)
     }
 
+    /// Whether `key` has rows with different values, of which `values`
+    /// keeps only the first.
+    pub fn conflicts(&self, key: &str) -> bool {
+        let mut found = self
+            .groups
+            .iter()
+            .flatten()
+            .filter(|row| row.first().map(|first| first.trim()) == Some(key))
+            .map(|row| field(row, Some(1)));
+        match found.next() {
+            Some(first) => found.any(|value| value != first),
+            None => false,
+        }
+    }
+
     /// `LocationCount`, when it is a whole number.
     pub fn location_count(&self) -> Option<u64> {
         self.values
@@ -259,6 +274,16 @@ mod tests {
             summary.start_time().unwrap().to_rfc3339(),
             "2026-11-25T16:55:23+00:00"
         );
+    }
+
+    #[test]
+    fn a_key_with_different_values_conflicts() {
+        let text = "Search Name,Orders,d\nQuery,q,d\n\nSearch Name,Refunds,d\nQuery,q,d\n";
+        let summary = SummaryFile::read(text.as_bytes(), 1 << 20).unwrap();
+        assert_eq!(summary.values["Search Name"], "Orders");
+        assert!(summary.conflicts("Search Name"));
+        assert!(!summary.conflicts("Query"));
+        assert!(!summary.conflicts("Job ID"));
     }
 
     #[test]

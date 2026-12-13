@@ -36,7 +36,7 @@ pub const QUERY_WIDTH: usize = 80;
 
 /// The three source lists of a search, in the order they are shown, with
 /// the key Graph gives each as a navigation property (Docs).
-const SOURCES: [(SearchSources, &str, &str); 3] = [
+pub(crate) const SOURCES: [(SearchSources, &str, &str); 3] = [
     (
         SearchSources::Custodian,
         "custodianSources",

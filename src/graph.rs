@@ -271,6 +271,18 @@ impl GraphClient {
         }
     }
 
+    /// `list_bound`, keeping the items of the pages read before a page
+    /// failed or a paging link was refused, with that failure, for a read
+    /// that reports how far a list was read rather than act on it.
+    pub async fn list_bound_partial(
+        &self,
+        route: &ReadRoute,
+        query: &Query,
+        log: &mut (dyn Write + Send),
+    ) -> Result<(Listing, Option<PurviewError>)> {
+        self.list_pages(route, query, log, true).await
+    }
+
     async fn list_pages(
         &self,
         route: &ReadRoute,
@@ -284,12 +296,12 @@ impl GraphClient {
         let own_path = url.path().to_ascii_lowercase();
         for page_number in 0..MAX_PAGES {
             seen.insert(url.as_str().to_owned());
-            let page = match self
+            let (value, next_link) = match self
                 .get_url(&url, log)
                 .await
-                .and_then(|body| self.page(body))
+                .and_then(|body| self.page_parts(body))
             {
-                Ok(page) => page,
+                Ok(parts) => parts,
                 Err(error) if page_number == 0 => return Err(error),
                 Err(error) => {
                     return Ok((
@@ -301,8 +313,22 @@ impl GraphClient {
                     ))
                 }
             };
-            items.extend(page.value);
-            match page.next_link {
+            // The page's entries are kept even when its paging link is
+            // refused; `list` and `list_bound` still fail on that link.
+            items.extend(value);
+            let next_link = match next_link {
+                Ok(next_link) => next_link,
+                Err(error) => {
+                    return Ok((
+                        Listing {
+                            items,
+                            stopped: None,
+                        },
+                        Some(error),
+                    ))
+                }
+            };
+            match next_link {
                 None => {
                     return Ok((
                         Listing {
@@ -345,7 +371,18 @@ impl GraphClient {
     }
 
     /// A collection page from a response body.
-    fn page(&self, mut body: Value) -> Result<Page> {
+    fn page(&self, body: Value) -> Result<Page> {
+        let (value, next_link) = self.page_parts(body)?;
+        Ok(Page {
+            value,
+            next_link: next_link?,
+        })
+    }
+
+    /// A page's entries, and its paging link or the reason it was
+    /// refused, kept apart so that a list can keep the entries of a page
+    /// whose link it refuses.
+    fn page_parts(&self, mut body: Value) -> Result<(Vec<Value>, Result<Option<Url>>)> {
         let value = match body.get_mut("value").map(Value::take) {
             Some(Value::Array(items)) => items,
             _ => {
@@ -355,11 +392,11 @@ impl GraphClient {
             }
         };
         let next_link = match body.get("@odata.nextLink") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(text)) => Some(self.checked(text, "paging link")?),
-            Some(_) => return Err(PurviewError::message("Graph's paging link is not a string")),
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => self.checked(text, "paging link").map(Some),
+            Some(_) => Err(PurviewError::message("Graph's paging link is not a string")),
         };
-        Ok(Page { value, next_link })
+        Ok((value, next_link))
     }
 
     /// `text` as a URL a request may go to: on the Graph origin and below

@@ -142,6 +142,9 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     // client gave them.
     "attachmentName",
     "declaredType",
+    // `case record`: a mailbox address or site URL read from the intended
+    // list in a search's description, which tenant users can edit.
+    "namedSource",
 ];
 
 /// The keys of a request body whose text is the operator's own when the

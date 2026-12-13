@@ -242,6 +242,51 @@ async fn a_next_link_off_the_graph_origin_or_base_path_is_refused_unsent() {
 }
 
 #[tokio::test]
+async fn a_partial_list_keeps_the_entries_of_a_page_whose_link_is_refused() {
+    let server = MockServer::start().await;
+    let next_page = format!("{}{CASES}?$skiptoken=2", server.uri());
+    Mock::given(method("GET"))
+        .and(path(CASES))
+        .and(query_param("$skiptoken", "2"))
+        .respond_with(status(
+            200,
+            json!({"value": [2], "@odata.nextLink": format!("{}/beta/x", server.uri())}),
+        ))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(CASES))
+        .respond_with(status(
+            200,
+            json!({"value": [1], "@odata.nextLink": next_page}),
+        ))
+        .mount(&server)
+        .await;
+    let client = setup(&server).client;
+    for bound in [false, true] {
+        let (listing, error) = if bound {
+            client
+                .list_bound_partial(&ReadRoute::Cases, &Query::new(), &mut Vec::new())
+                .await
+        } else {
+            client
+                .list_partial(&ReadRoute::Cases, &Query::new(), &mut Vec::new())
+                .await
+        }
+        .unwrap();
+        assert_eq!(listing.items, [json!(1), json!(2)], "bound: {bound}");
+        assert_eq!(error.unwrap().metadata(), ("ForeignOrigin", 0));
+    }
+    // A full list still fails on the refused link.
+    let error = client
+        .list(&ReadRoute::Cases, &Query::new(), &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert_eq!(error.metadata(), ("ForeignOrigin", 0));
+}
+
+#[tokio::test]
 async fn a_repeated_link_stops_the_list_and_the_list_is_marked_incomplete() {
     let server = MockServer::start().await;
     let again = format!("{}{CASES}", server.uri());

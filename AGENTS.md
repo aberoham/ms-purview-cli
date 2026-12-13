@@ -32,6 +32,12 @@ case, and sends a Purview write only after a plan has been approved
 (`docs/SPEC.md` section 6). Keep it that way unless a change introduces a
 reviewed design.
 
+`docs/SPEC.md` phases 8 (holds: place, add listed sources, release) and 9
+(`export create --format pst`) are such designs, written for review and not
+built. Until a pull request implements one, the rules in this file describe
+the tool. The phase 8 pull requests change this paragraph, the write allow
+list below and `SKILL.md`'s "Never place holds".
+
 ## Public repository data rules
 
 This is a public repository. Never log or commit access tokens, refresh
@@ -787,6 +793,13 @@ and `search source add` send add source. No
 comments, and `tests/write_allow_list.rs` scans the source tree for them
 and for calls that would choose a method at run time. Adding a write needs a
 reviewed design, a change to that test and an update to `docs/safety.md`.
+Designed, not built (`docs/SPEC.md` sections 4.3 and 6.10): phase 8 adds
+create hold, add a user source to a hold, add a site source to a hold and
+release hold, eleven routes in all. Release is a `DELETE`, the only one; the
+rule above then reads "no `PATCH` or `PUT`; one `DELETE`, the release of a
+hold policy", and the test allows the word in `src/routes.rs` and one
+`.delete(` call in `GraphClient::send_write` only. Until then the rule above
+stands.
 No route may add custodians, non-custodial data sources or holds;
 `AddSource` adds a search's additional sources (a mailbox or a site) only.
 A search with sources is the one plan that holds several requests: the

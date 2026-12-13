@@ -1394,3 +1394,72 @@ async fn a_case_match_notice_waits_for_the_command_to_succeed() {
         format!("{notice}notice: matched hold {HOLD_A} by its display name\n")
     );
 }
+
+fn set_naming(harness: &Harness, naming: Value) {
+    let file = harness.config_dir().join("config.json");
+    let mut config = harness.config();
+    config["naming"] = naming;
+    std::fs::write(&file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn hold_reads_use_the_marker_and_ignore_a_broken_naming_template() {
+    let harness = signed_in().await;
+    set_naming(
+        &harness,
+        json!({"marker": "[team-marker]", "export_name": "{not_a_variable}"}),
+    );
+    let mut own = hold(HOLD_A, "Weekly");
+    own["description"] = json!("Records hold. [team-marker]");
+    mount_hold(&harness, vec![own.clone()], own, page(vec![]), page(vec![])).await;
+    let run = harness.run(&["--plain", "hold", "list", CASE]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let stdout = run.stdout();
+    let line: Vec<&str> = stdout.lines().next().unwrap().split('\t').collect();
+    assert_eq!(line[5], "yes", "{stdout}");
+    let run = harness
+        .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let run = harness
+        .run(&["hold", "get", CASE, "--hold-id", HOLD_A])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let marked = run
+        .stdout()
+        .lines()
+        .find(|line| line.trim_start().starts_with("Marked"))
+        .map(|line| line.split_whitespace().last().unwrap_or("").to_owned());
+    assert_eq!(marked.as_deref(), Some("yes"), "{}", run.stdout());
+}
+
+/// A blank marker is refused before sign-in: the harness has no account,
+/// so a check made after sign-in would fail with another error.
+#[tokio::test]
+async fn a_blank_marker_stops_both_hold_reads_before_sign_in() {
+    let harness = Harness::new().await;
+    let dir = harness.config_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config.json");
+    std::fs::write(&file, br#"{"naming": {"marker": "  "}}"#).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    for args in [
+        vec!["--json", "hold", "list", CASE],
+        vec!["--json", "hold", "get", CASE, "--hold-id", HOLD_A],
+    ] {
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{args:?}");
+        assert!(
+            run.stdout().contains("naming.marker must not be blank"),
+            "{args:?}: {}",
+            run.stdout()
+        );
+        assert_eq!(run.stderr(), "", "{args:?}");
+    }
+    assert!(requests(&harness).await.is_empty());
+}

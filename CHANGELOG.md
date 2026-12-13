@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `hold list` and `hold get` read only `naming.marker` from `config.json`, so a mistake in another naming template no longer stops these read-only commands. The marker is still refused when blank or holding a control or invisible character.
+
 ## v0.9.0 - 2026-12-13
 
 - `docs/SPEC.md` and `docs/safety.md` design phase 8, hold commands (`hold list`, `hold get`, `hold create`, `hold source add` and `hold release`), and phase 9, PST export; `hold release` is the design's one `DELETE`. Only what the entries below say is built (#166).

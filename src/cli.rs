@@ -1716,11 +1716,10 @@ with no sources, or named sources equal to its intended list, a query that \
 passes the guard (--allow-generic with --reason \
 overrides a query that is not narrowed), and a latest estimate within \
 volume.max_export_size in config.json (default 10GiB), else --allow-large \
-with --reason. An export holds more than the estimate counts, and its \
+with --reason. An export can hold more than the estimate counts, and its \
 download is large. Choose Teams context for each run with exactly one of \
 --teams-context and --no-teams-context, which is checked before sign-in; \
-defaults.teams_context in config.json no longer decides, and an export \
-without context is experimental. An item \
+defaults.teams_context in config.json no longer decides. An item \
 report or export of the case not yet finished may be a duplicate, and \
 needs --allow-concurrent, or --after-running to wait for it.
 
@@ -2037,8 +2036,7 @@ struct ExportCreateArgs {
     teams_context: bool,
     #[arg(
         long,
-        help = "Leave out the messages around each Teams hit (experimental: not yet observed); \
-                this or --teams-context is required"
+        help = "Leave out the messages around each Teams hit; this or --teams-context is required"
     )]
     no_teams_context: bool,
     #[arg(

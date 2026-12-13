@@ -152,7 +152,7 @@ pub struct ExportResultRequest<'a> {
 pub enum ExportOptions {
     /// `teamsAndYammerConversations,includeReport` (Observed).
     TeamsAndReport,
-    /// `includeReport`, not yet observed.
+    /// `includeReport` (Observed, in field use of v0.7.1).
     ReportOnly,
 }
 

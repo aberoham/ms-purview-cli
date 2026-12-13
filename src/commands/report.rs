@@ -630,7 +630,8 @@ fn export_warnings(basis: &Basis, teams_context: bool, growth: bool) -> Vec<Stri
     } else if teams_context {
         "the search excludes Teams messages, so Teams context is expected to add none"
     } else {
-        "an export without Teams context has not been observed"
+        "an export without Teams context held about one report row per estimated item in \
+         field use, and the estimate can still undercount"
     };
     vec![
         format!("an export can hold many times the items the estimate counts: {ratio}{counted}"),
@@ -857,9 +858,8 @@ impl WriteCommand for Report {
         });
         if !teams_context && collect == Collect::Export {
             warnings.push(
-                "Teams context is off: an export with additionalOptions includeReport alone has \
-                 not been observed (experimental), and Teams hits come without the messages \
-                 around them"
+                "Teams context is off: the export asks for Teams hits without the messages around \
+                 them"
                     .into(),
             );
         }
@@ -943,9 +943,7 @@ impl WriteCommand for Report {
                 "Teams context: on (additionalOptions teamsAndYammerConversations,includeReport)"
             }
             (Collect::Report, false) => "Teams context: off (no additionalOptions)",
-            (Collect::Export, false) => {
-                "Teams context: off (additionalOptions includeReport; experimental)"
-            }
+            (Collect::Export, false) => "Teams context: off (additionalOptions includeReport)",
         };
         self.planned = Some((case, search.id, preflight.clock.now() - CLOCK_SKEW));
         self.shown = Some(Shown {

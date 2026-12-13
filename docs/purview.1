@@ -1057,7 +1057,7 @@ is required, as for
 .Cm report .
 .It Fl -no-teams-context
 Omit Teams context
-.Pq sends Li additionalOptions: includeReport ; No experimental: not yet observed on an item export .
+.Pq sends Li additionalOptions: includeReport .
 .It Fl -allow-generic
 Override a not-narrowed guard verdict.
 Requires
@@ -3789,7 +3789,9 @@ times the estimated item count
 because context covers whole days of matching conversations
 .Pq Derived .
 .Cm export create Fl -no-teams-context
-is experimental and has not been observed against a live tenant.
+was observed in field use: the export's report held about one row per
+estimated item
+.Pq Observed .
 .Li defaults.teams_context ,
 which used to switch context off, is ignored since the
 choice became required on each run.

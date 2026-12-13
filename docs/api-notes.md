@@ -185,7 +185,9 @@ From the queries sampled in one tenant (Observed):
 2. Non-empty custodian and non-custodial source lists. Additional sources were observed
    in PR 7.0.
 5. Exports of mail without Teams context (PR 4.1). An item report without it was
-   observed in PR 2.5, and an export of documents without it in PR 7.0.
+   observed in PR 2.5, an export of documents without it in PR 7.0, and an export
+   request for Teams items without it was accepted in field use of v0.7.1 (below),
+   with no check that each hit came without its neighbours.
 6. Case close and hold reads on a case with holds; PR 2.6 checked a case with none.
 7. Throttling.
 8. The shapes of `failed`, `partiallySucceeded`, `submissionFailed` and `resultInfo`.
@@ -1069,3 +1071,21 @@ only; nothing was sent.
   rewritten otherwise would be refused with `KqlNotUnderstood`). An
   estimate of one new search with the restriction and one
   without, and an item report of each, would settle it (#34).
+
+### Field use of v0.7.1: `export create --no-teams-context`
+
+- **Observed.** `exportResult` with `additionalOptions: includeReport` was
+  accepted and succeeded. Its report held about one row per item the
+  latest estimate counted, so its items part downloaded under the default
+  `export_items_per_estimated_item` of 10. `--no-teams-context` on
+  `export create` is therefore no longer experimental.
+- **Observed.** An export with Teams context on, in the same field use,
+  held about 6.7 times its estimated count, inside the range already
+  recorded for context on.
+- **Observed.** On a search over named people, each person's mailbox held
+  close to an even share of the estimate's Teams hits, as expected when
+  each participant's mailbox holds a copy of a chat message (#85, Docs).
+  The location-share check by source now allows for that split.
+- **Observed.** A Teams-context export held items of the Microsoft 365
+  Copilot classes (`IPM.SkypeTeams.Message.Copilot.*`). Whether
+  `--exclude-copilot` (#34) keeps them out is still not checked.

@@ -1341,8 +1341,9 @@ async fn a_search_over_named_people_compares_the_share_by_source() {
     assert!(
         stderr.contains(
             "warning: VOLUME: the locations of one source hold 12 of the 15 hits of 2 sources \
-             with a count (80.0%), more than volume.warn_location_share (50%); result.volume \
-             under --json names the source"
+             with a count (80.0%), more than volume.warn_location_share (50%) and more than \
+             halfway between an even split and every hit (75.0%); result.volume under --json \
+             names the source"
         ),
         "{stderr}"
     );

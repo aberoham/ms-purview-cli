@@ -841,6 +841,9 @@ On a search over named sources the hits are summed by source before the share
 is compared, so that the primary, archive and system locations of one mailbox
 count together
 .Pq Li shareOf: source ,
+the largest source must also hold more than halfway between an even split and
+every hit
+.Pq 75% of two sources, 66.7% of three ,
 and a search over one source, or over one person and their OneDrive, skips the
 check.
 Volume warnings never change the exit code.

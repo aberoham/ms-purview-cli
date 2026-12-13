@@ -3341,7 +3341,13 @@ a source's sum, and a search whose intended list holds one
 source skips the check: nothing is warned, and the key is never `unchecked`. A person's
 OneDrive is not counted apart from the person when the list holds that person's mailbox,
 so one person with `--with-onedrive` is one source; with two or more sources a OneDrive's rows are still summed under their own
-`Location`. The entry's `shareOf` is `source` or
+`Location`. By source the largest must also pass halfway between an even split and every
+hit, compared exactly: 75% of two sources, 66.7% of three, 55% of ten, so more than half
+whatever the count, and under the default of 50% that is the bound that applies (Assumption).
+Each person in a chat holds a copy of each message in it, so a search for two people's
+conversations gave each of them about half of the hits, and the setting alone warned on it
+(Observed, in field use of v0.7.2); the stderr line then names the halfway point too. The
+entry's `shareOf` is `source` or
 `location`, and by source its `locations` counts the distinct `Location` values. Its entry in `over` has `value`, the share in percent to one decimal place,
 rounded up (51 of 101 hits is 50.5), and names the location as `location`, with its
 `hits`, the `totalHits`, the number of `locations` counted and `allCounted`: `location` is

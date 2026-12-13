@@ -391,6 +391,28 @@ pub const KEPT_QUERY_KEYS: &[&str] = &[
 /// query key that is not a plain name.
 pub const REDACTED_QUERY_VALUE: &str = "REDACTED";
 
+/// The directory collection `value` reads, when it is one: `users` or
+/// `groups` as the second path segment (`/v1.0/users…`, `/v1.0/groups…`),
+/// matched decoded and in any case. Such a read's keys and filter name a
+/// person or a group, so `url` withholds them and the trace keeps no body.
+pub fn directory_read(value: &::url::Url) -> Option<Directory> {
+    let name = percent_decode(value.path_segments()?.nth(1)?);
+    if name.eq_ignore_ascii_case("users") {
+        Some(Directory::Users)
+    } else if name.eq_ignore_ascii_case("groups") {
+        Some(Directory::Groups)
+    } else {
+        None
+    }
+}
+
+/// The two directory collections a command reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Directory {
+    Users,
+    Groups,
+}
+
 /// A URL as it may be shown or recorded: user information removed, the
 /// fragment removed unless the path ends in `/$metadata` (OData's
 /// `@odata.context` form, `…/$metadata#security/cases/…`, which names a
@@ -405,8 +427,9 @@ pub const REDACTED_QUERY_VALUE: &str = "REDACTED";
 /// otherwise pass as `%2B` or `%2F`. A path segment, kept query value or
 /// fragment that holds a secret becomes `REDACTED`. On a directory read
 /// (`/v1.0/users…`) every path segment after `users` that is not an object
-/// id, and the `$filter` value, become `REDACTED` too, because they name a
-/// person. Group directory reads withhold all keys, including ids, and the filter.
+/// id, and the `$filter` and `$skiptoken` values, become `REDACTED` too,
+/// because they name a person or may encode a name. Group directory reads
+/// withhold all keys, including ids, the filter and the skip token.
 /// The result still goes through the Redactor at its sink.
 pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
     let mut clean = value.clone();
@@ -423,11 +446,9 @@ pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
         clean.set_fragment(None);
     }
     // User ids can be shown. Group keys, including ids, are private.
-    let directory = value
-        .path_segments()
-        .and_then(|mut segments| segments.nth(1));
-    let groups = directory.is_some_and(|name| percent_decode(name).eq_ignore_ascii_case("groups"));
-    let users = directory.is_some_and(|name| percent_decode(name).eq_ignore_ascii_case("users"));
+    let directory = directory_read(value);
+    let groups = directory == Some(Directory::Groups);
+    let users = directory == Some(Directory::Users);
     if let Some(segments) = value.path_segments() {
         let segments: Vec<String> = segments
             .enumerate()
@@ -471,8 +492,11 @@ pub fn url(value: &::url::Url, redactor: &Redactor) -> String {
                 let secret_key = holds_secret(raw_key, &key);
                 // A kept value that holds another URL is not an OData
                 // option but text run together with one.
+                // On a directory read the filter names the person or group,
+                // and a paging link's `$skiptoken` could encode it
+                // (Assumption), so neither is kept.
                 if KEPT_QUERY_KEYS.contains(&key.as_str())
-                    && !((users || groups) && key == "$filter")
+                    && !((users || groups) && (key == "$filter" || key == "$skiptoken"))
                     && !secret_key
                     && !holds_secret(raw_item, &item)
                     && !item.contains("://")
@@ -926,6 +950,30 @@ mod tests {
             .query_pairs_mut()
             .append_pair("$filter", "mail eq 'orders@contoso.example'");
         assert!(super::url(&collection, &redactor).ends_with("%24filter=REDACTED"));
+    }
+
+    #[test]
+    fn a_directory_paging_link_withholds_its_skip_token() {
+        // Whether Graph encodes the filter in a skip token is not known
+        // (Assumption), so a directory read keeps none; a case list keeps it.
+        let redactor = Redactor::new();
+        for collection in ["users", "groups"] {
+            let next = ::url::Url::parse(&format!(
+                "https://graph.microsoft.com/v1.0/{collection}?$select=id,mail&$top=5\
+                 &$skiptoken=mail%3Dalex%40contoso.example"
+            ))
+            .unwrap();
+            let shown = super::url(&next, &redactor);
+            assert!(!shown.contains("alex"), "{shown}");
+            assert!(shown.contains("%24skiptoken=REDACTED"), "{shown}");
+            assert!(shown.contains("select=id%2Cmail"), "{shown}");
+            assert!(shown.contains("%24top=5"), "{shown}");
+        }
+        let cases = ::url::Url::parse(
+            "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases?$skiptoken=page2",
+        )
+        .unwrap();
+        assert!(super::url(&cases, &redactor).ends_with("%24skiptoken=page2"));
     }
 
     #[test]

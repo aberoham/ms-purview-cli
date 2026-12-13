@@ -87,7 +87,7 @@ pub struct PersonReads {
     /// Their OneDrive URL.
     pub onedrive: bool,
     /// Their names, for `search create`'s own-name warning alone, so that
-    /// no other command reads (or traces) them.
+    /// no other command reads them.
     pub names: bool,
 }
 

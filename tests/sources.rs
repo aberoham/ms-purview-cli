@@ -812,6 +812,250 @@ async fn verbose_lines_withhold_the_address_of_a_directory_read() {
     assert!(!stderr.contains("sam@"), "{stderr}");
 }
 
+// The trace of a directory read keeps no body (`docs/SPEC.md` section 4.9).
+
+const TEAM_ID: &str = "00000000-0000-4000-8000-000000000073";
+const TEAM_MAIL: &str = "orders@contoso.example";
+
+/// The forms in which an address can appear in a trace, in lower case.
+fn forms(address: &str) -> Vec<String> {
+    let address = address.to_ascii_lowercase();
+    vec![address.clone(), address.replace('@', "%40")]
+}
+
+/// A trace directory under the harness's root, as an argument.
+fn trace_dir(harness: &Harness) -> String {
+    harness
+        .root
+        .path()
+        .join("trace")
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Checks the trace files in `dir`. Every directory read (`/v1.0/users…`
+/// or `/v1.0/groups…`) has a status, a null body and its length, and
+/// neither its file name nor its record holds any of `hidden`; with
+/// `everywhere`, no other file does either. Returns how many directory
+/// reads were recorded, so that a test cannot pass on an empty trace.
+fn directory_reads_in_trace(dir: &str, hidden: &[String], everywhere: bool) -> usize {
+    let mut reads = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let record: Value = serde_json::from_str(&text).unwrap();
+        let url = record["request"]["url"].as_str().unwrap();
+        let directory = url.contains("/v1.0/users") || url.contains("/v1.0/groups");
+        if directory {
+            reads += 1;
+            assert!(record["request"]["body"].is_null(), "{text}");
+            assert!(record["response"]["status"].is_u64(), "{text}");
+            assert!(record["response"]["body"].is_null(), "{text}");
+            assert!(record["response"]["bytes"].as_u64().unwrap() > 0, "{text}");
+        }
+        if directory || everywhere {
+            let seen = format!("{name}\n{text}").to_ascii_lowercase();
+            for value in hidden {
+                assert!(!seen.contains(value.as_str()), "{name}: {text}");
+            }
+        }
+    }
+    reads
+}
+
+#[tokio::test]
+async fn a_traced_person_lookup_keeps_no_address_in_the_trace() {
+    // Sam's lookup succeeds, fails on the mail filter with Graph's text
+    // quoting the filter, or finds no user, with a 404 quoting the address.
+    for case in ["found", "filter refused", "not found"] {
+        let harness = signed_in().await;
+        ready(&harness).await;
+        person(&harness, ALEX, ALEX_ID, Some(ALEX_DRIVE)).await;
+        match case {
+            "found" => person(&harness, SAM, SAM_ID, Some(SAM_DRIVE)).await,
+            "filter refused" => {
+                Mock::given(method("GET"))
+                    .and(path("/v1.0/users"))
+                    .and(query_param("$filter", format!("mail eq '{SAM}'")))
+                    .respond_with(json_response(
+                        400,
+                        json!({"error": {
+                            "code": "BadRequest",
+                            "message": format!("Invalid filter clause: mail eq '{SAM}'")
+                        }}),
+                    ))
+                    .mount(&harness.graph)
+                    .await
+            }
+            _ => directory_lacks(&harness, SAM).await,
+        }
+        let trace = trace_dir(&harness);
+        let run = harness
+            .run(&named_create(&[
+                "--with-onedrive",
+                "--json",
+                "--dry-run",
+                "--trace",
+                &trace,
+            ]))
+            .await;
+        let expected = if case == "found" { 0 } else { 1 };
+        assert_eq!(run.outcome.exit_code, expected, "{case}: {}", run.stdout());
+        let mut hidden = forms(ALEX);
+        hidden.extend(forms(SAM));
+        // The OneDrive URL in `mySite` names the person too.
+        hidden.extend(["alex_contoso".to_owned(), "sam_contoso".to_owned()]);
+        // Alex: the filter and the OneDrive read; Sam: the filter, then
+        // the OneDrive read or the read by sign-in name, or nothing more.
+        let reads = directory_reads_in_trace(&trace, &hidden, true);
+        let wanted = match case {
+            "found" | "not found" => 4,
+            _ => 3,
+        };
+        assert_eq!(reads, wanted, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_traced_paging_link_keeps_no_skip_token_on_a_directory_read() {
+    // A skip token that encodes the address (Assumption: Graph's tokens
+    // are opaque) is withheld from the next request's trace URL.
+    let harness = signed_in().await;
+    ready(&harness).await;
+    person(&harness, ALEX, ALEX_ID, None).await;
+    let token = format!("mail={SAM}");
+    let next = format!(
+        "{}/v1.0/users?$select=id,userPrincipalName,mail&$skiptoken=mail%3Dsam%40contoso.example",
+        harness.graph.uri()
+    );
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .and(query_param("$filter", format!("mail eq '{SAM}'")))
+        .respond_with(json_response(
+            200,
+            json!({"value": [], "@odata.nextLink": next}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .and(query_param("$skiptoken", token.as_str()))
+        .respond_with(json_response(
+            200,
+            page(vec![
+                json!({"id": SAM_ID, "userPrincipalName": SAM, "mail": SAM}),
+            ]),
+        ))
+        .expect(1)
+        .mount(&harness.graph)
+        .await;
+    let trace = trace_dir(&harness);
+    let run = harness
+        .run(&named_create(&["--json", "--dry-run", "--trace", &trace]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let mut hidden = forms(ALEX);
+    hidden.extend(forms(SAM));
+    // Alex's filter, Sam's filter and Sam's second page.
+    assert_eq!(directory_reads_in_trace(&trace, &hidden, true), 3);
+    let skipped = std::fs::read_dir(&trace)
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .filter(|text| text.contains("skiptoken=REDACTED"))
+        .count();
+    assert_eq!(skipped, 1);
+}
+
+#[tokio::test]
+async fn a_traced_team_lookup_keeps_no_group_key_in_the_trace() {
+    for (key, status) in [(TEAM_MAIL, 200), (TEAM_MAIL, 400), (TEAM_ID, 404)] {
+        let harness = signed_in().await;
+        ready(&harness).await;
+        let body = if status == 200 {
+            page(vec![graph_fixture("team.json", &harness.graph.uri())])
+        } else {
+            json!({"error": {
+                "code": "Request_ResourceNotFound",
+                "message": format!("Resource '{TEAM_ID}' ({TEAM_MAIL}) does not exist")
+            }})
+        };
+        let lookup = if key == TEAM_MAIL {
+            path("/v1.0/groups".to_owned())
+        } else {
+            path(format!("/v1.0/groups/{TEAM_ID}"))
+        };
+        Mock::given(method("GET"))
+            .and(lookup)
+            .respond_with(json_response(status, body))
+            .expect(1)
+            .mount(&harness.graph)
+            .await;
+        let trace = trace_dir(&harness);
+        let run = harness
+            .run(&[
+                "search",
+                "create",
+                CASE,
+                "--name",
+                "named",
+                "--term",
+                "retention",
+                "--team",
+                key,
+                "--json",
+                "--dry-run",
+                "--trace",
+                &trace,
+            ])
+            .await;
+        let expected = if status == 200 { 0 } else { 1 };
+        assert_eq!(
+            run.outcome.exit_code,
+            expected,
+            "{status}: {}",
+            run.stdout()
+        );
+        let mut hidden = forms(TEAM_MAIL);
+        hidden.push(TEAM_ID.to_owned());
+        assert_eq!(directory_reads_in_trace(&trace, &hidden, true), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_traced_source_add_keeps_no_address_in_its_directory_reads() {
+    let harness = signed_in().await;
+    ready_for_add(
+        &harness,
+        Some(&alex_and_site()),
+        vec![site_source(SITE)],
+        vec![user_source(ALEX_ID, ALEX), site_source(SITE)],
+    )
+    .await;
+    directory_lacks(&harness, ALEX).await;
+    let trace = trace_dir(&harness);
+    let run = harness
+        .run(&[
+            "search",
+            "source",
+            "add",
+            CASE,
+            SEARCH,
+            "--person",
+            ALEX,
+            "--json",
+            "--dry-run",
+            "--trace",
+            &trace,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    // The search's description lists the address, so its read keeps it;
+    // only the two directory reads are checked.
+    assert_eq!(directory_reads_in_trace(&trace, &forms(ALEX), false), 2);
+}
+
 // The action preflight's two shapes, through estimate.
 
 fn search_record(description: Option<&str>) -> Value {

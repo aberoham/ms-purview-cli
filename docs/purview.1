@@ -2324,7 +2324,12 @@ Environment:
 Record each Microsoft Graph and download exchange as a JSON file in
 .Ar DIR
 .Pq a directory it creates gets mode 0700, an existing one keeps its mode; files are mode 0600 ,
-omitting request headers, token exchanges, and downloaded file bodies, with
+omitting request headers, token exchanges, downloaded file bodies, and the
+bodies of directory reads behind
+.Fl -person
+and
+.Fl -team ,
+whose length alone is kept, with
 URL query values redacted except Open Data Protocol (OData) options and
 .Li downloadType .
 Refuses a symbolic link

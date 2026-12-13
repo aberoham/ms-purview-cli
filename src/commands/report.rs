@@ -825,8 +825,15 @@ fn items_gate(
 
 /// The warnings of an export's plan (`docs/SPEC.md` section 3.5): the
 /// estimate undercounts, and the download is large and holds content.
-/// `teams_context` is the choice; `growth` is as for `row_warning`.
-fn export_warnings(basis: &Basis, teams_context: bool, growth: bool) -> Vec<String> {
+/// `teams_context` is the choice; `growth` is as for `row_warning`;
+/// `report_only` says that this run downloads the report part only
+/// (`--format pst`), so the content download is a later `purview download`.
+fn export_warnings(
+    basis: &Basis,
+    teams_context: bool,
+    growth: bool,
+    report_only: bool,
+) -> Vec<String> {
     let counted = match basis {
         Basis::Sized {
             items: Some(items),
@@ -849,12 +856,18 @@ fn export_warnings(basis: &Basis, teams_context: bool, growth: bool) -> Vec<Stri
         "an export without Teams context held about one report row per estimated item in \
          field use, and the estimate can still undercount"
     };
-    vec![
-        format!("an export can hold many times the items the estimate counts: {ratio}{counted}"),
+    let download = if report_only {
+        "this run downloads the report part only; a later 'purview download' of the PSTs.* and \
+         Items.* parts is large and holds message bodies and attachments: keep it in the data \
+         directory and remove it when the work is done"
+    } else {
         "the download is large, on the order of a few hundred kilobytes per item in one run, \
          and holds message bodies and attachments: keep it in the data directory and remove it \
          when the work is done"
-            .into(),
+    };
+    vec![
+        format!("an export can hold many times the items the estimate counts: {ratio}{counted}"),
+        download.into(),
     ]
 }
 
@@ -1071,7 +1084,12 @@ impl WriteCommand for Report {
         }
         match collect {
             Collect::Report => warnings.push(row_warning(&basis, growth)),
-            Collect::Export => warnings.extend(export_warnings(&basis, teams_context, growth)),
+            Collect::Export => warnings.extend(export_warnings(
+                &basis,
+                teams_context,
+                growth,
+                self.report_only(),
+            )),
         }
         if self.report_only() {
             warnings.push(PST_WARNING.into());

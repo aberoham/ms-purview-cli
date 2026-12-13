@@ -1995,7 +1995,14 @@ impl Setup {
             key: "pst1",
             bytes: zip_of(&[("Exchange/mailbox-alex.001.pst", b"!BDN")]),
         });
-        self.ready_with(items, rows, 0).await;
+        self.parts[0].bytes = report_with_rows(rows, 0);
+        self.preflight(json!({"value": []}), estimate_of(items))
+            .await;
+        self.accept().await;
+        let mut record = self.succeeded();
+        record["exportFormat"] = json!("pst");
+        self.get(&operation_path(), record).await;
+        self.serve().await;
     }
 
     async fn digest(&self, args: &[&str]) -> Value {
@@ -2005,6 +2012,30 @@ impl Setup {
         assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
         run.json()["results"]["plan"]["digest"].clone()
     }
+}
+
+/// The body and plan digest that `export create` sent before `--format`
+/// existed, recorded by running this setup on the code before the flag.
+const MSG_BODY: &str = "{\"additionalOptions\":\"teamsAndYammerConversations,includeReport\",\
+\"displayName\":\"export 2026-01-05 0900Z\",\"exportCriteria\":\"searchHits\",\
+\"exportFormat\":\"msg\",\"exportLocation\":\"responsiveLocations\"}";
+const MSG_DIGEST: &str = "006f326f5a0c8a1510712e733c85123e937dffa4516135f4da8bac37254bd075";
+
+#[tokio::test]
+async fn a_msg_export_sends_the_body_and_digest_it_sent_before_the_flag() {
+    let setup = Setup::new().await;
+    setup.ready().await;
+    for args in [&[][..], &["--format", "msg"]] {
+        assert_eq!(setup.digest(args).await, MSG_DIGEST, "{args:?}");
+        let mut argv = vec!["--json", "--yes"];
+        argv.extend_from_slice(args);
+        let run = setup.run(&argv).await;
+        assert_eq!(run.outcome.exit_code, 0, "{args:?} {}", run.stdout());
+        let posts = setup.posts().await;
+        let body = std::str::from_utf8(&posts.last().unwrap().body).unwrap();
+        assert_eq!(body, MSG_BODY, "{args:?}");
+    }
+    assert_eq!(setup.posts().await.len(), 2);
 }
 
 #[tokio::test]
@@ -2080,6 +2111,12 @@ async fn a_pst_export_downloads_the_report_part_only_whatever_the_limits_allow()
         "{warnings}"
     );
     assert!(warnings.contains("--format msg"), "{warnings}");
+    // The content download is a later `purview download`, not this run.
+    assert!(
+        warnings.contains("this run downloads the report part only; a later 'purview download'"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("the download is large"), "{warnings}");
     let effects = plan["effects"].to_string();
     assert!(effects.contains(".pst files"), "{effects}");
     assert!(!effects.contains(".msg files"), "{effects}");

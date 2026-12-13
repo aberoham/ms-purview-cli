@@ -525,7 +525,7 @@ Settled in the export-limits PR (backlog item F28): closing a case does not touc
 computer downloaded for it. After Graph accepts the close, when the data root
 (`defaults.data_dir`, else the platform's, section 5.4) holds `cases/<case-id>/` as a
 directory, not a link, a `notice:` line on stderr names it, says whether any operation
-folder in it holds an `Items.*.zip` part (message bodies and attachments) or only reports,
+folder in it holds an `Items.*.zip` or `PSTs.*.zip` part (message bodies and attachments) or only reports,
 whose `Conversation name` column can hold the first words of messages (Observed), and gives
 `trash <folder>` with the absolute path quoted for a shell; a path that does not show as it
 is (a control character, say) gets no command, and on Windows, which has no `trash`, the
@@ -903,15 +903,18 @@ Settled in PR 3.2:
 #### `purview export create <case> <search>` (write: action; phase 4)
 
 Required: exactly one of `--teams-context` and `--no-teams-context` (section 6.6).
-Further flags: `--name`, `--no-download`, `--strict`, `--max-items N`, `--max-size SIZE`.
+Further flags: `--name`, `--no-download`, `--strict`, `--max-items N`, `--max-size SIZE`,
+`--format msg|pst` (built in PR 9.1; `--max-items` and `--max-size` are refused with
+`pst`).
 
 Body: `exportCriteria: searchHits`, `exportLocation: responsiveLocations`,
-`exportFormat: msg`, `additionalOptions: teamsAndYammerConversations,includeReport`
+`exportFormat: msg` (or `pst` with `--format pst`), `additionalOptions:
+teamsAndYammerConversations,includeReport`
 (Observed) under `--teams-context`. `--no-teams-context` sends `additionalOptions:
 includeReport`, asking for the hits without the messages around them. Graph accepted it,
 and the export's report held about one row per estimated item (Observed, in field use of
-v0.7.1), so the flag is no longer experimental. Only `msg` is
-offered. There is no `--no-report`: the report part of the package carries the metadata that
+v0.7.1), so the flag is no longer experimental. `msg` is the default, and `pst` is offered
+in report-only mode (PST export, below). There is no `--no-report`: the report part of the package carries the metadata that
 `export index` and `export read` join on.
 
 `exportFileMetadata` lists two files (Observed):
@@ -920,7 +923,8 @@ offered. There is no `--no-report`: the report part of the package carries the m
    megabyte.
 2. `Items.1.001.<export name>.zip`: the items, on the order of gigabytes for a few thousand
    items. The `1.001` suggests numbered parts for larger exports (Derived). The tool
-   downloads every `Items.*.zip` listed.
+   downloads every `Items.*.zip` listed. A PST export lists `PSTs.*.zip` parts too (PST
+   export, below); `--format pst` downloads none of its parts but the report part.
 
 `collection` comes from the report part, by the export check above.
 
@@ -1021,15 +1025,17 @@ Settled in PR 4.1:
   limit above, into the data directory unless `--out` is given (a directory the command creates is 0700; an existing one keeps its mode, section
   5.4). Only a file whose server name starts with `Reports-` is read: its
   `Locations-*.csv` for `collection`, and its `Items_N_*.csv` rows for the item limit. The download checks every zip's central directory, but no entry of an
-  `Items.*.zip` part is read, so item content is never printed. With no `Reports-` file,
+  `Items.*.zip` or `PSTs.*.zip` part is read, so item content is never printed. With no
+  `Reports-` file,
   `collection` is `unchecked`.
 - One rule chooses the evidence files, for every action and for `operation get --check`: the
   operation's action and detail must agree (an estimate with estimate detail, an item report
   or export with export detail), else nothing is fetched: an action fails with
   `UnexpectedLocation`, and `operation get --check` leaves `collection` `unchecked`. Then, for an export, the files named `Reports-…`, and for an estimate or item report every
-  file that is not an `Items.*.zip` part, each tried in Graph's order until one holds the
-  evidence. No items part is ever read as evidence, and only `export create` and `download`
-  fetch one: `estimate` and `report` download every file but the items parts.
+  file that is not a content part (`Items.*.zip` or `PSTs.*.zip`, `is_content_part`), each
+  tried in Graph's order until one holds the evidence. No content part is ever read as
+  evidence, and only `export create` and `download` fetch one: `estimate` and `report`
+  download every file but the content parts.
 - A zip may have up to 4,096 bytes after its end record and comment. The zip ends after the
   latest-ending end record whose comment ends at the end of the file or within those bytes
   (the end of the file whenever a record reaches it, as before PR 4.1), and the `zip` crate
@@ -1220,7 +1226,7 @@ Settled in PR 2.3, and changed in PR 4.1: `--check` downloads, through the same 
 `download` and into the data directory, the files that may be the operation's evidence by
 the rule of section 3.5 "Settled in PR 4.1": nothing when the action and detail disagree;
 for an export the files named `Reports-` (Observed); for an estimate or item report every
-file that is not an `Items.*.zip` part. It fetches and reads them one at a time in Graph's
+file that is not an `Items.*.zip` or `PSTs.*.zip` part. It fetches and reads them one at a time in Graph's
 order and stops at the first that holds the evidence, so a later file that cannot be
 downloaded does not hide an earlier result. The whole listing is checked once before
 anything is fetched, so every candidate that cannot be downloaded (no name, no or a

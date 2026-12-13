@@ -1960,7 +1960,7 @@ Requires
 Default: 10s/30s/60s schedule.
 .It Fl -check
 Download the evidence file for an estimate, item report, or item export
-.Pq never an Pa Items.*.zip No part
+.Pq never an Pa Items.*.zip No or Pa PSTs.*.zip No part
 into the data directory and report
 .Li collection .
 For an estimate whose zip has a Settings file, the JSON record also has
@@ -4002,11 +4002,18 @@ A zip or folder lacks the CSV files expected by the
 .Cm parse
 subcommand; pass the report archive of the matching operation kind.
 .It Li PstPart
-.Cm export index
-or
+.Cm export index ,
 .Cm export read
-received a part or report of a PST export; use
-.Cm export create
+or
+.Cm export attachment
+received a part or report of a PST export, or
+.Cm export attachment
+received an
+.Fl -entry
+whose name ends in
+.Pa .pst ;
+use
+.Cm export create Fl -format Cm msg
 to create a
 .Pa .msg
 item export instead.

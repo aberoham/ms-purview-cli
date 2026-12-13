@@ -6322,7 +6322,7 @@ needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice af
   `itemClass`; a `.pst` that fails mid-walk exits 4 with `PstUnreadable` after the
   earlier records; a PST of more than 10,000 items under `--json` without
   `--force-buffer` is refused with only the error document on stdout and nothing on
-  stderr.
+  stderr, from an input that also raises a warning.
 
 **PR 9.5: `export read` on PST parts.**
 - Scope: PST items through the window, workers and reorder buffer of section 4.11, the

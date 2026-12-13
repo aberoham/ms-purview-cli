@@ -457,9 +457,14 @@ async fn a_source_list_that_cannot_be_read_is_a_warning_and_shows_unknown() {
     assert!(run.stdout().contains("Additional sources:    unknown\n"));
     assert!(
         run.stderr().starts_with(
-            "warning: could not read the search's additionalSources: Microsoft Graph returned \
-             HTTP 403"
+            "warning: could not read the search's additionalSources: Forbidden, HTTP 403\n"
         ),
+        "{}",
+        run.stderr()
+    );
+    // Graph's message can quote tenant text; the warning never repeats it.
+    assert!(
+        !run.stderr().contains("eDiscovery role"),
         "{}",
         run.stderr()
     );
@@ -1602,6 +1607,12 @@ async fn an_incomplete_or_null_source_list_is_not_given_as_a_list() {
     assert!(
         run.stderr()
             .contains("warning: the additionalSources list is incomplete"),
+        "{}",
+        run.stderr()
+    );
+    assert!(
+        run.stderr()
+            .contains("entries were read and the list is left out"),
         "{}",
         run.stderr()
     );

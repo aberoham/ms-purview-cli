@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `search get` no longer repeats Graph's error message when one of the search's source lists cannot be read: the warning gives the error's code and HTTP status only, since the message can quote tenant text. Its warning for a source list that stopped before its last page now says the list is left out, as it is, rather than that its entries are shown.
+
 ## v0.8.0 - 2026-12-13
 
 - The manual page describes the current build only, with no version history; history stays in this file (#161).

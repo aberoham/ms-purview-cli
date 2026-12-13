@@ -552,7 +552,9 @@ The hold is then read by its id, and an answer with another id is refused.
 - The case must be active.
 - Every person and team is named with `--person` or `--team` and looked up in the
   directory before the plan, as for `search create`; a `--site` URL is checked for its form
-  only. A refusal names the flag and its position, never the address or URL.
+  only, and must name a site's root, not a subsite, because Microsoft places a hold on a
+  subsite on its parent site instead. A refusal names the flag and its position, never the
+  address or URL.
 - The hold has no query, so it keeps all content in its sources. The query flags are
   refused.
 - The plan lists every request and every source. It says that the content, including items
@@ -560,7 +562,12 @@ The hold is then read by its id, and an answer with another id is refused.
   each held mailbox and in the tenant's hold reporting; and that it may take up to 24 hours
   to take effect. It warns that each held user needs a licence with eDiscovery hold rights,
   and that a team's group mailbox does not hold the team's files, which are in its
-  SharePoint site, or its members' chats and OneDrives.
+  SharePoint site, or its members' chats and OneDrives. The team's site holds its standard
+  channels' files only: each private or shared channel has a SharePoint site of its own,
+  held only when named with `--site`.
+- The result exits 4 when a source is missing or the hold reads as failed (status `Error`,
+  disabled, errors listed, or a source partly applied or being removed). A hold that is
+  still pending, which can take up to 24 hours, exits 0 and says so.
 - One approval covers the create and every source request. Graph's error text from these
   requests, which can repeat an address, is not shown.
 - Approval needs the case name typed at a terminal, for `hold create` and `hold source add`
@@ -568,7 +575,8 @@ The hold is then read by its id, and an answer with another id is refused.
   apply as to every write.
 - The hold's own list of intended sources is written into its description, in a form a
   search's list cannot be mistaken for. `hold source add` adds only a source that list holds
-  and a complete read shows missing, only to a hold that is enabled and has no query, and
+  and a complete read shows missing, never one that is present with other included
+  sources, only to a hold that is enabled and has no query, and
   reads the hold and the directory again after approval; a `--site` URL is checked for its
   form only. The tool never adds a source a
   plan did not show, never changes a hold's query or description, and never removes one
@@ -581,9 +589,11 @@ The hold is then read by its id, and an answer with another id is refused.
   establishes everything the hold covers: each mailbox's address and included sources (with
   the OneDrive address when it includes one) and each site's URL. If that cannot be
   established, nothing is sent.
-- The plan shows all of it, and warns when another hold in the case is not yet applied to
-  every location, in case it is meant to replace this one: release the old hold only once
-  the new one shows effective and every listed source present with no other. The warning is
+- The plan shows all of it, with the hold's names, query, errors, addresses and URLs placed
+  where `--wrap-untrusted` wraps them. Whenever the case holds another hold, whatever its
+  status, the plan warns, in case that hold is meant to replace this one: release the old
+  hold only once the new one shows effective, has no query, shows every listed source
+  present with no other, and lists every location the old hold should keep. The warning is
   advice; the tool does not enforce the order.
 - The plan warns that once no hold keeps it, content in these locations may be permanently
   deleted by retention policies, by users or by site deletion; that Microsoft describes a
@@ -628,8 +638,9 @@ holds off without these checks. Its message will name `purview hold release`.
   file in the error.
 - The item limit, the size limit and the collection check apply to a PST export as to a
   `.msg` one. Until a live check confirms that a PST export's report still counts one row
-  per exported item, `--format pst` downloads only the report part and prints the
-  `download` command for the rest, and `--max-items` and `--max-size` are refused with it.
+  per exported item, `--format pst` downloads only the report part, whatever the latest
+  estimate or the `volume` settings would allow, and prints the `download` command for the
+  rest; `--max-items` and `--max-size` are refused with it.
 
 ## The guard against generic tenant-wide searches
 

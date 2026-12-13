@@ -58,6 +58,15 @@ pub fn attachment(name: &str, data: &[u8]) -> Props {
         .with(0x3701, Value::Binary(data.to_vec()))
 }
 
+/// An attached message (`PidTagAttachMethod` 5, `ATTACH_EMBEDDED_MSG`)
+/// with a display name and no data stream. Its message storage is left out:
+/// the reader takes only the attachment's own properties.
+pub fn embedded_message(name: &str) -> Props {
+    Props::default()
+        .with(0x3707, Value::Unicode(name.into()))
+        .with(0x3705, Value::Long(5))
+}
+
 /// A message: its own properties, recipients and attachments.
 #[derive(Debug, Clone, Default)]
 pub struct Message {

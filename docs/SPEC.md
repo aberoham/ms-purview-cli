@@ -1380,6 +1380,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--include-copilot` | read Copilot conversations too; left out and counted by default (see `parse items`) |
 | `--match TERM` (repeatable) | mark each record's `localMatch`: whether the item's own text holds this word, phrase or prefix (`word*`) |
 | `--match-query KQL` | mark it by the words and phrases of this query outside `NOT`, such as the search's `contentQuery` |
+| `--match-weak TERM` (repeatable) | with `--match` or `--match-query`, a weaker form such as a forename: a record its text holds only this form of counts as `weakOnly`, never `addressOnly` (section 4.11, "Counting by field") |
 
 At the end it writes a summary to stderr: items read and failed, each broken down by item
 class, and, with `--report`, the items joined and unjoined. Exit 4 if any item has an
@@ -1661,6 +1662,43 @@ the text for matching; the rest was settled in review:
 - On the maintainer's private export (31 mail items), 14 items have attachments, 11 of
   them only image file names (by extension), so each of those 14 is `unchecked` unless it
   matches (Observed, counts only). The rate on Teams items is not observed.
+
+Settled in the field-match PR (#128). For a data subject access request, mail that names
+the person only as a sender or recipient can often be answered with a count, while mail
+whose text discusses them needs review; `localMatch` alone could not tell the two apart.
+In field use, the split measured by a script over `export read` output showed
+three things a built-in count must handle (Observed, in field use): the answer depends
+heavily on `--cut-quoted`; many messages carry an attachment, and where nothing in the
+text names the person such a message is unchecked, not address-only; and a search on
+surname and address does not see text that names the person by forename alone.
+- Each record of a matching run has `matchedFields` (section 4.11, "Counting by field"),
+  `null` without a match option, `[]` on a record that could not be read, and
+  `matchCategory`, the name of the category the record is counted under (`null` without
+  a match option; `unchecked` on a record that could not be read). Both are set in the
+  parse worker, or by the writer for a record that could not be read, so they are the
+  same for every `--jobs`. `localMatch`
+  and `matchedTerms` are unchanged: they still read the whole body.
+- `--match-weak TERM` (repeatable) needs `--match` or `--match-query`, and is refused
+  alone before any zip is opened. A value is checked and refused as a `--match` value
+  is, naming `--match-weak`. A weak term that folds to the same words as a term is
+  dropped. Weak terms never set `localMatch`, `matchedTerms`, `matchedFields` or the
+  sender split; they are matched in the same fields, and the record's `weakFields` lists
+  where: `null` without the option, and `[]` when every value given duplicated a term.
+- The summary gains a `local match by field` line after the marks line, saying whether
+  `--cut-quoted` was on and how many bodies it cut, and whether `addressOnly` is an upper
+  or a lower bound (only for the terms given, the quote markers recognised and the text
+  read), then one line per category with its count and how many of those had
+  the sender matched. The counts are taken where the marks are: after Copilot
+  conversations are left out and before `--thread-dedup` drops repeats, so they add up
+  to the records the marks line counts. Under `--json` the envelope has `matchSummary`
+  (`cutQuoted`, `bodiesCut`, `addressOnlyBound` and `categories`, each category with
+  `senderMatched` and `senderNotMatched`), numbers and fixed words only. `--results-only`
+  prints the records alone and leaves it out on exit 0; on exit 4 the whole envelope is
+  printed, as for every `export read` run, so `matchSummary` is there beside `outcome`.
+  The exit code does not change.
+- The issue's optional `--summary-only` is not built.
+- `matchedFields`, `weakFields` and `matchCategory` hold fixed names, not tenant text, so
+  they are not in `UNTRUSTED_KEYS`; a record replaced for a secret keeps all three.
 
 #### `purview inventory cases` (read; phase 6)
 
@@ -2358,7 +2396,8 @@ An entry over the cap gets
  "sent":"2025-03-02T09:13:58Z","received":"2025-03-02T09:14:00Z",
  "attachments":[{"name":"plan.xlsx","size":48211,"contentType":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","embedded":false}],
  "headers":null,"body":"…","bodySource":"html","bodyTruncated":false,"quotedCut":true,
- "localMatch":null,"matchedTerms":null,"error":null}
+ "localMatch":null,"matchedTerms":null,"matchedFields":null,"weakFields":null,
+ "matchCategory":null,"error":null}
 ```
 
 `date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` come
@@ -2525,7 +2564,9 @@ does not show.
   a time, keeping only as many as the longest term has, so a body costs one folded copy.
   The text read for matching is dropped before the record leaves the worker.
 - A record replaced because it held a secret (`redactionFailed`) keeps `entry`, `part`,
-  `localMatch` and `matchedTerms` (`null` without a match option), which changes the
+  `localMatch`, `matchedTerms`, `matchedFields`, `weakFields` and `matchCategory`
+  (`null` without a
+  match option), which changes the
   shape PR 5.1 settled; if that record still holds a secret, it is `{"error":
   "redactionFailed"}` alone, as before. A record for an item that could not be parsed
   has `localMatch` `unchecked` and `matchedTerms` `[]` on a matching run.
@@ -2536,6 +2577,63 @@ does not show.
   `--body none` and `--body html` too, where without one it does not (open item). Link
   targets decode every named character reference of HTML's table (`&eacute;`), through
   `markup5ever`, which `html2text` already uses.
+
+**Counting by field.** Beside the mark, each item gets `matchedFields`, the fields a term
+was found in, always listed in this order:
+- `body`: the text body as the record writes it before `--max-body-chars`, so cut at the
+  first quoted-reply marker under `--cut-quoted`, and the HTML body's link targets when
+  no cut was made. A cut body leaves the link targets out, because a target's place
+  before or after the cut is not known; this keeps `addressOnly` from being smaller than
+  the cut implies.
+- `subject`: the subject, the conversation topic, and with `--report` the row's
+  `Subject/Title` and `Conversation name` (a Teams chat's name).
+- `from`: the `from` and `sender` mailboxes' names and addresses, and the row's `Sender`.
+- `to`, `cc`, `bcc`: each recipient's name and address.
+- `attachmentNames`: each attachment's name.
+
+`--match-weak` terms are matched in the same fields into `weakFields`. Each record counted
+gets one category, the first of these that fits:
+1. `bodyMatched`: a term is in `body`.
+2. `subjectOnly`: a term is in `subject` or `attachmentNames`.
+3. `weakOnly`: a weak term is in `body`, `subject` or `attachmentNames`.
+4. `unchecked`: no text body was read (an error, a record that could not be parsed, or a
+   text body that could not be read), or the item has an attachment that is not an
+   attached message (`embedded: false`), or the `.msg` lists no attachment while, with
+   `--report`, its row's `Has attachment` is `True`, the attachment's kind unknown. The
+   `.msg` is the primary evidence: a row's `Has attachment` does not make an item that
+   lists only attached messages `unchecked`. A match in an address field alone does not
+   show what such an attachment says. An attached message alone does not make a record
+   `unchecked` here, as the issue defines the category, though this tool does not read
+   its text either; that is an open item.
+5. `addressOnly`: a term is in `from`, `to`, `cc` or `bcc` alone.
+6. `quotedOnly`: a term was found only in text `body` leaves out, which is the quoted
+   history `--cut-quoted` removed or the link targets of a body it cut. Without the cut it
+   does not occur. It outranks a weak term in an address field.
+7. `weakOnly`: no term was found anywhere, and a weak term is in an address field. A weak
+   term beside a term in the address fields changes nothing: a forename is in the display
+   name of most mail to or from the person.
+8. `unchecked`: nothing was found and `localMatch` is `unchecked`: the item has an
+   attached message, or the query could match an item that holds none of its terms.
+9. `notMatched`.
+
+Each category is split by whether a term is in `from` (weak terms do not count), so that
+mail the person sent can be set aside. With `--cut-quoted`, a reply whose quoted history
+names the person and whose addresses hold them is `addressOnly`, so that count is an upper
+bound; without it, any quoted message naming them makes the reply `bodyMatched`, so the
+count is a lower bound (Derived). Either bound holds only for the terms given, the
+quote markers the cut recognises and the text read: quoted history in a style the cut
+does not recognise stays in `body` under the cut, an attached message is not read, and a
+form of the name not searched for, strong or weak, is not seen. `addressOnlyBound` says
+which of the two the count is, within those limits. Run both to bound the answer. The
+categories are computed in the parse workers with the mark, on each item alone, so they
+are the same for every `--jobs`. Each record's `matchCategory` is the category it is
+counted under, so the records of a category can be selected without repeating these
+rules: an address match whose `.msg` lists no attachment and whose row says it has one
+is `unchecked`, though its fields are those of an `addressOnly` record. The stderr
+summary lists the categories in the order `bodyMatched`, `subjectOnly`, `weakOnly`,
+`addressOnly`, `quotedOnly`, `unchecked`, `notMatched`, which is not the order above.
+`matchSummary.categories` is a JSON object with one key per category; the order of its
+keys is not promised.
 
 ---
 

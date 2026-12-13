@@ -183,6 +183,8 @@
 .Op Fl -match Ar TERM
 .No ...
 .Op Fl -match-query Ar KQL
+.Op Fl -match-weak Ar TERM
+.No ...
 .Op Fl -entry Ar NAME
 .No ...
 .Op Fl -immutable-id Ar ID
@@ -1444,8 +1446,105 @@ Without
 .Fl -match
 or
 .Fl -match-query ,
-both fields are
+.Li localMatch ,
+.Li matchedTerms ,
+.Li matchedFields ,
+.Li weakFields
+and
+.Li matchCategory
+are all
 .Li null .
+.Pp
+Each marked record also has
+.Li matchedFields :
+the fields a term was found in, in this order:
+.Li body
+.Pq the text body, cut when Fl -cut-quoted No cut it, and the HTML link targets of a body not cut ,
+.Li subject
+.Pq with the conversation topic and the row's title and conversation name ,
+.Li from
+.Pq the from and sender mailboxes and the row's sender ,
+.Li to ,
+.Li cc ,
+.Li bcc
+and
+.Li attachmentNames .
+The summary counts each record in one category, the first of these that fits:
+.Bl -enum -compact
+.It
+.Li bodyMatched :
+a term is in the body.
+.It
+.Li subjectOnly :
+a term is in the subject or an attachment's name.
+.It
+.Li weakOnly :
+a weak term is in the body, the subject or an attachment's name.
+.It
+.Li unchecked :
+no text was read, or the item has a file attachment (not an attached message),
+or it lists no attachment while, with
+.Fl -report ,
+its row's
+.Li Has attachment
+is
+.Li True .
+.It
+.Li addressOnly :
+a term is in from, to, cc or bcc alone.
+.It
+.Li quotedOnly :
+a term was found only in the quoted history
+.Fl -cut-quoted
+removed, or in a link target of a body it cut.
+.It
+.Li weakOnly :
+no term was found and a weak term is in an address.
+.It
+.Li unchecked :
+nothing was found and
+.Li localMatch
+is
+.Li unchecked ,
+as for an attached message or a query that can match without a term.
+.It
+.Li notMatched .
+.El
+.Pp
+Each category is split by whether a term is in
+.Li from .
+Each marked record's
+.Li matchCategory
+names the category it is counted under; select records by it, since an
+.Li unchecked
+record can have the same fields as an
+.Li addressOnly
+one.
+The summary on standard error lists the categories in the order
+.Li bodyMatched ,
+.Li subjectOnly ,
+.Li weakOnly ,
+.Li addressOnly ,
+.Li quotedOnly ,
+.Li unchecked ,
+.Li notMatched .
+With
+.Fl -cut-quoted ,
+.Li addressOnly
+is an upper bound; without it, a lower bound.
+Either holds only for the terms given, the quote markers the cut recognises and
+the text read: quoted history in another style, an attached message and a
+form of the name not searched for are not seen.
+Under
+.Fl -json
+the document carries the same counts as
+.Li matchSummary ,
+an object whose key order is not promised,
+with
+.Li addressOnlyBound
+saying which bound the count is.
+.Fl -results-only
+leaves it out on exit 0 and keeps it in the whole envelope printed on exit 4.
 .It Fl -match-query Ar KQL
 Mark each record's
 .Li localMatch
@@ -1453,6 +1552,27 @@ by the words and phrases of
 .Ar KQL ,
 such as the search's
 .Li contentQuery .
+.It Fl -match-weak Ar TERM
+Repeatable; requires
+.Fl -match
+or
+.Fl -match-query .
+A weaker form of the person's name, such as a forename.
+A record with no term in its body, subject or attachment names but a weak term
+there, or with no term anywhere but a weak term in an address, counts as
+.Li weakOnly ,
+never
+.Li addressOnly .
+A weak term never sets
+.Li localMatch ,
+.Li matchedTerms
+or
+.Li matchedFields ;
+the fields it was found in are
+.Li weakFields ,
+which is
+.Li null
+without this option and empty when every value given repeats a term.
 .It Fl -entry Ar NAME
 Repeatable.
 Read only the named zip entry

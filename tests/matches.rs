@@ -6,7 +6,7 @@
 mod support;
 
 use serde_json::{json, Value};
-use support::msggen::{attachment, items_zip, recipient, Message, Value as P};
+use support::msggen::{attachment, embedded_message, items_zip, recipient, Message, Value as P};
 use support::*;
 
 const HTML: u16 = 0x1013;
@@ -98,7 +98,11 @@ async fn without_a_match_option_the_fields_are_null() {
     for record in lines(&run) {
         assert_eq!(record.get("localMatch"), Some(&Value::Null), "{record}");
         assert_eq!(record.get("matchedTerms"), Some(&Value::Null), "{record}");
+        assert_eq!(record.get("matchedFields"), Some(&Value::Null), "{record}");
+        assert_eq!(record.get("weakFields"), Some(&Value::Null), "{record}");
+        assert_eq!(record.get("matchCategory"), Some(&Value::Null), "{record}");
     }
+    assert!(!run.stderr().contains("by field"), "{}", run.stderr());
     assert!(!run.stderr().contains("local match"), "{}", run.stderr());
 }
 
@@ -259,6 +263,8 @@ async fn other_body_modes_read_the_text_for_matching() {
             let object = marked.as_object_mut().unwrap();
             object.insert("localMatch".into(), Value::Null);
             object.insert("matchedTerms".into(), Value::Null);
+            object.insert("matchedFields".into(), Value::Null);
+            object.insert("matchCategory".into(), Value::Null);
             assert_eq!(marked, unmarked, "{body}");
         }
     }
@@ -415,6 +421,8 @@ async fn copilot_items_are_not_counted_and_repeats_are() {
         stderr.contains("repeats dropped by --thread-dedup: 1"),
         "{stderr}"
     );
+    // The counts by field are taken where the marks are.
+    assert!(stderr.contains("    bodyMatched: 2 (0 where"), "{stderr}");
 }
 
 /// The marks, and the whole output, are the same for every `--jobs`.
@@ -471,6 +479,9 @@ async fn wrap_untrusted_wraps_matched_terms() {
     assert_eq!(record["localMatch"], "matched");
     let term = record["matchedTerms"][0].as_str().unwrap();
     assert!(term.starts_with("[UNTRUSTED:"), "{term}");
+    // The field names are fixed words, not tenant text.
+    assert_eq!(record["matchedFields"], json!(["body"]), "{record}");
+    assert_eq!(record["matchCategory"], "bodyMatched", "{record}");
 }
 
 /// A bad term or query is refused before any zip is opened, and its value
@@ -599,6 +610,8 @@ async fn a_record_replaced_for_a_secret_keeps_its_mark() {
     assert_eq!(record["error"], "redactionFailed", "{record}");
     assert_eq!(record["localMatch"], "matched", "{record}");
     assert_eq!(record["matchedTerms"], json!(["orders-api"]), "{record}");
+    assert_eq!(record["matchedFields"], json!(["body"]), "{record}");
+    assert_eq!(record["matchCategory"], "bodyMatched", "{record}");
     assert_eq!(record["entry"], entry(1), "{record}");
 }
 
@@ -650,6 +663,15 @@ async fn a_record_the_reader_refused_is_unchecked() {
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
     let records = lines(&run);
     assert_eq!(records[0]["error"], "entryTooLarge");
+    assert_eq!(records[0]["matchedFields"], json!([]));
+    assert_eq!(records[0]["matchCategory"], "unchecked");
+    assert_eq!(records[1]["matchCategory"], "notMatched");
+    assert_record_categories(&run.stdout(), &run.stderr());
+    assert!(
+        run.stderr().contains("    unchecked: 1 ("),
+        "{}",
+        run.stderr()
+    );
     assert_eq!(
         marks(&run),
         vec![
@@ -710,6 +732,7 @@ async fn json_documents_carry_the_marks() {
     assert_eq!(record["localMatch"], "matched", "{document}");
     let term = record["matchedTerms"][0].as_str().unwrap();
     assert!(term.starts_with("[UNTRUSTED:"), "{term}");
+    assert_eq!(record["matchedFields"], json!(["body"]), "{document}");
 }
 
 /// Points the FAT entry of the sector where `marker` starts at a sector
@@ -792,4 +815,763 @@ async fn a_text_only_item_under_body_html_is_read_once() {
         ])
         .await;
     assert_eq!(marks(&run), vec![(json!("matched"), json!(["invoice"]))]);
+}
+
+/// A message from `name` at `address`, as both the representing and the
+/// actual sender.
+fn from(message: Message, name: &str, address: &str) -> Message {
+    message
+        .with(0x0042, P::Unicode(name.into()))
+        .with(0x5D02, P::Unicode(address.into()))
+        .with(0x0C1A, P::Unicode(name.into()))
+        .with(0x5D01, P::Unicode(address.into()))
+}
+
+/// The summary's line for one category: its count, and how many of those
+/// had the sender matched.
+fn category_line(category: &str, count: usize, sender: usize) -> String {
+    format!("    {category}: {count} ({sender} where the sender matched)\n")
+}
+
+/// Checks that each record's `matchCategory` is the category it is
+/// counted under: the records of each category number what the summary
+/// says, and add up to every record. Only for runs that drop no record.
+fn assert_record_categories(stdout: &str, stderr: &str) {
+    let records: Vec<Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let counts = category_counts(stderr);
+    assert_eq!(counts.len(), 7, "{stderr}");
+    for (category, count) in &counts {
+        let have = records
+            .iter()
+            .filter(|record| record["matchCategory"] == category.as_str())
+            .count();
+        assert_eq!(have, *count, "{category}: {stdout}{stderr}");
+    }
+    let total: usize = counts.iter().map(|(_, count)| count).sum();
+    assert_eq!(total, records.len(), "{stderr}");
+}
+
+/// Every category's count in the summary, which must add up to the
+/// records counted.
+fn category_counts(stderr: &str) -> Vec<(String, usize)> {
+    stderr
+        .lines()
+        .filter_map(|line| {
+            let (name, rest) = line.strip_prefix("    ")?.split_once(": ")?;
+            let count = rest.split_once(' ')?.0.parse().ok()?;
+            Some((name.to_owned(), count))
+        })
+        .collect()
+}
+
+/// `matchedFields` names each field a term was found in, in a fixed
+/// order, and the summary counts each record in one category.
+#[tokio::test]
+async fn matched_fields_name_where_each_term_was_found() {
+    let harness = Harness::new().await;
+    let mut to = note("Two", "Nothing here");
+    to.recipients
+        .push(recipient("Pat Brindlewick", "pat@fabrikam.example", 1));
+    let mut cc = note("Three", "Nothing here");
+    cc.recipients
+        .push(recipient("Pat", "brindlewick@fabrikam.example", 2));
+    let mut bcc = note("Four", "Nothing here");
+    bcc.recipients
+        .push(recipient("Pat", "brindlewick@fabrikam.example", 3));
+    let sent = from(
+        note("Five", "Nothing here"),
+        "Pat Brindlewick",
+        "pat@fabrikam.example",
+    );
+    let mut named = note("Six", "Nothing here");
+    named.attachments.push(attachment("Brindlewick.txt", b"x"));
+    let mut everywhere = from(
+        note("Brindlewick seven", "Brindlewick wrote"),
+        "Pat Brindlewick",
+        "pat@fabrikam.example",
+    );
+    everywhere
+        .recipients
+        .push(recipient("Pat", "brindlewick@fabrikam.example", 2));
+    let zip = items(
+        &harness,
+        &[
+            (1, note("One", "Ask Brindlewick").build()),
+            (2, to.build()),
+            (3, cc.build()),
+            (4, bcc.build()),
+            (5, sent.build()),
+            (6, named.build()),
+            (7, everywhere.build()),
+            (8, note("Brindlewick plan", "Nothing here").build()),
+            (9, note("Nine", "Nothing here").build()),
+        ],
+    );
+    let run = harness
+        .run(&["export", "read", &zip, "--match", "brindlewick"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let fields: Vec<Value> = lines(&run)
+        .iter()
+        .map(|record| record["matchedFields"].clone())
+        .collect();
+    assert_eq!(
+        fields,
+        vec![
+            json!(["body"]),
+            json!(["to"]),
+            json!(["cc"]),
+            json!(["bcc"]),
+            json!(["from"]),
+            json!(["attachmentNames"]),
+            json!(["body", "subject", "from", "cc"]),
+            json!(["subject"]),
+            json!([]),
+        ]
+    );
+    // Without --match-weak there is no weak field to report.
+    assert!(lines(&run)
+        .iter()
+        .all(|record| record["weakFields"].is_null()));
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains(
+            "  local match by field, without --cut-quoted, so quoted history counts as body; \
+             addressOnly is a lower bound only for the terms given, the quote markers recognised \
+             and the text read:\n"
+        ),
+        "{stderr}"
+    );
+    // The named attachment is subjectOnly: its name holds the term.
+    let expected = [
+        category_line("bodyMatched", 2, 1),
+        category_line("subjectOnly", 2, 0),
+        category_line("weakOnly", 0, 0),
+        category_line("addressOnly", 4, 1),
+        category_line("quotedOnly", 0, 0),
+        category_line("unchecked", 0, 0),
+        category_line("notMatched", 1, 0),
+    ]
+    .concat();
+    assert!(stderr.contains(&expected), "{stderr}");
+    let total: usize = category_counts(&stderr).iter().map(|(_, n)| n).sum();
+    assert_eq!(total, 9, "{stderr}");
+    assert_record_categories(&run.stdout(), &run.stderr());
+}
+
+/// `--cut-quoted` matches the body as cut: a term only in quoted history
+/// leaves `body` out of `matchedFields`, so the record is `addressOnly`
+/// when an address holds the term, and `quotedOnly` when nothing else does.
+/// `localMatch` reads the whole body either way.
+#[tokio::test]
+async fn cut_quoted_counts_quoted_history_apart_from_the_body() {
+    let harness = Harness::new().await;
+    let reply = "Thanks.\n\nFrom: Sam\nBrindlewick asked for the plan";
+    let mut addressed = note("Re: plan", reply);
+    addressed
+        .recipients
+        .push(recipient("Pat", "brindlewick@fabrikam.example", 1));
+    let zip = items(
+        &harness,
+        &[
+            (1, addressed.build()),
+            (2, note("Re: plan", reply).build()),
+            (3, note("Plan", "Brindlewick asked").build()),
+        ],
+    );
+    let args = ["export", "read", &zip, "--match", "brindlewick"];
+    let whole = harness.run(&args).await;
+    let cut = harness.run(&[&args[..], &["--cut-quoted"]].concat()).await;
+    for run in [&whole, &cut] {
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        assert!(lines(run)
+            .iter()
+            .all(|record| record["localMatch"] == "matched"));
+    }
+    let fields = |run: &Run| -> Vec<Value> {
+        lines(run)
+            .iter()
+            .map(|record| record["matchedFields"].clone())
+            .collect()
+    };
+    assert_eq!(
+        fields(&whole),
+        vec![json!(["body", "to"]), json!(["body"]), json!(["body"])]
+    );
+    assert_eq!(
+        fields(&cut),
+        vec![json!(["to"]), json!([]), json!(["body"])]
+    );
+    assert!(
+        whole.stderr().contains(&category_line("bodyMatched", 3, 0)),
+        "{}",
+        whole.stderr()
+    );
+    let stderr = cut.stderr();
+    assert!(
+        stderr.contains(
+            "  local match by field, with --cut-quoted, which cut 2 bodies; addressOnly is an \
+             upper bound only for the terms given, the quote markers recognised and the text \
+             read:\n"
+        ),
+        "{stderr}"
+    );
+    for line in [
+        category_line("bodyMatched", 1, 0),
+        category_line("addressOnly", 1, 0),
+        category_line("quotedOnly", 1, 0),
+    ] {
+        assert!(stderr.contains(&line), "{line}{stderr}");
+    }
+    for run in [&whole, &cut] {
+        assert_record_categories(&run.stdout(), &run.stderr());
+    }
+}
+
+/// A weak term keeps a record out of `addressOnly` when it is in the text,
+/// and alone makes a record `weakOnly`. In a display name beside a term it
+/// changes nothing. It never touches `localMatch`, `matchedTerms` or
+/// `matchedFields`.
+#[tokio::test]
+async fn a_weak_term_keeps_a_record_out_of_address_only() {
+    let harness = Harness::new().await;
+    let mut forename = note("One", "Thanks Pat, see you");
+    forename
+        .recipients
+        .push(recipient("Pat", "brindlewick@fabrikam.example", 1));
+    let mut display = note("Two", "Thanks, see you");
+    display
+        .recipients
+        .push(recipient("Pat Brindlewick", "pat@fabrikam.example", 1));
+    let mut weak_address = note("Four", "Thanks, see you");
+    weak_address
+        .recipients
+        .push(recipient("Pat Other", "other@fabrikam.example", 2));
+    let zip = items(
+        &harness,
+        &[
+            (1, forename.build()),
+            (2, display.build()),
+            (3, note("Three", "Pat will join").build()),
+            (4, weak_address.build()),
+            (5, note("Five", "Nothing here").build()),
+        ],
+    );
+    let args = ["export", "read", &zip, "--match", "brindlewick"];
+    let strong = harness.run(&args).await;
+    let run = harness
+        .run(&[&args[..], &["--match-weak", "pat"]].concat())
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    // The marks and matched fields are the same as without the weak term.
+    for (with, without) in lines(&run).iter().zip(lines(&strong)) {
+        for key in ["localMatch", "matchedTerms", "matchedFields"] {
+            assert_eq!(with[key], without[key], "{key}");
+        }
+    }
+    let weak: Vec<Value> = lines(&run)
+        .iter()
+        .map(|record| record["weakFields"].clone())
+        .collect();
+    assert_eq!(
+        weak,
+        vec![
+            json!(["body", "to"]),
+            json!(["to"]),
+            json!(["body"]),
+            json!(["cc"]),
+            json!([]),
+        ]
+    );
+    assert!(
+        strong
+            .stderr()
+            .contains(&category_line("addressOnly", 2, 0)),
+        "{}",
+        strong.stderr()
+    );
+    let stderr = run.stderr();
+    for line in [
+        category_line("weakOnly", 3, 0),
+        category_line("addressOnly", 1, 0),
+        category_line("notMatched", 1, 0),
+    ] {
+        assert!(stderr.contains(&line), "{line}{stderr}");
+    }
+    assert_record_categories(&run.stdout(), &run.stderr());
+}
+
+/// A file attachment is not read, so a record whose text holds no term is
+/// `unchecked`, even when an address does; a term in the body still makes
+/// it `bodyMatched`. An attached message does not stop `addressOnly`, as
+/// the issue defines it; with nothing found it stays `unchecked`, as
+/// `localMatch` says.
+#[tokio::test]
+async fn a_file_attachment_makes_an_address_match_unchecked() {
+    let harness = Harness::new().await;
+    let addressed = |body: &str| {
+        let mut message = note("One", body);
+        message
+            .recipients
+            .push(recipient("Pat", "brindlewick@fabrikam.example", 1));
+        message
+    };
+    let mut file = addressed("Nothing here");
+    file.attachments.push(attachment("scan.pdf", &[1_u8; 32]));
+    let mut forwarded = addressed("Nothing here");
+    forwarded.attachments.push(embedded_message("Fwd: plan"));
+    let mut read = addressed("Brindlewick, see attached");
+    read.attachments.push(attachment("scan.pdf", &[1_u8; 32]));
+    let mut unaddressed = note("Five", "Nothing here");
+    unaddressed.attachments.push(embedded_message("Fwd: plan"));
+    let zip = items(
+        &harness,
+        &[
+            (1, file.build()),
+            (2, forwarded.build()),
+            (3, read.build()),
+            (4, addressed("Nothing here").build()),
+            (5, unaddressed.build()),
+        ],
+    );
+    let run = harness
+        .run(&["export", "read", &zip, "--match", "brindlewick"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records[1]["attachments"][0]["embedded"], true);
+    assert!(records[..4]
+        .iter()
+        .all(|record| record["localMatch"] == "matched"));
+    assert_eq!(records[4]["localMatch"], "unchecked");
+    let stderr = run.stderr();
+    for line in [
+        category_line("bodyMatched", 1, 0),
+        category_line("addressOnly", 2, 0),
+        category_line("unchecked", 2, 0),
+        category_line("notMatched", 0, 0),
+    ] {
+        assert!(stderr.contains(&line), "{line}{stderr}");
+    }
+    assert_record_categories(&run.stdout(), &run.stderr());
+}
+
+/// Each category is split by whether the sender matched, and the `--json`
+/// document carries the same counts.
+#[tokio::test]
+async fn the_counts_are_split_by_sender_and_in_the_json_document() {
+    let harness = Harness::new().await;
+    let wrote =
+        |body: &str| from(note("One", body), "Pat Brindlewick", "pat@fabrikam.example").build();
+    let mut received = note("Three", "Nothing here");
+    received
+        .recipients
+        .push(recipient("Pat", "brindlewick@fabrikam.example", 1));
+    let zip = items(
+        &harness,
+        &[
+            (1, wrote("Nothing here")),
+            (2, wrote("Brindlewick here")),
+            (3, received.build()),
+            (4, note("Four", "Brindlewick").build()),
+        ],
+    );
+    let run = harness
+        .run(&[
+            "--json",
+            "export",
+            "read",
+            &zip,
+            "--match",
+            "brindlewick",
+            "--cut-quoted",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    let summary = &document["matchSummary"];
+    assert_eq!(summary["cutQuoted"], true, "{document}");
+    assert_eq!(summary["bodiesCut"], 0, "{document}");
+    assert_eq!(summary["addressOnlyBound"], "upper", "{document}");
+    let split = |category: &str| {
+        let counts = &summary["categories"][category];
+        (
+            counts["senderMatched"].as_u64().unwrap(),
+            counts["senderNotMatched"].as_u64().unwrap(),
+        )
+    };
+    assert_eq!(split("bodyMatched"), (1, 1), "{document}");
+    assert_eq!(split("addressOnly"), (1, 1), "{document}");
+    assert_eq!(split("notMatched"), (0, 0), "{document}");
+    let names: Vec<&String> = summary["categories"].as_object().unwrap().keys().collect();
+    assert_eq!(names.len(), 7, "{document}");
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains(&category_line("bodyMatched", 2, 1)),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&category_line("addressOnly", 2, 1)),
+        "{stderr}"
+    );
+    // Without a match option the document has no summary.
+    let plain = harness.run(&["--json", "export", "read", &zip]).await;
+    let document: Value = serde_json::from_str(&plain.stdout()).unwrap();
+    assert!(document.get("matchSummary").is_none(), "{document}");
+}
+
+/// The fields, categories and counts are the same for every `--jobs`.
+#[tokio::test]
+async fn fields_and_counts_are_the_same_for_every_jobs_value() {
+    let harness = Harness::new().await;
+    let all: Vec<(u32, Vec<u8>)> = (1..=40)
+        .map(|n| {
+            let mut message = match n % 5 {
+                0 => note(&format!("Item {n}"), "Brindlewick here"),
+                1 => note(&format!("Item {n}"), "Hi\n\nFrom: Sam\nBrindlewick"),
+                2 => note(&format!("Item {n}"), "Thanks Pat"),
+                _ => note(&format!("Item {n}"), "Nothing here"),
+            };
+            if n % 3 == 0 {
+                message
+                    .recipients
+                    .push(recipient("Pat", "brindlewick@fabrikam.example", 1));
+            }
+            if n % 7 == 0 {
+                message.attachments.push(attachment("a.txt", b"x"));
+            }
+            (n, message.build())
+        })
+        .collect();
+    let zip = items(&harness, &all);
+    let mut outputs = Vec::new();
+    for jobs in ["1", "16"] {
+        let run = harness
+            .run(&[
+                "export",
+                "read",
+                &zip,
+                "--match",
+                "brindlewick",
+                "--match-weak",
+                "pat",
+                "--cut-quoted",
+                "--jobs",
+                jobs,
+            ])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        outputs.push((run.stdout(), run.stderr()));
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    assert_record_categories(&outputs[0].0, &outputs[0].1);
+    let total: usize = category_counts(&outputs[0].1).iter().map(|(_, n)| n).sum();
+    assert_eq!(total, 40, "{}", outputs[0].1);
+}
+
+/// `--match-weak` needs a term to add to, and a bad value is refused by
+/// its place, never repeated, before any zip is opened.
+#[tokio::test]
+async fn bad_weak_terms_are_refused() {
+    let harness = Harness::new().await;
+    let missing = harness.root.path().join("missing.zip");
+    let missing = missing.to_string_lossy();
+    for (args, reason) in [
+        (
+            vec!["--match-weak", "brindlewick"],
+            "--match-weak goes with --match or --match-query",
+        ),
+        (
+            vec![
+                "--match",
+                "x",
+                "--match-weak",
+                "ok",
+                "--match-weak",
+                "brindle*wick",
+            ],
+            "--match-weak (value 2 of 2) has a * that is not its last character",
+        ),
+        (
+            vec!["--match", "x", "--match-weak", " "],
+            "--match-weak was given an empty value",
+        ),
+    ] {
+        let run = harness
+            .run(&[&["export", "read", &missing][..], &args].concat())
+            .await;
+        assert_eq!(run.outcome.exit_code, 1);
+        let stderr = run.stderr();
+        assert!(stderr.contains(reason), "{args:?}: {stderr}");
+        assert!(!stderr.contains("brindle"), "{args:?}: {stderr}");
+    }
+}
+
+/// The category of each record, read back from a run's counts: the one
+/// category whose count is 1 when the run read a single item.
+fn only_category(run: &Run) -> String {
+    let found: Vec<String> = category_counts(&run.stderr())
+        .into_iter()
+        .filter(|(_, count)| *count == 1)
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(found.len(), 1, "{}", run.stderr());
+    found[0].clone()
+}
+
+/// A term only in quoted history the cut removed outranks a weak term in an
+/// address field: the record is `quotedOnly`, not `weakOnly`.
+#[tokio::test]
+async fn a_cut_mention_outranks_a_weak_address() {
+    let harness = Harness::new().await;
+    let mut reply = note("Re: plan", "Thanks.\n\nFrom: Sam\nBrindlewick asked");
+    reply
+        .recipients
+        .push(recipient("Pat Other", "other@fabrikam.example", 2));
+    let zip = items(&harness, &[(1, reply.build())]);
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--match",
+            "brindlewick",
+            "--match-weak",
+            "pat",
+            "--cut-quoted",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let record = &lines(&run)[0];
+    assert_eq!(record["matchedFields"], json!([]), "{record}");
+    assert_eq!(record["weakFields"], json!(["cc"]), "{record}");
+    assert_eq!(only_category(&run), "quotedOnly");
+    assert_record_categories(&run.stdout(), &run.stderr());
+}
+
+/// The `.msg` is the primary evidence: a report row's `Has attachment`
+/// makes an address match `unchecked` only when the `.msg` lists no
+/// attachment, not when it lists only an attached message.
+#[tokio::test]
+async fn a_row_attachment_counts_only_when_the_msg_lists_none() {
+    let harness = Harness::new().await;
+    let addressed = || {
+        let mut message = note("One", "Nothing here");
+        message
+            .recipients
+            .push(recipient("Pat", "brindlewick@fabrikam.example", 1));
+        message
+    };
+    let mut forwarded = addressed();
+    forwarded.attachments.push(embedded_message("Fwd: plan"));
+    let zip = items(
+        &harness,
+        &[(1, forwarded.build()), (2, addressed().build())],
+    );
+    let report = report(
+        &harness,
+        &[
+            row(1, "IPM.Note", "").replace(",False,", ",True,"),
+            row(2, "IPM.Note", "").replace(",False,", ",True,"),
+        ],
+    );
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--report",
+            &report,
+            "--match",
+            "brindlewick",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let stderr = run.stderr();
+    for line in [
+        category_line("addressOnly", 1, 0),
+        category_line("unchecked", 1, 0),
+    ] {
+        assert!(stderr.contains(&line), "{line}{stderr}");
+    }
+    let records = lines(&run);
+    assert_eq!(records[0]["matchCategory"], "addressOnly");
+    // No attachment in the .msg, the row says it has one: told apart from
+    // addressOnly only by its category.
+    assert_eq!(records[1]["matchCategory"], "unchecked");
+    assert_eq!(records[1]["matchedFields"], records[0]["matchedFields"]);
+    assert_record_categories(&run.stdout(), &run.stderr());
+}
+
+/// Every `--match-weak` value duplicating a term leaves no weak term, but
+/// each record still has `weakFields`, empty.
+#[tokio::test]
+async fn weak_fields_are_empty_when_every_weak_term_is_a_term() {
+    let harness = Harness::new().await;
+    let zip = items(&harness, &[(1, note("One", "Brindlewick").build())]);
+    let run = harness
+        .run(&[
+            "export",
+            "read",
+            &zip,
+            "--match",
+            "brindlewick",
+            "--match-weak",
+            "Brindlewick",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(lines(&run)[0]["weakFields"], json!([]));
+}
+
+/// `--results-only` prints the records alone on exit 0, without
+/// `matchSummary`; on exit 4 the whole envelope is printed, so the summary
+/// is there too.
+#[tokio::test]
+async fn results_only_keeps_the_summary_only_on_exit_4() {
+    let harness = Harness::new().await;
+    let good = items(&harness, &[(1, note("One", "brindlewick").build())]);
+    let args = [
+        "--json",
+        "--results-only",
+        "export",
+        "read",
+        &good,
+        "--match",
+        "brindlewick",
+    ];
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert!(document.is_array(), "{document}");
+    let bad = items(
+        &harness,
+        &[
+            (1, note("One", "brindlewick").build()),
+            (2, b"not a compound file".to_vec()),
+        ],
+    );
+    let args = [
+        "--json",
+        "--results-only",
+        "export",
+        "read",
+        &bad,
+        "--match",
+        "brindlewick",
+    ];
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let document: Value = serde_json::from_str(&run.stdout()).unwrap();
+    assert_eq!(document["outcome"]["code"], "Incomplete", "{document}");
+    let counts = &document["matchSummary"]["categories"];
+    assert_eq!(counts["bodyMatched"]["senderNotMatched"], 1, "{document}");
+    assert_eq!(counts["unchecked"]["senderNotMatched"], 1, "{document}");
+}
+
+/// A term only in a link target of a body the cut cut is left out of
+/// `body`: the record is `quotedOnly`, or `addressOnly` when an address
+/// holds the term. Without the cut the link counts as body.
+#[tokio::test]
+async fn a_cut_link_target_is_not_body() {
+    let harness = Harness::new().await;
+    let html = b"<html><body><p>Thanks</p><p>From: Sam</p>\
+                 <p>see <a href=\"https://brindlewick.example/terms\">the terms</a></p>\
+                 </body></html>"
+        .to_vec();
+    let message = Message::note("Re: plan").with(HTML, P::Binary(html));
+    let mut addressed = message.clone();
+    addressed
+        .recipients
+        .push(recipient("Pat", "brindlewick@fabrikam.example", 1));
+    for (bytes, cut_category) in [
+        (message.build(), "quotedOnly"),
+        (addressed.build(), "addressOnly"),
+    ] {
+        let zip = items(&harness, &[(1, bytes)]);
+        let args = ["export", "read", &zip, "--match", "brindlewick"];
+        let whole = harness.run(&args).await;
+        assert_eq!(only_category(&whole), "bodyMatched");
+        let cut = harness.run(&[&args[..], &["--cut-quoted"]].concat()).await;
+        let record = &lines(&cut)[0];
+        assert_eq!(record["quotedCut"], true, "{record}");
+        assert_eq!(record["localMatch"], "matched", "{record}");
+        assert_eq!(only_category(&cut), cut_category);
+    }
+}
+
+/// With `--report`, the row's title counts as `subject` and its sender as
+/// `from`, which also counts as the sender matched.
+#[tokio::test]
+async fn report_row_fields_count_as_subject_and_from() {
+    let harness = Harness::new().await;
+    let message = from(note("", "ok"), "Pat", "pat@fabrikam.example");
+    let zip = items(&harness, &[(1, message.build())]);
+    let report = report(&harness, &[row(1, "IPM.Note", "")]);
+    let base = ["export", "read", &zip, "--report", &report];
+    // The row's sender is alex@contoso.example; the .msg's is not.
+    let run = harness
+        .run(&[&base[..], &["--match", "alex"]].concat())
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(lines(&run)[0]["matchedFields"], json!(["from"]));
+    assert!(
+        run.stderr().contains(&category_line("addressOnly", 1, 1)),
+        "{}",
+        run.stderr()
+    );
+    // The row's title is `Orders 1`.
+    let run = harness
+        .run(&[&base[..], &["--match", "orders 1"]].concat())
+        .await;
+    assert_eq!(lines(&run)[0]["matchedFields"], json!(["subject"]));
+    assert_eq!(only_category(&run), "subjectOnly");
+}
+
+/// `weakFields` holds fixed words, which `--wrap-untrusted` leaves as they
+/// are, and a record replaced for a secret keeps it.
+#[tokio::test]
+async fn weak_fields_are_not_wrapped_and_survive_replacement() {
+    let harness = Harness::new().await;
+    let zip = items(&harness, &[(1, note("One", "Thanks Pat").build())]);
+    let run = harness
+        .run(&[
+            "--wrap-untrusted",
+            "export",
+            "read",
+            &zip,
+            "--match",
+            "brindlewick",
+            "--match-weak",
+            "pat",
+        ])
+        .await;
+    assert_eq!(lines(&run)[0]["weakFields"], json!(["body"]));
+    let mut message = note("One", "Thanks Pat");
+    message
+        .attachments
+        .push(attachment("a.bin", &vec![0_u8; 43_210]));
+    let zip = items(&harness, &[(1, message.build())]);
+    let run = harness
+        .run_with(
+            &[
+                "export",
+                "read",
+                &zip,
+                "--match",
+                "brindlewick",
+                "--match-weak",
+                "pat",
+            ],
+            |env, _| {
+                env.redactor.register("43210");
+            },
+        )
+        .await;
+    let record = &lines(&run)[0];
+    assert_eq!(record["error"], "redactionFailed", "{record}");
+    assert_eq!(record["weakFields"], json!(["body"]), "{record}");
 }

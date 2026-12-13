@@ -187,11 +187,16 @@ way:
 2. Show the plan to the requester: the effects, the warnings and the
    preflight results.
 3. After the requester approves, run the same command with `--yes`.
-   For `report` and `export create`, also add `--expect-digest` with the
-   plan's `digest`, and `--name` with its `body.displayName` unless the dry
-   run already had `--name`: their default name holds the time, and with
-   both the run sends the request that was approved or exits 3
-   (`DigestMismatch`) without sending. Under `--wrap-untrusted`, give the
+   Add `--expect-digest` with the plan's `digest`: every write command
+   takes it, and a run whose plan's digest differs exits 3
+   (`DigestMismatch`) without sending. The digest covers the request only:
+   read the new plan's warnings and preflight too. A plan that a date or time in a `naming` template
+   changed, such as the default case name's month, needs a fresh approval.
+   For `estimate`, `report` and `export create` the digest does not cover
+   the search's query, so also check that the plan's query is the one
+   approved. For `report` and `export create`,
+   also add `--name` with the plan's `body.displayName` unless the dry run
+   already had `--name`, since their default name holds the time. Under `--wrap-untrusted`, give the
    name without the `[UNTRUSTED:…]` markers around it. A dry run with a
    digest that differs exits 0 and says so in the plan's `warnings`.
 

@@ -127,7 +127,7 @@ async fn writes(harness: &Harness) -> Vec<Request> {
         .collect()
 }
 
-fn case_create(extra: &[&'static str]) -> Vec<&'static str> {
+fn case_create<'a>(extra: &[&'a str]) -> Vec<&'a str> {
     let mut args = vec!["case", "create", "--topic", "Orders review"];
     args.extend_from_slice(extra);
     args
@@ -1802,4 +1802,50 @@ async fn a_refused_create_cannot_repeat_the_team_list_in_its_diagnostic() {
     assert_eq!(run.json()["error"]["code"], "BadRequest");
     assert!(!run.stdout().contains(TEAM_ID) && !run.stdout().contains(TEAM_MAIL));
     assert_eq!(writes(&harness).await.len(), 1);
+}
+
+#[tokio::test]
+async fn expect_digest_holds_case_create_to_the_planned_request() {
+    let other = "0".repeat(64);
+    let harness = signed_in().await;
+    mount_get(&harness, CASES, page(vec![])).await;
+    mount_post(&harness, CASES, created_case()).await;
+    let run = harness
+        .run(&case_create(&[
+            "--json",
+            "--yes",
+            "--expect-digest",
+            &other,
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    let document = run.json();
+    assert_eq!(document["error"]["code"], "DigestMismatch");
+    assert!(writes(&harness).await.is_empty());
+    // The plan it refused is the one a run with its digest sends.
+    let digest = document["plan"]["digest"].as_str().unwrap().to_owned();
+    let run = harness
+        .run(&case_create(&[
+            "--json",
+            "--yes",
+            "--expect-digest",
+            &digest,
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(writes(&harness).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_bad_expect_digest_is_refused_before_sign_in() {
+    // No account is signed in: the digest's error comes first.
+    let harness = Harness::new().await;
+    let run = harness
+        .run(&case_create(&["--json", "--yes", "--expect-digest", "abc"]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("--expect-digest"), "{message}");
+    assert!(!message.contains("abc"), "{message}");
+    assert!(graph_requests(&harness).await.is_empty());
 }

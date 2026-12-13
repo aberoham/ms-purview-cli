@@ -160,7 +160,7 @@ fn created(id: Option<&str>) -> ResponseTemplate {
     json_response(201, record)
 }
 
-fn named_create(extra: &[&'static str]) -> Vec<&'static str> {
+fn named_create<'a>(extra: &[&'a str]) -> Vec<&'a str> {
     let mut args = vec![
         "search",
         "create",
@@ -1554,4 +1554,97 @@ async fn team_repair_refuses_a_changed_mailbox_and_conflicting_selectors() {
     assert!(message.contains("--team #1") && message.contains("no longer"));
     assert!(!message.contains(id) && !message.contains("contoso"));
     assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn expect_digest_holds_the_whole_series_to_the_dry_run() {
+    let harness = signed_in().await;
+    ready_for_named(&harness, created(Some(NEW_SEARCH)), all_present()).await;
+    post(
+        &harness,
+        &sources_path(NEW_SEARCH),
+        json_response(200, json!({"id": "x", "holdStatus": "0"})),
+    )
+    .await;
+    let flags = ["--with-onedrive", "--site", SITE, "--json"];
+    let run = harness
+        .run(&named_create(&[&flags[..], &["--dry-run"]].concat()))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let digest = run.json()["results"]["plan"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other = "0".repeat(64);
+    let run = harness
+        .run(&named_create(
+            &[&flags[..], &["--yes", "--expect-digest", &other]].concat(),
+        ))
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "DigestMismatch");
+    assert!(writes(&harness).await.is_empty());
+    let run = harness
+        .run(&named_create(
+            &[&flags[..], &["--yes", "--expect-digest", &digest]].concat(),
+        ))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(writes(&harness).await.len(), 6);
+}
+
+#[tokio::test]
+async fn expect_digest_holds_source_add_to_the_planned_request() {
+    let harness = signed_in().await;
+    ready_for_add(
+        &harness,
+        Some(&alex_and_site()),
+        vec![user_source(ALEX_ID, ALEX)],
+        vec![user_source(ALEX_ID, ALEX), site_source(SITE)],
+    )
+    .await;
+    let other = "0".repeat(64);
+    let add = |digest: &str| {
+        [
+            "search",
+            "source",
+            "add",
+            CASE,
+            SEARCH,
+            "--site",
+            SITE,
+            "--json",
+            "--yes",
+            "--expect-digest",
+        ]
+        .iter()
+        .map(|word| (*word).to_owned())
+        .chain([digest.to_owned()])
+        .collect::<Vec<String>>()
+    };
+    let args = add(&other);
+    let run = harness
+        .run(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    let document = run.json();
+    assert_eq!(document["error"]["code"], "DigestMismatch");
+    assert!(writes(&harness).await.is_empty());
+    let digest = document["plan"]["digest"].as_str().unwrap().to_owned();
+    // The mock's source reads answer in sequence, so the run that sends
+    // starts on a fresh one.
+    let harness = signed_in().await;
+    ready_for_add(
+        &harness,
+        Some(&alex_and_site()),
+        vec![user_source(ALEX_ID, ALEX)],
+        vec![user_source(ALEX_ID, ALEX), site_source(SITE)],
+    )
+    .await;
+    let args = add(&digest);
+    let run = harness
+        .run(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(writes(&harness).await.len(), 1);
 }

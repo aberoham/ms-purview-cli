@@ -125,7 +125,7 @@ async fn writes(harness: &Harness) -> Vec<Request> {
         .collect()
 }
 
-fn close(extra: &[&'static str]) -> Vec<&'static str> {
+fn close<'a>(extra: &[&'a str]) -> Vec<&'a str> {
     let mut args = vec!["case", "close", CASE];
     args.extend_from_slice(extra);
     args
@@ -806,4 +806,27 @@ async fn a_linked_case_folder_is_not_named() {
         "{}",
         run.stderr()
     );
+}
+
+#[tokio::test]
+async fn expect_digest_holds_the_close_to_the_planned_request() {
+    let other = "0".repeat(64);
+    let harness = ready(&[case("closed", MARKED)]).await;
+    let run = harness
+        .run(&close(&["--json", "--yes", "--expect-digest", &other]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "DigestMismatch");
+    assert!(writes(&harness).await.is_empty());
+
+    let harness = ready(&[case("closed", MARKED)]).await;
+    let digest = sha256_hex(&format!(
+        "POST\n/security/cases/ediscoveryCases/{CASE}/close\n"
+    ));
+    let printed = format!("sha256:{digest}");
+    let run = harness
+        .run(&close(&["--json", "--yes", "--expect-digest", &printed]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(writes(&harness).await.len(), 1);
 }

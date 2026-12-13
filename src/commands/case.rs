@@ -266,6 +266,8 @@ pub struct CaseCreate {
     naming: Option<Naming>,
     /// The display name in the plan, for reconciliation.
     planned_name: Option<String>,
+    /// `--expect-digest`, checked.
+    expect_digest: Option<String>,
 }
 
 /// The flags of `case create`, as given.
@@ -295,6 +297,7 @@ impl CaseCreate {
             now,
             naming: None,
             planned_name: None,
+            expect_digest: None,
         })
     }
 
@@ -329,6 +332,12 @@ impl CaseCreate {
         )?;
         Ok((name, description))
     }
+    /// Holds a run to an earlier plan's digest (`--expect-digest`,
+    /// already checked).
+    pub fn expecting(mut self, digest: Option<String>) -> Self {
+        self.expect_digest = digest;
+        self
+    }
 }
 
 /// The cases whose display name is exactly `name`, and how many entries
@@ -360,6 +369,10 @@ fn case_candidates(cases: &[CaseRecord]) -> String {
 
 #[async_trait]
 impl WriteCommand for CaseCreate {
+    fn expected_digest(&self) -> Option<&str> {
+        self.expect_digest.as_deref()
+    }
+
     fn check(&mut self, settings: &WriteSettings) -> Result<()> {
         self.naming = Some(settings.naming.clone());
         Ok(())
@@ -534,6 +547,8 @@ pub struct CaseClose {
     data_root: Option<PathBuf>,
     /// The case planned, for the recheck, the result and reconciliation.
     planned: Option<CaseId>,
+    /// `--expect-digest`, checked.
+    expect_digest: Option<String>,
 }
 
 impl CaseClose {
@@ -547,7 +562,14 @@ impl CaseClose {
             marker: None,
             data_root: None,
             planned: None,
+            expect_digest: None,
         }
+    }
+    /// Holds a run to an earlier plan's digest (`--expect-digest`,
+    /// already checked).
+    pub fn expecting(mut self, digest: Option<String>) -> Self {
+        self.expect_digest = digest;
+        self
     }
 }
 
@@ -782,6 +804,10 @@ async fn active_case(
 
 #[async_trait]
 impl WriteCommand for CaseClose {
+    fn expected_digest(&self) -> Option<&str> {
+        self.expect_digest.as_deref()
+    }
+
     fn check(&mut self, settings: &WriteSettings) -> Result<()> {
         self.marker = Some(settings.naming.marker.clone());
         self.data_root = settings.data_root.clone();

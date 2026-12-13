@@ -43,17 +43,22 @@ Every write runs the same steps, in this order:
      confirmed by the case id.
    - Otherwise nothing is sent, and the command exits 3 with
      `ConfirmationRequired`; a declined prompt exits 3 with `Declined`.
-   - `report` and `export create` take `--expect-digest <sha256>`, the
+   - Every write command takes `--expect-digest <sha256>`, the
      digest an earlier plan printed. When the plan's digest differs,
      nothing is sent, no one is asked, and the command exits 3 with
      `DigestMismatch` and the plan it made; a dry run prints the plan with a
-     warning that a run would send nothing, and exits 0. Their default name
+     warning that a run would send nothing, and exits 0. The default name of
+     `report` and `export create`
      comes from `naming.export_name` (default `{action} {utc_date}
      {utc_hhmm}Z`), which holds the time, so a run after a dry run plans
      another body unless it is given the dry run's `displayName` with
-     `--name`; the plan for a person says which options to add. The digest
-     covers method, path and body. It does not cover the search's query, which
-     the command reads and checks again before it sends.
+     `--name`; the plan for a person says which options to add. A name or
+     description rendered from another `naming` template with a date or time
+     variable, such as the default case name's month, changes the same way;
+     give it explicitly, or approve the new plan. The digest covers method,
+     path and body. For `estimate`, `report` and `export create` it does not
+     cover the search's query, which the command reads and checks again before
+     it sends; `search create` sends the query in its body.
 6. **Send.** The approved request is sent once, exactly as planned. It is
    never sent again automatically. A search with named sources is the one plan
    that holds several requests, sent in order under its one approval (see

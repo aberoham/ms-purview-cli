@@ -36,9 +36,11 @@
 .Op Fl -requester Ar TEXT
 .Op Fl -description Ar TEXT
 .Op Fl -reuse-existing
+.Op Fl -expect-digest Ar SHA256
 .Nm
 .Cm case close
 .Op Fl -any-case
+.Op Fl -expect-digest Ar SHA256
 .Oo
 .Fl -wait
 .Op Fl -wait-timeout Ar DUR
@@ -77,6 +79,7 @@
 .Op Fl -with-onedrive
 .Op Fl -site Ar URL
 .No ...
+.Op Fl -expect-digest Ar SHA256
 .Ar CASE
 .Nm
 .Cm search source add
@@ -85,12 +88,14 @@
 .No \&|
 .Fl -team Ar TEAM | Fl -site Ar URL
 .Brc
+.Op Fl -expect-digest Ar SHA256
 .Ar CASE Ar SEARCH
 .Nm
 .Cm estimate
 .Op Fl -allow-generic Fl -reason Ar TEXT
 .Op Fl -agreed-term Ar TEXT
 .No ...
+.Op Fl -expect-digest Ar SHA256
 .Op Fl -allow-concurrent | Fl -after-running
 .Op Fl -no-wait
 .Op Fl -no-download
@@ -530,6 +535,10 @@ The description always contains
 .Li naming.marker .
 This is a write command; see
 .Sx WRITE SAFETY .
+It also takes
+.Fl -expect-digest ,
+described under
+.Sx ACTION OPTIONS .
 Accepts:
 .Bl -tag -width Ds -compact
 .It Fl -topic Ar TEXT
@@ -576,6 +585,10 @@ Never reopens a case and never deletes local downloads; if the data directory
 holds downloads for the case, prints a notice naming the folder.
 This is a write command; see
 .Sx WRITE SAFETY .
+It also takes
+.Fl -expect-digest ,
+described under
+.Sx ACTION OPTIONS .
 Accepts:
 .Bl -tag -width Ds -compact
 .It Fl -any-case
@@ -642,6 +655,10 @@ and refuses a name already used in the case
 .Pq Li SearchNameInUse .
 This is a write command; see
 .Sx WRITE SAFETY .
+It also takes
+.Fl -expect-digest ,
+described under
+.Sx ACTION OPTIONS .
 Accepts the query flags described under
 .Sx QUERY FLAGS
 and:
@@ -762,6 +779,10 @@ search's additional sources back, and exits 4 with
 if the source is not shown present.
 This is a write command; see
 .Sx WRITE SAFETY .
+It also takes
+.Fl -expect-digest ,
+described under
+.Sx ACTION OPTIONS .
 Accepts:
 .Bl -tag -width Ds -compact
 .It Fl -person Ar ADDRESS
@@ -878,7 +899,8 @@ intended list holds one.
 .Pp
 This is a write command; see
 .Sx WRITE SAFETY .
-Accepts the shared concurrency, wait, and download options described under
+Accepts the shared concurrency, digest, wait, and download options described
+under
 .Sx ACTION OPTIONS
 and:
 .Bl -tag -width Ds -compact
@@ -2243,11 +2265,10 @@ and
 .Cm estimate , report ,
 and
 .Cm export create
-share the concurrency, wait, and download options below;
-.Cm report
-and
-.Cm export create
-also share
+share the concurrency, wait, and download options below.
+Every write command
+.Pq Cm case create , case close , search create , search source add , estimate , report , No and Cm export create
+takes
 .Fl -expect-digest .
 .Bl -tag -width Ds
 .It Fl -allow-concurrent
@@ -2284,7 +2305,6 @@ Conflicts with
 and
 .Fl -no-wait .
 .It Fl -expect-digest Ar SHA256
-.Pq Cm report No and Cm export create No only .
 Send only if the plan's SHA-256 digest matches
 .Ar SHA256 ,
 the digest an earlier plan printed, with or without
@@ -2293,14 +2313,28 @@ before it.
 Otherwise nothing is sent and the command exits 3 with
 .Li DigestMismatch ;
 a dry run prints the plan with a warning and exits 0.
-Because the default name holds the time, pass the earlier plan's
+For
+.Cm report
+and
+.Cm export create ,
+whose default name holds the time, pass the earlier plan's
 .Li displayName
 with
 .Fl -name
 as well unless the earlier run already gave
 .Fl -name ;
 the plan for a person prints the exact options to add.
-The digest covers the request's method, path, and body, not the search's query,
+A name or description rendered from a
+.Li naming
+template with a date or time variable, such as the default case name's month,
+changes the plan when that date or time does; give the value explicitly before
+the dry run, or approve the new plan.
+The digest covers the request's method, path, and body.
+For
+.Cm search create
+that includes the query, and with named sources the create and every source
+request in order.
+For an action on an existing search it does not cover the search's query,
 which the command checks itself before sending.
 .It Fl -no-wait
 Submit the operation and stop, printing the resume command.

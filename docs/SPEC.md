@@ -2784,18 +2784,22 @@ audit log, not to a log inside the case (Docs).
     asks for the case name instead (PR 2.7).
   - `--yes`: approve.
   - Non-interactive or `--no-input` without `--yes`: exit 3.
-  - `--expect-digest <sha256>` on `report` and `export create` (#82): the value is 64
+  - `--expect-digest <sha256>` on every write command (#82; `report` and `export create`
+    first, the other five after field use found an agent passing it to `estimate`): the value is 64
     hexadecimal characters, with or without `sha256:` before them, checked before sign-in.
     When the plan's digest differs, nothing is sent and no one is asked: exit 3 with
     `DigestMismatch` and the plan, under `--yes` too. `--dry-run` still wins: it prints the
     plan, with a warning that a run would send nothing, and exits 0. The preflight reads
     still run. On a run that is not a dry run, a blocked plan is refused first, with its
-    own error. The default `naming.export_name` holds the
-    time, so the human plan of a run without the flag prints, on the line after its digest, the
+    own error. For `report` and `export create`, whose default `naming.export_name` holds the
+    time, the human plan of a run without the flag prints, on the line after its digest, the
     `--name` and `--expect-digest` to give a later run (the name only when it is letters,
     digits, spaces and `.`, `_`, `:` or `-`; a run given `--name` is shown the digest
     option alone); the JSON plan has no key for it.
-    The digest does not cover the search's query, which the recheck reads before the send.
+    A name or description rendered from a `naming` template with a date or time variable
+    (the default case name holds `{yyyy_mm}`) changes the plan when that value does.
+    For an action on an existing search the digest does not cover the search's query, which
+    the recheck reads before the send; `search create` hashes the query in its body.
 - **`ApprovedWrite`** can only be built by `safety::approve(plan, Approval)`, which only
   `safety::decide` calls, and only the write runner in `cli` calls `decide` and
   `GraphClient::send_write` (a source scan checks both). `send_write` takes it by value, so

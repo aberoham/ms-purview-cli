@@ -70,6 +70,8 @@ pub struct Estimate {
     planned: Option<(CaseId, SearchId, DateTime<Utc>)>,
     /// The query, verdict and named sources the plan showed.
     shown: Option<(String, bool, Option<IntendedList>)>,
+    /// `--expect-digest`, checked.
+    expect_digest: Option<String>,
 }
 
 impl Estimate {
@@ -81,13 +83,24 @@ impl Estimate {
             limits: None,
             volume: None,
             planned: None,
+            expect_digest: None,
             shown: None,
         }
+    }
+    /// Holds a run to an earlier plan's digest (`--expect-digest`,
+    /// already checked).
+    pub fn expecting(mut self, digest: Option<String>) -> Self {
+        self.expect_digest = digest;
+        self
     }
 }
 
 #[async_trait]
 impl WriteCommand for Estimate {
+    fn expected_digest(&self) -> Option<&str> {
+        self.expect_digest.as_deref()
+    }
+
     fn check(&mut self, settings: &WriteSettings) -> Result<()> {
         let (applied, overridden) = settings.guard.split_agreed(&self.flags.agreed_terms);
         self.flags.agreed_terms = applied;

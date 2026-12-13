@@ -2677,3 +2677,27 @@ async fn the_plan_warns_that_an_estimate_cannot_split_its_total_between_ored_ter
     let warnings = run.json()["results"]["plan"]["warnings"].to_string();
     assert!(!warnings.contains("ORs"), "{warnings}");
 }
+
+#[tokio::test]
+async fn expect_digest_holds_an_estimate_to_the_dry_run() {
+    let setup = Setup::new().await;
+    setup.ready(3, false).await;
+    let run = setup.run(&["--json", "--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let digest = run.json()["results"]["plan"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other = "0".repeat(64);
+    let run = setup
+        .run(&["--json", "--yes", "--expect-digest", &other])
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "DigestMismatch");
+    assert!(setup.posts().await.is_empty());
+    let run = setup
+        .run(&["--json", "--yes", "--expect-digest", &digest])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(setup.posts().await.len(), 1);
+}

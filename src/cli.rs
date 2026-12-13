@@ -757,6 +757,28 @@ impl AgreedArgs {
     }
 }
 
+/// `--expect-digest` on the write commands that take it through
+/// `#[command(flatten)]`; `report` and `export create` declare their own.
+#[derive(Debug, Clone, Args)]
+struct DigestArgs {
+    #[arg(
+        long,
+        value_name = "SHA256",
+        help = "Send only if the plan's digest is this one, from an earlier plan; otherwise exit 3 (a dry run warns)"
+    )]
+    expect_digest: Option<String>,
+}
+
+impl DigestArgs {
+    /// The digest checked before sign-in, never repeated in an error.
+    fn checked(&self) -> Result<Option<String>> {
+        self.expect_digest
+            .as_deref()
+            .map(|digest| safety::expected_digest("--expect-digest", digest))
+            .transpose()
+    }
+}
+
 /// The query flags, shared with `search create` (`docs/SPEC.md` section
 /// 3.5). The groups are ANDed in this order.
 #[derive(Debug, Clone, Args)]
@@ -1050,6 +1072,8 @@ struct CaseCloseArgs {
 minutes, then 60s after 10)"
     )]
     poll_interval: Option<String>,
+    #[command(flatten)]
+    digest: DigestArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1085,6 +1109,8 @@ naming.marker is added to it"
         help = "If a single active case has the name already, show it and send nothing"
     )]
     reuse_existing: bool,
+    #[command(flatten)]
+    digest: DigestArgs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -1291,6 +1317,8 @@ in the directory by mail, then by sign-in name; a person who has left is not fou
         help = "Also search this SharePoint site (repeatable); needs at least one --person or --team"
     )]
     sites: Vec<String>,
+    #[command(flatten)]
+    digest: DigestArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1347,6 +1375,8 @@ struct SourceAddArgs {
     onedrive: bool,
     #[arg(long, value_name = "URL", help = "The SharePoint site to add")]
     site: Option<String>,
+    #[command(flatten)]
+    digest: DigestArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1552,6 +1582,8 @@ minutes, then 60s after 10)"
         help = "Write the report zip here instead of the data directory"
     )]
     out: Option<String>,
+    #[command(flatten)]
+    digest: DigestArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -2660,7 +2692,8 @@ async fn run(
                     reuse_existing: args.reuse_existing,
                 },
                 env.clock.now(),
-            )?;
+            )?
+            .expecting(args.digest.checked()?);
             write_command(env, output, globals, &mut command).await
         }
         Command::Case(CaseArgs {
@@ -2676,7 +2709,8 @@ async fn run(
                 None
             };
             let mut command =
-                commands::case::CaseClose::new(CaseKey::parse(&args.case)?, args.any_case, wait);
+                commands::case::CaseClose::new(CaseKey::parse(&args.case)?, args.any_case, wait)
+                    .expecting(args.digest.checked()?);
             write_command(env, output, globals, &mut command).await
         }
         Command::Case(case) => {
@@ -2708,7 +2742,8 @@ async fn run(
                     sites: args.sites,
                 },
                 env.clock.now(),
-            )?;
+            )?
+            .expecting(args.digest.checked()?);
             write_command(env, output, globals, &mut command).await
         }
         Command::Search(SearchArgs {
@@ -2724,7 +2759,8 @@ async fn run(
                 args.team.as_deref(),
                 args.onedrive,
                 args.site.as_deref(),
-            )?;
+            )?
+            .expecting(args.digest.checked()?);
             write_command(env, output, globals, &mut command).await
         }
         Command::Search(search) => {
@@ -2767,7 +2803,8 @@ async fn run(
                         .out
                         .map(|out| not_blank("--out", out).map(PathBuf::from))
                         .transpose()?,
-                });
+                })
+                .expecting(args.digest.checked()?);
             write_command(env, output, globals, &mut command).await
         }
         Command::Report(args) => {

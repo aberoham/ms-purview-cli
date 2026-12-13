@@ -409,11 +409,14 @@ fn names(intended: &Intended, kind: Kind, item: &Value) -> bool {
     }
 }
 
-/// Whether `item` names the listed source but is typed as another kind
-/// than the list it was read from: such a source neither shows the listed
-/// source present nor shows it absent.
+/// Whether `item`, read from `kind`'s list, is typed as another kind and
+/// names the listed source by the fields of either kind: such a source
+/// neither shows the listed source present nor shows it absent, whichever
+/// list it came from.
 fn typed_as_other(intended: &Intended, kind: Kind, item: &Value) -> bool {
-    item.is_object() && !type_agrees(item, kind) && names(intended, kind, item)
+    item.is_object()
+        && !type_agrees(item, kind)
+        && (names(intended, Kind::User, item) || names(intended, Kind::Site, item))
 }
 
 /// What the source check reads from one source: its email and included
@@ -496,8 +499,8 @@ fn listed_entry(label: String, intended: &Intended, state: &str, item: Option<&V
 /// other source read is matched at most once. `absent` needs both lists
 /// read to their last pages: a source the check cannot place while either
 /// list is unread is `unread`, since the unread list could hold it in
-/// either shape. It is `unread` too when a source read names it by
-/// address or URL but carries another kind's `@odata.type`.
+/// either shape. It is `unread` too when a source in either list names it
+/// by address or URL but carries an `@odata.type` other than its list's.
 pub fn source_check(list: &HoldList, users: ReadList<'_>, sites: ReadList<'_>) -> Value {
     let lists = [(Kind::User, users), (Kind::Site, sites)];
     let both_read = users.is_some() && sites.is_some();
@@ -548,15 +551,12 @@ pub fn source_check(list: &HoldList, users: ReadList<'_>, sites: ReadList<'_>) -
         }
         // A source that names the listed one but carries another type
         // leaves the question open, as an unread list does.
-        let typed_away = items
-            .iter()
-            .any(|item| typed_as_other(intended, kind, item))
-            || (matches!(intended, Intended::OneDrive { .. })
-                && users.is_some_and(|user_items| {
-                    user_items
-                        .iter()
-                        .any(|item| typed_as_other(intended, Kind::User, item))
-                }));
+        let typed_away = lists.iter().any(|(list_kind, list_items)| {
+            list_items
+                .unwrap_or_default()
+                .iter()
+                .any(|item| typed_as_other(intended, *list_kind, item))
+        });
         let state = if both_read && !typed_away {
             "absent"
         } else {
@@ -810,6 +810,19 @@ mod tests {
         typed_user["@odata.type"] = json!("#microsoft.graph.security.siteSource");
         let check = source_check(&only, Some(&[typed_user]), Some(&[]));
         assert_eq!(check["listed"][0]["state"], "unread");
+        // A mistyped source in the other collection counts the same: a
+        // user-typed object in siteSources with the listed address, and a
+        // site-typed object in userSources with the listed site's URL.
+        let mut user_in_sites = user("alex@contoso.example", "mailbox");
+        user_in_sites["@odata.type"] = json!("#microsoft.graph.security.userSource");
+        let check = source_check(&list, Some(&[]), Some(&[user_in_sites]));
+        assert_eq!(check["listed"][0]["state"], "unread");
+        assert_eq!(check["listed"][1]["state"], "absent");
+        let mut site_in_users = site_source(SITE);
+        site_in_users["@odata.type"] = json!("#microsoft.graph.security.siteSource");
+        let check = source_check(&list, Some(&[site_in_users]), Some(&[]));
+        assert_eq!(check["listed"][0]["state"], "absent");
+        assert_eq!(check["listed"][1]["state"], "unread");
     }
 
     #[test]

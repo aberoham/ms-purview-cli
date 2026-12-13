@@ -1504,7 +1504,7 @@ Settled in PR 4.2:
   digits), or a
   `.zip`, is refused: it is a report, an estimate or a whole export package.
 - Neither `export index` nor `export read` reads PST, and each refuses a PST export's
-  inputs with `PstPart` before anything is written. A PST export's mail is in a part named
+  inputs with `PstPart` before any record is written. A PST export's mail is in a part named
   `PSTs.001.<export name>.zip`, holding `Exchange/<mailbox>.001.pst` files; the same
   export's `Items.1.001.<export name>.zip` part held only a Teams transcript,
   `Exchange/<mailbox>/TeamsMessagesData/item.html`; and the report's `Target path` puts
@@ -6535,7 +6535,7 @@ that needs it.
 9. `--format pst` downloads only the report part until PR 9.0 confirms the rows. Is a PST
    export useful to the operator without the tool downloading its mail, or should phase 9
    wait for PR 9.0?
-10. `PstPart` stays an error (exit 1, nothing written), as shipped in #119 and #123. A
+10. `PstPart` stays an error (exit 1, before any record is written), as shipped in #119 and #123. A
     comment on #60 asked for exit 4. Keep exit 1?
 11. `--include-partially-indexed` (issue #60) is left out of phase 9. Should it be the next
     item after it?

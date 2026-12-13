@@ -4767,9 +4767,11 @@ that does not depend on whether the claim is true. The table says which:
     every item with 8 distinct values (Observed, counts only).
 17. Inactive mailboxes (#78): settled as far as the tool goes. A search over every mailbox
     listed none; Graph accepted one as a `userSource` and read it back, and estimates of
-    a search whose only source it was found no item and listed no Locations row
-    (Observed, `docs/api-notes.md`), so the tool cannot search one (Derived). Not checked:
-    the inactive mailbox's own item count, item reports and exports of such a search, and
+    a search whose only source it was found no item and listed no Locations row, though
+    an Exchange Online read outside the tool counted items on the order of 10^5 in that
+    mailbox, which Exchange listed as a shared mailbox (Observed, `docs/api-notes.md`), so
+    the tool cannot search one (Derived). Not checked: the items' dates, an inactive
+    mailbox that was a user mailbox, item reports and exports of such a search, and
     whether the Purview portal's search of it uses a route Graph v1.0 offers.
 
 ### 12.3 Risks

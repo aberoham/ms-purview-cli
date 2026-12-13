@@ -1107,13 +1107,17 @@ In field use of the release after v0.7.2:
   with no hits is listed: one with a query that matches nothing, one on the person's own
   address as a participant over a long window, and one matching any email over the same
   window with no participant. (Observed) A read-only Exchange Online `Get-Mailbox
-  -InactiveMailboxOnly` read, outside the tool, listed an in-place hold on that mailbox.
-  (Observed) `holdStatus` is the hold status of the data source (Docs), so its `"0"`
-  does not describe the mailbox's hold (Derived). The mailbox's own item count was not
-  read. (Not checked)
+  -InactiveMailboxOnly` read, outside the tool, listed an in-place hold on that mailbox
+  and gave its `RecipientTypeDetails` as `SharedMailbox`. (Observed) So it was a shared
+  mailbox, not a user mailbox, when its account was deleted. (Derived) `holdStatus` is the hold status of the data source (Docs), so its `"0"`
+  does not describe the mailbox's hold (Derived). A read-only Exchange Online
+  `Get-MailboxStatistics` read outside the tool, matched to the same mailbox on its
+  `ExchangeGuid`, gave an item count on the order of 10^5. (Observed) The items' dates
+  were not read, so whether they fall in the estimates' window is not shown. (Not checked)
+  An inactive mailbox that was a user mailbox was not tried. (Not checked)
 - Through Graph v1.0, estimates over an inactive mailbox added as a source found no item
-  and listed no Locations row, so the tool cannot search a leaver's inactive mailbox.
-  (Derived) Microsoft documents that an inactive mailbox's content stays searchable and
+  and listed no Locations row though the mailbox holds many items, so the tool cannot
+  search a leaver's inactive mailbox. (Derived) Microsoft documents that an inactive mailbox's content stays searchable and
   exportable in eDiscovery while the hold or case that keeps it remains active (Docs).
   How the portal reaches it, and whether that route is one Graph v1.0 offers, were not
   tried here. (Not checked)

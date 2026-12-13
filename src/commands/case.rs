@@ -662,7 +662,7 @@ pub(crate) fn local_copies_notice(root: &Path, case: CaseId) -> Option<String> {
 
 /// The three reads that show a case holds nothing, by the names Graph
 /// gives them (Docs).
-fn hold_reads(case: CaseId) -> [(&'static str, ReadRoute); 3] {
+pub(crate) fn hold_reads(case: CaseId) -> [(&'static str, ReadRoute); 3] {
     [
         ("custodians", ReadRoute::Custodians(case)),
         (
@@ -675,7 +675,7 @@ fn hold_reads(case: CaseId) -> [(&'static str, ReadRoute); 3] {
 
 /// The error's code and HTTP status, never its message, which may quote
 /// tenant text: `GraphError, HTTP 403`.
-fn failure_text(error: &PurviewError) -> String {
+pub(crate) fn failure_text(error: &PurviewError) -> String {
     let (code, status) = error.metadata();
     if status == 0 {
         code.to_owned()

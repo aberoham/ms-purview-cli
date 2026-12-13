@@ -176,6 +176,23 @@ another way. A requester who needs a hold must ask a person to place it.
   a later `purview download` added, and every file you wrote from them,
   such as `export read` output.
 
+## Hand over a case with its record
+
+When you hand over an investigation, or a data subject access request
+export, give the requester `purview case record <case> --markdown` as the
+scope record: each search's query, scope and named sources, the estimates,
+item reports and exports matched to each search, the case's custodian,
+non-custodial and legal hold counts ("none" only when all three lists were
+read to their end and are empty), and fixed statements of what the record cannot show.
+An operation is matched to a search only through its report already in the
+data directory, so run the `purview operation get <case> <op> --check`
+(or `--wait --check`) commands it lists under "not matched" for operations with no usable
+download first, then make the record again. Read "unknown" as not shown:
+a search's Teams coverage is given only when its scope and sources are
+verified. Exit 4 means a list was not read to its end (`ListIncomplete`)
+or an operation could not be read (`OperationNotRead`); the record says
+which on stderr and in `outcome`, and is not complete.
+
 ## Plan, show, then approve
 
 Every write (`case create`, `case close`, `search create`,

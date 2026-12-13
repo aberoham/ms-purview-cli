@@ -1007,6 +1007,37 @@ Examples:
         case: String,
     },
     #[command(
+        about = "Show what a case searched, where, and with what result",
+        long_about = "\
+Show a read-only record of a case, for handing over with an investigation: \
+each search with its query, scope and named sources; the case's estimates, \
+item reports and exports; and its custodian, non-custodial data source and \
+legal hold lists, each read to the last page. Graph's operation records do \
+not name their search, so an operation is put under a search only when its \
+report is already downloaded into the data directory and its Summary file \
+gives the operation's id as Job ID and the name and query of exactly one \
+listed search. Every other operation is listed as not matched, with the \
+reason; an operation with no usable download also gets the 'operation get \
+--check' command that downloads its report. Coverage that cannot be shown, \
+such as a search's Teams coverage when its sources are not verified, is \
+shown as unknown. Nothing is downloaded and nothing is changed.
+
+--markdown prints the record as a Markdown document. The command exits 4 \
+when a list could not be read to its last page or an operation could not be \
+read (ListIncomplete, OperationNotRead), and says why on stderr.",
+        after_help = "\
+Examples:
+  purview case record <case>
+  purview case record <case> --markdown > README.md
+  purview case record <case> --json --wrap-untrusted"
+    )]
+    Record {
+        #[arg(value_name = "CASE", help = CASE_HELP)]
+        case: String,
+        #[arg(long, help = "Print the record as a Markdown document")]
+        markdown: bool,
+    },
+    #[command(
         about = "Create an eDiscovery case",
         long_about = "\
 Create an eDiscovery case. Its name comes from naming.case_name in \
@@ -3501,6 +3532,8 @@ fn export_index(env: &mut Env, output: &OutputOptions, args: ExportIndexArgs) ->
 enum ReadCommand {
     CaseList(commands::case::ListFilters),
     CaseGet(CaseKey),
+    /// The case and `--markdown`.
+    CaseRecord(CaseKey, bool),
     SearchList(CaseKey),
     SearchGet(CaseKey, SearchKey),
     OperationList(CaseKey, commands::operation::ListFilters),
@@ -3521,7 +3554,10 @@ impl ReadCommand {
             Self::SearchList(_) => Some(commands::search::LIST_COLUMNS),
             Self::OperationList(..) => Some(commands::operation::LIST_COLUMNS),
             Self::Download(_) => Some(commands::download::COLUMNS),
-            Self::CaseGet(_) | Self::SearchGet(..) | Self::OperationGet(..) => None,
+            Self::CaseGet(_)
+            | Self::CaseRecord(..)
+            | Self::SearchGet(..)
+            | Self::OperationGet(..) => None,
         }
     }
 
@@ -3544,6 +3580,9 @@ impl ReadCommand {
                 mine: list.mine,
             }),
             CaseCommand::Get { case } => Self::CaseGet(CaseKey::parse(&case)?),
+            CaseCommand::Record { case, markdown } => {
+                Self::CaseRecord(CaseKey::parse(&case)?, markdown)
+            }
             CaseCommand::Create(_) => {
                 return Err(PurviewError::message("case create is a write command"))
             }
@@ -3663,6 +3702,10 @@ async fn read_command(
         }
         _ => None,
     };
+    let record_options = match &command {
+        ReadCommand::CaseRecord(_, markdown) => Some(record_options(env, output, *markdown)?),
+        _ => None,
+    };
     let (account, credential) = signed_in(env, globals)?;
     let email = account.email.clone();
     let provider = Arc::new(token_provider(env, credential)?);
@@ -3681,6 +3724,10 @@ async fn read_command(
     let produced = match &command {
         ReadCommand::CaseList(filters) => commands::case::list(&mut session, filters).await,
         ReadCommand::CaseGet(key) => commands::case::get(&mut session, key).await,
+        ReadCommand::CaseRecord(key, _) => match &record_options {
+            Some(options) => commands::record::run(&mut session, key, options).await,
+            None => Err(PurviewError::message("the record settings were not read")),
+        },
         ReadCommand::SearchList(case) => commands::search::list(&mut session, case).await,
         ReadCommand::SearchGet(case, search) => {
             commands::search::get(&mut session, case, search).await
@@ -3716,6 +3763,40 @@ async fn read_command(
     Ok(Outcome {
         exit_code: produced.exit_code,
         stdout_value: produced.document,
+    })
+}
+
+/// The settings of `case record`, checked before sign-in: `--markdown`
+/// is a format of its own, the record has several tables, so `--select`
+/// has no one table to choose from, and the data directory and report
+/// limits come from `config.json` as `parse` takes them.
+fn record_options(
+    env: &mut Env,
+    output: &OutputOptions,
+    markdown: bool,
+) -> Result<commands::record::Options> {
+    if markdown && output.format != crate::output::OutputFormat::Table {
+        return Err(PurviewError::message(
+            "--markdown prints a Markdown document and cannot be combined with --json or --plain",
+        ));
+    }
+    if !output.select.is_empty() {
+        return Err(PurviewError::message(
+            "--select (or PURVIEW_SELECT) chooses one table's columns, and case record prints \
+             several; leave it out",
+        ));
+    }
+    let dir = configuration_dir(env)?;
+    let stored = load_config(env, &dir)?;
+    let limits = crate::report::ReportLimits::from_config(&stored.extra)?;
+    let data_root = match data_root_setting(env, &stored.extra)? {
+        Some(root) => root,
+        None => crate::config::data_dir()?,
+    };
+    Ok(commands::record::Options {
+        markdown,
+        data_root,
+        limits,
     })
 }
 

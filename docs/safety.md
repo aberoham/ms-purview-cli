@@ -65,8 +65,9 @@ Every write runs the same steps, in this order:
    `search create` below). If the connection to Graph is refused before
    sending, the command fails with `CommandFailed` (status 0) and nothing was sent. For
    a single-request write (or the create request of a source series), a refusal
-   from Graph (a 4xx) fails with Graph's error and nothing changed, while an
-   unclear outcome (no answer after connecting, a timeout, HTTP 429 or a 5xx,
+   from Graph (a 4xx other than 408 and 429) fails with Graph's error and
+   nothing changed, while an unclear outcome (no answer after connecting, a
+   timeout, HTTP 408, 429 or a 5xx,
    or an answer that cannot be read) checks what the write may have created and
    fails with `WriteOutcomeUnknown`. In a source series, once the create
    succeeds, a source request that Graph refuses, that has an unclear outcome
@@ -501,8 +502,8 @@ data directory; a later `download` reuses that file.
 
 ### Unclear outcomes
 
-If the POST gets no answer after connecting, times out, gets HTTP 429 or a
-5xx, or gets an answer that cannot be read, it is not sent again. (A refused
+If the POST gets no answer after connecting, times out, gets HTTP 408, 429
+or a 5xx, or gets an answer that cannot be read, it is not sent again. (A refused
 connection before reaching Graph fails with `CommandFailed`, status 0, with
 nothing sent.) On an unclear outcome of a single-request write or a search create:
 
@@ -553,7 +554,8 @@ The hold is then read by its id, and an answer with another id is refused.
 - Every person and team is named with `--person` or `--team` and looked up in the
   directory before the plan, as for `search create`; a `--site` URL is checked for its form
   only, and must name a site's root, not a subsite, because Microsoft places a hold on a
-  subsite on its parent site instead. A refusal names the flag and its position, never the
+  subsite on its parent site instead; an encoded path separator (`%2F` or `%5C`) in it is
+  refused. A refusal names the flag and its position, never the
   address or URL.
 - The hold has no query, so it keeps all content in its sources. The query flags are
   refused.
@@ -565,9 +567,12 @@ The hold is then read by its id, and an answer with another id is refused.
   SharePoint site, or its members' chats and OneDrives. The team's site holds its standard
   channels' files only: each private or shared channel has a SharePoint site of its own,
   held only when named with `--site`.
-- The result exits 4 when a source is missing or the hold reads as failed (status `Error`,
-  disabled, errors listed, or a source partly applied or being removed). A hold that is
-  still pending, which can take up to 24 hours, exits 0 and says so.
+- The result exits 0 only when every source is present and the hold reads as succeeded
+  or still pending: status `Success` or `Pending`, enabled, no errors listed, its sources
+  established, and each source applied or being applied, or not yet applied while the
+  hold is pending. Anything else exits 4, including a status or source state that is
+  missing or unknown, and a source not applied under a hold that reads `Success`. A pending
+  hold can take up to 24 hours; the result says so.
 - One approval covers the create and every source request. Graph's error text from these
   requests, which can repeat an address, is not shown.
 - Approval needs the case name typed at a terminal, for `hold create` and `hold source add`
@@ -576,7 +581,7 @@ The hold is then read by its id, and an answer with another id is refused.
 - The hold's own list of intended sources is written into its description, in a form a
   search's list cannot be mistaken for. `hold source add` adds only a source that list holds
   and a complete read shows missing, never one that is present with other included
-  sources, only to a hold that is enabled and has no query, and
+  sources (a OneDrive held through its owner's mailbox source included), only to a hold that is enabled and has no query, and
   reads the hold and the directory again after approval; a `--site` URL is checked for its
   form only. The tool never adds a source a
   plan did not show, never changes a hold's query or description, and never removes one

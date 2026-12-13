@@ -1118,8 +1118,12 @@ Designed, not built (phase 9, issue #60): PST export.
   report-only mode the export always carries a gate, built by its own constructor
   (`ItemsGate::report_only`), whose `refusal` gives `ItemsNotDownloaded` whenever a part
   beyond the report exists, before it looks at any limit; neither the estimate, the
-  `volume` settings nor anything else can open the second fetch. PR 9.0 lifts this if the
-  rows hold.
+  `volume` settings nor anything else can open the second fetch. Since that gate sets no
+  item limit from the ratio, `volume_use()` (`commands/report.rs`) returns
+  `VolumeUse::ExportSize` in report-only mode, as it does today with `--max-items`, so an
+  invalid `volume.export_items_per_estimated_item` does not refuse a report-only PST
+  export before its gate; today it returns `VolumeUse::Export` for any downloading export
+  without `--max-items`. PR 9.0 lifts this if the rows hold.
 - **Readers.** `export index` and `export read` keep refusing a PST export's parts and report
   with `PstPart` (exit 1, before any record is written; shipped in #119 and #123). Its
   message (`export::index::pst_export`) names `export attachment` beside `export index` and
@@ -2080,8 +2084,11 @@ record gains:
   when a user source has its `email` (ignoring ASCII case) with `includedSources` exactly
   `mailbox`, and `conflicting` when a user source has its `email` with any other
   `includedSources` (Learn's "List userSources" example reads `mailbox,site`, Docs); a
-  listed OneDrive or site matches a site source by `site.webUrl` in `sources::SiteUrl` form
-  (Assumption until PR 8.0a and 8.0b read them). `absent` needs both lists read to their
+  listed OneDrive or site is `present` when a site source has its URL as `site.webUrl` in
+  `sources::SiteUrl` form (Assumption until PR 8.0a and 8.0b read them), and a listed
+  OneDrive is `conflicting` when no site source has it but a user source whose
+  `includedSources` holds `site` gives it as `siteWebUrl`, since that source already covers
+  it in another shape. `absent` needs both lists read to their
   last page and no source with the listed address or URL; a list that is not is `unread`.
   `conflicting` is never `absent`: `hold source add` refuses it, as `search source add`
   refuses a user source of another shape (`conflicting_user_source`, `commands/search.rs`);
@@ -2123,7 +2130,10 @@ Places one hold policy and adds every named source to it under one approval.
   be named here, and a hold on their inactive mailbox is placed in the Purview portal. `--site` is checked locally only (the URL form of
   `sources::SiteUrl`); no directory or site read confirms it exists. It must name a site's
   root: in `SiteUrl` form, a path that is empty or exactly two segments whose first is
-  `sites` or `teams` (ignoring ASCII case). Any other path, a subsite's included, is refused
+  `sites` or `teams` (ignoring ASCII case), and no `%2F` or `%5C`, in any case, anywhere in
+  the path: `SiteUrl` keeps percent escapes as the URL parser leaves them
+  (`src/sources.rs`), so `/sites/a%2Fb` would otherwise count as two segments. Any other
+  path, a subsite's included, is refused
   (`SourceRefused`, naming `--site #N`), because selecting a subsite places the hold on the
   parent site instead (Docs, above), so the plan would name a narrower location than the one
   held. Whether Graph refuses or widens a subsite URL is Not checked; subsites stay out of
@@ -2189,15 +2199,19 @@ Places one hold policy and adds every named source to it under one approval.
   checked as a `HoldId`; a create without a usable id stops the series and exits 4.
 - **Result.** The policy as read once after the series, with `sourceOutcomes` as for
   `search create`: `{"source": "mailbox #1", "sent", "status"?, "code"?, "readBack",
-  "holdStatus"}`, and `effective`. Exit 4 with an `outcome` reason for every source not
-  present, and for each explicit failure the read shows: `status` `Error` (ignoring case),
-  `isEnabled` not `true`, `errors` not an empty array, a source whose `holdStatus` is
-  `partial` or `removing` or a value the tool does not know, or a policy that could not be
-  read after the series. Only the documented pending states are not a reason: a policy
-  whose `status` is `Pending`, or a source whose `holdStatus` is `applying` or `notApplied`,
-  since the hold may take up to 24 hours (Docs). The result says so, and gives `purview
-  hold get <case-id> --hold-id=<hold-id>` to check it later. Exit 0 therefore means every
-  source is present and nothing reads as failed, not that the hold is effective.
+  "holdStatus"}`, and `effective`. The result fails closed: it exits 0 only when every
+  source is present, the policy was read after the series, its scope is established,
+  `status` is a string equal (ignoring ASCII case) to `Success` or `Pending`, `isEnabled`
+  is `true`, `errors` is an empty array, and every source's `holdStatus` is a string among
+  `applied`, `applying` and `notApplied`, with `notApplied` allowed only while `status` is
+  `Pending`. Anything else is exit 4 with an `outcome` reason each: a source not present, a
+  policy not read, a scope unverified, `status` `Error`, missing, not a string or unknown,
+  `isEnabled` not `true`, `errors` missing, not an array or not empty, a `holdStatus` of
+  `partial` or `removing`, missing, not a string or unknown, and a `notApplied` source
+  under `status` `Success`, since Graph defines `notApplied` as not held (Docs). The pending
+  states are allowed because the hold may take up to 24 hours (Docs); the result says so,
+  and gives `purview hold get <case-id> --hold-id=<hold-id>` to check it later. Exit 0
+  therefore means nothing reads as failed, not that the hold is effective.
 - **Unclear outcomes.** An unclear create lists the case's holds with the planned name, as
   candidates, and exits 1 with `WriteOutcomeUnknown`. An unclear source request stops the series, reads the sources back and exits
   4 as section 6.2's "Stopping part way" says.
@@ -2213,7 +2227,8 @@ its own approval, as `search source add` does for a search (section 3.5).
   command refuses (`HoldNotAddable`), because the hold no longer holds all content in its
   sources as its plan said, or is not holding at all.
 - It refuses a source not in the list, one already present, one whose `sourceCheck` reads
-  `conflicting` (a user source with the listed address but other `includedSources`; Graph
+  `conflicting` (a user source with the listed address but other `includedSources`, or a
+  listed OneDrive given as a user source's `siteWebUrl`; Graph
   refuses a second user source for one mailbox on a search, Observed, and one on a hold is
   Assumption), a person or team whose
   directory object id or `mail` is no longer the listed one, and a scope that cannot be
@@ -3801,7 +3816,8 @@ one plan that holds several requests, decided with the design on 30 November 202
   single call site and the runner keeps the plan for the result. Each request is sent once
   and never again, each with a token valid for at least five minutes when it is sent. An
   unclear create is reconciled as any `search create` is.
-- **Stopping part way.** When a source request is refused (a 4xx), has an unclear outcome,
+- **Stopping part way.** When a source request is refused (a 4xx other than 408 and 429,
+  section 4.3), has an unclear outcome,
   or cannot get a token or a connection, nothing more is sent. The command reads the
   search's sources back and exits 4 with one entry per intended source: what this run did
   with it (`sent`, `refused` with Graph's code and status, `unclear`, `not sent`), and what a
@@ -5594,7 +5610,8 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. The design
   GET by id answering another id, `--hold-id` never matching a name, a list entry with no
   id, a list entry whose `displayName` is missing or a number, `HoldId::parse` refusing
   `.` and `..`, a list that stops early, `sourceCheck` giving `conflicting` (not `absent`)
-  for a listed mailbox read with `includedSources` `mailbox,site`, and `effective` false
+  for a listed mailbox read with `includedSources` `mailbox,site` and for a listed
+  OneDrive that only such a source's `siteWebUrl` gives, and `effective` false
   for a hold with no source, a missing or non-string `status`, `errors` absent or not an
   array, an unknown `holdStatus`, a source list that stops early, and an unverified scope; a user source with an unknown `includedSources` value,
   sources with and without `@odata.type` and with a conflicting one, and canary text in
@@ -5626,9 +5643,11 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. The design
   path refused before sign-in; `HoldNameInUse`'s check refusing a hold list entry whose
   `displayName` is a number; a list marker in `--description`, `--requester` or a
   template refused in `check`, and one rendered from a template refused in `plan` before
-  the hold list is read; the create's result exiting 4 for `status` `Error`, `isEnabled`
-  false, non-empty `errors` and a `partial` source, and 0 for `Pending` with sources
-  `applying`; `hold source add` refusing a disabled hold, a hold with a
+  the hold list is read; the create's result exiting 4 for `status` `Error`, missing, not
+  a string and unknown, `isEnabled` false, non-empty `errors`, a `holdStatus` that is
+  `partial`, missing, not a string or unknown, and a `notApplied` source under `status`
+  `Success`, and 0 for `Pending` with sources `applying` and `notApplied`; a `--site`
+  holding `%2F` or `%5C` in any case refused by `hold create` and `hold source add`; `hold source add` refusing a disabled hold, a hold with a
   query, a `conflicting` source, and a directory entry changed after approval; the route count in `src/routes.rs`'s
   unit tests (`the_write_routes_are_exactly_the_seven_posts`, `all_lists_every_variant_once`)
   and in the doc comment of `tests/write_allow_list.rs` updated for ten routes, all `POST`.
@@ -5691,12 +5710,14 @@ Issue #60. The maintainer approved writing this design, which was written on 13 
   (`pst_export`), `export attachment` opened through `export::index::Parts` with both
   refusals, `--max-items` and `--max-size` refused with `--format pst` until PR 9.0, the manual page and `SKILL.md`. If PR 9.0 has not
   confirmed the rows, `--format pst` downloads the report part only and exits 4 with
-  `ItemsNotDownloaded`, through `ItemsGate::report_only`.
+  `ItemsNotDownloaded`, through `ItemsGate::report_only` and `VolumeUse::ExportSize`.
 - Tests: the body serialises `pst` only with the flag; `Keep::NoItems` refuses a `PSTs.`
   part; in report-only mode, with a latest estimate whose count and the `volume` ratio would
   allow every part, the mock download origin receives a request for the `Reports-` part
   only, never for a `PSTs.` or `Items.` part, and the command exits 4 with
-  `ItemsNotDownloaded`; `export attachment` refuses a PST part before reading an entry; `export index` and
+  `ItemsNotDownloaded`; with `volume.export_items_per_estimated_item` invalid in
+  `config.json`, a report-only PST export is not refused for it and still downloads the
+  report part; `export attachment` refuses a PST part before reading an entry; `export index` and
   `export read` still refuse a PST-shaped zip with `PstPart`, with the new message.
 
 ---

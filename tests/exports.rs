@@ -527,10 +527,21 @@ async fn teams_context_off_sends_include_report_alone() {
     assert_eq!(body["additionalOptions"], "includeReport");
     assert_eq!(body["exportFormat"], "msg");
     let plan = &run.json()["results"]["plan"];
-    assert!(plan["warnings"].to_string().contains("experimental"));
-    assert!(plan["preflight"]
-        .to_string()
-        .contains("Teams context: off (additionalOptions includeReport"));
+    let warnings = plan["warnings"].to_string();
+    assert!(
+        warnings.contains("without the messages around them"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("experimental"), "{warnings}");
+    assert!(
+        warnings.contains("about one report row per estimated item in field use"),
+        "{warnings}"
+    );
+    let preflight = plan["preflight"].to_string();
+    assert!(
+        preflight.contains("\"Teams context: off (additionalOptions includeReport)\""),
+        "{preflight}"
+    );
     assert_eq!(run.json()["results"]["result"]["teamsContext"], false);
     assert!(setup.downloads().await.is_empty());
 

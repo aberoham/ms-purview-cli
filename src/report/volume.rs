@@ -569,9 +569,9 @@ fn share_over_limit(
         return Shared::Within;
     }
     // By source, an even split is the expected shape: every person in a
-    // chat holds a copy of each message in it, so two people searched
-    // for their conversations each hold about half (Observed, in field
-    // use). The share must also pass halfway between an even split and
+    // chat holds a copy of each message in it, so named people searched
+    // for their conversations each hold about an even share (Observed,
+    // in field use). The share must also pass halfway between an even split and
     // every hit: 75% of two sources, 66.7% of three, 55% of ten. That is
     // always more than half, so under the default setting of 50% it is
     // the bound that applies by source (Assumption).

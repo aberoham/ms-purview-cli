@@ -430,8 +430,8 @@ would fetch an export's item content if the `Location` header had named one.
 `export create` runs every check of `report`, the size limit included,
 and posts `exportResult` with `exportFormat: msg` and `additionalOptions:
 teamsAndYammerConversations,includeReport` (Observed);
-`--no-teams-context` sends `includeReport` alone, which has not been
-observed. The plan warns that an export can hold many times the items
+`--no-teams-context` sends `includeReport` alone, and its report held
+about one row per estimated item in field use (Observed). The plan warns that an export can hold many times the items
 the estimate counts (about 4 and 52 times in two runs with Teams context
 on, Observed) and that the download is large and holds message content.
 

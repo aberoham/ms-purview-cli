@@ -787,10 +787,10 @@ fn estimate_argument_errors_and_no_write_need_no_network() {
     );
 }
 
-/// `--no-teams-context` was observed for `report` (PR 2.5), not for
-/// `export create` (PR 4.1): only the second is labelled experimental.
+/// `--no-teams-context` was observed for `report` (PR 2.5) and for
+/// `export create` (field use of v0.7.1): neither is labelled experimental.
 #[test]
-fn only_export_create_calls_no_teams_context_experimental() {
+fn no_teams_context_is_not_called_experimental() {
     let help = |args: &[&str]| {
         let output = purview()
             .args(args)
@@ -806,14 +806,7 @@ fn only_export_create_calls_no_teams_context_experimental() {
     assert!(!report.contains("experimental"), "{report}");
     let export = help(&["export", "create", "--help"]);
     assert!(export.contains("--no-teams-context"), "{export}");
-    assert!(
-        export.contains("experimental: not yet observed"),
-        "{export}"
-    );
-    assert!(
-        export.contains("an export without context is experimental"),
-        "{export}"
-    );
+    assert!(!export.contains("experimental"), "{export}");
     // Both commands require the choice and say so.
     for text in [&report, &export] {
         assert!(text.contains("--teams-context"), "{text}");

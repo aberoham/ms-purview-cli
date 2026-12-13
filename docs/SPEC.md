@@ -781,7 +781,9 @@ Further flags: `--name`, `--no-download`, `--strict`, `--max-items N`, `--max-si
 Body: `exportCriteria: searchHits`, `exportLocation: responsiveLocations`,
 `exportFormat: msg`, `additionalOptions: teamsAndYammerConversations,includeReport`
 (Observed) under `--teams-context`. `--no-teams-context` sends `additionalOptions:
-includeReport`, which has not been observed; PR 4.1 observes it before the flag leaves experimental status. Only `msg` is
+includeReport`, asking for the hits without the messages around them. Graph accepted it,
+and the export's report held about one row per estimated item (Observed, in field use of
+v0.7.1), so the flag is no longer experimental. Only `msg` is
 offered. There is no `--no-report`: the report part of the package carries the metadata that
 `export index` and `export read` join on.
 
@@ -3193,8 +3195,10 @@ surrounding messages." A standing setting cannot say whether a collection is for
 hits or for reading around them, so `defaults.teams_context` no longer decides; it is
 accepted in `config.json` and ignored (changed in #45). There is no exemption for a search
 that cannot match Teams items: the commands see the search's query only after sign-in.
-Leaving context out was observed for `report` (PR 2.5) and stays experimental for
-`export create` until observed (section 3.5). The plan always shows the choice.
+A request without context was accepted for `report` (PR 2.5) and for `export create` (in
+field use of v0.7.1, where the report held about one row per estimated item, against several
+times the estimate with context on; `docs/api-notes.md`); that the messages around each hit
+were left out was not checked item by item. The plan always shows the choice.
 
 When the search's query cannot match Teams items (`kql::parser::excludes_teams`: every OR
 branch restricted by `kind:email` or `NOT kind:microsoftteams`), the plan says "The search excludes Teams messages, so this
@@ -3348,9 +3352,9 @@ so one person with `--with-onedrive` is one source; with two or more sources a O
 `Location`. By source the largest must also pass halfway between an even split and every
 hit, compared exactly: 75% of two sources, 66.7% of three, 55% of ten, so more than half
 whatever the count, and under the default of 50% that is the bound that applies (Assumption).
-Each person in a chat holds a copy of each message in it, so a search for two people's
-conversations gave each of them about half of the hits, and the setting alone warned on it
-(Observed, in field use of v0.7.2); the stderr line then names the halfway point too. The
+Each person in a chat holds a copy of each message in it, so a search over named people
+gave each of them about an even share of the hits, and the setting alone warned on it
+(Observed, in field use of v0.7.1); the stderr line then names the halfway point too. The
 entry's `shareOf` is `source` or
 `location`, and by source its `locations` counts the distinct `Location` values. Its entry in `over` has `value`, the share in percent to one decimal place,
 rounded up (51 of 101 hits is 50.5), and names the location as `location`, with its
@@ -4452,9 +4456,11 @@ that does not depend on whether the claim is true. The table says which:
    accepted is not tested, because the tool refuses them under a read-only session.
 4. Redirects on download. PR 1.5 saw none for an estimate report; export parts are not
    checked until PR 4.1.
-5. Exports without Teams context (PR 4.1). Observed for an item report (PR 2.5): Graph
+5. Exports without Teams context: settled. Observed for an item report (PR 2.5): Graph
    accepted `exportReport` with no `additionalOptions`, and the report held one row per
-   estimated item, with fewer Teams rows and the same number of mail rows.
+   estimated item, with fewer Teams rows and the same number of mail rows. Observed for an
+   item export in field use of v0.7.1: `exportResult` with `additionalOptions: includeReport`
+   succeeded and its report held about one row per estimated item.
 6. Case close and hold reads on a case with holds. Observed for a case with no holds or
    custodians (PR 2.6): each hold read answered 200 with an empty `value`,
    `@odata.count: 0` and no `@odata.nextLink`; `POST .../close` with `Content-Length: 0`

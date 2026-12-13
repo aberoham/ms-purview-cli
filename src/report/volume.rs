@@ -457,10 +457,15 @@ impl Volume {
                          under --json, names it"
                     };
                     let even = match share {
-                        Some(share) if share.by_source => format!(
-                            " and more than halfway between an even split and every hit ({}%)",
-                            tenths_text(even_split_tenths(share.of))
-                        ),
+                        Some(share) if share.by_source => {
+                            let (tenths, exact) = even_split_tenths(share.of);
+                            format!(
+                                " and more than halfway between an even split and every hit \
+                                 ({}{}%)",
+                                if exact { "" } else { "about " },
+                                tenths_text(tenths)
+                            )
+                        }
                         _ => String::new(),
                     };
                     format!(
@@ -600,10 +605,15 @@ fn over_even_split(hits: u128, total: u128, of: usize) -> bool {
 }
 
 /// Halfway between an even split of `of` sources and every hit, in
-/// tenths of a percent, rounded to the nearest: `750` for two sources.
-fn even_split_tenths(of: usize) -> u64 {
+/// tenths of a percent rounded to the nearest, and whether that is exact:
+/// `(750, true)` for two sources, `(667, false)` for three. A share shown
+/// as 66.7% can pass a bound shown as about 66.7%.
+fn even_split_tenths(of: usize) -> (u64, bool) {
     let of = of.max(1) as u64;
-    ((of + 1) * 1000 + of) / (2 * of)
+    (
+        ((of + 1) * 1000 + of) / (2 * of),
+        ((of + 1) * 1000).is_multiple_of(2 * of),
+    )
 }
 
 /// What the share check found.
@@ -1048,9 +1058,19 @@ mod tests {
             ..Locations::default()
         };
         assert!(!Volume::check(limits, Some(1), Some(1), Some(&locations), true).exceeded());
-        // Two people's conversations: each holds a copy of every message,
-        // so a near-even split is expected and not warned about, nor is
-        // exactly 75%.
+        // A search over every mailbox names no halfway point.
+        let wide = Locations {
+            rows: vec![
+                named("a@contoso.example", 80),
+                named("b@contoso.example", 20),
+            ],
+            ..Locations::default()
+        };
+        let wide = Volume::check(limits, Some(1), Some(1), Some(&wide), true);
+        assert!(!wide.warnings()[0].contains("halfway"));
+        // Two people's conversations: each holds a copy of every message
+        // (Observed, in field use), so a near-even split is expected and
+        // not warned about, nor is exactly 75%.
         let pair = |a, b| vec![named("a@contoso.example", a), named("b@contoso.example", b)];
         assert!(!check(pair(52, 48), 2).exceeded());
         assert!(!check(pair(75, 25), 2).exceeded());
@@ -1066,7 +1086,35 @@ mod tests {
         assert!(!check(three(200), 3).exceeded());
         let over = check(three(202), 3);
         assert!(over.exceeded());
-        assert!(over.warnings()[0].contains("(66.7%)"));
+        assert!(over.warnings()[0].contains("(about 66.7%)"));
+        // 669 of 1,003 is 66.6999%: over two thirds, though both show as
+        // 66.7%, and 668 of 1,002 is exactly two thirds.
+        let rows = |a, b| {
+            vec![
+                named("a@contoso.example", a),
+                named("b@contoso.example", b),
+                named("c@contoso.example", b),
+            ]
+        };
+        assert!(check(rows(669, 167), 3).exceeded());
+        assert!(!check(rows(668, 167), 3).exceeded());
+        // Six sources round down: 583.3 tenths is shown as about 58.3%.
+        assert_eq!(even_split_tenths(6), (583, false));
+        assert_eq!(even_split_tenths(2), (750, true));
+        // A setting above halfway still applies by source: 80% of two.
+        let strict = VolumeLimits {
+            warn_location_share: 80,
+            ..limits
+        };
+        let strict_check = |a: u64, b: u64| {
+            let locations = Locations {
+                rows: pair(a, b),
+                ..Locations::default()
+            };
+            Volume::check_named(strict, (Some(1), Some(1)), Some(&locations), true, 2)
+        };
+        assert!(!strict_check(80, 20).exceeded());
+        assert!(strict_check(81, 19).exceeded());
         // Ten sources: halfway is 55%, above the default setting of 50%.
         let mut ten = vec![named("a@contoso.example", 55)];
         ten.extend((0..9).map(|n| named(&format!("p{n}@contoso.example"), 5)));

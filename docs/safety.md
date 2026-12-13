@@ -351,8 +351,8 @@ waits for the operation, downloads its report zip and reads it:
     system locations together), and a search over one source, or one
     person and their OneDrive, skips the check. By source the largest must
     also hold more than halfway between an even split and every hit (75% of
-    two sources, 66.7% of three), because each person in a chat holds a copy
-    of every message in it;
+    two sources, 66.7% of three; Assumption), because each person in a chat
+    holds a copy of every message in it (Observed, in field use);
   - `max_export_size` (size string such as `10GiB`, default `10GiB`):
     `indexedItemsSize`.
 

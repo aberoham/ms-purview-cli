@@ -299,7 +299,7 @@ which often points to a person's own mailbox or a busy shared mailbox. On a
 search over named sources the share is compared by source (`shareOf:
 source`): there the largest source must also hold more than halfway
 between an even split and every hit (75% of two sources), since people
-in one chat each hold a copy of it, and a search over one source, or one
+in one chat each hold a copy of it (Observed), and a search over one source, or one
 person and their OneDrive, has no such check.
 `result.settings` records what the estimate's Settings file says: whether
 Premium features were enabled, and whether "All people and groups" took in

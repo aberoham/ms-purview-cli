@@ -9,7 +9,9 @@
 //! - The whole record is redacted as a value, then checked again as bytes.
 //! - Token endpoint exchanges are never traced: only `GraphClient` (and,
 //!   the download client records.
-//! - A downloaded file's body is never written; only its length is.
+//! - A downloaded file's body is never written; only its length is. Nor
+//!   is the body of a directory read (`redact::directory_read`), which
+//!   can hold the address or group key the read was for.
 //! - New directories are created 0700 and files 0600 on Unix.
 
 use std::fs::OpenOptions;
@@ -54,7 +56,8 @@ pub struct TracedResponse<'a> {
 /// What a trace keeps of a response body.
 #[derive(Debug, Clone, Copy)]
 pub enum TracedBody<'a> {
-    /// A Graph body: parsed as JSON, with its URLs redacted.
+    /// A Graph body: parsed as JSON, with its URLs redacted, or only its
+    /// length for a directory read.
     Json(&'a [u8]),
     /// A downloaded file: only its length is recorded, never its bytes.
     Omitted { bytes: u64 },
@@ -303,6 +306,13 @@ fn response_value(response: TracedResponse<'_>, request: &Url, redactor: &Redact
         }
     }
     let (body, bytes) = match response.body {
+        // A directory read's records can hold identifying information such
+        // as `mail` or `mySite` (Derived, from each read's `$select`), and a
+        // failed read's error text can quote the address or group key
+        // (Assumption), so only its length is kept, whatever the status.
+        TracedBody::Json(body) if redact::directory_read(request).is_some() => {
+            (Value::Null, body.len() as u64)
+        }
         TracedBody::Json(body) => (
             serde_json::from_slice::<Value>(body)
                 .map(|value| redact_urls(&value, redactor))

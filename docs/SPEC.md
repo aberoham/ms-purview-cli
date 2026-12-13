@@ -586,8 +586,8 @@ Settled in PR 2.2:
   searches: the person's mailbox with the topic terms only, and the other people's
   mailboxes for the name with the topic. A word that is part of a name, or a phrase that
   holds a name among other words, is not warned about, nor is a word with a wildcard or a
-  `subject:` value. The warning covers itself only: a `--trace` file holds the directory's
-  answer, names included, as it holds every Graph answer. A search over every mailbox is not
+  `subject:` value. The warning covers itself only. A `--trace` file keeps only the status,
+  the kept headers and the length of the directory's answer (section 4.9). A search over every mailbox is not
   checked, because the tool has no list of owners there.
 - The plan warns when the query has no end date (`kql::parser::has_end_date`: every branch
   of an OR needs a `sent<=` or `date<=`, or a negated `sent>=` or `date>=`), because a later estimate, report or
@@ -652,10 +652,12 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   either, since it can hold the address: an outcome shows the source's kind and position,
   the HTTP status and Graph's error code; a `search source add` that Graph refuses keeps
   Graph's code and status and replaces its message. On a directory read, `redact::url`
-  withholds the `$filter` value and every path segment after `users` that is not an object
-  id. For groups it withholds the filter and every group key, including object ids,
-  in `--verbose` lines and in the trace's URLs. A `--trace` file still records Graph's
-  answers in full, as it does for every request (section 4.9). The mail lookup reads its
+  withholds the `$filter` and `$skiptoken` values and every path segment after `users` that
+  is not an object id. For groups it withholds the filter, the skip token and every group
+  key, including object ids,
+  in `--verbose` lines and in the trace's URLs. A `--trace` file keeps only the status,
+  the kept headers and the length of a directory read's answer, never its body
+  (section 4.9). The mail lookup reads its
   paging links only on `/users` and keeps only a row whose `mail` is the address.
 - **The writes.** The search is created as today, with `allTenantMailboxes`, then each
   source is added with one `POST …/searches/{search}/additionalSources`, mailbox sources
@@ -2374,6 +2376,15 @@ The format is the prototype's:
   which covers storage signatures (`sig`, `se`, `sp`, `sv`) and any `code` or `token`.
 - Token endpoint exchanges are never traced.
 - Download responses record status, the kept headers and the byte count, never the body.
+- So do directory reads (`/v1.0/users…` and `/v1.0/groups…`, the paths on which
+  `redact::url` withholds the filter, a user's address and every group key; a user's object
+  id is kept), at every status. A read's records can hold identifying
+  information such as `mail`, `userPrincipalName`, `mySite` or a group's `id` (Derived, from
+  the `$select` of each read), and a failed read's error text can quote the filter or the key
+  (Assumption). The request side keeps none of it: a GET has no body, its URL and the file
+  name pass through `redact::url`, which on a directory read also withholds `$filter` and
+  `$skiptoken` (a paging link's skip token could encode the filter, Assumption), and a
+  request that got no response records fixed text.
 - Directories are created 0700 and files 0600.
 - At start the tool warns: `warning: trace files hold tenant data (names, addresses,
   queries, case names); keep DIR out of version control`. If `DIR` is inside a git work tree,

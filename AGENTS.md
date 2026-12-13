@@ -462,9 +462,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
 - `src/redact.rs` defines the `Redactor`, `RedactingWriter` and
   `redact::url`, which keeps only the query values of `$top`, `$select`,
   `$filter`, `$expand`, `$skiptoken` and `downloadType`; on a directory
-  read (`/v1.0/users…`) it also withholds the `$filter` value and every
-  path segment after `users` that is not an object id, since they name a
-  person. Group reads withhold the filter and all group keys, including GUIDs.
+  read (`/v1.0/users…`, as `redact::directory_read` tells one) it also
+  withholds the `$filter` and `$skiptoken` values and every path segment
+  after `users` that is not an object id, since they name a person or may
+  encode a name. Group reads withhold the filter, the skip token and all
+  group keys, including GUIDs.
 - `src/sources.rs` is a search's named sources: `SiteUrl` (the one form
   a site or OneDrive URL is compared in), `Intended` and `IntendedList`
   (people’s mailboxes, teams, OneDrives, then sites; at least one person or team, no repeats), the list as written
@@ -548,7 +550,12 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   not succeed, and 130 on Ctrl-C.
 - `src/trace.rs` is `TraceSink` (`docs/SPEC.md` section 4.9). Only
   `GraphClient` and `DownloadClient` record, and a download's body never;
-  token-endpoint exchanges are never traced. The sink counts the files it
+  nor the body of a directory read (`redact::directory_read`: `/v1.0/users…`
+  or `/v1.0/groups…`), at any status: its records can hold identifying
+  information such as `mail`, `userPrincipalName` or `mySite` (Derived),
+  and a failed read's error text can quote the address or group key
+  (Assumption); only its length is kept.
+  Token-endpoint exchanges are never traced. The sink counts the files it
   wrote and those it could not; `cli`'s `open_trace` keeps it in `Env`
   (`trace`), and `drive` ends a traced run with `TraceSink::summary` on
   stderr, whatever the outcome.

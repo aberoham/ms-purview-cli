@@ -168,10 +168,10 @@ You may read holds: `purview hold list <case>` lists a case's hold
 policies, and `purview hold get <case> --hold-id <id>` shows one with its
 sources, `scope` (what it covers, as read), `sourceCheck` and `effective`.
 `effective` is the policy's own report, not proof that every location is
-held; a hold can take up to 24 hours to apply. `--hold-id` matches ids
-only; a positional `<hold>` also matches an exact name. A
+held; a hold can take up to 24 hours to apply (Docs). `--hold-id` matches ids
+only; a positional `<hold>` also matches an exact name. An unmatched
 `sourceCheck` entry reads `unread`, not `absent`, while either source list
-is unread, and a warning about a source list means that list is left out:
+is unread (a matched entry stays `present` or `conflicting`), and a warning about a source list means that list is left out:
 read the hold again before you rely on it. Pass
 `--wrap-untrusted`: hold errors, source addresses and URLs, and identity
 sets are wrapped.

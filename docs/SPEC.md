@@ -2093,7 +2093,8 @@ record gains:
   OneDrive is `conflicting` when no site source has it but a user source whose
   `includedSources` holds `site` gives it as `siteWebUrl`, since that source already covers
   it in another shape. `absent` needs both lists read to their
-  last page and no source with the listed address or URL; a list that is not is `unread`.
+  last page and no source with the listed address or URL, whatever its type; a list that
+  is not, or a source with that address or URL typed as another kind, is `unread`.
   `conflicting` is never `absent`: `hold source add` refuses it, as `search source add`
   refuses a user source of another shape (`conflicting_user_source`, `commands/search.rs`);
 - `effective`: `true` only when both source lists were read to their last page, the scope
@@ -2137,7 +2138,11 @@ As built in PR 8.1 (`src/holds.rs`, `src/commands/hold.rs`):
   whose `siteWebUrl` is the OneDrive's URL in `SiteUrl` form, even when that source was
   already matched to the listed mailbox. Every other source read is matched at most once.
   `absent` needs both lists read to their last pages: while either is unread, a listed
-  source not found is `unread`. A description with a hold-list marker but not exactly one
+  source not matched is `unread`, and so is one that a source names by address or URL
+  under another kind's `@odata.type`. A hold list that gives one address (ignoring ASCII
+  case) under two mailbox or team entries is malformed. A source's `id`, `email`,
+  `siteWebUrl` or `site.webUrl` that holds only white space counts as missing, so the
+  scope is `null` and `effective` false. A description with a hold-list marker but not exactly one
   well-formed list gives `sourceCheck: null` and a warning.
 - `effective` is a boolean, with `effectiveReasons` (fixed text, empty when `true`). It
   also needs at least one source and an established scope, and it fails closed: a
@@ -2152,8 +2157,9 @@ As built in PR 8.1 (`src/holds.rs`, `src/commands/hold.rs`):
   that stops early, is `HoldPrecheckFailed`, by code and status only; a first page that
   fails is Graph's error, as in the case and search lookups. Every hold read drops Graph's
   own message from its error (`without_graph_message`), since it can quote tenant text.
-  The notice of a match by name is written only after the hold and its source lists have
-  been read, so a failure under `--json` leaves stderr empty. For `<hold>`, as
+  The notices of a case or hold matched by name are written only after the hold and its
+  source lists have been read (for `hold list`, after the list), so a failure under
+  `--json` leaves stderr empty; a case found by name loses Graph's message too. For `<hold>`, as
   `split_by_name` does, a `displayName` that is missing or neither a string nor `null`
   refuses the lookup too. A listed id that `HoldId::parse` refuses is `HoldPrecheckFailed`
   when it is the one matched, and `?` in an `AmbiguousHold` message; an unmatched one is

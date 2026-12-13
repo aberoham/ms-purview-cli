@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use super::case::failure_text;
 use super::{
-    candidates, case_id, cut, date_text, shown, shown_fields, time_text, warn_unreadable,
+    candidates, case_id_quietly, cut, date_text, shown, shown_fields, time_text, warn_unreadable,
     without_graph_message, Produced, Session,
 };
 use crate::error::{PurviewError, Result};
@@ -85,7 +85,7 @@ fn status_text(status: Option<&str>) -> String {
 /// `ListIncomplete` and the pages read; a first page that fails is the
 /// command's error.
 pub async fn list(session: &mut Session<'_>, case: &CaseKey, marker: &str) -> Result<Produced> {
-    let case = case_id(&session.graph, case, &mut session.env.stderr).await?;
+    let (case, case_notice) = find_case(session, case).await?;
     let (listing, failure) = session
         .graph
         .list_partial(
@@ -100,6 +100,7 @@ pub async fn list(session: &mut Session<'_>, case: &CaseKey, marker: &str) -> Re
         Some(error) if error.is_token_unavailable() => return Err(error),
         other => other,
     };
+    write_notice(session, case_notice);
     let gap = match (&failure, listing.stopped) {
         (Some(error), _) => Some(format!("a read failed ({})", failure_text(error))),
         (None, Some(ListStop::RepeatedLink)) => Some("Graph's paging repeated a link".to_owned()),
@@ -150,6 +151,22 @@ pub async fn list(session: &mut Session<'_>, case: &CaseKey, marker: &str) -> Re
         exit_code,
         document: None,
     })
+}
+
+/// The case `key` names, with the notice of a match by name held back for
+/// `write_notice`, so that a later failure under `--json` leaves stderr
+/// empty. Graph's message is dropped from the error, as from every hold
+/// read; a broken sign-in keeps its own error.
+async fn find_case(session: &mut Session<'_>, key: &CaseKey) -> Result<(CaseId, Option<String>)> {
+    case_id_quietly(&session.graph, key, &mut session.env.stderr)
+        .await
+        .map_err(without_graph_message)
+}
+
+fn write_notice(session: &mut Session<'_>, notice: Option<String>) {
+    if let Some(notice) = notice {
+        let _ = writeln!(session.env.stderr, "{notice}");
+    }
 }
 
 /// One row of `hold list`. The query is redacted and sanitised before it
@@ -350,12 +367,13 @@ pub async fn get(
     key: &HoldKey,
     marker: &str,
 ) -> Result<Produced> {
-    let case = case_id(&session.graph, case, &mut session.env.stderr).await?;
+    let (case, case_notice) = find_case(session, case).await?;
     let (id, hold, by_name) =
         resolve_hold(&session.graph, case, key, &mut session.env.stderr).await?;
     let reads = read_sources(session, case, &id).await?;
     // Written only now: a broken sign-in during the source reads is the
     // command's error, and under `--json` a failure leaves stderr empty.
+    write_notice(session, case_notice);
     if by_name {
         let _ = writeln!(
             session.env.stderr,

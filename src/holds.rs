@@ -33,14 +33,18 @@ const MARKER: &str = "[[purview-hold-sources";
 pub struct HoldList(Vec<Intended>);
 
 impl HoldList {
-    /// The list in send order. `None` when it is empty or when two entries
-    /// name one source.
+    /// The list in send order. `None` when it is empty, when two entries
+    /// name one source, or when two mailbox or team entries give one
+    /// address (ignoring ASCII case) under different object ids: the
+    /// source check matches user sources by address, so such a list would
+    /// read one source as both present and absent.
     pub fn new(mut sources: Vec<Intended>) -> Option<Self> {
         sources.sort_by_key(Intended::rank);
-        let repeated = sources
-            .iter()
-            .enumerate()
-            .any(|(index, a)| sources[index + 1..].iter().any(|b| a.same(b)));
+        let repeated = sources.iter().enumerate().any(|(index, a)| {
+            sources[index + 1..]
+                .iter()
+                .any(|b| a.same(b) || same_mail(a, b))
+        });
         (!sources.is_empty() && !repeated).then_some(Self(sources))
     }
 
@@ -64,6 +68,21 @@ impl HoldList {
         let entries: Vec<String> = self.0.iter().map(Intended::encode).collect();
         entries.join("; ")
     }
+}
+
+/// The address of a mailbox or team entry.
+fn mail_of(intended: &Intended) -> Option<&str> {
+    match intended {
+        Intended::Mailbox { mail, .. } | Intended::Team { mail, .. } => Some(mail),
+        Intended::OneDrive { .. } | Intended::Site { .. } => None,
+    }
+}
+
+/// Whether two entries give one address, ignoring ASCII case.
+fn same_mail(a: &Intended, b: &Intended) -> bool {
+    mail_of(a)
+        .zip(mail_of(b))
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
 /// What a hold's description holds.
@@ -184,9 +203,11 @@ impl Held {
     }
 }
 
-/// A non-empty string under `key`.
+/// A string under `key` that holds more than white space.
 fn text<'a>(item: &'a Value, key: &str) -> Option<&'a str> {
-    item.get(key)?.as_str().filter(|text| !text.is_empty())
+    item.get(key)?
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
 }
 
 /// Whether `@odata.type`, if present, names `kind`'s type, with or without
@@ -366,23 +387,47 @@ pub fn not_effective(hold: &Value, users: ReadList<'_>, sites: ReadList<'_>) -> 
     reasons
 }
 
-/// What the source check reads from one source: its email and included
-/// sources, or its site URL. A source of another type matches nothing.
-fn matches(intended: &Intended, kind: Kind, item: &Value) -> bool {
-    if !item.is_object() || !type_agrees(item, kind) {
-        return false;
-    }
+/// Whether `item`, read from `kind`'s list, names the listed source by the
+/// field the check compares, whatever its type: a user source's `email`
+/// for a mailbox or team, its `siteWebUrl` for a OneDrive, and a site
+/// source's `site.webUrl` for a OneDrive or site.
+fn names(intended: &Intended, kind: Kind, item: &Value) -> bool {
+    let same_url = |url: &SiteUrl, found: Option<&str>| {
+        found
+            .and_then(SiteUrl::from_graph)
+            .is_some_and(|found| url.same(&found))
+    };
     match (intended, kind) {
         (Intended::Mailbox { mail, .. } | Intended::Team { mail, .. }, Kind::User) => {
             text(item, "email").is_some_and(|email| email.eq_ignore_ascii_case(mail))
+        }
+        (Intended::OneDrive { url, .. }, Kind::User) => same_url(url, text(item, "siteWebUrl")),
+        (Intended::OneDrive { url, .. } | Intended::Site { url }, Kind::Site) => {
+            same_url(url, item.get("site").and_then(|site| text(site, "webUrl")))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `item` names the listed source but is typed as another kind
+/// than the list it was read from: such a source neither shows the listed
+/// source present nor shows it absent.
+fn typed_as_other(intended: &Intended, kind: Kind, item: &Value) -> bool {
+    item.is_object() && !type_agrees(item, kind) && names(intended, kind, item)
+}
+
+/// What the source check reads from one source: its email and included
+/// sources, or its site URL. A source of another type matches nothing.
+fn matches(intended: &Intended, kind: Kind, item: &Value) -> bool {
+    if !item.is_object() || !type_agrees(item, kind) || !names(intended, kind, item) {
+        return false;
+    }
+    match kind {
+        Kind::User => {
+            mail_of(intended).is_some()
                 && included_sources(item).is_some_and(|set| set == BTreeSet::from(["mailbox"]))
         }
-        (Intended::OneDrive { url, .. } | Intended::Site { url }, Kind::Site) => item
-            .get("site")
-            .and_then(|site| text(site, "webUrl"))
-            .and_then(SiteUrl::from_graph)
-            .is_some_and(|found| url.same(&found)),
-        _ => false,
+        Kind::Site => true,
     }
 }
 
@@ -392,29 +437,22 @@ fn matches(intended: &Intended, kind: Kind, item: &Value) -> bool {
 /// conflicting user source is told from a missing one
 /// (`commands/search.rs`).
 fn same_address(intended: &Intended, kind: Kind, item: &Value) -> bool {
-    match (intended, kind) {
-        (Intended::Mailbox { mail, .. } | Intended::Team { mail, .. }, Kind::User) => {
-            item.is_object()
-                && type_agrees(item, kind)
-                && text(item, "email").is_some_and(|email| email.eq_ignore_ascii_case(mail))
-        }
-        _ => false,
-    }
+    kind == Kind::User
+        && mail_of(intended).is_some()
+        && item.is_object()
+        && type_agrees(item, kind)
+        && names(intended, kind, item)
 }
 
 /// Whether `item` is a user source that already covers the listed
 /// OneDrive in another shape: its `includedSources` holds `site` and its
 /// `siteWebUrl` is the OneDrive's URL in `SiteUrl` form.
 fn covers_onedrive(intended: &Intended, item: &Value) -> bool {
-    let Intended::OneDrive { url, .. } = intended else {
-        return false;
-    };
-    item.is_object()
+    matches!(intended, Intended::OneDrive { .. })
+        && item.is_object()
         && type_agrees(item, Kind::User)
         && included_sources(item).is_some_and(|set| set.contains("site"))
-        && text(item, "siteWebUrl")
-            .and_then(SiteUrl::from_graph)
-            .is_some_and(|found| url.same(&found))
+        && names(intended, Kind::User, item)
 }
 
 /// The value a listed source names, for `namedSource`.
@@ -458,7 +496,8 @@ fn listed_entry(label: String, intended: &Intended, state: &str, item: Option<&V
 /// other source read is matched at most once. `absent` needs both lists
 /// read to their last pages: a source the check cannot place while either
 /// list is unread is `unread`, since the unread list could hold it in
-/// either shape.
+/// either shape. It is `unread` too when a source read names it by
+/// address or URL but carries another kind's `@odata.type`.
 pub fn source_check(list: &HoldList, users: ReadList<'_>, sites: ReadList<'_>) -> Value {
     let lists = [(Kind::User, users), (Kind::Site, sites)];
     let both_read = users.is_some() && sites.is_some();
@@ -507,7 +546,22 @@ pub fn source_check(list: &HoldList, users: ReadList<'_>, sites: ReadList<'_>) -
             listed.push(listed_entry(label, intended, "conflicting", Some(item)));
             continue;
         }
-        let state = if both_read { "absent" } else { "unread" };
+        // A source that names the listed one but carries another type
+        // leaves the question open, as an unread list does.
+        let typed_away = items
+            .iter()
+            .any(|item| typed_as_other(intended, kind, item))
+            || (matches!(intended, Intended::OneDrive { .. })
+                && users.is_some_and(|user_items| {
+                    user_items
+                        .iter()
+                        .any(|item| typed_as_other(intended, Kind::User, item))
+                }));
+        let state = if both_read && !typed_away {
+            "absent"
+        } else {
+            "unread"
+        };
         listed.push(listed_entry(label, intended, state, None));
     }
     let mut unlisted = Vec::new();
@@ -732,9 +786,79 @@ mod tests {
         assert_eq!(check["listed"][1]["state"], "absent");
         let mut other_type = users[1].clone();
         other_type["@odata.type"] = json!("#microsoft.graph.security.siteSource");
+        // A source with the listed address but another kind's type shows
+        // neither presence nor absence.
         let check = source_check(&list, Some(&[other_type]), Some(&[]));
-        assert_eq!(check["listed"][0]["state"], "absent");
+        assert_eq!(check["listed"][0]["state"], "unread");
+        assert_eq!(check["listed"][1]["state"], "absent");
         assert_eq!(check["unlisted"].as_array().unwrap().len(), 1);
+        let mut typed_site = sites[0].clone();
+        typed_site["@odata.type"] = json!("#microsoft.graph.security.userSource");
+        let check = source_check(&list, Some(&[]), Some(&[typed_site]));
+        assert_eq!(check["listed"][0]["state"], "absent");
+        assert_eq!(check["listed"][1]["state"], "unread");
+        // A user source typed as a site source, whose siteWebUrl is a
+        // listed OneDrive, leaves that OneDrive unread.
+        let drive = "https://contoso-my.sharepoint.example/personal/alex";
+        let only = HoldList::new(vec![Intended::OneDrive {
+            id: ALEX.into(),
+            url: site(drive),
+        }])
+        .unwrap();
+        let mut typed_user = user("alex@contoso.example", "mailbox,site");
+        typed_user["siteWebUrl"] = json!(drive);
+        typed_user["@odata.type"] = json!("#microsoft.graph.security.siteSource");
+        let check = source_check(&only, Some(&[typed_user]), Some(&[]));
+        assert_eq!(check["listed"][0]["state"], "unread");
+    }
+
+    #[test]
+    fn blank_source_fields_leave_the_scope_unverified_and_match_nothing() {
+        let hold = json!({"status": "success", "isEnabled": true, "errors": []});
+        let mut blank_id = user("alex@contoso.example", "mailbox");
+        blank_id["id"] = json!("  ");
+        let blank_email = user(" \t", "mailbox");
+        let mut blank_url = user("alex@contoso.example", "mailbox,site");
+        blank_url["siteWebUrl"] = json!(" ");
+        for (users, sites, reason) in [
+            (vec![blank_id], vec![], "user source #1 has no id"),
+            (vec![blank_email], vec![], "user source #1 has no email"),
+            (vec![blank_url], vec![], "no siteWebUrl"),
+            (
+                vec![],
+                vec![site_source(" ")],
+                "site source #1 has no site.webUrl",
+            ),
+        ] {
+            let error = scope(Some(&users), Some(&sites)).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            let reasons = not_effective(&hold, Some(&users), Some(&sites));
+            assert!(
+                reasons
+                    .iter()
+                    .any(|found| found.contains("HoldScopeUnverified")),
+                "{reasons:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hold_list_refuses_one_address_under_two_entries() {
+        let other = Intended::Mailbox {
+            id: "00000000-0000-4000-8000-000000000002".into(),
+            mail: "ALEX@contoso.example".into(),
+        };
+        assert!(HoldList::new(vec![mailbox(), other]).is_none());
+        let team = Intended::Team {
+            id: "00000000-0000-4000-8000-000000000003".into(),
+            mail: "alex@contoso.example".into(),
+        };
+        assert!(HoldList::new(vec![mailbox(), team]).is_none());
+        let description = format!(
+            "{LIST_START} mailbox {ALEX} alex@contoso.example; mailbox \
+             00000000-0000-4000-8000-000000000002 Alex@contoso.example{LIST_END}"
+        );
+        assert_eq!(find(Some(&description)), HoldFound::Malformed);
     }
 
     #[test]

@@ -768,8 +768,8 @@ no match fails with
 and several with
 .Li AmbiguousHold .
 Errors from these reads give Graph's code and HTTP status, never its message.
-A match by name prints a notice with the id once the hold and its sources
-have been read.
+A case or hold matched by name prints a notice with the id once the hold
+and its sources have been read.
 The policy is then read by its id, and an answer with another id is refused.
 .Pp
 A source list that cannot be read to its last page is a warning, which gives
@@ -811,7 +811,7 @@ source reads
 .Li applied .
 .Li effective
 is the policy's own report, not what each workload has done; a hold can take
-up to 24 hours to apply.
+up to 24 hours to apply (Docs).
 .It Cm search create Ar CASE
 Create a search over every tenant mailbox
 .Pq Li dataSourceScopes: allTenantMailboxes

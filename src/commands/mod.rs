@@ -139,9 +139,29 @@ pub async fn case_id(
     key: &CaseKey,
     log: &mut (dyn Write + Send),
 ) -> Result<CaseId> {
+    let (id, notice) = case_id_quietly(graph, key, log).await?;
+    if let Some(notice) = notice {
+        let _ = writeln!(log, "{notice}");
+    }
+    Ok(id)
+}
+
+/// `case_id`, with the notice of a match by name returned rather than
+/// written, for a command that writes it only once nothing more can fail.
+pub async fn case_id_quietly(
+    graph: &GraphClient,
+    key: &CaseKey,
+    log: &mut (dyn Write + Send),
+) -> Result<(CaseId, Option<String>)> {
     match key {
-        CaseKey::Id(id) => Ok(*id),
-        CaseKey::Name(name) => match_case_name(graph, name, log).await,
+        CaseKey::Id(id) => Ok((*id, None)),
+        CaseKey::Name(name) => {
+            let id = match_case_name(graph, name, log).await?;
+            Ok((
+                id,
+                Some(format!("notice: matched case {id} by its display name")),
+            ))
+        }
     }
 }
 
@@ -217,11 +237,7 @@ async fn match_case_name(
              <text>' finds cases by part of their name"
                 .to_owned(),
         )),
-        [only] => {
-            let case = CaseRef::new(only.clone())?;
-            let _ = writeln!(log, "notice: matched case {} by its display name", case.id);
-            Ok(case.id)
-        }
+        [only] => Ok(CaseRef::new(only.clone())?.id),
         several => Err(PurviewError::AmbiguousCase(format!(
             "{} cases have that display name; pass the id of one: {}",
             several.len(),

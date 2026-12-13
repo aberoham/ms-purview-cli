@@ -182,8 +182,8 @@ run with `python3`.
   the case and search lookups; no match `HoldNotFound`; several
   `AmbiguousHold` (ids, statuses, dates, never a name). The policy is read
   by id (`ReadRoute::LegalHold`) and an answer with another id refuses;
-  the name-match notice is written only after that read and the source
-  reads. Every hold read
+  the notices of a case (`case_id_quietly`) or hold matched by name are
+  written only after that read and the source reads. Every hold read
   drops Graph's message (`commands::without_graph_message`, shared with
   `case record`), and a source-list warning gives the code and status
   only (`case::failure_text`). `hold get` then reads both source lists as

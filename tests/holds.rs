@@ -1314,3 +1314,83 @@ async fn an_unusable_id_matters_only_when_it_is_the_match() {
     let run = harness.run(&["--json", "hold", "get", CASE, "Slash"]).await;
     assert_eq!(run.json()["error"]["code"], "HoldPrecheckFailed");
 }
+
+const CASE_NAME: &str = "Orders review";
+
+async fn mount_case_list(harness: &Harness) {
+    mount(
+        harness,
+        CASES,
+        200,
+        page(vec![
+            json!({"id": CASE, "displayName": CASE_NAME, "status": "active"}),
+        ]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_case_lookup_by_name_drops_graph_s_message() {
+    let harness = signed_in().await;
+    mount(&harness, CASES, 403, reflected()).await;
+    for argv in [
+        &["hold", "list", CASE_NAME][..],
+        &["hold", "get", CASE_NAME, "--hold-id", HOLD_A][..],
+    ] {
+        for json_flag in [true, false] {
+            let mut full = if json_flag { vec!["--json"] } else { vec![] };
+            full.extend(argv);
+            let run = harness.run(&full).await;
+            assert_eq!(run.outcome.exit_code, 1, "{full:?}");
+            assert_no_graph_canary(&run, &format!("{full:?}"));
+            if json_flag {
+                assert_eq!(run.json()["error"]["code"], "Forbidden", "{full:?}");
+                assert_eq!(run.stderr(), "", "{full:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_case_match_notice_waits_for_the_command_to_succeed() {
+    let harness = signed_in().await;
+    let notice = format!("notice: matched case {CASE} by its display name\n");
+    // Failures after the case was matched by name leave stderr empty.
+    mount_case_list(&harness).await;
+    mount(&harness, &case_path("/legalHolds"), 403, reflected()).await;
+    for argv in [
+        &["--json", "hold", "list", CASE_NAME][..],
+        &["--json", "hold", "get", CASE_NAME, "--hold-id", HOLD_A][..],
+    ] {
+        let run = harness.run(argv).await;
+        assert_eq!(run.outcome.exit_code, 1, "{argv:?}");
+        assert_eq!(run.stderr(), "", "{argv:?}");
+    }
+    harness.graph.reset().await;
+    mount_case_list(&harness).await;
+    mount_hold(
+        &harness,
+        vec![hold(HOLD_A, "Weekly")],
+        hold(HOLD_A, "Weekly"),
+        page(vec![user_source("u1", "alex@contoso.example")]),
+        page(vec![]),
+    )
+    .await;
+    let missing = harness
+        .run(&["--json", "hold", "get", CASE_NAME, "--hold-id", HOLD_B])
+        .await;
+    assert_eq!(missing.json()["error"]["code"], "HoldNotFound");
+    assert_eq!(missing.stderr(), "");
+    // On success the notice is written, in both commands.
+    let list = harness.run(&["--json", "hold", "list", CASE_NAME]).await;
+    assert_eq!(list.outcome.exit_code, 0, "{}", list.stderr());
+    assert_eq!(list.stderr(), notice);
+    let get = harness
+        .run(&["--json", "hold", "get", CASE_NAME, "Weekly"])
+        .await;
+    assert_eq!(get.outcome.exit_code, 0, "{}", get.stderr());
+    assert_eq!(
+        get.stderr(),
+        format!("{notice}notice: matched hold {HOLD_A} by its display name\n")
+    );
+}

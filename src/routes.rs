@@ -28,8 +28,10 @@ pub struct SearchId(Uuid);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OperationId(String);
 
-/// A legal hold id, as Graph returns it. Its form is not observed, so any
-/// text is accepted that addresses one path segment.
+/// A legal hold id, as Graph returns it. The documented examples show a
+/// GUID and 32 hexadecimal digits (Docs), so the id stays opaque text,
+/// limited to what can address one path segment and never read as an
+/// option (`docs/SPEC.md` section 3.5).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HoldId(String);
 
@@ -60,11 +62,31 @@ impl OperationId {
 }
 
 impl HoldId {
-    /// Refuses text that a URL path would read as navigation rather than as
-    /// a segment.
+    /// The longest id accepted.
+    pub const MAX_LEN: usize = 128;
+
+    /// Accepts text of 1 to 128 characters with no white space, control or
+    /// invisible character, none of `/ \ ? # % { }`, and no leading `-`.
+    /// Nothing is trimmed: an id is compared with the list exactly as
+    /// given. `.` and `..` are refused, since a path reads them as
+    /// navigation.
     pub fn parse(text: &str) -> Option<Self> {
-        let text = text.trim();
-        (!matches!(text, "" | "." | "..")).then(|| Self(text.to_owned()))
+        let refused = |c: char| {
+            c.is_whitespace()
+                || c.is_control()
+                || crate::kql::lexer::is_hidden(c)
+                || matches!(c, '/' | '\\' | '?' | '#' | '%' | '{' | '}')
+        };
+        let fits = !text.is_empty() && text.chars().count() <= Self::MAX_LEN;
+        (fits
+            && !text.starts_with('-')
+            && !text.chars().any(refused)
+            && !matches!(text, "." | ".."))
+        .then(|| Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -180,6 +202,8 @@ pub enum ReadRoute {
     NoncustodialDataSources(CaseId),
     /// `…/{case}/legalHolds`
     LegalHolds(CaseId),
+    /// `…/{case}/legalHolds/{hold}`: one hold policy (Docs).
+    LegalHold(CaseId, HoldId),
     /// `…/{case}/legalHolds/{hold}/userSources` or `siteSources`
     LegalHoldSources(CaseId, HoldId, HoldSources),
     /// `/users`, filtered by `mail` (Observed, PR 7.0); needs
@@ -235,6 +259,7 @@ impl ReadRoute {
                 push(&[&case.to_string(), "noncustodialDataSources"])
             }
             Self::LegalHolds(case) => push(&[&case.to_string(), "legalHolds"]),
+            Self::LegalHold(case, hold) => push(&[&case.to_string(), "legalHolds", hold.as_str()]),
             Self::LegalHoldSources(case, hold, sources) => push(&[
                 &case.to_string(),
                 "legalHolds",
@@ -540,7 +565,7 @@ mod tests {
         let case = CaseId::parse(CASE).unwrap();
         let search = SearchId::parse(SEARCH).unwrap();
         let operation = OperationId::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAA0001").unwrap();
-        let hold = HoldId::parse("hold 1/2").unwrap();
+        let hold = HoldId::parse("hold:1+2").unwrap();
         let prefix = "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases";
         for (route, tail) in [
             (ReadRoute::Cases, String::new()),
@@ -582,8 +607,12 @@ mod tests {
             ),
             (ReadRoute::LegalHolds(case), format!("/{CASE}/legalHolds")),
             (
+                ReadRoute::LegalHold(case, hold.clone()),
+                format!("/{CASE}/legalHolds/hold:1+2"),
+            ),
+            (
                 ReadRoute::LegalHoldSources(case, hold, HoldSources::Site),
-                format!("/{CASE}/legalHolds/hold%201%2F2/siteSources"),
+                format!("/{CASE}/legalHolds/hold:1+2/siteSources"),
             ),
         ] {
             let url = build_url(&base(), &route.segments(), &Query::new()).unwrap();
@@ -659,8 +688,32 @@ mod tests {
         assert!(OperationId::parse(CASE).is_none());
         assert!(OperationId::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaa000g").is_none());
         assert!(OperationId::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaa00011").is_none());
-        assert!(HoldId::parse("..").is_none());
-        assert!(HoldId::parse(" ").is_none());
+        for bad in [
+            "",
+            ".",
+            "..",
+            " ",
+            " a",
+            "a b",
+            "a\t",
+            "a\u{200b}",
+            "a/b",
+            "a\\b",
+            "a?b",
+            "a#b",
+            "a%2F",
+            "{a}",
+            "-a",
+            "--hold-id",
+        ] {
+            assert!(HoldId::parse(bad).is_none(), "{bad:?}");
+        }
+        let longest = "a".repeat(HoldId::MAX_LEN);
+        assert!(HoldId::parse(&longest).is_some());
+        assert!(HoldId::parse(&format!("{longest}a")).is_none());
+        for good in [CASE, "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001", "a-b", "A.b"] {
+            assert_eq!(HoldId::parse(good).unwrap().as_str(), good);
+        }
     }
 
     #[test]

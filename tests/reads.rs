@@ -354,15 +354,14 @@ async fn wrap_untrusted_marks_names_descriptions_and_identities_in_json_only() {
         "/results/description",
         "/results/externalId",
         "/results/createdBy/user/displayName",
+        // Every string under an identity set, the sign-in name included.
+        "/results/createdBy/user/userPrincipalName",
     ] {
         let value = document.pointer(pointer).unwrap().as_str().unwrap();
         assert!(value.starts_with(&format!("[UNTRUSTED:{id}]")), "{pointer}");
     }
     assert_eq!(document["results"]["status"], "active");
-    assert_eq!(
-        document["results"]["createdBy"]["user"]["userPrincipalName"],
-        "alex.w@contoso.example"
-    );
+    assert_eq!(document["results"]["id"], CASE);
     assert!(document["untrustedNotice"]
         .as_str()
         .unwrap()

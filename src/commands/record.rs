@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use super::case::{failure_text, hold_reads};
 use super::operation::{resolve, Entry};
 use super::search::SOURCES;
-use super::{date_text, resolve_case, time_text, Produced, Session};
+use super::{date_text, resolve_case, time_text, without_graph_message, Produced, Session};
 use crate::error::{PurviewError, Result};
 use crate::graph::{ListStop, MAX_PAGES};
 use crate::model::valid::CaseKey;
@@ -384,23 +384,6 @@ pub async fn run(session: &mut Session<'_>, key: &CaseKey, options: &Options) ->
         "notes": notes,
     });
     print(session, options, results, &gaps)
-}
-
-/// The error with Graph's own message removed, at any depth of context:
-/// the message can quote tenant text. The code, status and support
-/// identifiers stay.
-fn without_graph_message(error: PurviewError) -> PurviewError {
-    match error {
-        PurviewError::Graph(mut details) => {
-            details.message.clear();
-            PurviewError::Graph(details)
-        }
-        PurviewError::Context { context, source } => PurviewError::Context {
-            context,
-            source: Box::new(without_graph_message(*source)),
-        },
-        other => other,
-    }
 }
 
 async fn read_searches(

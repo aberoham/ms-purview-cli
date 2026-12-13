@@ -17,7 +17,7 @@ use crate::config::{self, AccountRecord, ClientConfig, Config};
 use crate::env::{Env, LoginWrite};
 use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, GraphSettings, DEFAULT_TIMEOUT, MAX_TIMEOUT_SECONDS};
-use crate::model::valid::{self, CaseKey, SearchKey};
+use crate::model::valid::{self, CaseKey, HoldKey, SearchKey};
 use crate::output::{
     error_value, sanitize, sanitize_multiline, write_rows, OutputFormat, OutputOptions,
 };
@@ -138,7 +138,7 @@ request headers; the files hold tenant data [env: PURVIEW_TRACE_DIR]"
         long,
         global = true,
         help = "In JSON, wrap text that tenant users wrote (names, descriptions, queries, file \
-names) in [UNTRUSTED:<id>] markers [env: PURVIEW_WRAP_UNTRUSTED=true]"
+names, addresses, identities) in [UNTRUSTED:<id>] markers [env: PURVIEW_WRAP_UNTRUSTED=true]"
     )]
     wrap_untrusted: bool,
     #[arg(
@@ -200,6 +200,18 @@ Examples:
     --participant alex@contoso.example --dry-run"
     )]
     Search(SearchArgs),
+    #[command(
+        about = "List and show the hold policies in a case, read-only",
+        long_about = "\
+List and show the hold policies in a case. Both commands only read: nothing \
+here places, changes or releases a hold.",
+        after_help = "\
+Examples:
+  purview hold list <case>
+  purview hold get <case> --hold-id <id>
+  purview hold get <case> <hold> --json"
+    )]
+    Hold(HoldArgs),
     #[command(
         about = "List and show a case's operations: estimates, item reports and exports",
         after_help = "\
@@ -1207,6 +1219,68 @@ fn parse_date(text: &str) -> std::result::Result<chrono::NaiveDate, String> {
     chrono::NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d")
         // The value is not repeated, as in every argument error.
         .map_err(|_| "expected a date in the form YYYY-MM-DD".to_owned())
+}
+
+#[derive(Debug, Clone, Args)]
+struct HoldArgs {
+    #[command(subcommand)]
+    command: HoldCommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+enum HoldCommand {
+    #[command(
+        about = "List the hold policies in a case",
+        long_about = "\
+List every hold policy in a case, read to the last page: its id, name, \
+status, whether it is enabled, its created date, whether its description \
+holds naming.marker (for information only) and its query, or (all content) \
+when it has none. A list that stops before its last page exits 4 with the \
+entries read.",
+        after_help = "\
+Examples:
+  purview hold list <case>
+  purview hold list <case> --json"
+    )]
+    List {
+        #[arg(value_name = "CASE", help = CASE_HELP)]
+        case: String,
+    },
+    #[command(
+        about = "Show one hold policy, with its sources, scope and state",
+        long_about = "\
+Show one hold policy: the policy, read by its id, and its user and site \
+sources, each read to the last page. --hold-id matches a policy's id only, \
+never a name; <hold> matches one policy's id or one policy's exact display \
+name. Either way the hold is found in the case's full hold list first.
+
+--json prints Graph's record with the two source lists added under Graph's \
+names, and scope (what the hold covers, as read, or null with scopeReason), \
+sourceCheck (when the description holds the hold's intended list) and \
+effective with effectiveReasons. effective is the policy's own report, not \
+what each workload has done: a hold can take up to 24 hours to apply.",
+        after_help = "\
+Examples:
+  purview hold get <case> --hold-id <id>
+  purview hold get <case> <hold> --json"
+    )]
+    Get {
+        #[arg(value_name = "CASE", help = CASE_HELP)]
+        case: String,
+        #[arg(
+            value_name = "HOLD",
+            help = "A hold id, or the hold's exact display name within the case",
+            required_unless_present = "hold_id",
+            conflicts_with = "hold_id"
+        )]
+        hold: Option<String>,
+        #[arg(
+            long = "hold-id",
+            value_name = "ID",
+            help = "The hold's id; matches ids only, never a name"
+        )]
+        hold_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Args)]
@@ -2858,6 +2932,9 @@ async fn run(
         Command::Search(search) => {
             read_command(env, output, globals, ReadCommand::search(search.command)?).await
         }
+        Command::Hold(hold) => {
+            read_command(env, output, globals, ReadCommand::hold(hold.command)?).await
+        }
         Command::Operation(operation) => {
             read_command(
                 env,
@@ -3610,6 +3687,8 @@ enum ReadCommand {
     CaseRecord(CaseKey, bool),
     SearchList(CaseKey),
     SearchGet(CaseKey, SearchKey),
+    HoldList(CaseKey),
+    HoldGet(CaseKey, HoldKey),
     OperationList(CaseKey, commands::operation::ListFilters),
     OperationGet(
         CaseKey,
@@ -3626,11 +3705,13 @@ impl ReadCommand {
         match self {
             Self::CaseList(_) => Some(commands::case::LIST_COLUMNS),
             Self::SearchList(_) => Some(commands::search::LIST_COLUMNS),
+            Self::HoldList(_) => Some(commands::hold::LIST_COLUMNS),
             Self::OperationList(..) => Some(commands::operation::LIST_COLUMNS),
             Self::Download(_) => Some(commands::download::COLUMNS),
             Self::CaseGet(_)
             | Self::CaseRecord(..)
             | Self::SearchGet(..)
+            | Self::HoldGet(..)
             | Self::OperationGet(..) => None,
         }
     }
@@ -3674,6 +3755,27 @@ impl ReadCommand {
             }
             SearchCommand::Create(_) | SearchCommand::Source(_) => {
                 return Err(PurviewError::message("search create is a write command"))
+            }
+        })
+    }
+
+    fn hold(command: HoldCommand) -> Result<Self> {
+        Ok(match command {
+            HoldCommand::List { case } => Self::HoldList(CaseKey::parse(&case)?),
+            HoldCommand::Get {
+                case,
+                hold,
+                hold_id,
+            } => {
+                let case = CaseKey::parse(&case)?;
+                let key = match (hold, hold_id) {
+                    (_, Some(id)) => HoldKey::id(&id)?,
+                    (Some(hold), None) => HoldKey::id_or_name(&hold)?,
+                    (None, None) => {
+                        return Err(PurviewError::message("hold get needs <hold> or --hold-id"))
+                    }
+                };
+                Self::HoldGet(case, key)
             }
         })
     }
@@ -3780,6 +3882,16 @@ async fn read_command(
         ReadCommand::CaseRecord(_, markdown) => Some(record_options(env, output, *markdown)?),
         _ => None,
     };
+    // `naming.marker`, shown by the hold commands for information, is read
+    // before sign-in as the write commands read it.
+    let marker = match &command {
+        ReadCommand::HoldList(_) | ReadCommand::HoldGet(..) => {
+            let dir = configuration_dir(env)?;
+            let stored = load_config(env, &dir)?;
+            crate::naming::Naming::from_config(&stored.extra)?.marker
+        }
+        _ => String::new(),
+    };
     let (account, credential) = signed_in(env, globals)?;
     let email = account.email.clone();
     let provider = Arc::new(token_provider(env, credential)?);
@@ -3805,6 +3917,10 @@ async fn read_command(
         ReadCommand::SearchList(case) => commands::search::list(&mut session, case).await,
         ReadCommand::SearchGet(case, search) => {
             commands::search::get(&mut session, case, search).await
+        }
+        ReadCommand::HoldList(case) => commands::hold::list(&mut session, case, &marker).await,
+        ReadCommand::HoldGet(case, key) => {
+            commands::hold::get(&mut session, case, key, &marker).await
         }
         ReadCommand::OperationList(case, filters) => {
             commands::operation::list(&mut session, case, filters).await

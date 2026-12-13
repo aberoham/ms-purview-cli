@@ -4,7 +4,7 @@
 
 use crate::error::{PurviewError, Result};
 use crate::model::wire::{CaseRecord, OperationRecord, OperationStatus, SearchRecord};
-use crate::routes::{CaseId, OperationId, SearchId};
+use crate::routes::{CaseId, HoldId, OperationId, SearchId};
 
 /// A `<case>` argument: a case id, or else an exact display name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +48,42 @@ impl SearchKey {
             Some(id) => Self::Id(id),
             None => Self::Name(text.to_owned()),
         })
+    }
+}
+
+/// How `hold get` names a hold (`docs/SPEC.md` section 3.5). Either way
+/// it is found in the case's hold list before any read of the hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoldKey {
+    /// `--hold-id`: matches a policy's `id` only, never a name.
+    Id(HoldId),
+    /// `<hold>`: one policy's `id` or one policy's exact `displayName`,
+    /// compared whole. A hold id cannot be told from a name by its form
+    /// (Derived), so the text is kept as given.
+    IdOrName(String),
+}
+
+impl HoldKey {
+    /// `--hold-id ID`, refused unless `HoldId::parse` accepts it. The
+    /// value is never repeated.
+    pub fn id(text: &str) -> Result<Self> {
+        HoldId::parse(text).map(Self::Id).ok_or_else(|| {
+            PurviewError::message(
+                "--hold-id is not a hold id: an id is 1 to 128 characters with no white space, \
+                 control or invisible character, none of / \\ ? # % { }, and no leading -; \
+                 'purview hold list <case>' lists the ids",
+            )
+        })
+    }
+
+    /// `<hold>`, refused when blank.
+    pub fn id_or_name(text: &str) -> Result<Self> {
+        if text.trim().is_empty() {
+            return Err(PurviewError::message(
+                "<hold> was given an empty value; pass a hold id or its exact display name",
+            ));
+        }
+        Ok(Self::IdOrName(text.to_owned()))
     }
 }
 

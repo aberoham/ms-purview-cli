@@ -419,6 +419,18 @@ fn typed_as_other(intended: &Intended, kind: Kind, item: &Value) -> bool {
         && (names(intended, Kind::User, item) || names(intended, Kind::Site, item))
 }
 
+/// Whether `item` is a user source that gives the listed OneDrive as its
+/// `siteWebUrl` but whose `includedSources` cannot be read (missing,
+/// blank or holding an undocumented value): it may cover the OneDrive, so
+/// the OneDrive is neither shown present nor shown absent.
+fn may_cover_onedrive(intended: &Intended, item: &Value) -> bool {
+    matches!(intended, Intended::OneDrive { .. })
+        && item.is_object()
+        && type_agrees(item, Kind::User)
+        && included_sources(item).is_none()
+        && names(intended, Kind::User, item)
+}
+
 /// What the source check reads from one source: its email and included
 /// sources, or its site URL. A source of another type matches nothing.
 fn matches(intended: &Intended, kind: Kind, item: &Value) -> bool {
@@ -500,7 +512,9 @@ fn listed_entry(label: String, intended: &Intended, state: &str, item: Option<&V
 /// read to their last pages: a source the check cannot place while either
 /// list is unread is `unread`, since the unread list could hold it in
 /// either shape. It is `unread` too when a source in either list names it
-/// by address or URL but carries an `@odata.type` other than its list's.
+/// by address or URL but carries an `@odata.type` other than its list's,
+/// and, for a listed OneDrive, when a user source gives its URL as
+/// `siteWebUrl` with an `includedSources` that cannot be read.
 pub fn source_check(list: &HoldList, users: ReadList<'_>, sites: ReadList<'_>) -> Value {
     let lists = [(Kind::User, users), (Kind::Site, sites)];
     let both_read = users.is_some() && sites.is_some();
@@ -556,7 +570,10 @@ pub fn source_check(list: &HoldList, users: ReadList<'_>, sites: ReadList<'_>) -
                 .unwrap_or_default()
                 .iter()
                 .any(|item| typed_as_other(intended, *list_kind, item))
-        });
+        }) || users
+            .unwrap_or_default()
+            .iter()
+            .any(|item| may_cover_onedrive(intended, item));
         let state = if both_read && !typed_away {
             "absent"
         } else {
@@ -907,7 +924,20 @@ mod tests {
         // A user source that does not include site does not cover it.
         let mut mailbox_only = wider;
         mailbox_only["includedSources"] = json!("mailbox");
-        let check = source_check(&only, Some(&[mailbox_only]), Some(&[]));
+        let check = source_check(&only, Some(&[mailbox_only.clone()]), Some(&[]));
         assert_eq!(check["listed"][0]["state"], "absent");
+        // One whose includedSources cannot be read may cover it: missing,
+        // blank or holding an undocumented value leaves it unread.
+        for included in [None, Some(" "), Some("mailbox,archive"), Some("site,other")] {
+            let mut unknown = mailbox_only.clone();
+            match included {
+                None => {
+                    unknown.as_object_mut().unwrap().remove("includedSources");
+                }
+                Some(value) => unknown["includedSources"] = json!(value),
+            }
+            let check = source_check(&only, Some(&[unknown]), Some(&[]));
+            assert_eq!(check["listed"][0]["state"], "unread", "{included:?}");
+        }
     }
 }

@@ -2139,7 +2139,8 @@ As built in PR 8.1 (`src/holds.rs`, `src/commands/hold.rs`):
   already matched to the listed mailbox. Every other source read is matched at most once.
   `absent` needs both lists read to their last pages: while either is unread, a listed
   source not matched is `unread`, and so is one that a source in either list names by
-  address or URL under an `@odata.type` other than its list's. A hold list that gives one address (ignoring ASCII
+  address or URL under an `@odata.type` other than its list's, and a listed OneDrive that a
+  user source gives as `siteWebUrl` with an `includedSources` that cannot be read. A hold list that gives one address (ignoring ASCII
   case) under two mailbox or team entries is malformed. A source's `id`, `email`,
   `siteWebUrl` or `site.webUrl` that holds only white space counts as missing, so the
   scope is `null` and `effective` false. A description with a hold-list marker but not exactly one

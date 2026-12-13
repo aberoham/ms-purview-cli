@@ -125,6 +125,17 @@ When the requester names the people, search only them:
   mailboxes only. `--with-onedrive` adds each person's OneDrive, looked up
   too. `--site` adds a SharePoint site and needs a `--person` or `--team`.
 - Repeat `--team <group-id-or-mail>` for each team.
+- **Leavers.** The lookup does not filter on whether an account is
+  enabled, so a disabled user whose directory record still has a mail
+  address is found by `--person` (Derived, from the code). Once the account
+  is deleted, `--person` refuses the address, and a mailbox a hold kept is
+  an inactive mailbox (Docs). A search over every mailbox listed no inactive
+  mailbox, and estimates over one added as a source found no item and
+  listed no Locations row (Observed), so the tool cannot search one
+  (Derived). Search a deleted leaver's inactive mailbox in the Purview
+  portal, and tell the requester that this tool's results do not cover
+  that mailbox. Copies of the person's mail held in other searched
+  mailboxes are not affected.
 - On such a search a generic word such as `retention`, or a surname, is
   accepted: the guard's generic-term rule does not apply to named sources.
 - If a query term (not under `NOT`) is a named person's own display name,
@@ -329,8 +340,9 @@ person and their OneDrive, has no such check.
 `result.settings` records what the estimate's Settings file says: whether
 Premium features were enabled, and whether "All people and groups" took in
 departed users, guests, unlicensed and on-premises users, and shared Teams
-channels. Keep it with a search record; it does not show that a person who
-has left was searched (Derived). After `--no-wait` or a resumed wait,
+channels. Keep it with a search record. Even with departed users `true`, a
+search over every mailbox listed no inactive mailbox (Observed), so the
+setting does not bring a deleted leaver's mailbox into it (Derived). After `--no-wait` or a resumed wait,
 `purview operation get <case> <op> --wait --check --json` reads the same
 file and shows the same object as `results.settings`, and `purview parse
 summary <case> <op>` prints the file's rows.

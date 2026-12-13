@@ -773,9 +773,19 @@ Each address is looked up in the directory by
 .Li mail ,
 then as a sign-in name, which needs the delegated permission
 .Li User.Read.All ;
-an alias is not looked up, and a person who has left
-.Pq a deleted user, or an inactive mailbox
-is not found.
+an alias is not looked up.
+A disabled user whose record still has a mail address is found
+.Pq the lookup does not filter on Li accountEnabled , No Derived .
+A person whose account was deleted is not found, and the refusal says so.
+A mailbox a hold kept is then an inactive mailbox
+.Pq Docs :
+a search over every
+mailbox listed none, and estimates over one added as a source found no item
+and listed no location
+.Pq Observed ,
+so the tool cannot search it
+.Pq Derived ;
+search it in the Purview portal.
 The search is created, then each source is added with one
 .Li POST .../additionalSources ,
 mailboxes first, under one approval, and the intended list of sources is

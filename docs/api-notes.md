@@ -1046,9 +1046,9 @@ only; nothing was sent.
 - **Values.** Each of those five rows had the value `true` or `false`; the Premium row
   wrote it `True` and the others `true`. (Observed) The `estimate` result reads them in
   any case.
-- **Not checked:** an estimate of a case without Premium features; whether a search over
+- **Not checked:** an estimate of a case without Premium features. Whether a search over
   every mailbox lists the mailbox of a person who has left when the departed-users row is
-  `true` (#78).
+  `true` was checked later (#78, below): it listed no inactive mailbox.
 
 ### #34: restricting a search by item class
 
@@ -1089,3 +1089,31 @@ only; nothing was sent.
 - **Observed.** A Teams-context export held items of the Microsoft 365
   Copilot classes (`IPM.SkypeTeams.Message.Copilot.*`). Whether
   `--exclude-copilot` (#34) keeps them out is still not checked.
+
+### #78: inactive mailboxes
+
+In field use of the release after v0.7.2:
+
+- A search over every mailbox, whose Settings file had `"All people and groups" including
+  departed users` set to true, listed no inactive mailbox in its Locations file; every
+  sampled active mailbox was listed. (Observed)
+- Graph accepted `POST …/additionalSources` with a `userSource` holding `email` and
+  `includedSources: mailbox` for an inactive mailbox's address. The read-back had that
+  `email`, `includedSources` `mailbox`, `holdStatus` `"0"`, an `id`, and a `displayName`
+  of the person's name followed by ` (Inactive Mailbox)`. No custodian or non-custodial
+  source appeared. (Observed)
+- Three estimates of searches whose only source was that inactive mailbox each succeeded
+  with zero items and a Locations file with no row at all, where a named active mailbox
+  with no hits is listed: one with a query that matches nothing, one on the person's own
+  address as a participant over a long window, and one matching any email over the same
+  window with no participant. (Observed) A read-only Exchange Online `Get-Mailbox
+  -InactiveMailboxOnly` read, outside the tool, listed an in-place hold on that mailbox.
+  (Observed) `holdStatus` is the hold status of the data source (Docs), so its `"0"`
+  does not describe the mailbox's hold (Derived). The mailbox's own item count was not
+  read. (Not checked)
+- Through Graph v1.0, estimates over an inactive mailbox added as a source found no item
+  and listed no Locations row, so the tool cannot search a leaver's inactive mailbox.
+  (Derived) Microsoft documents that an inactive mailbox's content stays searchable and
+  exportable in eDiscovery while the hold or case that keeps it remains active (Docs).
+  How the portal reaches it, and whether that route is one Graph v1.0 offers, were not
+  tried here. (Not checked)

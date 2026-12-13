@@ -71,6 +71,16 @@ fn read_failed(error: PurviewError, flag: &str, permission: &str) -> PurviewErro
     ))
 }
 
+/// The refusal of an address that names no user. The lookup does not
+/// filter on `accountEnabled`, so a disabled user whose record still has a
+/// mail address is found like any other (Derived, from the code). Once the
+/// account is deleted, a mailbox kept by a hold is an inactive mailbox (Docs):
+/// estimates over one added as a source found no item and listed no
+/// Locations row (Observed), so the tool cannot search it (Derived, #78).
+const NOT_FOUND: &str = "matches no user in the directory by mail or sign-in name (an alias is \
+     not looked up). A person who has left and whose account was deleted cannot be named here: \
+     search their inactive mailbox in the Purview portal";
+
 /// What `find_person` reads beyond the user's id and mail.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PersonReads {
@@ -133,10 +143,7 @@ pub async fn find_person(
             {
                 Ok(user) => user,
                 Err(error) if !error.is_token_unavailable() && error.metadata().1 == 404 => {
-                    return Err(refused(
-                        "matches no user in the directory by mail or sign-in name (an alias is \
-                         not looked up)",
-                    ))
+                    return Err(refused(NOT_FOUND))
                 }
                 Err(error) => return Err(read_failed(error, flag, "User.Read.All")),
             }

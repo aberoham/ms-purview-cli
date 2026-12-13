@@ -623,9 +623,15 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   /users/{address}?$select=…`, which reads a sign-in name (Observed, 1 December 2026: a
   primary address that is not the sign-in name answers 404 there, and the `mail` filter
   finds it). Neither needs `ConsistencyLevel` (Observed). An alias (`proxyAddresses`) is not
-  looked up: such a person is reported as not found. Neither is a person who has left: a
-  deleted user, or one whose mailbox is kept only as an inactive mailbox, is not in the
-  directory and is refused as not found (issue #78). The user's object id is its identity;
+  looked up: such a person is reported as not found. The lookup does not filter on
+  `accountEnabled`, so a disabled user whose record still has a mail address is found
+  (Derived, from the code). A person whose account was deleted is not in the directory
+  and is refused as not found; the refusal adds one fixed sentence, naming no value, that
+  such a person cannot be named here and that their inactive mailbox is searched in the
+  Purview portal. A search over every mailbox listed no inactive mailbox, and estimates
+  over one that Graph accepted as a `userSource` found no item and listed no Locations
+  row (Observed, `docs/api-notes.md`, #78), so the tool offers no route to one (Derived).
+  The user's object id is its identity;
   the address sent as `email` is the user's `mail`, which a read-back is compared with. Only
   with `--with-onedrive` (or `search source add --onedrive`) is `GET
   /users/{id}?$select=id,mySite` read; the OneDrive URL is always looked up, never typed.
@@ -741,8 +747,10 @@ Output:
   `sharedTeamsChannels` and `departedUsers`, from the rows named `"All people and groups"
   including …` (names Observed). Each is `true` or `false` as the row says, in any case,
   and `null` when the file has no such row or its value is neither. They record which
-  feature set the search ran under and what "All people and groups" took in; a setting's
-  name does not show what a search then lists for a person who has left (Derived, #78).
+  feature set the search ran under and what "All people and groups" took in. With
+  `departedUsers` true, a search over every mailbox listed no inactive mailbox (Observed,
+  #78), so the setting does not bring a deleted leaver's mailbox into such a search
+  (Derived).
   `operation get --check` on an estimate adds the same object to the operation's JSON
   record as `settings`, under the same rule for absence (#139); Graph's operation has no
   property of that name (Docs), and one that came under it on an estimate is replaced or
@@ -4690,8 +4698,23 @@ that does not depend on whether the claim is true. The table says which:
     conversation key and `--context` (backlog item 1, part B2), and how many Teams records
     `--match` leaves `unchecked`. On the 31 mail items, `PidTagConversationId` is filled on
     every item with 8 distinct values (Observed, counts only).
+17. Inactive mailboxes (#78): settled as far as the tool goes. A search over every mailbox
+    listed none; Graph accepted one as a `userSource` and read it back, and estimates of
+    a search whose only source it was found no item and listed no Locations row
+    (Observed, `docs/api-notes.md`), so the tool cannot search one (Derived). Not checked:
+    the inactive mailbox's own item count, item reports and exports of such a search, and
+    whether the Purview portal's search of it uses a route Graph v1.0 offers.
 
 ### 12.3 Risks
+
+- **Leavers' inactive mailboxes are out of reach.** A search over every mailbox listed
+  none, and estimates over one added as a source found no item and listed no Locations
+  row (Observed, #78), so the tool cannot search one (Derived). The tool's results
+  therefore do not cover the inactive mailbox of a person whose account was deleted, and
+  no location row shows that it is missing. Copies of that person's mail held in other
+  searched mailboxes are not affected. `--person` refuses such an address with a sentence
+  that points to the Purview portal, and `SKILL.md` tells an agent to say so to the
+  requester.
 
 - **The guard is a heuristic over a narrow grammar.** Some legitimate queries need the
   config lists or a reasoned override. Some broad hyphenated terms pass. Queries written in

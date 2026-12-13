@@ -380,6 +380,16 @@ pub struct OAuthDetails {
     pub timestamp: String,
 }
 
+/// Whether `code` is a plain identifier, such as `Forbidden` or
+/// `Authorization_RequestDenied`: non-empty, at most 64 characters, ASCII
+/// letters, digits and `_` only. Any other text in an error code could hold
+/// an address or other tenant text, so it is never shown.
+pub fn is_plain_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 64
+        && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// The allow-listed fields of a Graph error body: `error.code`,
 /// `error.message`, `error.innerError.request-id` and
 /// `error.innerError.date`.
@@ -666,6 +676,18 @@ fn candidates_text(candidates: &[String], notes: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_plain_identifier_is_a_code_that_may_be_shown() {
+        assert!(is_plain_code("Forbidden"));
+        assert!(is_plain_code("Authorization_RequestDenied"));
+        assert!(is_plain_code(&"a".repeat(64)));
+        assert!(!is_plain_code(&"a".repeat(65)));
+        assert!(!is_plain_code(""));
+        for code in ["a-b", "a.b", "a b", "a@b", "caf\u{e9}", "a/b"] {
+            assert!(!is_plain_code(code), "{code}");
+        }
+    }
 
     #[test]
     fn a_plain_failure_is_command_failed_with_status_zero() {

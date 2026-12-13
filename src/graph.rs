@@ -829,7 +829,12 @@ impl GraphClient {
         };
         PurviewError::Graph(Box::new(GraphErrorDetails {
             status: status.as_u16(),
-            code: clean(parsed.error.code.as_ref()),
+            // A code that is not a plain identifier is dropped, so that no
+            // diagnostic, JSON error or reason can repeat it: it could quote
+            // tenant text. The error then reads as `GraphError`.
+            code: Some(clean(parsed.error.code.as_ref()))
+                .filter(|code| crate::error::is_plain_code(code))
+                .unwrap_or_default(),
             message,
             request_id,
             date: clean(inner.date.as_ref()),

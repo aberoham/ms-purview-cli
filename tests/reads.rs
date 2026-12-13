@@ -176,6 +176,34 @@ async fn bad_case_list_arguments_are_refused_before_sign_in() {
     assert!(requests(&harness).await.is_empty());
 }
 
+/// A Graph error code that is not a plain identifier never reaches the
+/// error document or stderr: it could quote an address.
+#[tokio::test]
+async fn an_error_code_that_is_not_an_identifier_reads_as_graph_error() {
+    let harness = signed_in().await;
+    let address = ["canary", "@", "contoso.example"].concat();
+    Mock::given(method("GET"))
+        .and(path(case_path("")))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": {"code": format!("Denied for {address}"), "message": "denied"}
+        })))
+        .mount(&harness.graph)
+        .await;
+    let run = harness.run(&["--json", "case", "get", CASE]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
+    assert_eq!(
+        run.json()["error"]["code"],
+        "GraphError",
+        "{}",
+        run.stdout()
+    );
+    assert!(!run.stdout().contains("canary"), "{}", run.stdout());
+    assert!(!run.stderr().contains("canary"), "{}", run.stderr());
+    let human = harness.run(&["case", "get", CASE]).await;
+    assert_eq!(human.outcome.exit_code, 1);
+    assert!(!human.stderr().contains("canary"), "{}", human.stderr());
+}
+
 #[tokio::test]
 async fn case_get_by_id_prints_the_case() {
     let harness = signed_in().await;

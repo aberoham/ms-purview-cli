@@ -3626,7 +3626,9 @@ the message can hold text Graph quoted back.
   - OAuth errors keep `error`, `error_description` (after redaction), `error_codes`,
     `trace_id`, `correlation_id` and `timestamp`.
   - Graph errors keep `code`, `message` (after redaction), `innerError.request-id` and
-    `innerError.date`.
+    `innerError.date`. A `code` that is not a plain identifier (1 to 64 ASCII letters,
+    digits or `_`) is dropped where the error is read, so the error reads as `GraphError`:
+    any other text could quote an address.
   - Download errors keep the status and the kept headers.
 - **Canary tests** (section 8.5). Distinct marker values for the access tokens, refresh
   tokens and download token are put through success, failure, redirect, refresh rotation

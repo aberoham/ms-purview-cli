@@ -679,7 +679,7 @@ pub(crate) fn hold_reads(case: CaseId) -> [(&'static str, ReadRoute); 3] {
 /// address, so it becomes `GraphError`.
 pub(crate) fn failure_text(error: &PurviewError) -> String {
     let (code, status) = error.metadata();
-    let code = if code.len() <= 64 && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    let code = if crate::error::is_plain_code(code) {
         code
     } else {
         "GraphError"

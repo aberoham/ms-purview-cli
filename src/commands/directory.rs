@@ -48,7 +48,7 @@ fn read_failed(error: PurviewError, flag: &str, permission: &str) -> PurviewErro
     let (code, status) = error.metadata();
     // Graph's code is shown only when it is a plain identifier, such as
     // `Authorization_RequestDenied`: any other text could hold an address.
-    let code = if code.len() <= 64 && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    let code = if crate::error::is_plain_code(code) {
         code
     } else {
         "GraphError"

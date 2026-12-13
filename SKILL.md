@@ -514,6 +514,16 @@ each person's messages look like a conversation of their own.
   record found in its text only by a weak term counts as `weakOnly`,
   never `addressOnly`. A weak term never makes a record `matched`; it
   shows in `weakFields`.
+- `--near <topic> --within N` (with `--match` or `--match-query`) sets each
+  record's `nearMatched`: whether its body holds a term with at most N
+  words between it and a `--near` term. The summary, and `matchSummary.near`
+  under `--json`, give how many records have a term in the body and how
+  many of those have a `--near` term near it. Before a request relies on a
+  proximity rule, run it on an approved export and report what it cuts:
+  the rule can drop most body matches, and the ones it drops can still
+  discuss the person. The distance is this tool's own; whether Purview's
+  `NEAR` counts the same way has not been checked, and the guard refuses
+  `NEAR` in a search's query.
 - `--match-query` takes the search's own query. Run
   `PURVIEW_WRAP_UNTRUSTED=false purview search get <case> <search> --json
   --results-only` without `--wrap-untrusted`, check

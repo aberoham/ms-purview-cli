@@ -166,6 +166,12 @@ struct Tally {
     /// counted it cut.
     cut_quoted: bool,
     bodies_cut: usize,
+    /// `--within`, when `--near` was given; the records counted whose text
+    /// was read and has a term in the body, and those of them with a
+    /// `--near` term near it.
+    near_within: Option<usize>,
+    near_body: usize,
+    near_matched: usize,
 }
 
 /// The summary lists at most this many items with an error.
@@ -362,6 +368,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         marking: request.matcher.is_some(),
         dedup: request.thread_dedup,
         cut_quoted: request.cut_quoted,
+        near_within: request.matcher.as_ref().and_then(Matcher::within),
         ..Tally::default()
     };
     // Parts are numbered in the order the zips were given, whatever the
@@ -1189,6 +1196,7 @@ fn base_record(entry: &str, part: &str, row: &Row) -> Map<String, Value> {
     record.insert("matchedFields".into(), Value::Null);
     record.insert("weakFields".into(), Value::Null);
     record.insert("matchCategory".into(), Value::Null);
+    record.insert("nearMatched".into(), Value::Null);
     let row = row.as_ref().and_then(Option::as_ref);
     let fields = row.map(|row| {
         let mut fields = row.record();
@@ -1362,6 +1370,13 @@ fn mark(matcher: &Matcher, item: &MsgItem, row: Option<&ItemRow>, cut: bool) -> 
     }
     let found = matcher.shown(&hits);
     evidence.matched = !found.is_empty();
+    // Measured in the body field as `matchedFields` reads it, each string
+    // on its own, and only where a term is in it; unknown when no text
+    // body was read.
+    if matcher.within().is_some() && evidence.text_read {
+        evidence.near =
+            Some(evidence.strong.contains(Field::Body) && matcher.near_found(body.iter().copied()));
+    }
     let mark = if !found.is_empty() {
         Mark::Matched(found)
     } else if !evidence.text_read {
@@ -1389,7 +1404,8 @@ fn names<'a>(mailboxes: impl IntoIterator<Item = &'a Mailbox>) -> Vec<&'a str> {
 }
 
 /// Sets a record's `localMatch`, `matchedTerms`, `matchedFields`,
-/// `matchCategory` and, with `--match-weak`, `weakFields`.
+/// `matchCategory`, `nearMatched` (`null` without `--near`) and, with
+/// `--match-weak`, `weakFields`.
 fn set_mark(record: &mut Map<String, Value>, mark: Mark, evidence: &Evidence, weak: bool) {
     record.insert("localMatch".into(), json!(mark.name()));
     let terms = match mark {
@@ -1399,6 +1415,7 @@ fn set_mark(record: &mut Map<String, Value>, mark: Mark, evidence: &Evidence, we
     record.insert("matchedTerms".into(), json!(terms));
     record.insert("matchedFields".into(), json!(evidence.strong.names()));
     record.insert("matchCategory".into(), json!(evidence.category().name()));
+    record.insert("nearMatched".into(), json!(evidence.near));
     if weak {
         record.insert("weakFields".into(), json!(evidence.weak.names()));
     }
@@ -1418,6 +1435,10 @@ fn count_mark(tally: &mut Tally, record: &mut Value, marked: Option<Marked>, wea
     tally.categories[at][usize::from(!evidence.sender())] += 1;
     if record["quotedCut"] == Value::Bool(true) {
         tally.bodies_cut += 1;
+    }
+    if let Some(near) = evidence.near {
+        tally.near_body += usize::from(evidence.strong.contains(Field::Body));
+        tally.near_matched += usize::from(near);
     }
     match record["localMatch"].as_str() {
         Some("matched") => tally.matched += 1,
@@ -1572,6 +1593,7 @@ fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool
             "matchedFields",
             "weakFields",
             "matchCategory",
+            "nearMatched",
         ],
     )
 }
@@ -1606,6 +1628,11 @@ fn match_summary(tally: &Tally) -> Value {
         "bodiesCut": tally.bodies_cut,
         "addressOnlyBound": address_bound(tally),
         "categories": categories,
+        "near": tally.near_within.map(|within| json!({
+            "within": within,
+            "bodyMatched": tally.near_body,
+            "nearMatched": tally.near_matched,
+        })),
     })
 }
 
@@ -1633,6 +1660,18 @@ fn category_lines(log: &mut dyn Write, tally: &Tally) {
             "    {}: {} ({sender} where the sender matched)",
             category.name(),
             sender + other
+        );
+    }
+    if let Some(within) = tally.near_within {
+        let _ = writeln!(
+            log,
+            "  near: of the {} record{} with a term in the body, {} ha{} a --near term within \
+             {within} word{} of one",
+            tally.near_body,
+            if tally.near_body == 1 { "" } else { "s" },
+            tally.near_matched,
+            if tally.near_matched == 1 { "s" } else { "ve" },
+            if within == 1 { "" } else { "s" },
         );
     }
 }

@@ -3738,17 +3738,21 @@ design:
   `date`; with `--report`, the join and the row's fields as today. Section 4.8's
   `compressedSize` and `size` keep their meaning, the `.pst` entry's sizes, so they repeat
   on every item of one `.pst`. A `.msg` record gains the new keys as `null`, so every
-  record has the same keys. Section 4.8's rule that every input is checked before any
+  record has the same keys. Section 3.5's rule that every input is checked before any
   output still holds for what can be checked cheaply: every zip is opened and listed,
-  its PST refusals and limits applied, and the report read whole, before any record or
-  warning. For a PST part the validated zip's handle is kept open through the walk, as
+  its PST refusals and limits applied, the report read whole, and, when any zip lists a
+  deflated `.pst`, the `scratch/` directory checked, before any record or warning; under
+  `--json` the warnings wait for the document, as `export read`'s do (today `export index`
+  prints them first). For a PST part the validated zip's handle is kept open through the walk, as
   `export read` keeps its inputs, instead of being closed before the next zip is opened.
-  What lies inside a `.pst` is checked only while walking it, so a `.pst` that fails then
-  is `PstUnreadable` (exit 4, after the records of earlier `.pst` files), never a
-  command error after partial output. A PST's item count is known only from its walk:
+  What lies inside a `.pst` is checked only while walking it, so a `.pst` whose container
+  or content fails then, including a decompression that trips `ZipLimits`, is
+  `PstUnreadable` (exit 4, after the records of earlier `.pst` files), not a command
+  error. A local failure of the temporary file (a write or a Unix unlink, question 2)
+  still ends the run with an error after any records already written. A PST's item count is known only from its walk:
   `--json` without `--force-buffer` counts items as they are listed, and refuses the run
-  once the count passes 10,000; since `--json` buffers the whole document, nothing has
-  been written when it refuses. A part
+  once the count passes 10,000; since `--json` buffers the whole document and its warnings,
+  nothing has been written when it refuses. A part
   that holds a `.pst` that cannot be opened
   exits 4 with `PstUnreadable`. A summary-only form that lists `.pst` entries without
   opening them is an interface choice (section 12.5, question 14).
@@ -3874,8 +3878,9 @@ reads a PST export's report instead of refusing it. Each of those PRs also updat
 text that names the readers that do not read PST: the shared `PstPart` message
 (`export::index::pst_export`), the plan's warning for `--format pst`
 (`commands/report.rs`, `PST_WARNING`), the Clap help in `src/cli.rs` (`export create`'s
-sentence that the three readers do not read PST, and `export read`'s and `export
-attachment`'s help, which promise reading in memory with nothing extracted, and, in PR 9.4,
+sentence that the three readers do not read PST, `export attachment`'s sentence that a
+PST part and a `.pst` `--entry` are refused with `PstPart`, `export read`'s promise of
+reading in memory with nothing extracted, and, in PR 9.4,
 `export index`'s help, which promises a listing of the central directory with one record
 per entry),
 `docs/safety.md`, the manual page and `SKILL.md`, with a test of the message. The action
@@ -6302,18 +6307,19 @@ needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice af
   from `export index` only, with the message, plan warning and documents of section 4.12's
   "Refusals that stay" updated, the Clap help included. The manual page and `SKILL.md`.
   `folder` and `itemClass`
-  join `output::UNTRUSTED_KEYS`.
+  join `output::UNTRUSTED_KEYS`. Under `--json`, `export index`'s warnings wait for the
+  document, as `export read`'s do.
 - Tests: a stored and a deflated `.pst` give the same records apart from `compressedSize`,
   and each record's sizes are those of its own container's entry; a stored entry with a data
   descriptor is read, and a seek outside its window is refused; on Unix the temporary
   file has no name once writing starts, and a failed unlink stops the run; the `scratch/`
-  directory is refused through a link; a decompression past the limits is refused; two
+  directory is refused through a link; a decompression past the limits makes that `.pst` `PstUnreadable`; two
   items with one key in distant folders both stay unjoined and exit 4; the transcript
   part of a PST export is refused alone, through the manifest and through `--report`, and
   skipped with a warning beside a `PSTs.` part; `--wrap-untrusted` wraps `folder` and
   `itemClass`; a `.pst` that fails mid-walk exits 4 with `PstUnreadable` after the
   earlier records; a PST of more than 10,000 items under `--json` without
-  `--force-buffer` is refused with nothing written.
+  `--force-buffer` is refused with nothing written on stdout or stderr.
 
 **PR 9.5: `export read` on PST parts.**
 - Scope: PST items through the window, workers and reorder buffer of section 4.11, the

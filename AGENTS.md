@@ -317,12 +317,14 @@ run with `python3`.
   `src/export/hits.rs` is the `Matcher` of `--match` and `--match-query`
   (the query's words and phrases outside `NOT`, through `kql::parser`,
   and whether a miss is decidable; the `--match-weak` terms, which never
-  mark a record): `read.rs`'s `mark` runs it in the worker, field by
+  mark a record; and the `--near` terms with `--within`, through
+  `Matcher::with_near` and `near_found`, which measure word distance in
+  each string of the body field): `read.rs`'s `mark` runs it in the worker, field by
   field, and sets `localMatch`, `matchedTerms`, `matchedFields`,
-  `matchCategory` and `weakFields`, returning the `Evidence` whose `Category` the summary
+  `matchCategory`, `nearMatched` (`Evidence::near`) and `weakFields`, returning the `Evidence` whose `Category` the summary
   counts by field (`docs/SPEC.md` section 4.11, "Counting by field");
   the writer marks a record that could not be read `unchecked` and
-  counts the marks and categories after the Copilot exclusion and before
+  counts the marks, categories and `--near` counts after the Copilot exclusion and before
   `--thread-dedup`, with `matchSummary` in the `--json` envelope.
 - `src/zipread.rs` opens report zips under `ZipLimits` (entries, bytes per
   entry and in total, and a 1,000:1 ratio checked past 1 MiB, all counted

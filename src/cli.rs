@@ -2035,6 +2035,18 @@ struct ExportReadArgs {
     )]
     match_weak: Vec<String>,
     #[arg(
+        long = "near",
+        value_name = "TERM",
+        help = "With --within, set each record's nearMatched: whether its body holds a --match or --match-query term within N words of this word, phrase or prefix; may be repeated"
+    )]
+    near: Vec<String>,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "With --near, the most words, 1 to 50, that may stand between a term and a --near term"
+    )]
+    within: Option<String>,
+    #[arg(
         long,
         help = "Write JSON Lines, the default; refused with --json or PURVIEW_JSON"
     )]
@@ -3396,6 +3408,48 @@ fn export_attachment(
     })
 }
 
+/// The matcher with `export read`'s `--near` terms at `--within` words.
+/// Both flags go together and need `--match` or `--match-query`; the
+/// distance is parsed here rather than by Clap, whose range error repeats
+/// the value.
+fn with_near(
+    matcher: Option<crate::export::hits::Matcher>,
+    near: &[String],
+    within: Option<String>,
+) -> Result<Option<crate::export::hits::Matcher>> {
+    use crate::export::hits::MAX_WITHIN;
+    if near.is_empty() && within.is_none() {
+        return Ok(matcher);
+    }
+    let Some(matcher) = matcher else {
+        return Err(PurviewError::message(
+            "--near and --within go with --match or --match-query, whose terms they measure from",
+        ));
+    };
+    let Some(within) = within else {
+        return Err(PurviewError::message(
+            "--near needs --within, the most words that may stand between a term and a --near \
+             term",
+        ));
+    };
+    if near.is_empty() {
+        return Err(PurviewError::message(
+            "--within goes with --near, the terms whose distance from a term it bounds",
+        ));
+    }
+    let within = not_blank("--within", within)?
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|within| (1..=MAX_WITHIN).contains(within))
+        .ok_or_else(|| {
+            PurviewError::message(format!(
+                "--within must be a whole number from 1 to {MAX_WITHIN}"
+            ))
+        })?;
+    matcher.with_near(near, within).map(Some)
+}
+
 /// `purview export read`: local, no sign-in and no configuration read.
 fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> Result<Outcome> {
     use crate::export::read::{
@@ -3468,6 +3522,7 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
         args.match_query.as_deref(),
         &args.match_weak,
     )?;
+    let matcher = with_near(matcher, &args.near, args.within)?;
     let options = crate::msg::ParseOptions {
         body: match args.body {
             BodyArg::Text => crate::msg::BodyWanted::Text,

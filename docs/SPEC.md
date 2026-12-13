@@ -1389,6 +1389,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--match TERM` (repeatable) | mark each record's `localMatch`: whether the item's own text holds this word, phrase or prefix (`word*`) |
 | `--match-query KQL` | mark it by the words and phrases of this query outside `NOT`, such as the search's `contentQuery` |
 | `--match-weak TERM` (repeatable) | with `--match` or `--match-query`, a weaker form such as a forename: a record its text holds only this form of counts as `weakOnly`, never `addressOnly` (section 4.11, "Counting by field") |
+| `--near TERM` (repeatable), `--within N` | together, with `--match` or `--match-query`: set each record's `nearMatched`, whether its body holds a term with at most `N` words, 1 to 50, between it and one of these words, phrases or prefixes (section 4.11, "Measuring proximity") |
 
 At the end it writes a summary to stderr: items read and failed, each broken down by item
 class, and, with `--report`, the items joined and unjoined. Exit 4 if any item has an
@@ -1707,6 +1708,39 @@ surname and address does not see text that names the person by forename alone.
 - The issue's optional `--summary-only` is not built.
 - `matchedFields`, `weakFields` and `matchCategory` hold fixed names, not tenant text, so
   they are not in `UNTRUSTED_KEYS`; a record replaced for a secret keeps all three.
+
+Settled in the proximity PR (#127, the local half). The query guard refuses `NEAR` and
+`ONEAR`, and whether Graph accepts them, and how it counts them, is unverified
+(Assumption: nothing about them has been checked against the service), so a rule of
+"a topic within N words of the name" cannot be searched for. In field use, such a rule
+counted over an approved export cut topic matches by about an order of magnitude against
+"the topic anywhere in the body" (Observed, one mailbox). `--near` and `--within` measure
+that cut locally, before anyone relies on it.
+- `--near TERM` (repeatable) and `--within N` go together, and both need `--match` or
+  `--match-query`; each is refused without its partners before any zip is opened. `N` is
+  a whole number from 1 to 50, parsed by the tool, not Clap, so that the refusal does not
+  repeat it. A `--near` value is checked and refused as a `--match` value is, naming
+  `--near` and its position. A value that folds to the same words as a term, with or
+  without a trailing `*`, is refused: since two occurrences may not share a word, it
+  would measure how close two mentions of that term are, not how close the term is to
+  another topic. A repeat is dropped.
+- Each record of a run with `--near` has `nearMatched` (section 4.11, "Measuring
+  proximity"): `true` or `false` on every record whose text body was read, `null` on a
+  record with none (an error such as `rtfOnly`, an item that could not be parsed, or
+  one with no text body), and `null` on every record without `--near`. It holds a
+  boolean, not tenant text, so it is not in `UNTRUSTED_KEYS`, and a record replaced for
+  a secret keeps it. `localMatch`, `matchedTerms`, `matchedFields` and `matchCategory`
+  do not change.
+- The summary gains a `near:` line after the counts by field: of the records with a term
+  in the body, how many have a `--near` term within `N` words of one, numbers only.
+  `matchSummary` gains `near`: `{"within", "bodyMatched", "nearMatched"}`, or `null`
+  without `--near`. The counts are taken where the categories are, after Copilot
+  conversations are left out and before `--thread-dedup` drops repeats. `bodyMatched`
+  counts the records with `nearMatched` not `null` and a term in the body, so it equals
+  the `bodyMatched` category's total unless a body match came from an item whose text
+  was not read. The exit code does not change.
+- Graph's `NEAR` is not built into the guard; the live check the issue proposes is not
+  done, and nothing here says how Purview counts proximity.
 
 #### `purview inventory cases` (read; phase 6)
 
@@ -2405,7 +2439,7 @@ An entry over the cap gets
  "attachments":[{"name":"plan.xlsx","size":48211,"contentType":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","embedded":false}],
  "headers":null,"body":"…","bodySource":"html","bodyTruncated":false,"quotedCut":true,
  "localMatch":null,"matchedTerms":null,"matchedFields":null,"weakFields":null,
- "matchCategory":null,"error":null}
+ "matchCategory":null,"nearMatched":null,"error":null}
 ```
 
 `date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` come
@@ -2570,10 +2604,12 @@ does not show.
   every `--jobs`. Each body stream is read from the container once and reused, so that
   matching never spends the read budget of twice the item's size. Words are read one at
   a time, keeping only as many as the longest term has, so a body costs one folded copy.
+  With `--near`, a body that holds a term is folded once more and kept as a list of its
+  words, with four flags per word, while its distance is measured.
   The text read for matching is dropped before the record leaves the worker.
 - A record replaced because it held a secret (`redactionFailed`) keeps `entry`, `part`,
-  `localMatch`, `matchedTerms`, `matchedFields`, `weakFields` and `matchCategory`
-  (`null` without a
+  `localMatch`, `matchedTerms`, `matchedFields`, `weakFields`, `matchCategory` and
+  `nearMatched` (`null` without a
   match option), which changes the
   shape PR 5.1 settled; if that record still holds a secret, it is `{"error":
   "redactionFailed"}` alone, as before. A record for an item that could not be parsed
@@ -2642,6 +2678,26 @@ summary lists the categories in the order `bodyMatched`, `subjectOnly`, `weakOnl
 `addressOnly`, `quotedOnly`, `unchecked`, `notMatched`, which is not the order above.
 `matchSummary.categories` is a JSON object with one key per category; the order of its
 keys is not promised.
+
+**Measuring proximity.** With `--near` and `--within N`, each record whose text body was
+read gets `nearMatched`: `true` when its `body` field, as `matchedFields` reads it (cut
+under `--cut-quoted`, with the link targets when no cut was made), holds an occurrence of
+a term, from `--match` or the words and phrases of `--match-query`, and an occurrence of a
+`--near` term with at most `N` words strictly between them, in either order; otherwise
+`false`. Adjacent occurrences have none between them, so `--within 1` allows one word.
+The words are those the matcher reads: the text folded and split at every character
+that is not a letter or a digit, so `Pat's` is two words. A phrase occupies all its words
+and a prefix (`word*`) the one word it begins; the two occurrences must not share a word,
+so `--match "orders api" --near api` needs another `api`. Each string of `body` is
+measured on its own, so a pair never runs from the text into a link target. Weak terms
+take no part. This is the tool's own definition of near; it is not Purview's `NEAR`,
+which the query guard refuses and whose acceptance and counting by Graph are unverified
+(Assumption). Like the categories, `nearMatched` is
+computed in the parse worker on each item alone, so it is the same for every `--jobs`.
+A record with no text body read has `nearMatched` `null`: what its text says is unknown.
+`matchSummary.near.bodyMatched` counts the other records with a term in `body`, and
+`nearMatched` how many of those are `true`; their ratio is what a proximity rule of `N`
+words would keep of the body matches, for these terms and this text.
 
 ---
 

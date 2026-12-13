@@ -185,6 +185,9 @@
 .Op Fl -match-query Ar KQL
 .Op Fl -match-weak Ar TERM
 .No ...
+.Op Fl -near Ar TERM
+.No ...
+.Op Fl -within Ar N
 .Op Fl -entry Ar NAME
 .No ...
 .Op Fl -immutable-id Ar ID
@@ -1459,9 +1462,10 @@ or
 .Li localMatch ,
 .Li matchedTerms ,
 .Li matchedFields ,
-.Li weakFields
-and
+.Li weakFields ,
 .Li matchCategory
+and
+.Li nearMatched
 are all
 .Li null .
 .Pp
@@ -1583,6 +1587,60 @@ the fields it was found in are
 which is
 .Li null
 without this option and empty when every value given repeats a term.
+.It Fl -near Ar TERM
+Repeatable; requires
+.Fl -within ,
+and
+.Fl -match
+or
+.Fl -match-query .
+A word, phrase or prefix
+.Pq Ar word Ns *
+to measure from the terms.
+Each record whose text body was read gets
+.Li nearMatched :
+.Li true
+when its body, as
+.Li matchedFields
+reads it, holds a term and a
+.Ar TERM
+with at most
+.Ar N
+words strictly between them, in either order, and
+.Li false
+otherwise.
+A record with no text body read, such as one with an error, has
+.Li null .
+A phrase occupies all its words, the two must not share a word, and each
+string of the body is measured on its own.
+A value that folds to the same words as a term, with or without a trailing
+.Li * ,
+is refused.
+Without
+.Fl -near ,
+.Li nearMatched
+and
+.Li matchSummary.near
+are
+.Li null .
+The summary, and
+.Li matchSummary.near
+under
+.Fl -json ,
+give how many records have a term in the body and how many of those have a
+.Fl -near
+term within
+.Ar N
+words.
+This distance is the tool's own; it is not Purview's
+.Li NEAR ,
+which the query guard refuses and whose handling by Graph is unverified.
+.It Fl -within Ar N
+With
+.Fl -near ,
+the most words, 1 to 50, that may stand between a term and a
+.Fl -near
+term; adjacent words have none between them.
 .It Fl -entry Ar NAME
 Repeatable.
 Read only the named zip entry

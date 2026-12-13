@@ -11,6 +11,13 @@
 //! Beside the mark, each item gets the fields its terms were found in
 //! (`matchedFields`) and one `Category`, which tells mail that names a
 //! person only as a sender or recipient from mail whose text names them.
+//!
+//! With `--near` and `--within`, each item also gets `nearMatched`: whether
+//! its body holds a term within a number of words of a `--near` term
+//! ("Measuring proximity"). The distance is this tool's own, counted in
+//! the words the matcher folds; it is not Purview's `NEAR`, which the
+//! query guard refuses and whose acceptance and counting by Graph are
+//! unverified (Assumption).
 
 use std::collections::VecDeque;
 
@@ -45,7 +52,20 @@ pub struct Matcher {
     /// terms (`orders-api OR participants:…`, `orders-api OR NOT x`): a
     /// miss is then `unchecked`.
     decidable: bool,
+    /// `--near` and `--within`: the terms to measure from the terms, and
+    /// the most words that may stand between the two.
+    near: Option<Near>,
 }
+
+/// The `--near` terms and the `--within` distance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Near {
+    terms: Vec<Term>,
+    within: usize,
+}
+
+/// The largest `--within`.
+pub const MAX_WITHIN: usize = 50;
 
 /// Why a record is `unchecked`, for the summary's counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -231,6 +251,11 @@ pub struct Evidence {
     pub files: bool,
     /// Whether `localMatch` is `unchecked`.
     pub unchecked: bool,
+    /// With `--near`, whether the body field holds a term and a `--near`
+    /// term within `--within` words of each other: the record's
+    /// `nearMatched`. `None` without `--near`, and for an item whose text
+    /// body was not read.
+    pub near: Option<bool>,
 }
 
 impl Evidence {
@@ -396,7 +421,51 @@ impl Matcher {
             weak: weak_terms,
             weak_given: !weak.is_empty(),
             decidable,
+            near: None,
         }))
+    }
+
+    /// The matcher with the `--near` terms, each at most `within` words
+    /// from a term. Each value is checked as a `--match` value is. One
+    /// that folds to the same words as a term, with or without a trailing
+    /// `*`, is refused: it would measure how close two mentions of the
+    /// term are to each other, not how close the term is to another
+    /// topic. A repeat is dropped. Every refusal names the flag, never the
+    /// value.
+    pub fn with_near(mut self, near: &[String], within: usize) -> Result<Self> {
+        let mut terms: Vec<Term> = Vec::new();
+        for (index, value) in near.iter().enumerate() {
+            let term = match_term("--near", value, index, near.len())?;
+            if self.terms.iter().any(|seen| seen.words == term.words) {
+                return Err(PurviewError::message(format!(
+                    "--near{} has the same words as a --match or --match-query term, so it \
+                     would measure the distance between two mentions of that term; give a \
+                     different word",
+                    ordinal(index, near.len())
+                )));
+            }
+            if !terms.iter().any(|seen| seen.same(&term)) {
+                terms.push(term);
+            }
+        }
+        self.near = Some(Near { terms, within });
+        Ok(self)
+    }
+
+    /// The `--within` distance, when `--near` was given.
+    pub fn within(&self) -> Option<usize> {
+        self.near.as_ref().map(|near| near.within)
+    }
+
+    /// Whether any of `fields` holds a term and a `--near` term with at
+    /// most `--within` words between them; false without `--near`.
+    pub fn near_found<'a>(&self, fields: impl IntoIterator<Item = &'a str>) -> bool {
+        let Some(near) = &self.near else {
+            return false;
+        };
+        fields
+            .into_iter()
+            .any(|field| near_in(&self.terms, near, field))
     }
 
     /// Whether `--match-weak` left any weak term.
@@ -470,7 +539,63 @@ fn scan<'a>(terms: &[Term], fields: impl IntoIterator<Item = &'a str>) -> Vec<bo
     found
 }
 
-/// One value of `flag` (`--match` or `--match-weak`), checked as `search
+/// The word positions where each occurrence of any of `terms` starts and
+/// ends in `words`, as two flags per word. A phrase occupies its whole
+/// span, and a prefix ends at the word it begins.
+fn spans(terms: &[Term], words: &[&str]) -> (Vec<bool>, Vec<bool>) {
+    let mut starts = vec![false; words.len()];
+    let mut ends = vec![false; words.len()];
+    let longest = terms.iter().map(|term| term.words.len()).max();
+    let longest = longest.unwrap_or(1);
+    let mut recent = VecDeque::with_capacity(longest);
+    for (end, word) in words.iter().enumerate() {
+        if recent.len() == longest {
+            recent.pop_front();
+        }
+        recent.push_back(*word);
+        for term in terms {
+            if term.ends(&recent) {
+                starts[end + 1 - term.words.len()] = true;
+                ends[end] = true;
+            }
+        }
+    }
+    (starts, ends)
+}
+
+/// Whether `field` holds an occurrence of a term and one of a `--near`
+/// term that do not share a word and have at most `near.within` words
+/// strictly between them, in either order. Adjacent occurrences have none
+/// between them.
+fn near_in(terms: &[Term], near: &Near, field: &str) -> bool {
+    let folded = fold(field);
+    let words: Vec<&str> = split(&folded).collect();
+    let (term_starts, term_ends) = spans(terms, &words);
+    if !term_ends.contains(&true) {
+        return false;
+    }
+    let (near_starts, near_ends) = spans(&near.terms, &words);
+    let within = near.within;
+    let any = |flags: &[bool], from: usize, to: usize| {
+        flags[from..=to.min(flags.len() - 1)].contains(&true)
+    };
+    // An occurrence ending before another starts shares no word with it;
+    // the words between them are those after the first's end and before
+    // the second's start.
+    let before = |ends: &[bool], start: usize| {
+        start > 0 && any(ends, start.saturating_sub(within + 1), start - 1)
+    };
+    let after = |starts: &[bool], end: usize| {
+        end + 1 < words.len() && any(starts, end + 1, end + 1 + within)
+    };
+    (0..words.len()).any(|at| {
+        // Each near occurrence, from its start and its end, against the
+        // terms' occurrences before and after it.
+        (near_starts[at] && before(&term_ends, at)) || (near_ends[at] && after(&term_starts, at))
+    })
+}
+
+/// One value of `flag` (`--match`, `--match-weak` or `--near`), checked as `search
 /// create --term` checks a term, but with a trailing `*` allowed.
 fn match_term(flag: &str, value: &str, index: usize, count: usize) -> Result<Term> {
     let which = ordinal(index, count);
@@ -909,6 +1034,98 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!covered.has_weak() && covered.weak_given());
+    }
+
+    fn near(matches: &[&str], near: &[&str], within: usize) -> Matcher {
+        let near: Vec<String> = near.iter().map(|term| (*term).to_owned()).collect();
+        matcher(matches, None).with_near(&near, within).unwrap()
+    }
+
+    /// `count` filler words.
+    fn gap(count: usize) -> String {
+        vec!["filler"; count].join(" ")
+    }
+
+    #[test]
+    fn near_counts_the_words_strictly_between_in_either_order() {
+        let m = near(&["brindlewick"], &["invoice"], 3);
+        assert_eq!(m.within(), Some(3));
+        for (between, found) in [(0, true), (2, true), (3, true), (4, false)] {
+            let after = format!("Brindlewick {} invoice", gap(between));
+            let before = format!("Invoice {} brindlewick", gap(between));
+            assert_eq!(m.near_found([after.as_str()]), found, "{after}");
+            assert_eq!(m.near_found([before.as_str()]), found, "{before}");
+        }
+        // Any pair of occurrences will do, not only the nearest ones read.
+        let far_then_near = format!("invoice {} brindlewick {} invoice", gap(9), gap(1));
+        assert!(m.near_found([far_then_near.as_str()]));
+        assert!(!m.near_found(["brindlewick"]));
+        assert!(!m.near_found(["invoice"]));
+        assert!(!matcher(&["brindlewick"], None).near_found(["brindlewick invoice"]));
+        assert_eq!(matcher(&["brindlewick"], None).within(), None);
+    }
+
+    #[test]
+    fn a_phrase_occupies_its_whole_span() {
+        let m = near(&["pat brindlewick"], &["final invoice"], 2);
+        for (between, found) in [(1, true), (2, true), (3, false)] {
+            let after = format!("Pat Brindlewick {} final invoice", gap(between));
+            let before = format!("final invoice {} pat brindlewick", gap(between));
+            assert_eq!(m.near_found([after.as_str()]), found, "{after}");
+            assert_eq!(m.near_found([before.as_str()]), found, "{before}");
+        }
+        // A prefix ends at the word it begins.
+        let m = near(&["brindle*"], &["invoic*"], 1);
+        // The possessive s is a word of its own.
+        assert!(m.near_found(["BRINDLEWICK'S Invoices"]));
+        assert!(!m.near_found(["brindlewick filler filler invoices"]));
+    }
+
+    #[test]
+    fn near_occurrences_must_not_share_a_word_or_a_field() {
+        let m = near(&["orders api"], &["api"], 5);
+        assert!(!m.near_found(["the orders api notes"]));
+        assert!(m.near_found(["the orders api and the api notes"]));
+        let m = near(&["brindle*"], &["brindlewick"], 5);
+        assert!(!m.near_found(["brindlewick"]));
+        let m = near(&["brindlewick"], &["invoice"], 5);
+        assert!(!m.near_found(["brindlewick", "invoice"]));
+        assert!(m.near_found(["nothing", "brindlewick invoice"]));
+    }
+
+    #[test]
+    fn near_terms_are_refused_without_being_repeated() {
+        let base = || matcher(&["brindlewick"], Some("orders-api"));
+        for (values, reason) in [
+            (
+                vec!["invoice", "Brindlewick"],
+                "has the same words as a --match or --match-query term",
+            ),
+            (
+                vec!["invoice", "ORDERS API"],
+                "has the same words as a --match or --match-query term",
+            ),
+            // The same words count as the same, a trailing * or not.
+            (
+                vec!["invoice", "brindlewick*"],
+                "has the same words as a --match or --match-query term",
+            ),
+            (
+                vec!["invoice", "  "],
+                "--near was given an empty value (value 2 of 2)",
+            ),
+            (vec!["invoice", "inv*oice"], "--near (value 2 of 2) has a *"),
+        ] {
+            let values: Vec<String> = values.iter().map(|value| (*value).to_owned()).collect();
+            let error = base().with_near(&values, 5).unwrap_err().to_string();
+            assert!(error.contains(reason), "{values:?}: {error}");
+            assert!(!error.to_lowercase().contains("brindlewick"), "{error}");
+            assert!(!error.contains("inv"), "{error}");
+        }
+        // A repeat is dropped.
+        let values = ["invoice".to_owned(), "INVOICE".to_owned()];
+        let m = base().with_near(&values, 5).unwrap();
+        assert_eq!(m.near.unwrap().terms.len(), 1);
     }
 
     #[test]

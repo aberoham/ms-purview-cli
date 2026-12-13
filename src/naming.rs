@@ -8,7 +8,7 @@
 use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::error::{PurviewError, Result};
 
@@ -110,47 +110,11 @@ impl Naming {
     /// missing or `null` object or key means the default; any other value
     /// that is not a string is an error.
     pub fn from_config(extra: &BTreeMap<String, Value>) -> Result<Self> {
-        let naming = match extra.get("naming") {
-            None | Some(Value::Null) => None,
-            Some(Value::Object(naming)) => Some(naming),
-            Some(_) => {
-                return Err(PurviewError::message(
-                    "config.json: naming must be an object",
-                ))
-            }
-        };
-        let text = |key: &'static str, default: &str| -> Result<String> {
-            match naming.and_then(|naming| naming.get(key)) {
-                None | Some(Value::Null) => Ok(default.to_owned()),
-                Some(Value::String(text)) => Ok(text.clone()),
-                Some(_) => Err(PurviewError::message(format!(
-                    "config.json: naming.{key} must be a string"
-                ))),
-            }
-        };
+        let naming = naming_object(extra)?;
         let template = |key: &'static str, default: &str| -> Result<Template> {
-            Template::parse(key, &text(key, default)?)
+            Template::parse(key, &setting(naming, key, default)?)
         };
-        let marker = text("marker", DEFAULT_MARKER)?;
-        if marker.chars().any(|character| {
-            character.is_control()
-                || crate::kql::lexer::is_hidden(character)
-                || matches!(character, '\u{2028}' | '\u{2029}')
-        }) {
-            return Err(PurviewError::message(
-                "config.json: naming.marker must not hold control or invisible characters",
-            ));
-        }
-        // Trimmed, as rendered text is, so that the check for the marker
-        // in a description finds it.
-        let marker = marker.trim().to_owned();
-        // The marker tells a case or search this tool made, so it cannot
-        // be blank.
-        if marker.trim().is_empty() {
-            return Err(PurviewError::message(
-                "config.json: naming.marker must not be blank",
-            ));
-        }
+        let marker = checked_marker(naming)?;
         Ok(Self {
             case_name: template("case_name", DEFAULT_CASE_NAME)?,
             case_description: template("case_description", DEFAULT_CASE_DESCRIPTION)?,
@@ -160,10 +124,67 @@ impl Naming {
         })
     }
 
+    /// `naming.marker` alone, checked as `from_config` checks it, for
+    /// read commands that show whether a record holds it. The templates are
+    /// not parsed, so a mistake in one of them does not stop such a read.
+    pub fn marker_from_config(extra: &BTreeMap<String, Value>) -> Result<String> {
+        checked_marker(naming_object(extra)?)
+    }
+
     /// `template` with `values` and this marker.
     pub fn render(&self, template: &Template, values: &Values<'_>) -> Result<String> {
         template.render(values, &self.marker)
     }
+}
+
+/// The `naming` object of `config.json`: a missing or `null` value means
+/// every default, and any other value that is not an object is an error.
+fn naming_object(extra: &BTreeMap<String, Value>) -> Result<Option<&Map<String, Value>>> {
+    match extra.get("naming") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(naming)) => Ok(Some(naming)),
+        Some(_) => Err(PurviewError::message(
+            "config.json: naming must be an object",
+        )),
+    }
+}
+
+/// One setting under `naming`: a missing or `null` key means `default`,
+/// and any other value that is not a string is an error.
+fn setting(naming: Option<&Map<String, Value>>, key: &str, default: &str) -> Result<String> {
+    match naming.and_then(|naming| naming.get(key)) {
+        None | Some(Value::Null) => Ok(default.to_owned()),
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(_) => Err(PurviewError::message(format!(
+            "config.json: naming.{key} must be a string"
+        ))),
+    }
+}
+
+/// `naming.marker`, trimmed, refused when blank or holding a control or
+/// invisible character.
+fn checked_marker(naming: Option<&Map<String, Value>>) -> Result<String> {
+    let marker = setting(naming, "marker", DEFAULT_MARKER)?;
+    if marker.chars().any(|character| {
+        character.is_control()
+            || crate::kql::lexer::is_hidden(character)
+            || matches!(character, '\u{2028}' | '\u{2029}')
+    }) {
+        return Err(PurviewError::message(
+            "config.json: naming.marker must not hold control or invisible characters",
+        ));
+    }
+    // Trimmed, as rendered text is, so that the check for the marker in a
+    // description finds it.
+    let marker = marker.trim().to_owned();
+    // The marker tells a case or search this tool made, so it cannot be
+    // blank.
+    if marker.is_empty() {
+        return Err(PurviewError::message(
+            "config.json: naming.marker must not be blank",
+        ));
+    }
+    Ok(marker)
 }
 
 impl Template {

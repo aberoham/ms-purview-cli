@@ -1394,3 +1394,41 @@ async fn a_case_match_notice_waits_for_the_command_to_succeed() {
         format!("{notice}notice: matched hold {HOLD_A} by its display name\n")
     );
 }
+
+fn set_naming(harness: &Harness, naming: Value) {
+    let file = harness.config_dir().join("config.json");
+    let mut config = harness.config();
+    config["naming"] = naming;
+    std::fs::write(&file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn hold_reads_use_the_marker_and_ignore_a_broken_naming_template() {
+    let harness = signed_in().await;
+    set_naming(
+        &harness,
+        json!({"marker": "[team-marker]", "export_name": "{not_a_variable}"}),
+    );
+    let mut own = hold(HOLD_A, "Weekly");
+    own["description"] = json!("Records hold. [team-marker]");
+    mount(&harness, &case_path("/legalHolds"), 200, page(vec![own])).await;
+    let run = harness.run(&["--plain", "hold", "list", CASE]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let stdout = run.stdout();
+    let line: Vec<&str> = stdout.lines().next().unwrap().split('\t').collect();
+    assert_eq!(line[5], "yes", "{}", run.stdout());
+}
+
+#[tokio::test]
+async fn a_blank_marker_still_stops_a_hold_read_before_sign_in_work() {
+    let harness = signed_in().await;
+    set_naming(&harness, json!({"marker": "  "}));
+    let run = harness.run(&["--json", "hold", "list", CASE]).await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert!(
+        run.stdout().contains("naming.marker must not be blank"),
+        "{}",
+        run.stdout()
+    );
+    assert!(requests(&harness).await.is_empty());
+}

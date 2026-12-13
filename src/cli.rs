@@ -3931,7 +3931,7 @@ async fn read_command(
         ReadCommand::HoldList(_) | ReadCommand::HoldGet(..) => {
             let dir = configuration_dir(env)?;
             let stored = load_config(env, &dir)?;
-            crate::naming::Naming::from_config(&stored.extra)?.marker
+            crate::naming::Naming::marker_from_config(&stored.extra)?
         }
         _ => String::new(),
     };

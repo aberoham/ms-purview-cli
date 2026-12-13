@@ -204,6 +204,28 @@ async fn an_error_code_that_is_not_an_identifier_reads_as_graph_error() {
     assert!(!human.stderr().contains("canary"), "{}", human.stderr());
 }
 
+/// The check reads Graph's own code: one that cleaning would turn into a
+/// plain identifier still reads as `GraphError`.
+#[tokio::test]
+async fn an_error_code_with_hidden_characters_reads_as_graph_error() {
+    let harness = signed_in().await;
+    Mock::given(method("GET"))
+        .and(path(case_path("")))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": {"code": "For\u{0}bidden", "message": "denied"}
+        })))
+        .mount(&harness.graph)
+        .await;
+    let run = harness.run(&["--json", "case", "get", CASE]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
+    assert_eq!(
+        run.json()["error"]["code"],
+        "GraphError",
+        "{}",
+        run.stdout()
+    );
+}
+
 #[tokio::test]
 async fn case_get_by_id_prints_the_case() {
     let harness = signed_in().await;

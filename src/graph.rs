@@ -832,8 +832,15 @@ impl GraphClient {
             // A code that is not a plain identifier is dropped, so that no
             // diagnostic, JSON error or reason can repeat it: it could quote
             // tenant text. The error then reads as `GraphError`.
-            code: Some(clean(parsed.error.code.as_ref()))
+            // The check reads Graph's own text, before cleaning, which
+            // could turn a code with hidden characters into a plain one.
+            code: parsed
+                .error
+                .code
+                .as_ref()
+                .and_then(Value::as_str)
                 .filter(|code| crate::error::is_plain_code(code))
+                .map(|code| clean(Some(&Value::from(code))))
                 .unwrap_or_default(),
             message,
             request_id,

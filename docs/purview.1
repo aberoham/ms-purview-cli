@@ -3664,7 +3664,7 @@ fix app assignment or consent and sign in again with
 Errors from Microsoft Graph pass through Graph's own
 .Li error.code
 and HTTP status
-.Pq or Li GraphError No when Graph omits Li error.code .
+.Pq or Li GraphError No when Graph omits Li error.code or gives one that is not a plain identifier of 1 to 64 ASCII letters, digits or underscores .
 Exit-4 incomplete reason codes and exit-5/130 codes
 .Pq Li WaitTimeout , Interrupted
 are listed under
@@ -3810,7 +3810,8 @@ or override with
 .It Li GraphError
 Microsoft Graph returned an HTTP error without an
 .Li error.code
-field; check the status and message, and retry transient 5xx responses.
+field, or with one that is not a plain identifier, which the tool does not show;
+check the status and message, and retry transient 5xx responses.
 .It Li HostileZip
 A zip archive failed validation
 .Pq invalid zip, too many entries, path traversal name, size over limit, or compression ratio over 1,000:1 past 1 MiB ;

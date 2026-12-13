@@ -2918,7 +2918,9 @@ of megabytes compressed and about eleven times larger uncompressed (Observed). A
 export with several thousand items stayed far below the export entry limit (Observed).
 
 Entry names must pass `zip`'s `enclosed_name()`. A name that fails is `HostileZip`. Entries
-are never extracted to disk. Report zips are recognised by `Locations-*.csv`,
+are never extracted to disk, with one designed exception (section 4.12, question 2, not
+built): a deflated `.pst` is decompressed into a temporary file under these limits. Report
+zips are recognised by `Locations-*.csv`,
 `Statistics-*.csv`, `Summary-*.csv`, `Settings-*.csv` and `Items_(\d+)_.*\.csv`. Items files
 are read in numeric order of N. A large report was split into several items files of about
 200 MB each (Observed). Zip64 and the compression methods used by real exports are recorded
@@ -3621,7 +3623,8 @@ bytes. So:
   central directory; the window must end at or before the zip's end record, and the
   PST size cap applies. Unlike `zipread::Bounded`, whose `seek` passes `SeekFrom::Start`
   through, the window refuses any seek outside it. Nothing is extracted.
-- **A deflated entry** is decompressed into a temporary file and read from there. The
+- **A deflated entry** is decompressed into a temporary file and read from there, the one
+  exception to section 4.8's rule that entries are never extracted to disk. The
   guarantees differ by platform (Derived; `tempfile`'s own unlink on Unix ignores a
   failure, so the tool does these steps itself or checks them):
   - Unix: the file is created new (`O_EXCL`, mode 0600) and unlinked, and the unlink must
@@ -3663,6 +3666,13 @@ design:
   as they do for `.msg` exports, so a built-in cap on the items one run reads, set in
   PR 9.3 with the other caps, ends a run past it with exit 4 and a reason (`TooManyItems`)
   rather than letting that state grow without limit; nothing spills to disk.
+- That is the streaming bound, for JSON Lines output. Under `--json` the document is
+  buffered whole, as for `.msg` exports today: at most 10,000 records without
+  `--force-buffer`, and with it as many records as the run reads, each up to its item's
+  record size. A PST's item count is not known before its walk, so `export read`'s check
+  before admission (`inputs.items` against the limit, `src/export/read.rs`) cannot see
+  it: for PST parts the count is taken while reading, and the run is refused once it
+  passes 10,000, before anything is written, since the document is still buffered.
 - PST reading is serial on the reader thread, because the B-tree walks share one file
   position. That thread runs outside the workers' `catch_unwind` today, so the PST open
   and walk, and each item's read, run under their own `catch_unwind`: a panic opening or
@@ -3727,10 +3737,17 @@ design:
   `date`; with `--report`, the join and the row's fields as today. Section 4.8's
   `compressedSize` and `size` keep their meaning, the `.pst` entry's sizes, so they repeat
   on every item of one `.pst`. A `.msg` record gains the new keys as `null`, so every
-  record has the same keys. Today `export index` lists every zip before writing; a PST's
-  items are listed while walking instead, so the record count is known only at the end,
-  and `--json` past 10,000 records without `--force-buffer` is refused when the count
-  passes it, before anything is written for that run's document. A part
+  record has the same keys. Section 4.8's rule that every input is checked before any
+  output still holds for what can be checked cheaply: every zip is opened and listed,
+  its PST refusals and limits applied, and the report read whole, before any record or
+  warning. For a PST part the validated zip's handle is kept open through the walk, as
+  `export read` keeps its inputs, instead of being closed before the next zip is opened.
+  What lies inside a `.pst` is checked only while walking it, so a `.pst` that fails then
+  is `PstUnreadable` (exit 4, after the records of earlier `.pst` files), never a
+  command error after partial output. A PST's item count is known only from its walk:
+  `--json` without `--force-buffer` counts items as they are listed, and refuses the run
+  once the count passes 10,000; since `--json` buffers the whole document, nothing has
+  been written when it refuses. A part
   that holds a `.pst` that cannot be opened
   exits 4 with `PstUnreadable`. A summary-only form that lists `.pst` entries without
   opening them is an interface choice (section 12.5, question 14).
@@ -3855,8 +3872,11 @@ for `export read`, 9.6 for `export attachment`) removes it, and from then on tha
 reads a PST export's report instead of refusing it. Each of those PRs also updates the
 text that names the readers that do not read PST: the shared `PstPart` message
 (`export::index::pst_export`), the plan's warning for `--format pst`
-(`commands/report.rs`, `PST_WARNING`), `docs/safety.md`, the manual page and `SKILL.md`,
-with a test of the message. The action advice in `export read`'s stderr summary, which
+(`commands/report.rs`, `PST_WARNING`), the Clap help in `src/cli.rs` (`export create`'s
+sentence that the three readers do not read PST, and `export read`'s and `export
+attachment`'s help, which promise reading in memory with nothing extracted),
+`docs/safety.md`, the manual page and `SKILL.md`, with a test of the message. The action
+advice in `export read`'s stderr summary, which
 gives `export attachment <items.zip> --entry <entry> --out <dir>` for items with an
 attachment, gives the PST form (`--entry` naming the `.pst` and `--item`) from PR 9.6 on,
 and until then offers no `export attachment` command for a PST item; PR 9.5 and PR 9.6
@@ -6277,7 +6297,8 @@ needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice af
   `itemSize` and `itemDelivered`, the key pre-scan and the scoped Internet message ID
   join, `JoinAmbiguous`, `JoinKeyMissing` and `PstUnreadable`; the PST refusal removed
   from `export index` only, with the message, plan warning and documents of section 4.12's
-  "Refusals that stay" updated. The manual page and `SKILL.md`. `folder` and `itemClass`
+  "Refusals that stay" updated, the Clap help included. The manual page and `SKILL.md`.
+  `folder` and `itemClass`
   join `output::UNTRUSTED_KEYS`.
 - Tests: a stored and a deflated `.pst` give the same records apart from `compressedSize`,
   and each record's sizes are those of its own container's entry; a stored entry with a data
@@ -6287,25 +6308,30 @@ needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice af
   items with one key in distant folders both stay unjoined and exit 4; the transcript
   part of a PST export is refused alone, through the manifest and through `--report`, and
   skipped with a warning beside a `PSTs.` part; `--wrap-untrusted` wraps `folder` and
-  `itemClass`.
+  `itemClass`; a `.pst` that fails mid-walk exits 4 with `PstUnreadable` after the
+  earlier records; a PST of more than 10,000 items under `--json` without
+  `--force-buffer` is refused with nothing written.
 
 **PR 9.5: `export read` on PST parts.**
 - Scope: PST items through the window, workers and reorder buffer of section 4.11, the
   record additions of section 4.12, `--item`, `catch_unwind` on the reader thread,
   `TooManyItems`; the PST refusal removed from `export read`, with the texts of section
   4.12's "Refusals that stay" updated (the `PstPart` message, `PST_WARNING`,
-  `docs/safety.md`, the manual page, `SKILL.md`) and the stderr advice.
+  `docs/safety.md`, the Clap help, the manual page, `SKILL.md`) and the stderr advice.
 - Tests: byte-identical output for `--jobs 1` and `--jobs 8`, with and without
   `--thread-dedup`, including duplicate keys in distant folders; the record keys are the
   same for `.msg` and PST items; the stderr list of items with an error shows no `.pst`
   entry name, and its advice names no `export attachment` command for a PST item; a
   panic injected on the reader thread gives `PstUnreadable` or `pstItemUnreadable`;
-  `--item` with no or two `--entry` is refused; the `PstPart` message test; the PST
+  `--item` with no or two `--entry` is refused; a PST of more than 10,000 items under
+  `--json` without `--force-buffer` is refused with nothing written; the `PstPart`
+  message test; the PST
   memory test of section 4.12 (ignored by default).
 
 **PR 9.6: `export attachment` on PST parts.**
 - Scope: `--item` and the item budget, the PST file name and `item` in the result; the
-  remaining PST refusal removed, with the texts of section 4.12's "Refusals that stay".
+  remaining PST refusal removed, with the texts of section 4.12's "Refusals that stay",
+  the Clap help included.
 - Tests: two items of one `.pst` whose first attachments have one type are written to
   two files; `--item` is refused for a `.msg`; `export read`'s stderr advice gives the
   PST form with `--item`; the `PstPart` message test.

@@ -1417,7 +1417,9 @@ async fn a_create_answering_an_id_that_is_not_a_guid_sends_no_source() {
     let document = run.json();
     let reasons = document["outcome"]["reasons"].to_string();
     assert!(reasons.contains("not a hyphenated GUID"), "{reasons}");
-    assert!(reasons.contains("junk-id"), "{reasons}");
+    // The unvalidated id is never shown: no key wraps it.
+    assert!(!run.stdout().contains("junk-id"), "{}", run.stdout());
+    assert!(!run.stderr().contains("junk-id"), "{}", run.stderr());
     assert_eq!(
         document["results"]["result"]["sourceOutcomes"][0]["sent"],
         "not sent"
@@ -2015,4 +2017,41 @@ async fn a_term_with_a_line_separator_is_refused_naming_the_query_flags() {
     assert!(!message.contains("--kql"), "{message}");
     assert!(!message.contains("orders"), "{message}");
     assert!(graph_requests(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_hold_read_back_without_its_list_exits_4_without_source_add_advice() {
+    let harness = signed_in().await;
+    let mut record = policy("", "pending");
+    record["description"] = json!(format!("Placed. {MARKER} [[purview-hold-sources v1: mailb"));
+    ready(&harness, json_response(201, record.clone())).await;
+    after_series(&harness, record, Vec::new()).await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let reasons = run.json()["outcome"]["reasons"].clone();
+    assert!(
+        reasons
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason["code"] == "SourcesUnverified"),
+        "{reasons}"
+    );
+    assert!(
+        !reasons.to_string().contains("adds a missing source"),
+        "{reasons}"
+    );
+}
+
+#[tokio::test]
+async fn a_hold_read_back_with_its_list_keeps_the_source_add_advice() {
+    let harness = signed_in().await;
+    let record = policy("", "pending");
+    ready(&harness, json_response(201, record.clone())).await;
+    after_series(&harness, record, Vec::new()).await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(!reasons.contains("SourcesUnverified"), "{reasons}");
+    assert!(reasons.contains("adds a missing source"), "{reasons}");
 }

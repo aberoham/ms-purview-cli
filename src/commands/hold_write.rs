@@ -828,12 +828,14 @@ impl WriteCommand for HoldCreate {
                     planned.case
                 ),
             })),
-            Err(Unbound::NotGuid(id)) => reasons.push(json!({
+            // The id is not shown: it failed the form a create's answer must
+            // have, and the message is not wrapped by --wrap-untrusted.
+            Err(Unbound::NotGuid(_)) => reasons.push(json!({
                 "code": "SourcesIncomplete",
                 "message": format!(
-                    "Graph's answer to the create gave the hold id {id}, which is not a \
-                     hyphenated GUID, the form observed (PR 8.0a), so no source was sent; a hold \
-                     it made holds nothing. 'purview hold list {}' lists the case's holds",
+                    "Graph's answer to the create gave a hold id that is not a hyphenated GUID, \
+                     the form observed (PR 8.0a), so no source was sent; a hold it made holds \
+                     nothing. 'purview hold list {}' lists the case's holds",
                     planned.case
                 ),
             })),
@@ -859,10 +861,26 @@ impl WriteCommand for HoldCreate {
             ),
             None => None,
         };
+        // `hold source add` works only from the hold list in the
+        // description, so a description read back without the list written
+        // (Graph may shorten or change a long one) is a reason of its own.
+        let mut list_kept = true;
         let check = match (&hold, &read) {
             (Some(id), Some(read)) => {
                 if let Some(record) = &read.record {
                     result = record.clone();
+                    let found = holds::find(record.get("description").and_then(Value::as_str));
+                    if !matches!(&found, HoldFound::One(list) if *list == planned.list) {
+                        list_kept = false;
+                        reasons.push(json!({
+                            "code": "SourcesUnverified",
+                            "message": format!(
+                                "hold {id} reads a description that does not hold the hold list \
+                                 this command wrote, so 'purview hold source add' cannot add to \
+                                 it; add any missing mailbox in the Purview portal"
+                            ),
+                        }));
+                    }
                 }
                 Some(state_reasons(
                     hold_get_command(&after.session.account.email, planned.case, id),
@@ -925,6 +943,7 @@ impl WriteCommand for HoldCreate {
             .iter()
             .any(|reason| reason["code"] == "SourcesIncomplete")
             && series.created.is_ok()
+            && list_kept
         {
             reasons.push(json!({
                 "code": "SourcesIncomplete",

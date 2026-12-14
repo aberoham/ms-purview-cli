@@ -681,9 +681,11 @@ The hold is then read by its id, and an answer with another id is refused.
 - The plan shows all of it, with the hold's names, query, errors, addresses and URLs placed
   where `--wrap-untrusted` wraps them. Whenever the case holds another hold, whatever its
   status, the plan warns, in case that hold is meant to replace this one: release the old
-  hold only once the new one shows effective, has no query or one you have compared with
-  the old hold's, shows every listed source
-  present with no other, and lists every location the old hold should keep. The warning is
+  hold only under the release rule that every hold write gives (`RELEASE_ADVICE`): the new
+  one reads `effective: true`, its `sourceCheck` is not null, shows every listed source
+  present with no other, and its `query` reads `matches` (`null` only for a hold with no
+  query; `changed` or `unreadable` fail), it lists every location the old hold should keep,
+  and its query keeps at least what the old one kept, which you compare. The warning is
   advice; the tool does not enforce the order.
 - The plan warns that once no hold keeps it, content in these locations may be permanently
   deleted by retention policies, by users or by site deletion; that Microsoft describes a

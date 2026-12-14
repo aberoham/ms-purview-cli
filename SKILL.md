@@ -189,9 +189,10 @@ query or remove a source; a mistaken hold is replaced in the Purview portal.
 - The release rule, which every hold result repeats: never release or
   remove a hold before a replacement is verified. The replacement must read
   `effective: true` in `purview hold get` (`Success`, enabled, no errors,
-  every source applied), with a `sourceCheck` that shows every listed source
-  present, no source its list does not hold and a query that does not read
-  `changed`; its sources must cover every location the old hold should keep,
+  every source applied), with a `sourceCheck` that is not null, shows every
+  listed source present and no source its list does not hold, and whose
+  `query` reads `matches` (`null` only for a hold with no query; `changed` or
+  `unreadable` fail); its sources must cover every location the old hold should keep,
   and its query must keep at least what the old one kept, which you compare
   yourself. A create that stopped part way does not qualify. Only a hold that
   `purview hold get` shows holding no source may be removed in the Purview

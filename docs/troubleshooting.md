@@ -262,9 +262,10 @@ auth status --verbose` logs the request on standard error.
   again. Follow the release rule below.
 - **The release rule** for every hold the tool reports on: never release or remove a hold before a replacement is verified. The
   replacement must read `effective: true` in `purview hold get` (`Success`,
-  enabled, no errors, every source applied), with a `sourceCheck` that shows
-  every listed source present, no source its list does not hold and a query
-  that does not read `changed`; its sources must cover every location the old
+  enabled, no errors, every source applied), with a `sourceCheck` that is not
+  null, shows every listed source present and no source its list does not
+  hold, and whose `query` reads `matches` (`null` only for a hold with no
+  query; `changed` or `unreadable` fail); its sources must cover every location the old
   hold should keep, and its query must keep at least what the old one kept,
   which you compare yourself. A create that stopped part way does not
   qualify. Only a hold that `purview hold get` shows holding no source may be
@@ -514,9 +515,12 @@ create`):
   create`.
 - **`CaseHasHolds` and `ClosePrecheckFailed`**:
   - `CaseHasHolds`: `case close` found custodians, non-custodial data sources
-    or legal holds on the case. `purview` never releases holds or changes
-    custodians or data sources; remove them in the Microsoft Purview portal first if the
-    case should be closed.
+    or legal holds on the case, and closes only a case with none of them.
+    `purview` never releases a hold or removes a custodian or data source.
+    Whether to release a hold, or to remove a custodian or data source and so
+    its hold, is the case owner's decision, and a hold is released only under
+    the release rule above (a verified replacement, or a hold that `purview
+    hold get` shows holding no source).
   - `ClosePrecheckFailed`: `case close` could not confirm that the case may
     be closed: it is not `active`, it lacks `naming.marker` and was not
     created by the signed-in account (pass `--any-case` to close a case made

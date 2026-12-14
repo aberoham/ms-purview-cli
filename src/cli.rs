@@ -1099,7 +1099,7 @@ Close an active case. The case must carry naming.marker in its description \
 or have been created by the signed-in account, unless --any-case is given. \
 Its custodians, non-custodial data sources and legal holds are each read to \
 the last page, and any entry refuses the close (CaseHasHolds); a read that \
-fails refuses it too (ClosePrecheckFailed). This tool never changes a hold \
+fails refuses it too (ClosePrecheckFailed). This tool never releases a hold \
 and never reopens a case: reopening is done by hand in the Purview portal.
 
 This command changes Purview: it shows a plan and sends it only when \
@@ -1424,8 +1424,16 @@ itemclass: is refused"
 
 impl HoldQueryArgs {
     /// The query the flags build, or `None` when none is given: a hold of
-    /// all content.
+    /// all content. `--kql` is trimmed and checked as text sent (no control
+    /// or invisible character) under its own name; a query built from the
+    /// other flags is checked the same way, naming those flags. Neither
+    /// message repeats the value.
     fn built(self) -> Result<Option<String>> {
+        let raw = self.kql.is_some();
+        let kql = self
+            .kql
+            .map(|kql| commands::sent_text("--kql", &kql))
+            .transpose()?;
         let flags = crate::kql::build::QueryFlags {
             terms: self.terms,
             participants: self.participants,
@@ -1437,12 +1445,19 @@ impl HoldQueryArgs {
             }),
             exclude_from: self.exclude_from,
             copilot: None,
-            kql: self.kql,
+            kql,
         };
         if flags.kql.is_none() && flags.is_empty() {
             return Ok(None);
         }
-        crate::kql::build::build(&flags).map(Some)
+        let query = crate::kql::build::build(&flags)?;
+        if !raw {
+            commands::check_sent_text(
+                "the query built from --term, --participant and the other query flags",
+                &query,
+            )?;
+        }
+        Ok(Some(query))
     }
 }
 

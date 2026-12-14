@@ -537,7 +537,7 @@ pub const CLOSE_WAIT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// `case close` (`docs/SPEC.md` section 3.5): closes a case the tool made,
 /// after showing that it has no custodians, data sources or holds. Every
 /// preflight read must succeed and every list reach its last page; the
-/// tool never changes a hold and never reopens a case.
+/// tool never releases a hold and never reopens a case.
 pub struct CaseClose {
     key: CaseKey,
     any_case: bool,
@@ -731,8 +731,8 @@ fn refuse_holds(case: CaseId, counts: &[(&'static str, usize)]) -> Result<()> {
         return Ok(());
     }
     Err(PurviewError::CaseHasHolds(format!(
-        "case {case} has {}; nothing was sent. This tool never changes holds, custodians or \
-         data sources; remove them in the Purview portal first if the case should be closed",
+        "case {case} has {}; nothing was sent. This tool never releases holds or removes \
+         custodians or data sources; remove them in the Purview portal first if the case should be closed",
         counts
             .iter()
             .map(|(name, count)| format!("{count} {name}"))

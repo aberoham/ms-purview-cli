@@ -389,7 +389,7 @@ impl HoldCreate {
             // Trimmed and checked as the other text sent: Graph's answer
             // must echo the query byte for byte (`bind_sources`), and white
             // space at either end, or a line break, could come back changed.
-            kql: checked("--kql", flags.kql)?,
+            kql: checked("the hold's query", flags.kql)?,
             persons,
             now,
             naming: None,
@@ -1348,6 +1348,19 @@ impl WriteCommand for HoldSourceAdd {
                  command again to see a new plan"
             ))
         };
+        // A case that started closing during approval takes no source.
+        active_case(
+            preflight,
+            &CaseKey::Id(planned.case),
+            "no source can be added to its holds",
+        )
+        .await
+        .map_err(|error| {
+            changed_unless_token(error, |error| match error {
+                PurviewError::CaseNotActive(_) => changed("the case is no longer active"),
+                error => changed(&format!("the case could not be read again: {error}")),
+            })
+        })?;
         let (_, now) = hold_now(preflight, planned.case, &HoldKey::Id(hold.clone()))
             .await
             .map_err(|error| changed_unless_token(error, |error| changed(&error.to_string())))?;

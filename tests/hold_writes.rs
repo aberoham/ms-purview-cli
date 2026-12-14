@@ -1966,3 +1966,53 @@ async fn a_hold_create_whose_person_changed_after_approval_sends_nothing() {
     assert_eq!(run.json()["error"]["code"], "HoldChanged");
     assert!(writes(&harness).await.is_empty());
 }
+
+#[tokio::test]
+async fn hold_source_add_refuses_a_case_closed_after_approval() {
+    let harness = signed_in().await;
+    let open = graph_fixture("case-get.json", &harness.graph.uri());
+    let mut closing = open.clone();
+    closing["status"] = json!("closing");
+    Mock::given(method("GET"))
+        .and(path(format!("{CASES}/{CASE}")))
+        .respond_with(json_response(200, open))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{CASES}/{CASE}")))
+        .respond_with(json_response(200, closing))
+        .with_priority(2)
+        .mount(&harness.graph)
+        .await;
+    ready_to_add(&harness, two_person_hold(None)).await;
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![user_source(ALEX, "applied")]),
+    )
+    .await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "HoldChanged");
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("no longer active"), "{message}");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_term_with_a_line_separator_is_refused_naming_the_query_flags() {
+    let harness = signed_in().await;
+    let run = harness
+        .run(&create(&["--term", "orders\u{2028}api", "--json", "--yes"]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("--term"), "{message}");
+    assert!(!message.contains("--kql"), "{message}");
+    assert!(!message.contains("orders"), "{message}");
+    assert!(graph_requests(&harness).await.is_empty());
+}

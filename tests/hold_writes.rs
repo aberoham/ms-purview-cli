@@ -1150,7 +1150,7 @@ async fn an_unclear_create_is_sent_once_and_lists_the_hold_by_name() {
     Mock::given(method("GET"))
         .and(path(holds_path()))
         .respond_with(json_response(200, page(Vec::new())))
-        .up_to_n_times(1)
+        .up_to_n_times(2)
         .with_priority(1)
         .mount(&harness.graph)
         .await;
@@ -1849,4 +1849,120 @@ async fn the_hold_create_plan_gives_the_repeat_hint_only_without_a_digest() {
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
     assert!(run.stdout().contains(&digest), "{}", run.stdout());
     assert!(!run.stdout().contains("in a later run"), "{}", run.stdout());
+}
+
+#[tokio::test]
+async fn a_kql_with_white_space_at_either_end_is_sent_trimmed() {
+    let harness = signed_in().await;
+    let query = "sent>=2025-01-01";
+    let mut record = policy(query, "pending");
+    record["description"] = json!(format!(
+        "Placed. {MARKER} [[purview-hold-sources v1: query sha256:{}; mailbox {ALEX_ID} {ALEX}]]",
+        query_sha256(query)
+    ));
+    ready(&harness, json_response(201, record.clone())).await;
+    after_series(&harness, record, vec![user_source(ALEX, "applying")]).await;
+    let run = harness
+        .run(&create(&[
+            "--kql",
+            "  sent>=2025-01-01 ",
+            "--json",
+            "--yes",
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let body: Value = serde_json::from_slice(&writes(&harness).await[0].body).unwrap();
+    assert_eq!(body["contentQuery"], query);
+}
+
+#[tokio::test]
+async fn a_kql_with_a_line_break_is_refused_before_sign_in() {
+    let harness = signed_in().await;
+    let run = harness
+        .run(&create(&[
+            "--kql",
+            "sent>=2025-01-01\nAND orders",
+            "--json",
+            "--yes",
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("--kql contains a control"), "{message}");
+    assert!(graph_requests(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_hold_create_whose_name_is_taken_after_approval_sends_nothing() {
+    let harness = signed_in().await;
+    case(&harness).await;
+    person(&harness, ALEX, ALEX_ID).await;
+    Mock::given(method("GET"))
+        .and(path(holds_path()))
+        .respond_with(json_response(200, page(Vec::new())))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    get(
+        &harness,
+        &holds_path(),
+        page(vec![
+            json!({"id": HOLD, "displayName": "Hold orders", "createdDateTime": "2026-01-05T09:00:00Z"}),
+        ]),
+    )
+    .await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "HoldNameInUse");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_hold_create_whose_case_closed_after_approval_sends_nothing() {
+    let harness = signed_in().await;
+    let open = graph_fixture("case-get.json", &harness.graph.uri());
+    let mut closed = open.clone();
+    closed["status"] = json!("closed");
+    Mock::given(method("GET"))
+        .and(path(format!("{CASES}/{CASE}")))
+        .respond_with(json_response(200, open))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    get(&harness, &format!("{CASES}/{CASE}"), closed).await;
+    get(&harness, &holds_path(), page(Vec::new())).await;
+    person(&harness, ALEX, ALEX_ID).await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "HoldChanged");
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("no longer active"), "{message}");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_hold_create_whose_person_changed_after_approval_sends_nothing() {
+    let harness = signed_in().await;
+    case(&harness).await;
+    get(&harness, &holds_path(), page(Vec::new())).await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .and(query_param("$filter", format!("mail eq '{ALEX}'")))
+        .respond_with(json_response(
+            200,
+            page(vec![
+                json!({"id": ALEX_ID, "userPrincipalName": ALEX, "mail": ALEX}),
+            ]),
+        ))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    person(&harness, ALEX, SAM_ID).await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "HoldChanged");
+    assert!(writes(&harness).await.is_empty());
 }

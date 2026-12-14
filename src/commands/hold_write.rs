@@ -386,7 +386,10 @@ impl HoldCreate {
             name: checked("--name", flags.name)?,
             description: checked("--description", flags.description)?,
             requester: checked("--requester", flags.requester)?,
-            kql: flags.kql,
+            // Trimmed and checked as the other text sent: Graph's answer
+            // must echo the query byte for byte (`bind_sources`), and white
+            // space at either end, or a line break, could come back changed.
+            kql: checked("--kql", flags.kql)?,
             persons,
             now,
             naming: None,
@@ -458,6 +461,83 @@ impl HoldCreate {
             None => list,
         })
     }
+}
+
+/// The case's hold list, read to its last page, holds no hold named `name`:
+/// how many holds it lists. A hold with the name is `HoldNameInUse`
+/// (status 0); a list that cannot be read in full, or an entry with no
+/// usable id or an unreadable name, is `HoldPrecheckFailed`; a broken
+/// sign-in stays its own error.
+async fn name_free(preflight: &mut Preflight<'_>, case: CaseId, name: &str) -> Result<usize> {
+    let (listing, failure) = preflight
+        .graph
+        .list_partial(&ReadRoute::LegalHolds(case), &Query::new(), preflight.log)
+        .await
+        .map_err(|error| {
+            without_graph_message(error)
+                .context("checking whether a hold in the case has the name already")
+        })?;
+    let incomplete = |why: String| {
+        PurviewError::HoldPrecheckFailed(format!(
+            "the hold list of case {} cannot be read in full, so it cannot be shown that no \
+                 hold has the name: {why}; nothing was sent",
+            case
+        ))
+    };
+    let items = match failure {
+        Some(error) if error.is_token_unavailable() => return Err(error),
+        Some(error) => {
+            return Err(incomplete(format!(
+                "a read failed ({})",
+                super::case::failure_text(&error)
+            )))
+        }
+        None => listing
+            .complete()
+            .map_err(|error| incomplete(error.to_string()))?,
+    };
+    let listed = items.len();
+    let unusable = items
+        .iter()
+        .filter(|item| !item["id"].as_str().is_some_and(|id| !id.trim().is_empty()))
+        .count();
+    if unusable > 0 {
+        return Err(PurviewError::HoldPrecheckFailed(format!(
+            "{unusable} entries of the hold list of case {} have no usable id, so the list \
+                 cannot be trusted to show every hold; nothing was sent",
+            case
+        )));
+    }
+    let (matches, unreadable) = split_by_name(items, name);
+    if unreadable > 0 {
+        return Err(PurviewError::HoldPrecheckFailed(format!(
+            "{unreadable} entries of the hold list of case {} have a display name that cannot \
+                 be read, so it cannot be shown that none has the name; nothing was sent",
+            case
+        )));
+    }
+    if !matches.is_empty() {
+        let holds: Vec<HoldRecord> = matches
+            .into_iter()
+            .filter_map(HoldRecord::from_value)
+            .collect();
+        return Err(PurviewError::HoldNameInUse {
+            status: 0,
+            message: format!(
+                "{} in case {} already {} the hold name; nothing was sent: {}. Choose \
+                     another --name",
+                if holds.len() == 1 {
+                    "a hold".to_owned()
+                } else {
+                    format!("{} holds", holds.len())
+                },
+                case,
+                if holds.len() == 1 { "has" } else { "have" },
+                hold_candidates(&holds)
+            ),
+        });
+    }
+    Ok(listed)
 }
 
 /// `id (created date)` for each hold, never its name.
@@ -546,78 +626,7 @@ impl WriteCommand for HoldCreate {
         if holds_list_marker(&rendered) {
             return Err(list_marker_refused("the hold description"));
         }
-        let (listing, failure) = preflight
-            .graph
-            .list_partial(
-                &ReadRoute::LegalHolds(case.id),
-                &Query::new(),
-                preflight.log,
-            )
-            .await
-            .map_err(|error| {
-                without_graph_message(error)
-                    .context("checking whether a hold in the case has the name already")
-            })?;
-        let incomplete = |why: String| {
-            PurviewError::HoldPrecheckFailed(format!(
-                "the hold list of case {} cannot be read in full, so it cannot be shown that no \
-                 hold has the name: {why}; nothing was sent",
-                case.id
-            ))
-        };
-        let items = match failure {
-            Some(error) if error.is_token_unavailable() => return Err(error),
-            Some(error) => {
-                return Err(incomplete(format!(
-                    "a read failed ({})",
-                    super::case::failure_text(&error)
-                )))
-            }
-            None => listing
-                .complete()
-                .map_err(|error| incomplete(error.to_string()))?,
-        };
-        let listed = items.len();
-        let unusable = items
-            .iter()
-            .filter(|item| !item["id"].as_str().is_some_and(|id| !id.trim().is_empty()))
-            .count();
-        if unusable > 0 {
-            return Err(PurviewError::HoldPrecheckFailed(format!(
-                "{unusable} entries of the hold list of case {} have no usable id, so the list \
-                 cannot be trusted to show every hold; nothing was sent",
-                case.id
-            )));
-        }
-        let (matches, unreadable) = split_by_name(items, &name);
-        if unreadable > 0 {
-            return Err(PurviewError::HoldPrecheckFailed(format!(
-                "{unreadable} entries of the hold list of case {} have a display name that cannot \
-                 be read, so it cannot be shown that none has the name; nothing was sent",
-                case.id
-            )));
-        }
-        if !matches.is_empty() {
-            let holds: Vec<HoldRecord> = matches
-                .into_iter()
-                .filter_map(HoldRecord::from_value)
-                .collect();
-            return Err(PurviewError::HoldNameInUse {
-                status: 0,
-                message: format!(
-                    "{} in case {} already {} the hold name; nothing was sent: {}. Choose \
-                     another --name",
-                    if holds.len() == 1 {
-                        "a hold".to_owned()
-                    } else {
-                        format!("{} holds", holds.len())
-                    },
-                    case.id,
-                    if holds.len() == 1 { "has" } else { "have" },
-                    hold_candidates(&holds)
-                ),
-            });
-        }
+        let listed = name_free(preflight, case.id, &name).await?;
         let list = self.intended(preflight).await?;
         let mut description = with_marker(rendered, &naming.marker);
         if !description.is_empty() {
@@ -709,6 +718,56 @@ impl WriteCommand for HoldCreate {
             list,
         });
         Ok(Planned::Write(plan))
+    }
+
+    /// The case, its hold names and the people again, after approval: the
+    /// case must still be active, no hold in it may have taken the name
+    /// (`HoldNameInUse`), and the directory must still give each person as
+    /// the plan's hold list holds them. Anything else is `HoldChanged`; a
+    /// broken sign-in stays its own error.
+    async fn recheck(&mut self, preflight: &mut Preflight<'_>) -> Result<()> {
+        let Some(planned) = self.planned.clone() else {
+            return Err(PurviewError::message(
+                "hold create was approved without a plan",
+            ));
+        };
+        let case = planned.case;
+        let changed = |what: String| {
+            PurviewError::HoldChanged(format!(
+                "case {case} changed after the plan was shown ({what}); nothing was sent. Run \
+                 the command again to see a new plan"
+            ))
+        };
+        active_case(preflight, &CaseKey::Id(case), "no hold can be placed in it")
+            .await
+            .map_err(|error| {
+                changed_unless_token(error, |error| match error {
+                    PurviewError::CaseNotActive(_) => changed("it is no longer active".to_owned()),
+                    error => changed(format!("the case could not be read again: {error}")),
+                })
+            })?;
+        name_free(preflight, case, &planned.name)
+            .await
+            .map_err(|error| {
+                changed_unless_token(error, |error| match error {
+                    PurviewError::HoldNameInUse { .. } => error,
+                    error => changed(format!("its hold list could not be checked again: {error}")),
+                })
+            })?;
+        let list = self.intended(preflight).await.map_err(|error| {
+            changed_unless_token(error, |error| {
+                changed(format!(
+                    "the directory lookup of the people after approval did not succeed: {error}"
+                ))
+            })
+        })?;
+        if list != planned.list {
+            return Err(changed(
+                "the directory no longer gives each --person as the plan's hold list holds them"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// A 409 `Conflict` on the create: a hold in another case has the

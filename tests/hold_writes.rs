@@ -1745,3 +1745,84 @@ async fn a_digest_mismatch_names_hold_create_among_the_time_named_writes() {
     let message = run.json()["error"]["message"].to_string();
     assert!(message.contains("hold create"), "{message}");
 }
+
+#[tokio::test]
+async fn another_listed_mailbox_still_absent_after_the_add_exits_4() {
+    let mut record = two_person_hold(None);
+    record["description"] = json!(format!(
+        "Placed. {MARKER} [[purview-hold-sources v1: mailbox {ALEX_ID} {ALEX}; \
+         mailbox {SAM_ID} {SAM}; mailbox 00000000-0000-4000-8000-000000000073 \
+         kim@contoso.example]]"
+    ));
+    let (harness, run) = add_with(record, "applied", true, |args| args, &[]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    assert_eq!(writes(&harness).await.len(), 1);
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(
+        reasons.contains("mailbox #3 of the hold list is absent"),
+        "{reasons}"
+    );
+}
+
+#[tokio::test]
+async fn a_conflicting_read_with_the_sites_unread_is_not_called_complete() {
+    let harness = signed_in().await;
+    ready_to_add_without_sites(&harness, two_person_hold(None)).await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("/siteSources")))
+        .respond_with(json_response(200, page(Vec::new())))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("/siteSources")))
+        .respond_with(json_response(
+            403,
+            json!({"error": {"code": "Forbidden", "message": "x"}}),
+        ))
+        .with_priority(2)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(200, page(vec![user_source(ALEX, "applied")])))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    let mut sam = user_source(SAM, "applying");
+    sam["includedSources"] = json!("mailbox,site");
+    sam["siteWebUrl"] = json!("https://contoso-my.sharepoint.example/personal/sam_contoso_example");
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![user_source(ALEX, "applied"), sam]),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(201, user_source(SAM, "applied")))
+        .mount(&harness.graph)
+        .await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(reasons.contains("shows it conflicting"), "{reasons}");
+    assert!(
+        reasons.contains("a read of the hold's user sources"),
+        "{reasons}"
+    );
+    assert!(!reasons.contains("a complete read"), "{reasons}");
+}
+
+/// `ready_to_add` without its site-source mock, for a test that mounts its
+/// own.
+async fn ready_to_add_without_sites(harness: &Harness, record: Value) {
+    case(harness).await;
+    get(harness, &holds_path(), page(vec![record.clone()])).await;
+    get(harness, &hold_path(""), record).await;
+    person(harness, SAM, SAM_ID).await;
+}

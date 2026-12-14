@@ -233,6 +233,16 @@ enum QueryWanted<'a> {
     Listed,
 }
 
+/// What a read after the requests covered, for a reason's wording: a
+/// complete read only when both source lists reached their last pages.
+fn read_text(read: &ReadBack) -> &'static str {
+    if read.users.is_some() && read.sites.is_some() {
+        "a complete read of the hold's sources"
+    } else {
+        "a read of the hold's user sources (the site sources could not be read in full)"
+    }
+}
+
 /// The reasons and fields of a hold's result, from the read after its
 /// requests (`docs/SPEC.md` section 3.5, "Result"): the policy's own state,
 /// its scope, its query, and the sources the list does not hold. Adds
@@ -1359,11 +1369,30 @@ impl WriteCommand for HoldSourceAdd {
             reasons.push(json!({
                 "code": "SourcesIncomplete",
                 "message": format!(
-                    "Graph accepted {label} (HTTP {}), but a complete read of the hold's sources \
-                     shows it {read_back}",
-                    response.status
+                    "Graph accepted {label} (HTTP {}), but {} shows it {read_back}",
+                    response.status,
+                    read_text(&read)
                 ),
             }));
+        }
+        // The hold holds only what it reads: every other source of its list
+        // must read present too (`docs/safety.md`, "Placing a hold").
+        for (at, other) in listed.iter().enumerate() {
+            let state = other["state"].as_str().unwrap_or("unread");
+            if at == planned.index || state == "present" {
+                continue;
+            }
+            let other_label = planned.list.label(at);
+            let message = if state == "unread" {
+                format!("{other_label} of the hold list could not be shown present")
+            } else {
+                format!(
+                    "{other_label} of the hold list is {state} in {}; 'purview hold source add' \
+                     adds a listed source that is absent",
+                    read_text(&read)
+                )
+            };
+            reasons.push(json!({"code": "SourcesIncomplete", "message": message}));
         }
         for removed in
             holds::removed_since(&planned.scope, read.users.as_deref(), read.sites.as_deref())

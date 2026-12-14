@@ -190,6 +190,34 @@ pub fn shown_rows(session: &Session<'_>, rows: Vec<Vec<String>>) -> Vec<Vec<Stri
         .collect()
 }
 
+/// `resolve_case` with no notice of a match by name, for a write command:
+/// a later failure under `--json` must leave stderr empty, so its plan's
+/// preflight says it instead (`active_case_line`, `matched_line`).
+pub async fn resolve_case_quietly(
+    graph: &GraphClient,
+    key: &CaseKey,
+    log: &mut (dyn Write + Send),
+) -> Result<CaseRef> {
+    let (id, _) = case_id_quietly(graph, key, log).await?;
+    resolve_case(graph, &CaseKey::Id(id), log).await
+}
+
+/// A write plan's preflight line for an active case: a case given by name
+/// says it was matched by name, which `case_id` would otherwise write to
+/// stderr.
+pub(crate) fn active_case_line(case: CaseId, key: &CaseKey) -> Value {
+    Value::String(match key {
+        CaseKey::Name(_) => format!("case {case}: active, matched by its display name"),
+        CaseKey::Id(_) => format!("case {case}: active"),
+    })
+}
+
+/// A write plan's preflight line saying that `what` (`case` or `search`)
+/// was matched by its display name.
+pub(crate) fn matched_line(what: &str, id: impl std::fmt::Display) -> Value {
+    Value::String(format!("{what} {id}: matched by its display name"))
+}
+
 /// The case a `<case>` argument names, read from Graph. A name is first
 /// matched exactly against every case, whatever its status, so the case
 /// list must reach its last page; several matches fail with
@@ -267,8 +295,29 @@ pub(crate) fn case_status(status: &CaseStatus) -> String {
 }
 
 /// The search a `<search>` argument names within the case, read from
-/// Graph, by the same rules as `resolve_case`.
+/// Graph, by the same rules as `resolve_case`: a single match by name
+/// prints a notice on `log` before the search is read.
 pub async fn resolve_search(
+    graph: &GraphClient,
+    case: CaseId,
+    key: &SearchKey,
+    log: &mut (dyn Write + Send),
+) -> Result<SearchRef> {
+    let id = match key {
+        SearchKey::Id(id) => *id,
+        SearchKey::Name(name) => {
+            let id = match_search_name(graph, case, name, log).await?;
+            let _ = writeln!(log, "notice: matched search {id} by its display name");
+            id
+        }
+    };
+    read_search(graph, case, id, log).await
+}
+
+/// `resolve_search` with no notice of a match by name, for a write
+/// command: a later failure under `--json` must leave stderr empty, so
+/// its plan's preflight says it instead (`matched_line`).
+pub async fn resolve_search_quietly(
     graph: &GraphClient,
     case: CaseId,
     key: &SearchKey,
@@ -278,6 +327,16 @@ pub async fn resolve_search(
         SearchKey::Id(id) => *id,
         SearchKey::Name(name) => match_search_name(graph, case, name, log).await?,
     };
+    read_search(graph, case, id, log).await
+}
+
+/// The search `id`, read from Graph, which must answer with that search.
+async fn read_search(
+    graph: &GraphClient,
+    case: CaseId,
+    id: SearchId,
+    log: &mut (dyn Write + Send),
+) -> Result<SearchRef> {
     let body = graph
         .get(&ReadRoute::Search(case, id), &Query::new(), log)
         .await?;
@@ -317,15 +376,7 @@ async fn match_search_name(
             "no search in case {case} has that display name, which must match exactly; 'purview \
              search list {case}' lists them"
         ))),
-        [only] => {
-            let search = SearchRef::new(only.clone())?;
-            let _ = writeln!(
-                log,
-                "notice: matched search {} by its display name",
-                search.id
-            );
-            Ok(search.id)
-        }
+        [only] => Ok(SearchRef::new(only.clone())?.id),
         several => Err(PurviewError::AmbiguousSearch(format!(
             "{} searches in case {case} have that display name; pass the id of one: {}",
             several.len(),

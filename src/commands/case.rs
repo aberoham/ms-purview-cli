@@ -792,12 +792,14 @@ fn ownership(
     }
 }
 
-/// The case, which must be active.
+/// The case, which must be active. A match by name writes no notice: a
+/// later failure under `--json` must leave stderr empty, so the plan's
+/// preflight says it instead.
 async fn active_case(
     preflight: &mut Preflight<'_>,
     key: &CaseKey,
 ) -> Result<crate::model::valid::CaseRef> {
-    let case = super::resolve_case(preflight.graph, key, preflight.log)
+    let case = super::resolve_case_quietly(preflight.graph, key, preflight.log)
         .await
         .map_err(|error| match error {
             PurviewError::CaseNotFound(_) | PurviewError::AmbiguousCase(_) => error,
@@ -848,7 +850,12 @@ impl WriteCommand for CaseClose {
             .filter(|name| !crate::output::sanitize(name).trim().is_empty())
             .unwrap_or_else(|| case.id.to_string());
         let mut lines = vec![
-            Value::String(format!("case {} is active", case.id)),
+            Value::String(match self.key {
+                CaseKey::Name(_) => {
+                    format!("case {} is active, matched by its display name", case.id)
+                }
+                CaseKey::Id(_) => format!("case {} is active", case.id),
+            }),
             Value::String(format!("ownership: {}", ownership.text())),
         ];
         lines.extend(

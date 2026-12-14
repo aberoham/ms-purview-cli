@@ -191,6 +191,7 @@ impl WriteCommand for Estimate {
             narrowed,
             uncommon,
             sources,
+            ..
         } = checked.clone();
         // With --after-running, the list the wait read last.
         let active = match listed {

@@ -1924,3 +1924,243 @@ async fn expect_digest_holds_source_add_to_the_planned_request() {
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert_eq!(writes(&harness).await.len(), 1);
 }
+
+// A case and a search given by name: the match is said in the plan's
+// preflight and never written to stderr, so that a failure under `--json`
+// leaves stderr empty.
+
+/// The case's display name in `cases-list.json`.
+const CASE_NAME: &str = "Records research - Orders review";
+/// The search's display name in `search_record`.
+const SEARCH_NAME: &str = "named";
+
+/// The case list and the case's search list, for a match by name.
+async fn lists_for_names(harness: &Harness, description: Option<&str>) {
+    get(
+        harness,
+        CASES,
+        graph_fixture("cases-list.json", &harness.graph.uri()),
+    )
+    .await;
+    get(
+        harness,
+        &searches_path(),
+        page(vec![search_record(description)]),
+    )
+    .await;
+}
+
+/// A tenant-wide search with a narrowed query, for the actions.
+fn tenant_search() -> Value {
+    let mut record = search_record(None);
+    record["contentQuery"] = json!("\"orders-api\"");
+    record
+}
+
+/// The case and search reads of the action preflight for `tenant_search`.
+async fn tenant_preflight(harness: &Harness) {
+    get(harness, &searches_path(), page(vec![tenant_search()])).await;
+    let search = format!("{CASES}/{CASE}/searches/{SEARCH}");
+    get(harness, &search, tenant_search()).await;
+    for empty in [
+        "custodianSources",
+        "noncustodialSources",
+        "additionalSources",
+    ] {
+        get(harness, &format!("{search}/{empty}"), page(Vec::new())).await;
+    }
+    get(
+        harness,
+        &format!("{CASES}/{CASE}/operations"),
+        page(Vec::new()),
+    )
+    .await;
+}
+
+async fn forbidden(harness: &Harness, at: &str) {
+    Mock::given(method("GET"))
+        .and(path(at))
+        .respond_with(json_response(
+            403,
+            json!({"error": {"code": "Forbidden", "message": "x"}}),
+        ))
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+}
+
+fn matched(what: &str, id: &str) -> Value {
+    json!(format!("{what} {id}: matched by its display name"))
+}
+
+#[tokio::test]
+async fn source_add_by_names_writes_no_notice_when_a_later_read_fails() {
+    let harness = signed_in().await;
+    lists_for_names(&harness, Some(&alex_and_site())).await;
+    get(
+        &harness,
+        &format!("{CASES}/{CASE}"),
+        graph_fixture("case-get.json", &harness.graph.uri()),
+    )
+    .await;
+    get(
+        &harness,
+        &format!("{CASES}/{CASE}/searches/{SEARCH}"),
+        search_record(Some(&alex_and_site())),
+    )
+    .await;
+    forbidden(&harness, &sources_path(SEARCH)).await;
+    let run = harness
+        .run(&[
+            "search",
+            "source",
+            "add",
+            CASE_NAME,
+            SEARCH_NAME,
+            "--site",
+            SITE,
+            "--json",
+            "--yes",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "SourcesUnverified");
+    assert_eq!(run.stderr(), "");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn source_add_by_names_says_both_matches_in_the_plan() {
+    let harness = signed_in().await;
+    lists_for_names(&harness, Some(&alex_and_site())).await;
+    ready_for_add(
+        &harness,
+        Some(&alex_and_site()),
+        vec![user_source(ALEX_ID, ALEX)],
+        Vec::new(),
+    )
+    .await;
+    let run = harness
+        .run(&[
+            "search",
+            "source",
+            "add",
+            CASE_NAME,
+            SEARCH_NAME,
+            "--site",
+            SITE,
+            "--json",
+            "--dry-run",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.stderr(), "");
+    let preflight = &run.json()["results"]["plan"]["preflight"];
+    assert_eq!(
+        preflight[0],
+        format!("case {CASE}: active, matched by its display name")
+    );
+    assert_eq!(preflight[1], matched("search", SEARCH));
+    // Given by id, neither line is there.
+    let run = harness
+        .run(&[
+            "search",
+            "source",
+            "add",
+            CASE,
+            SEARCH,
+            "--site",
+            SITE,
+            "--json",
+            "--dry-run",
+        ])
+        .await;
+    let preflight = &run.json()["results"]["plan"]["preflight"];
+    assert_eq!(preflight[0], format!("case {CASE}: active"));
+    assert!(!preflight.to_string().contains("matched"), "{preflight}");
+}
+
+/// `estimate`, `report` and `export create` on the case and search by
+/// name, with `extra` after them.
+fn actions_by_name<'a>(extra: &[&'a str]) -> Vec<Vec<&'a str>> {
+    [
+        vec!["estimate", CASE_NAME, SEARCH_NAME, "--no-wait"],
+        vec![
+            "report",
+            CASE_NAME,
+            SEARCH_NAME,
+            "--no-teams-context",
+            "--allow-large",
+            "--reason",
+            "no estimate in the test",
+            "--no-wait",
+        ],
+        vec![
+            "export",
+            "create",
+            CASE_NAME,
+            SEARCH_NAME,
+            "--no-teams-context",
+            "--allow-large",
+            "--reason",
+            "no estimate in the test",
+            "--no-wait",
+        ],
+    ]
+    .into_iter()
+    .map(|mut args| {
+        args.push("--json");
+        args.extend_from_slice(extra);
+        args
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn actions_by_names_write_no_notice_when_a_later_read_fails() {
+    for args in actions_by_name(&["--yes"]) {
+        let harness = signed_in().await;
+        get(
+            &harness,
+            CASES,
+            graph_fixture("cases-list.json", &harness.graph.uri()),
+        )
+        .await;
+        tenant_preflight(&harness).await;
+        forbidden(
+            &harness,
+            &format!("{CASES}/{CASE}/searches/{SEARCH}/custodianSources"),
+        )
+        .await;
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{args:?}: {}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "ScopeUnverified", "{args:?}");
+        assert_eq!(run.stderr(), "", "{args:?}");
+        assert!(writes(&harness).await.is_empty(), "{args:?}");
+    }
+}
+
+#[tokio::test]
+async fn actions_by_names_say_both_matches_in_the_plan() {
+    for args in actions_by_name(&["--dry-run"]) {
+        let harness = signed_in().await;
+        get(
+            &harness,
+            CASES,
+            graph_fixture("cases-list.json", &harness.graph.uri()),
+        )
+        .await;
+        tenant_preflight(&harness).await;
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 0, "{args:?}: {}", run.stdout());
+        assert_eq!(run.stderr(), "", "{args:?}");
+        let preflight = &run.json()["results"]["plan"]["preflight"];
+        assert_eq!(preflight[0], matched("case", CASE), "{args:?}");
+        assert_eq!(preflight[1], matched("search", SEARCH), "{args:?}");
+        assert_eq!(
+            preflight[2],
+            format!("search {SEARCH}: dataSourceScopes allTenantMailboxes"),
+            "{args:?}"
+        );
+    }
+}

@@ -836,3 +836,49 @@ async fn expect_digest_holds_the_close_to_the_planned_request() {
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert_eq!(writes(&harness).await.len(), 1);
 }
+
+/// The case list, for a case given by its name.
+async fn mount_case_list(harness: &Harness) {
+    Mock::given(method("GET"))
+        .and(path(CASES))
+        .respond_with(json_response(200, page(vec![case("active", MARKED)])))
+        .mount(&harness.graph)
+        .await;
+}
+
+#[tokio::test]
+async fn a_case_given_by_name_writes_no_notice_when_a_later_check_fails() {
+    let harness = signed_in().await;
+    mount_case_list(&harness).await;
+    mount_case(&harness, &[case("active", MARKED)]).await;
+    let entry = json!({"id": "00000000-0000-4000-8000-000000000071"});
+    mount_holds(&harness, &[("legalHolds", page(vec![entry]))]).await;
+    mount_close(&harness, ResponseTemplate::new(204)).await;
+    let run = harness
+        .run(&["case", "close", CASE_NAME, "--json", "--yes"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "CaseHasHolds");
+    assert_eq!(run.stderr(), "");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_case_given_by_name_is_said_in_the_plan() {
+    let harness = ready(&[]).await;
+    mount_case_list(&harness).await;
+    let run = harness
+        .run(&["case", "close", CASE_NAME, "--json", "--dry-run"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.stderr(), "");
+    assert_eq!(
+        run.json()["results"]["plan"]["preflight"][0],
+        format!("case {CASE} is active, matched by its display name")
+    );
+    let run = harness.run(&close(&["--json", "--dry-run"])).await;
+    assert_eq!(
+        run.json()["results"]["plan"]["preflight"][0],
+        format!("case {CASE} is active")
+    );
+}

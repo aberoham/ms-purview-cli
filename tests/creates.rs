@@ -923,7 +923,7 @@ async fn a_case_that_is_not_active_is_refused() {
 }
 
 #[tokio::test]
-async fn a_case_named_by_its_display_name_is_resolved() {
+async fn a_case_named_by_its_display_name_is_resolved_and_said_in_the_plan() {
     let harness = ready_for_search(created_search(QUERY)).await;
     mount_get(
         &harness,
@@ -935,14 +935,49 @@ async fn a_case_named_by_its_display_name_is_resolved() {
     args[2] = "Records research - Orders review";
     let run = harness.run(&args).await;
     assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    let plan = &run.json()["plan"];
     assert_eq!(
-        run.json()["plan"]["path"],
+        plan["path"],
         format!("/security/cases/ediscoveryCases/{CASE}/searches")
     );
+    // The match is in the plan's preflight, not on stderr.
     assert_eq!(
-        run.stderr(),
-        format!("notice: matched case {CASE} by its display name\n")
+        plan["preflight"][0],
+        format!("case {CASE}: active, matched by its display name")
     );
+    assert_eq!(run.stderr(), "");
+}
+
+#[tokio::test]
+async fn a_case_named_by_its_display_name_writes_no_notice_when_a_later_read_fails() {
+    let harness = signed_in().await;
+    mount_get(
+        &harness,
+        CASES,
+        graph_fixture("cases-list.json", &harness.graph.uri()),
+    )
+    .await;
+    mount_get(
+        &harness,
+        &format!("{CASES}/{CASE}"),
+        graph_fixture("case-get.json", &harness.graph.uri()),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path(searches_path()))
+        .respond_with(json_response(
+            403,
+            json!({"error": {"code": "Forbidden", "message": "x"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    let mut args = search_create(&["--json", "--yes"]);
+    args[2] = "Records research - Orders review";
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "Forbidden");
+    assert_eq!(run.stderr(), "");
+    assert!(writes(&harness).await.is_empty());
 }
 
 #[tokio::test]

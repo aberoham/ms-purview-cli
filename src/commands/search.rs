@@ -12,10 +12,10 @@ use crate::safety::{SeriesOutcome, SourceSend};
 use crate::sources::{Intended, IntendedList, SiteUrl};
 
 use super::{
-    candidates, case_id, case_status, check_sent_text, cut, date_text, reconcile_notes,
-    resolve_case, resolve_search, sent_text, shown, shown_fields, split_by_name, time_text,
-    unreadable_names, warn_incomplete, warn_source_incomplete, warn_unreadable, with_marker,
-    Produced, Session,
+    active_case_line, candidates, case_id, case_status, check_sent_text, cut, date_text,
+    matched_line, reconcile_notes, resolve_case_quietly, resolve_search, resolve_search_quietly,
+    sent_text, shown, shown_fields, split_by_name, time_text, unreadable_names, warn_incomplete,
+    warn_source_incomplete, warn_unreadable, with_marker, Produced, Session,
 };
 use crate::error::{PurviewError, Result};
 use crate::graph::WriteResponse;
@@ -844,7 +844,7 @@ impl WriteCommand for SearchCreate {
         // The description is checked before any read, so that a marker in
         // it is refused before the directory is asked.
         self.description(&naming, &preflight.account.email, overridden, None)?;
-        let case = resolve_case(preflight.graph, &self.case, preflight.log).await?;
+        let case = resolve_case_quietly(preflight.graph, &self.case, preflight.log).await?;
         if case.record.status != CaseStatus::Active {
             return Err(PurviewError::CaseNotActive(format!(
                 "case {} is {}, not active, and a search can be added only to an active case; \
@@ -993,7 +993,7 @@ impl WriteCommand for SearchCreate {
             }
         };
         let mut preflight_lines = vec![
-            Value::String(format!("case {}: active", case.id)),
+            active_case_line(case.id, &self.case),
             Value::String(format!(
                 "searches listed in the case: {listed}; none has this name"
             )),
@@ -1334,7 +1334,7 @@ impl WriteCommand for SourceAdd {
     }
 
     async fn plan(&mut self, preflight: &mut Preflight<'_>) -> Result<Planned> {
-        let case = resolve_case(preflight.graph, &self.case, preflight.log).await?;
+        let case = resolve_case_quietly(preflight.graph, &self.case, preflight.log).await?;
         if case.record.status != CaseStatus::Active {
             return Err(PurviewError::CaseNotActive(format!(
                 "case {} is {}, not active, so no source can be added to its searches; nothing \
@@ -1343,7 +1343,8 @@ impl WriteCommand for SourceAdd {
                 case_status(&case.record.status)
             )));
         }
-        let search = resolve_search(preflight.graph, case.id, &self.search, preflight.log).await?;
+        let search =
+            resolve_search_quietly(preflight.graph, case.id, &self.search, preflight.log).await?;
         let list = match crate::sources::find(search.record.description.as_deref()) {
             crate::sources::Found::One(list) => list,
             crate::sources::Found::None => {
@@ -1420,8 +1421,11 @@ impl WriteCommand for SourceAdd {
              from a search."
                 .to_owned(),
         ];
-        let preflight_lines = vec![
-            Value::String(format!("case {}: active", case.id)),
+        let mut preflight_lines = vec![active_case_line(case.id, &self.case)];
+        if matches!(self.search, SearchKey::Name(_)) {
+            preflight_lines.push(matched_line("search", search.id));
+        }
+        preflight_lines.extend([
             Value::String(format!(
                 "search {}: intended list of {}",
                 search.id,
@@ -1432,7 +1436,7 @@ impl WriteCommand for SourceAdd {
                 items.len(),
                 list.label(index)
             )),
-        ];
+        ]);
         self.planned = Some((case.id, search.id, list, index));
         Ok(Planned::Write(WritePlan::new(PlanInput {
             command: "search source add",

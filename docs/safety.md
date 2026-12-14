@@ -689,7 +689,10 @@ review set's name typed at a terminal, or `--yes`; with partially indexed items 
 the size compared covers them too, or the command refuses, and the size limit is
 overridden only with `--allow-large` and a reason. `review-set export` always needs an active
 case, and refuses while an export is already running unless `--allow-concurrent` is
-given (which overrides only that refusal); it reads the review set again after approval, and
+given (which overrides only that refusal). It also refuses while an add to that review
+set, or one whose review set cannot be read, has not finished, since the set's content is
+still changing; `--after-running` waits for it, and `--allow-concurrent` does not override
+it. It reads the review set again after approval, makes both checks again, and
 downloads nothing unless the operation Graph names is a review-set export of that set with
 the planned name; it then downloads the summary and load files only, until a live check
 shows the layout. A `Location` header the tool does not accept stops either command, with

@@ -592,12 +592,22 @@ The hold is then read by its id, and an answer with another id is refused.
   users delete, is kept until the hold is released; that content that does not match is
   cleared every seven to fourteen days, except where more than five holds apply to a
   location, and that partially indexed items are always kept (Microsoft's hold guidance);
-  that a query-based hold needs a higher licence tier; and, when the query relies on
-  keywords rather than dates, participants or item types, that keyword conditions do not
-  apply reliably to encrypted or partially indexed items. The query's digest is recorded
+  that a query-based hold needs a higher licence tier; and, when the query holds any word,
+  phrase or `subject:` (excluded ones included) rather than only dates, addresses or item
+  types, that keyword conditions do not apply reliably to encrypted or partially indexed
+  items. `itemclass:`, and so `--exclude-copilot` and `--only-copilot`, is refused in a
+  hold's query until a search has shown what it does. A hold with a site or OneDrive
+  source (and so any hold with a `--team`) takes only `--term` and `--kql`: the other
+  query flags build mail properties, which do not select files, and the plan warns which
+  restrictions in a `--kql` query do not apply to files. The query's digest is recorded
   in the hold's list of intended sources. If the create's answer does not echo the query
   unchanged, no source is added and the command exits 4; the final read is checked the
   same way.
+- The hold's id is taken from the create's answer. The `Location` header of a hold
+  request is never followed: one live check found it naming a host other than Graph's.
+  The result reports each source's state from a read after the requests, never from a
+  request's answer, which in one live check said `applied` a minute before a read said
+  `notApplied`.
 - The plan lists every request and every source. For a hold without a query it says that
   all content, including items users delete, is kept until the hold is released; that the hold is listed in the case, on
   each held mailbox and in the tenant's hold reporting; and that it may take up to 24 hours
@@ -695,8 +705,13 @@ still changing; `--after-running` waits for it, and `--allow-concurrent` does no
 it. It reads the review set again after approval, makes both checks again, and
 downloads nothing unless the operation Graph names is a review-set export of that set with
 the planned name; it then downloads the summary and load files only, until a live check
-shows the layout. A `Location` header the tool does not accept stops either command, with
-the candidate operations shown and nothing downloaded. The allow list grows by three `POST`s, and two more if saved queries and tags are
+shows the layout. A `Location` header the tool does not accept, or an operation that is
+not the one sent (another action, review set, search or output name, or one whose review
+set cannot be read), stops either command with exit 1, nothing downloaded, and the
+`operation list` command to run; only an unclear outcome lists candidate operations, and
+they are shown, never used. `review-set add` reads the search's latest estimate again
+after approval and repeats the size check. Review-set names and export names are tenant
+text, wrapped by `--wrap-untrusted`. The allow list grows by three `POST`s, and two more if saved queries and tags are
 built; no route updates or deletes a review set or a query, and the tool never sends
 `purgeData`.
 

@@ -2205,7 +2205,8 @@ Places one hold policy and adds every named source to it under one approval.
   portal. At least one source of
   any kind is required: a hold has no tenant-wide scope to fall back to (Docs), so a site
   alone holds that site and nothing else. A person's mailbox is a `userSource` with the
-  user's `mail`; a team's group mailbox is a `userSource` with the group's mail; a OneDrive
+  user's `mail` (a read user source's own `id` is not the user's object id, Observed, PR
+  8.0a, so sources are matched by address, never by id); a team's group mailbox is a `userSource` with the group's mail; a OneDrive
   (looked up through `mySite`, never typed) and a site are `siteSource`s. `--team` ships
   only if PR 8.0c observes Graph accepting a group mailbox as a hold's `userSource` and
   reading it back usably, and `--with-onedrive` and `--site` only if PR 8.0b does the same
@@ -2235,16 +2236,37 @@ Places one hold policy and adds every named source to it under one approval.
   items; and conditions other than date, participant and type do not apply reliably to
   encrypted or partially indexed items. The plan therefore shows the query, says that
   content outside it is not kept except in a location where more than five holds apply
-  and except partially indexed items, which are always kept, and warns more strongly when the query relies on
-  keywords: a word or phrase outside a `NOT`, or any restriction other than
-  `participants:`, `from:`, `sent`, `date`, `kind:` and `itemclass:` (section 6.10). The
-  query's SHA-256 is recorded in the hold's intended list (below), so that `hold source
+  and except partially indexed items, which are always kept, and warns more strongly when
+  the query relies on keywords: any word or phrase, and any `subject:` restriction,
+  anywhere in the query, under a `NOT` included, since an excluding keyword decides what
+  is cleared as much as an including one does (Derived). Only `participants:`, `from:`,
+  `to:`, `cc:`, `bcc:`, `sent`, `date` and `kind:` count as the reliable conditions
+  (section 6.10).
+  - `itemclass:` is refused in a hold's query, whether from `--exclude-copilot`,
+    `--only-copilot` or `--kql`, before sign-in (`HoldQueryRefused`, naming the flag and the construct),
+    until #34 observes what the restriction does in a search: a hold that clears what it
+    was meant to keep cannot be undone, and a search can be rerun (settled in this
+    design's review; `docs/api-notes.md`, #34).
+  - A hold with any `--site` or `--with-onedrive` source, and so every hold with a
+    `--team`, takes only `--term` and `--kql` as query flags; `--participant`,
+    `--exclude-from`, `--kind`, `--since` and `--until` are refused before sign-in
+    (`HoldQueryRefused`, naming the flag), because they build `participants:`, `from:`,
+    `kind:` and `sent` restrictions, which are properties of mail and do not apply to
+    documents (Docs, Purview's keyword query reference lists them as email properties).
+    The plan of such a hold warns that `sent`, `participants:`, `from:`, `to:`, `cc:`,
+    `bcc:` and `kind:` in a `--kql` query do not select files, and that a date range over
+    both mail and files is written `--kql 'date>=…'` (Docs: the Date condition covers a
+    message's sent or received date and a document's last-modified date). How a hold
+    applies a query to a site is Not checked until PR 8.0b, which places one.
+
+  The query's SHA-256 is recorded in the hold's intended list (below), so that `hold source
   add` can tell that the hold still holds what its plan showed. The create's answer must
-  echo the `contentQuery` sent, byte for byte (blank or absent when none was sent), and so
-  must the read after the series; anything else stops the series before any source is
-  sent, or is an exit-4 reason after it (`QueryChanged`, "Sending" and "Result" below),
-  since the hold would not hold what was approved (Graph echoed a search's query unchanged, Observed, PR 2.2; a hold's echo
-  is Not checked until PR 8.0a).
+  echo the `contentQuery` sent, byte for byte (an empty string or absent when none was
+  sent), and so must the read after the series; anything else stops the series before any
+  source is sent, or is an exit-4 reason after it (`QueryChanged`, "Sending" and "Result"
+  below), since the hold would not hold what was approved. A hold's create echoed a query
+  byte for byte, and gave `contentQuery` as an empty string when none was sent (Observed,
+  PR 8.0a, `docs/api-notes.md`).
 - **The case.** Any active case; the tool does not require that it created the case.
 - **Name and description.** `--name`, or `naming.hold_name`; `--description`, or
   `naming.hold_description` (section 5.5). `naming.marker` is added to the description when
@@ -2289,8 +2311,12 @@ Places one hold policy and adds every named source to it under one approval.
   the human plan of a run without `--name` prints the `--name` and `--expect-digest` to give
   a later run (section 6.2).
 - **Sending.** The create, then each source in order, from the
-  runner's one `send_write` call. `{hold}` is bound to the `id` of the create's answer,
-  checked as a `HoldId`; a create without a usable id stops the series and exits 4. Before
+  runner's one `send_write` call. `{hold}` is bound to the `id` of the create's answer
+  body, checked as a `HoldId`; a create without a usable id stops the series and exits 4.
+  The `Location` header of the create and of each source request is never read or
+  followed: in PR 8.0a it named a host other than Graph's origin, in key form with
+  `ediscoverycases` in lower case (Observed), so section 4.4's rule would refuse it, and
+  section 4.4 allows no request outside the Graph origin. Before
   `{hold}` is bound, the answer's `contentQuery` is compared with the one sent (blank or
   absent when none was sent); a mismatch stops the series there, with no source request
   sent, and exits 4 with `QueryChanged` and the hold's id, so that no source is placed
@@ -2298,7 +2324,10 @@ Places one hold policy and adds every named source to it under one approval.
   holds nothing, and `hold release` removes it.
 - **Result.** The policy as read once after the series, with `sourceOutcomes` as for
   `search create`: `{"source": "mailbox #1", "sent", "status"?, "code"?, "readBack",
-  "holdStatus"}`, and `effective`. The result fails closed: it exits 0 only when every
+  "holdStatus"}`, and `effective`. `holdStatus` and every state below come from that read,
+  never from a source request's answer: in PR 8.0a a user source's `201` answer read
+  `holdStatus: applied`, and `hold get` a minute later read the same source `notApplied`
+  under a pending policy (Observed), so the answer is no evidence that the hold applies. The result fails closed: it exits 0 only when every
   source is present, the policy was read after the series, its scope is established,
   `status` is a string equal (ignoring ASCII case) to `Success` or `Pending`, `isEnabled`
   is `true`, `errors` is an empty array, and every source's `holdStatus` is a string among
@@ -2313,7 +2342,9 @@ Places one hold policy and adds every named source to it under one approval.
   and gives `purview hold get <case-id> --hold-id=<hold-id>` to check it later. Exit 0
   therefore means nothing reads as failed, not that the hold is effective.
 - **Unclear outcomes.** An unclear create lists the case's holds with the planned name, as
-  candidates, and exits 1 with `WriteOutcomeUnknown`. An unclear source request stops the series, reads the sources back and exits
+  candidates (by name, since a hold's `createdBy` cannot identify an account: in PR 8.0a
+  `createdBy.user.id` held the creator's display name and `displayName` was `null`,
+  Observed), and exits 1 with `WriteOutcomeUnknown`. An unclear source request stops the series, reads the sources back and exits
   4 as section 6.2's "Stopping part way" says.
 
 ##### `purview hold source add <case> --hold-id ID (--person ADDRESS [--onedrive] | --team TEAM | --site URL)` (write: create)
@@ -2567,9 +2598,10 @@ the case's `addToReviewSet` and `contentExport` operations for this set as `oper
 an add with its search's id (`ediscoveryAddToReviewSetOperation` has a `search`
 relationship, Docs), an export with its `reviewSetQuery` when it has one
 (`ediscoveryExportOperation` has no `search` relationship, Docs). An add whose `search`
-cannot be read is listed with `search: null` and a reason. `displayName`, `description`
-and each query's `displayName` and `contentQuery` sit under keys of
-`output::UNTRUSTED_KEYS`.
+cannot be read is listed with `search: null` and a reason. `displayName`, `description`,
+each query's `displayName` and `contentQuery`, and each export's `outputName` sit under
+keys of `output::UNTRUSTED_KEYS`; PR 10.1 adds `outputName` to that list, since another
+client's export name is tenant text.
 
 ##### `purview review-set create <case> --name NAME [--description TEXT]` (write: create)
 
@@ -2580,7 +2612,7 @@ description. The plan's effects say: "Creates an empty review set in the case. P
 says a review set cannot be deleted from its case (Docs)." An unclear outcome lists the
 review sets with the planned name as candidates and exits 1 with `WriteOutcomeUnknown`.
 
-##### `purview review-set add <case> --review-set-id ID <search> (--teams-context | --no-teams-context) [--include-partially-indexed] [--allow-large --reason TEXT] [--after-running | --allow-concurrent] [--wait-timeout DUR]` (write: action)
+##### `purview review-set add <case> --review-set-id ID <search> (--teams-context | --no-teams-context) [--include-partially-indexed] [--allow-generic] [--agreed-term TEXT]... [--allow-large] [--reason TEXT] [--after-running | --allow-concurrent] [--no-wait | [--wait-timeout DUR] [--poll-interval DUR]] [--no-download] [--out DIR] [--expect-digest HEX]` (write: action)
 
 `POST …/reviewSets/{set}/addToReviewSet` with `{"search": {"id": <search id>},
 "itemsToInclude": "searchHits"}` (with `,partiallyIndexed` under
@@ -2590,6 +2622,12 @@ review sets with the planned name as candidates and exits 1 with `WriteOutcomeUn
 parameter's type (Docs); the exact shape, and that `messageConversationExpansion` is the
 review set's form of an export's Teams context, are Assumptions until PR 10.0.
 
+- **Flags.** As for `report` (section 3.5, PR 2.4): `--allow-generic` and `--allow-large`
+  share one `--reason`, which either override needs and which needs one of them;
+  `--agreed-term` as for every action (section 6.3); `--no-wait`, the timing flags,
+  `--no-download`, `--out` and `--expect-digest`, with `estimate`'s conflicts. `--strict`
+  and `--profile` are not flags of the command: with `collection` unchecked and no report
+  parser for its files (below), there is nothing for them to act on until PR 10.0.
 - **Preflight.** The case is active; the review set is read by `--review-set-id`; the
   search goes through the action preflight of section 6.4 (`check_search`: its scope, its
   sources against its intended list, and the guard on its current query); active
@@ -2606,21 +2644,31 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   `--allow-large` with a non-blank `--reason`, as for `report`, and the plan records the
   reason.
 - **Plan.** The case, the review set (id, name), the search (id, name, query, sources),
-  the size compared and the body. Effects: "Copies the search's results into the review
+  the size compared and the body. The review set's and the search's names, the query and
+  the sources sit under keys of `output::UNTRUSTED_KEYS`, as in `report`'s plan, and the
+  plan is never marked `WritePlan::with_own_text`, since it holds text read from the
+  tenant. Effects: "Copies the search's results into the review
   set. Items cannot be removed from a review set, and the review set cannot be deleted
   (Docs)." Approval needs the review set's display name typed at a terminal, or `--yes`,
   because the add cannot be undone.
-- **Recheck.** After approval and before the request, the case, the review set and the
-  search are read again, with the search's preflight, and the duplicate-operation check is
-  made again (unless `--allow-concurrent`), as `report` rechecks; a change refuses and
-  nothing is sent.
+- **Recheck.** After approval and before the request, as `report` rechecks: the case (still
+  active), the review set (same id and `displayName`, else `ReviewSetChanged`) and the
+  search are read again, with the search's preflight; the search's latest estimate is read
+  again and the size check repeated, `unindexedItemsSize` included under
+  `--include-partially-indexed`, and a different estimate, size or verdict refuses with
+  `SearchChanged`; and the duplicate-operation check is made again (unless
+  `--allow-concurrent`). A change refuses and nothing is sent.
 - **Sending and after.** The one `POST`, then `ActionRun::after_send`: the operation from
   `Location` under section 4.4's rule (key or path form, the Graph origin, the case posted
-  to and a valid operation id; anything else is `UnexpectedLocation`, which stops the
-  command with nothing fetched and shows the reconciliation candidates below), the wait,
-  and the check that it is an `addToReviewSet` operation with add detail
-  (`ediscoveryAddToReviewSetOperation`) whose `reviewSet` and `search` are the ones sent,
-  or, while PR 10.0 has not shown those relationships readable, a refusal to download.
+  to and a valid operation id), the wait, and the check that it is an `addToReviewSet`
+  operation with add detail (`ediscoveryAddToReviewSetOperation`) whose `reviewSet` and
+  `search` are the ones sent. Anything else, a relationship that cannot be read included,
+  is `UnexpectedLocation`, as in `after_send` today: exit 1, nothing fetched, and the
+  error gives the `purview operation list <case>` command to find the operation by hand
+  (section 4.4); no candidates are read. A hold's `Location` named a host other than
+  Graph's in PR 8.0a (Observed), so a review-set action's may too (Assumption, for PR 10.0
+  to observe); such a header is `UnexpectedLocation`, and the operation is never read
+  through it.
 - **Evidence.** `evidence_files` gains one rule: for action `addToReviewSet` with add
   detail, the files of `reportFileMetadata` that are not content parts
   (`is_content_part`); for any other action and detail pair, nothing, as today. A file is
@@ -2631,11 +2679,13 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   uses the same rule, and `manifest.json` records the files with the operation's action,
   so that `parse`, `case record` and the PR 4.1 report lookup, whose rule names only
   `estimate`, `report` and `export`, never take one as a search's report.
-- **Unclear outcome.** As for `report`: candidates by `createdBy` and time
-  (`started_since`) over `addToReviewSet` operations, each read for its review set, then
-  exit 1 with `WriteOutcomeUnknown`. Candidates are only shown, never used.
+- **Unclear outcome.** As for `report`, when the `POST` itself has no clear answer
+  (`WriteOutcomeUnknown`): candidates by `createdBy` and time (`started_since`) over
+  `addToReviewSet` operations, each read for its review set, then exit 1. Candidates are
+  only shown, never used. Whether an operation's `createdBy` identifies the account is for
+  PR 10.0 to observe: a hold's did not (Observed, PR 8.0a).
 
-##### `purview review-set export <case> --review-set-id ID --name OUTPUT [--description TEXT] [--format msg|pst] [--after-running | --allow-concurrent] [--wait-timeout DUR]` (write: action)
+##### `purview review-set export <case> --review-set-id ID --name OUTPUT [--description TEXT] [--format msg|pst] [--after-running | --allow-concurrent] [--no-wait | [--wait-timeout DUR] [--poll-interval DUR]] [--no-download] [--out DIR] [--expect-digest HEX]` (write: action)
 
 `POST …/reviewSets/{set}/export` with `outputName`, `description` (holding
 `naming.marker`), `exportOptions: "originalFiles"` and `exportStructure` from `--format`
@@ -2644,7 +2694,9 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
 - **Preflight.** The case must be active (`CaseNotActive` otherwise); the review set is
   read by `--review-set-id`; active `contentExport` operations in the case block the plan
   (`ConcurrentOperation`), unless `--allow-concurrent`, and `--after-running` waits them
-  out, as for an export. Any `addToReviewSet` operation in the case that has not finished
+  out, as for an export. `--no-wait`, the timing flags, `--no-download`, `--out` and
+  `--expect-digest` are `export create`'s, with `estimate`'s conflicts; `--strict` is not a
+  flag until PR 10.0 shows a collection check. Any `addToReviewSet` operation in the case that has not finished
   also blocks the plan (`ReviewSetFilling`) when its `reviewSet` is this set or cannot be
   read, since the set's content is still changing; `--after-running` waits for it too,
   and `--allow-concurrent` does not override it.
@@ -2652,17 +2704,17 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   as it can be read: each `addToReviewSet` operation for the set with its search's latest
   estimate. Graph documents no count of a review set's items, so the plan says the total
   is not known; an add whose search cannot be read adds a line saying its size is not
-  shown. Effects: "Collects a copy of the items the review set holds when the export runs,
+  shown. The review set's name, the searches' names and queries, and any other export's
+  `outputName` sit under keys of `output::UNTRUSTED_KEYS`; the plan is not marked
+  `WritePlan::with_own_text`. Effects: "Collects a copy of the items the review set holds when the export runs,
   with their content, into export packages."
 - **Recheck.** After approval and before the request, the case (still active) and the
   review set (same id and name) are read again, and the duplicate check and the check for
   unfinished adds are made again; a change refuses and nothing is sent.
 - **The operation.** The header must pass section 4.4's rule; anything else is
-  `UnexpectedLocation`, which stops the command, fetches nothing and shows the
-  reconciliation candidates (`started_since` over `contentExport` operations, each read
-  for its review set) for the operator to check with `operation get`; a candidate is never
-  used by itself. Graph's example `Location` lies under `/v1.0/compliance/ediscovery/
-  cases(…)/operations(…)` (Docs). The tool accepts that form only if PR 10.0 observes it
+  `UnexpectedLocation`: exit 1, nothing fetched, and the error gives the `purview
+  operation list <case>` command (section 4.4); no candidates are read. Graph's example
+  `Location` lies under `/v1.0/compliance/ediscovery/cases(…)/operations(…)` (Docs). The tool accepts that form only if PR 10.0 observes it
   and a later PR adds it with the same checks: the Graph origin, the path exactly
   `/v1.0/compliance/ediscovery/cases('<case>')/operations('<op>')` (in key form, compared
   ignoring ASCII case), the case id the tool posted to, and an operation id that
@@ -2671,8 +2723,13 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   The operation read must have action `contentExport` and export detail
   (`ediscoveryExportOperation`), `outputName` equal to the one sent, and a `reviewSet`
   whose id is the set's. A `reviewSet` that cannot be read (absent, or not readable
-  without an expansion PR 10.0 has not shown) counts as not matching: nothing is downloaded
-  and the command exits 4, as it does for any other mismatch.
+  without an expansion PR 10.0 has not shown) counts as not matching. Any mismatch is
+  `UnexpectedLocation`, exit 1, nothing downloaded, as `after_send` treats an operation of
+  another action today.
+- **Unclear outcome.** When the `POST` has no clear answer (`WriteOutcomeUnknown`), the
+  candidates are `contentExport` operations started since the plan (`started_since`), each
+  read for its review set and `outputName`, then exit 1. Candidates are only shown, never
+  used; the operator checks one with `operation get`.
 - **Evidence and download.** `evidence_files` gains a second rule: for action
   `contentExport` with export detail, the summary and load files of `exportFileMetadata`,
   named by a pattern PR 10.0 records, and never a content part; for other pairs, nothing.
@@ -5298,9 +5355,12 @@ eDiscovery").
   cleared every seven to fourteen days, except in a location where more than five holds
   apply, where nothing is cleared; partially indexed items are always kept." (Docs, "Create
   holds in eDiscovery".) It warns that a query-based hold needs a higher licence tier (Docs), and, when the query relies on
-  keywords (section 3.5), that keyword conditions do not apply reliably to encrypted or
-  partially indexed items, and that date, participant and type conditions are the reliable
-  ones (Docs). The guard's generic-query refusal does not apply to a hold. `hold source
+  keywords (any word, phrase or `subject:`, under a `NOT` included; section 3.5), that
+  keyword conditions do not apply reliably to encrypted or partially indexed items, and
+  that date, participant and type conditions are the reliable ones (Docs). `itemclass:` is
+  refused in a hold's query until #34 is observed. A hold with a site or OneDrive source
+  takes only `--term` and `--kql`, since the mail properties the other flags build do not
+  select files, and its plan says which restrictions in `--kql` do not apply to files. The guard's generic-query refusal does not apply to a hold. `hold source
   add` refuses a hold that is disabled or whose query is not the one its list records,
   since it would no longer do what its plan said.
 - The plan lists every request and every source, and, for a hold without a query (by its
@@ -6460,22 +6520,29 @@ Results go into `docs/api-notes.md` with counts and timings only.
 - **PR 8.0a: one mailbox (required for PR 8.2 and PR 8.3).** One consenting person's
   mailbox, nothing else. Before the first hold, the mailbox's existing holds are noted (it
   may already be held by another case); the check's holds and their release do not touch
-  them.
+  them. Partly done in field use of v0.9.0; `docs/api-notes.md`, "PR 8.0a (partial)", has
+  what was observed, and the items below say which remain.
   - Create a hold policy with no `contentQuery`; record the status code, the answer's
-    `status` casing, `isEnabled`, the id's form and whether `createdBy` carries an object id.
+    `status` casing, `isEnabled`, the id's form and whether `createdBy` carries an object
+    id. Done: `201`, `status` `pending` in lower case, `isEnabled` `true`, `errors` empty,
+    `contentQuery` an empty string, a GUID id, a `createdBy` that names no account, and a
+    `Location` header on another host (Observed).
   - Add the mailbox as a `userSource` with the documented body; record the status, the
     answer, and `holdStatus` and the policy's `status` over the next 24 hours (Docs: up to
-    24 hours), and whether `Success` comes without `retryPolicy`.
+    24 hours), and whether `Success` comes without `retryPolicy`. Done as far as the first
+    minute: `201` with `holdStatus` `applied`, then `notApplied` under a pending policy on
+    the next read (Observed). The 24 hours are still being observed.
   - Read the policy and `userSources`; record the fields a read user source carries
     (`email`, `includedSources`, `siteWebUrl`), so that the effective scope can be read.
   - Whether a description of a few thousand characters holding a hold list is accepted, as
-    on a search (Observed, PR 7.1).
+    on a search (Observed, PR 7.1). A short description holding the marker and a one-entry
+    hold list came back byte for byte (Observed); the long one remains.
   - Whether a search's `additionalSources` read in the same case shows the held mailbox as
     `applied`.
   - While that hold is in place, one query hold on the same mailbox, in a second case made
     for the check: a date range and one participant, the conditions Purview applies
-    reliably (Docs). Record whether the create's answer and a later read echo
-    `contentQuery` byte for byte, its status over the same 24 hours, and whether the
+    reliably (Docs). Record whether a later read echoes `contentQuery` byte for byte (the
+    create's answer did, Observed), its status over the same 24 hours, and whether the
     mailbox reads `applied` under both holds at once.
   - Then delete both policies with `DELETE` and no body, the query hold first; record the
     status, whether `Content-Length: 0` is needed, and how long until `GET` on each policy
@@ -6483,7 +6550,11 @@ Results go into `docs/api-notes.md` with counts and timings only.
 - **PR 8.0b: a OneDrive and a site (gates `--with-onedrive` and `--site`).** The same
   person's OneDrive and one site whose owner agrees. Whether the String or the object form
   of `site` is accepted, and whether a read site source carries `site.webUrl` without
-  `$expand=site`. Without both, `--with-onedrive` and `--site` are left out of phase 8.
+  `$expand=site`. Then, in a second case, one query hold on the site alone with a `--kql`
+  date range (`date>=`) and one term, recording whether Graph accepts it, echoes the query,
+  and reaches `Success`. Without the first two, `--with-onedrive` and `--site` are left out
+  of phase 8; without the last, a hold with a site or OneDrive source takes no query
+  flags.
 - **PR 8.0c: a team's group mailbox (gates `--team`, with PR 8.0b, since a `--team` needs
   a `--site`).** With a team whose owners agree,
   whether a group mailbox is accepted as a hold's `userSource` and reads back with the
@@ -6529,8 +6600,10 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. Phase 6, PR 
   case name, with `decide`'s prompt text made a parameter if PR 10.2 has not done it; `HoldNameInUse`,
   `HoldNotAddable`, `HoldChanged`; the query flags on `hold create` (without the guard's
   refusal, `--allow-generic` or `--agreed-term`), the `query` entry of `HoldList`,
-  `sourceCheck.query`, `QueryChanged`, and the query warnings; the rule that `--team` needs
-  a `--site`; `docs/safety.md`, `SKILL.md` (a
+  `sourceCheck.query`, `QueryChanged`, and the query warnings; `HoldQueryRefused` for
+  `itemclass:` and for the mail-only query flags on a hold with a site or OneDrive; the
+  hold routes' answers read for the id and never their `Location`; the rule that `--team`
+  needs a `--site`; `docs/safety.md`, `SKILL.md` (a
   "Holds" section replaces "Never place holds"), the manual page and `AGENTS.md`.
 - Tests: no write before approval and each request once; a create without a usable id
   stops the series; a
@@ -6546,8 +6619,16 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. Phase 6, PR 
   `partial`, missing, not a string or unknown, and a `notApplied` source under `status`
   `Success`, and 0 for `Pending` with sources `applying` and `notApplied`; a query hold whose
   plan shows the query and its warnings, a keyword query given the stronger warning and a
-  date-and-participant query not, a query the guard would call generic accepted, an echo
-  that differs exiting 4 with `QueryChanged`; `--team` without `--site` refused before
+  date-and-participant query not, a term under `NOT` and a `subject:` restriction given
+  it too, `to:`, `cc:` and `bcc:` not; `itemclass:` refused before sign-in, from
+  `--exclude-copilot`, `--only-copilot` and `--kql` alike; `--participant`,
+  `--exclude-from`, `--kind`, `--since` and `--until` refused with a `--site`,
+  `--with-onedrive` or `--team`, and `--term` and `--kql` accepted with the file warning; a
+  query the guard would call generic accepted, an echo
+  that differs exiting 4 with `QueryChanged`, and an empty-string echo of no query
+  accepted; `{hold}` bound from the create's body with a `Location` header on another host
+  never requested; a source answer reading `applied` and the read after it `notApplied`
+  reported from the read; `--team` without `--site` refused before
   sign-in; a `--site`
   holding `%2F` or `%5C` in any case refused by `hold create` and `hold source add`; `hold source add` refusing a disabled hold, a hold whose
   query is not the one its list records (a query added, removed or changed), a
@@ -6556,7 +6637,9 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. Phase 6, PR 
   and in the doc comment of `tests/write_allow_list.rs` updated for three more routes, all
   `POST`, with `DELETE` still refused everywhere.
 - Ships only after PR 8.0a; `--with-onedrive` and `--site` only after PR 8.0b, and
-  `--team` only after both PR 8.0b and PR 8.0c, since a `--team` needs a `--site`.
+  `--team` only after both PR 8.0b and PR 8.0c, since a `--team` needs a `--site`. Query
+  flags on a hold with a site or OneDrive source ship only if PR 8.0b's query hold on a
+  site reaches `Success`.
 
 **PR 8.3: `hold release`.**
 - Scope: `WriteRoute::ReleaseHold` and `WriteMethod`; the one `.delete(` in `send_write`;
@@ -6755,23 +6838,28 @@ only.
 - Create a review set; record the answer, the id's form and whether `createdBy` carries an
   object id.
 - Add a search made by the tool (a narrow one over one consenting mailbox) with
-  `itemsToInclude: searchHits`, once without and once with `messageConversationExpansion`;
-  record the body shape Graph accepts for `search`, the `Location` header's form, the
-  operation's fields (`reportFileMetadata`, `reviewSet`, `search`) and whether its report
-  files lie on the download host of section 4.7.
+  `itemsToInclude: searchHits`, once without and once with `messageConversationExpansion`,
+  and once with `searchHits,partiallyIndexed`; record the body shape Graph accepts for
+  `search` and for the two-valued `itemsToInclude`, the `Location` header's form and host
+  (a hold's named another host, Observed, PR 8.0a), the operation's fields
+  (`reportFileMetadata`, `createdBy`) and whether its report files lie on the download
+  host of section 4.7.
+- Read both the `reviewSet` and the `search` relationships of each add operation, with and
+  without `$expand`, and record which give the ids the add sent.
 - Export the review set as `msg` and as `pst`; record the `Location` header (the
   documented example lies outside `/v1.0/security/cases/`), `exportFileMetadata`, the file
   names and sizes, the summary and load files' columns, and the folder layout of the
   content.
-- List the review set's queries, and read one operation's `reviewSet` with and without
-  `$expand`.
+- List the review set's queries, and read the export operation's `reviewSet` with and
+  without `$expand`.
 
 **PR 10.1: `review-set list` and `review-set get`.** Read-only.
 - Scope: `ReadRoute::ReviewSets`, `ReviewSet` and `ReviewSetQueries`; `ReviewSetId`; the
-  `<review-set>` resolution; the untrusted keys; the manual page, `SKILL.md`.
+  `<review-set>` resolution; `outputName` added to `output::UNTRUSTED_KEYS`; the manual
+  page, `SKILL.md`.
 - Tests: a list that stops early; two review sets where one's id is the other's name; a
-  GET by id answering another id; canary text in names, descriptions and saved queries
-  under `--wrap-untrusted`.
+  GET by id answering another id; canary text in names, descriptions, saved queries and an
+  export's `outputName` under `--wrap-untrusted`.
 
 **PR 10.2: `review-set create` and `review-set add`.**
 - Scope: `WriteRoute::CreateReviewSet` and `AddToReviewSet`, their typed plans,
@@ -6779,17 +6867,25 @@ only.
   as `HoldId` does) and `decide`'s prompt text made a parameter of the plan, each only if
   PR 8.2 has not done it, since phases 8 and 10 may land in either order; the action
   preflight and size check on the search, the Teams context choice, typed confirmation of
-  the review set's name for `add`, the recheck, `after_send` over `addToReviewSet`
-  operations with section 4.4's `Location` rule, the `evidence_files` rule for adds,
+  the review set's name for `add`, the flags of `report` that apply (`--allow-generic`,
+  `--agreed-term`, `--allow-large`, `--reason`, `--no-wait`, the timing flags,
+  `--no-download`, `--out`, `--expect-digest`), the recheck with the estimate read again
+  and the size check repeated (`SearchChanged`, `ReviewSetChanged`), `after_send` over
+  `addToReviewSet` operations with section 4.4's `Location` rule, the `evidence_files` rule for adds,
   reconciliation, `ReviewSetNameInUse`; `docs/safety.md`, `AGENTS.md`'s write allow list
   and the allow-list test, which gains two `POST`s.
 - Tests: no write before approval and one request after; a search that fails the
   preflight (scope, sources, guard) refused; `--include-partially-indexed` with no
   `unindexedItemsSize` refused with `VolumeUnchecked`, and `--allow-large` without
-  `--reason` refused; a duplicate operation blocking the plan; an unusable `Location`
-  stopping with candidates and nothing fetched; a duplicate add that starts between the
-  plan and the recheck refusing with nothing sent; an operation of another action or
-  review set downloading nothing; an unclear outcome giving candidates; the Teams context flags
+  `--reason` refused; a generic query refused without `--allow-generic`; a duplicate
+  operation blocking the plan; an unusable `Location`, one on another host included,
+  exiting 1 with `UnexpectedLocation`, the `operation list` command and nothing fetched or
+  read; a duplicate add that starts between the plan and the recheck, a newer estimate,
+  and a review set renamed after approval each refusing with nothing sent; an operation of
+  another action, review set or search, or whose relationships cannot be read, exiting 1
+  with `UnexpectedLocation` and nothing downloaded; an unclear outcome giving candidates;
+  canary text in the review set's and search's names and the query in the plan under
+  `--wrap-untrusted`; the Teams context flags
   required; `parse` and `case record` never reading an add's file as a search's report.
 - Ships only after PR 10.0.
 
@@ -6804,10 +6900,12 @@ only.
 - Tests: a closed case refused; a duplicate export blocking the plan; an unfinished add to
   the same review set, or one whose review set cannot be read, blocking the plan and the
   recheck, waited out by `--after-running` and not overridden by `--allow-concurrent`; a review set renamed
-  after approval refused; a `Location` outside the accepted forms stopping with candidates
-  and nothing fetched; an operation of another action, review set or output name
-  downloading nothing; an operation whose `reviewSet` cannot be read exiting 4 with
-  nothing downloaded; content parts never fetched as evidence.
+  after approval refused; a `Location` outside the accepted forms exiting 1 with
+  `UnexpectedLocation` and nothing fetched or read; an operation of another action, review
+  set or output name, or whose `reviewSet` cannot be read, exiting 1 with
+  `UnexpectedLocation` and nothing downloaded; an unclear outcome giving candidates;
+  canary text in another export's `outputName` in the plan under `--wrap-untrusted`;
+  content parts never fetched as evidence.
 - Ships only after PR 10.0.
 
 **PR 10.4: saved queries and tags (optional, later).**
@@ -6889,8 +6987,16 @@ that does not depend on whether the claim is true. The table says which:
     shows for a held mailbox, and the `DELETE`'s answer, its need for `Content-Length` and the time
     until the policy reads 404 (PR 8.0a); which `site` form a hold accepts (PR 8.0b);
     whether a group mailbox is accepted (PR 8.0c); whether a duplicate name in another case
-    is refused (PR 8.0d); whether a query hold's `contentQuery` is echoed unchanged (PR
-    8.0a). All are Docs or Assumption today.
+    is refused (PR 8.0d); whether a query hold's `contentQuery` is echoed unchanged on a
+    later read (PR 8.0a), and how a hold applies a query to a site (PR 8.0b). All are Docs
+    or Assumption today, apart from what PR 8.0a observed in field use of v0.9.0: the
+    create's answer (`201`, `status` `pending`, `isEnabled` `true`, an empty `errors`, a
+    GUID id, an empty-string `contentQuery` when none was sent and a given one echoed byte
+    for byte, a `createdBy` that names no account, and a `Location` header on another
+    host); a user source's `201` answer reading `applied` before a read showing
+    `notApplied`; a user source's own `id`, which is not the user's object id; and a short
+    description with a hold list echoed byte for byte (`docs/api-notes.md`, "PR 8.0a
+    (partial)").
 19. A PST export made by the tool (phase 9, PR 9.0): whether Graph accepts the tool's body
     with `pst`, the parts it lists, how many `.pst` files a mailbox's mail fills with the
     tool's body (no `splitSource`), and whether report rows still count exported items.

@@ -2174,7 +2174,11 @@ async fn a_create_read_back_that_fails_points_to_hold_get_not_source_add() {
 /// `hold source add` on the three-person hold, with `after` as the hold
 /// read after the POST; Sam then reads present and Kim stays absent.
 async fn add_then_read(after: Value) -> (Harness, Run) {
-    let record = three_person_hold();
+    add_then_read_with(three_person_hold(), after).await
+}
+
+/// `add_then_read` for any hold `record` read before approval.
+async fn add_then_read_with(record: Value, after: Value) -> (Harness, Run) {
     let harness = signed_in().await;
     Mock::given(method("GET"))
         .and(path(hold_path("")))
@@ -2321,6 +2325,8 @@ async fn the_hold_plan_warning_gives_the_release_rule() {
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
     let warnings = run.json()["results"]["plan"]["warnings"].to_string();
     assert!(warnings.contains(RELEASE_RULE), "{warnings}");
+    assert!(warnings.contains("whose query reads matches"), "{warnings}");
+    assert!(!warnings.contains("does not read changed"), "{warnings}");
 }
 
 #[tokio::test]
@@ -2344,4 +2350,21 @@ async fn a_query_flag_with_a_hidden_character_at_either_end_is_refused_by_positi
         assert!(!message.contains("sam@"), "{message}");
         assert!(graph_requests(&harness).await.is_empty(), "{flag}");
     }
+}
+
+#[tokio::test]
+async fn hold_source_add_advises_no_add_for_an_absent_site_of_a_mixed_list() {
+    let mut record = two_person_hold(None);
+    record["description"] = json!(format!(
+        "Placed. {MARKER} [[purview-hold-sources v1: mailbox {ALEX_ID} {ALEX}; \
+         mailbox {SAM_ID} {SAM}; site https://contoso.sharepoint.example/sites/orders]]"
+    ));
+    let (_harness, run) = add_then_read_with(record.clone(), record).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(
+        reasons.contains("site #1 of the hold list is absent"),
+        "{reasons}"
+    );
+    assert!(!reasons.contains("hold source add' adds"), "{reasons}");
 }

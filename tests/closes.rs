@@ -349,6 +349,12 @@ async fn holds_added_while_the_person_answers_stop_the_close() {
     let run = harness.run(&close(&["--json", "--yes"])).await;
     assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
     assert_eq!(run.json()["error"]["code"], "CaseHasHolds");
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.contains("never release or remove this hold before a replacement is verified"),
+        "{message}"
+    );
+    assert!(!message.contains("remove them"), "{message}");
     assert!(writes(&harness).await.is_empty());
 }
 

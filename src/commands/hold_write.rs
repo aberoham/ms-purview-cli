@@ -84,8 +84,9 @@ fn hold_effects(count: usize, query: bool) -> Vec<String> {
 /// tool advises removing or releasing a hold.
 pub const RELEASE_ADVICE: &str = "never release or remove this hold before a replacement is \
      verified: the replacement must read effective true in 'purview hold get' (Success, enabled, \
-     no errors, every source applied), with a sourceCheck that shows every listed source present \
-     and no source its list does not hold and whose query does not read changed, sources that \
+     no errors, every source applied), with a sourceCheck that is not null, shows every listed \
+     source present and no source its list does not hold, and whose query reads matches (null \
+     only for a hold with no query; changed or unreadable fail), sources that \
      cover every location this hold should keep, and a query that keeps at least what this one \
      kept, which you compare yourself; a create that stopped part way does not qualify. Only a \
      hold that 'purview hold get' shows holding no source may be removed in the Purview portal \
@@ -1000,7 +1001,14 @@ impl WriteCommand for HoldCreate {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .any(|entry| entry["state"] == "absent")
+                    .enumerate()
+                    .any(|(index, entry)| {
+                        entry["state"] == "absent"
+                            && matches!(
+                                planned.list.sources().get(index),
+                                Some(Intended::Mailbox { .. })
+                            )
+                    })
             });
             let advisable = read
                 .as_ref()
@@ -1579,7 +1587,10 @@ impl WriteCommand for HoldSourceAdd {
             let other_label = planned.list.label(at);
             let message = if state == "unread" {
                 format!("{other_label} of the hold list could not be shown present")
-            } else if state == "absent" && advisable {
+            } else if state == "absent"
+                && advisable
+                && matches!(planned.list.sources()[at], Intended::Mailbox { .. })
+            {
                 format!(
                     "{other_label} of the hold list is absent in {}; 'purview hold source add' \
                      adds a listed source that is absent",

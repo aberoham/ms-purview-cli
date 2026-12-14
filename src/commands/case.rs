@@ -731,13 +731,16 @@ fn refuse_holds(case: CaseId, counts: &[(&'static str, usize)]) -> Result<()> {
         return Ok(());
     }
     Err(PurviewError::CaseHasHolds(format!(
-        "case {case} has {}; nothing was sent. This tool never releases holds or removes \
-         custodians or data sources; remove them in the Purview portal first if the case should be closed",
+        "case {case} has {}; nothing was sent. This tool closes only a case that has \
+         none of them, and never releases a hold or removes a custodian or data source. \
+         Whether to release a hold, or to remove a custodian or data source and so its hold, is \
+         the case owner's decision; for a hold, {}",
         counts
             .iter()
             .map(|(name, count)| format!("{count} {name}"))
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        crate::commands::hold_write::RELEASE_ADVICE,
     )))
 }
 

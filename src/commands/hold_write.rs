@@ -233,6 +233,15 @@ enum QueryWanted<'a> {
     Listed,
 }
 
+/// Whether a hold read back still holds `list`, exactly, in its
+/// description: the one fact `hold source add` works from.
+fn holds_list(record: Option<&Value>, list: &HoldList) -> bool {
+    let description = record
+        .and_then(|record| record.get("description"))
+        .and_then(Value::as_str);
+    matches!(holds::find(description), HoldFound::One(found) if found == *list)
+}
+
 /// What a read after the requests covered, for a reason's wording: a
 /// complete read only when both source lists reached their last pages.
 fn read_text(read: &ReadBack) -> &'static str {
@@ -861,23 +870,34 @@ impl WriteCommand for HoldCreate {
             ),
             None => None,
         };
+        // Each piece of advice rests on the facts verified for it. A hold
+        // whose query is not the one approved is to be removed and created
+        // again, so nothing is advised about adding to it.
+        let record = read.as_ref().and_then(|read| read.record.as_ref());
+        let query_kept = !matches!(series.created, Err(Unbound::QueryChanged(_)))
+            && record.is_none_or(|record| {
+                holds::query_is(record.get("contentQuery"), self.kql.as_deref())
+            });
         // `hold source add` works only from the hold list in the
         // description, so a description read back without the list written
         // (Graph may shorten or change a long one) is a reason of its own.
-        let mut list_kept = true;
+        let list_kept = holds_list(record, &planned.list);
         let check = match (&hold, &read) {
             (Some(id), Some(read)) => {
                 if let Some(record) = &read.record {
                     result = record.clone();
-                    let found = holds::find(record.get("description").and_then(Value::as_str));
-                    if !matches!(&found, HoldFound::One(list) if *list == planned.list) {
-                        list_kept = false;
+                    if !list_kept {
+                        let advice = if query_kept {
+                            "; add any missing mailbox in the Purview portal"
+                        } else {
+                            ""
+                        };
                         reasons.push(json!({
                             "code": "SourcesUnverified",
                             "message": format!(
                                 "hold {id} reads a description that does not hold the hold list \
                                  this command wrote, so 'purview hold source add' cannot add to \
-                                 it; add any missing mailbox in the Purview portal"
+                                 it{advice}"
                             ),
                         }));
                     }
@@ -939,17 +959,29 @@ impl WriteCommand for HoldCreate {
                 "notice: a hold may take up to 24 hours to apply (Docs); check it with '{command}'"
             );
         }
-        if reasons
+        let missing = reasons
             .iter()
-            .any(|reason| reason["code"] == "SourcesIncomplete")
-            && series.created.is_ok()
-            && list_kept
-        {
-            reasons.push(json!({
-                "code": "SourcesIncomplete",
-                "message": "the hold holds only the sources it reads; 'purview hold source add' \
-                            adds a missing source of its hold list",
-            }));
+            .any(|reason| reason["code"] == "SourcesIncomplete");
+        if let (true, Ok(_), Some(id), true) = (missing, &series.created, &hold, query_kept) {
+            let complete = read
+                .as_ref()
+                .is_some_and(|read| read.users.is_some() && read.sites.is_some());
+            if list_kept && complete {
+                reasons.push(json!({
+                    "code": "SourcesIncomplete",
+                    "message": "the hold holds only the sources it reads; 'purview hold source \
+                                add' adds a missing source of its hold list",
+                }));
+            } else if record.is_none() || !complete {
+                let command = hold_get_command(&after.session.account.email, planned.case, id);
+                reasons.push(json!({
+                    "code": "SourcesIncomplete",
+                    "message": format!(
+                        "the hold and its sources could not be read in full, so no next step is \
+                         certain; check them with '{command}' first"
+                    ),
+                }));
+            }
         }
         Ok(Applied::Result { result, reasons })
     }
@@ -1471,6 +1503,13 @@ impl WriteCommand for HoldSourceAdd {
                 ),
             }));
         }
+        // `hold source add` is advised only for a hold that still holds the
+        // list, with the query the list records: what it checks before it
+        // sends anything.
+        let advisable = holds_list(read.record.as_ref(), &planned.list)
+            && !reasons
+                .iter()
+                .any(|reason| reason["code"] == "QueryChanged");
         // The hold holds only what it reads: every other source of its list
         // must read present too (`docs/safety.md`, "Placing a hold").
         for (at, other) in listed.iter().enumerate() {
@@ -1481,10 +1520,15 @@ impl WriteCommand for HoldSourceAdd {
             let other_label = planned.list.label(at);
             let message = if state == "unread" {
                 format!("{other_label} of the hold list could not be shown present")
+            } else if state == "absent" && advisable {
+                format!(
+                    "{other_label} of the hold list is absent in {}; 'purview hold source add' \
+                     adds a listed source that is absent",
+                    read_text(&read)
+                )
             } else {
                 format!(
-                    "{other_label} of the hold list is {state} in {}; 'purview hold source add' \
-                     adds a listed source that is absent",
+                    "{other_label} of the hold list is {state} in {}",
                     read_text(&read)
                 )
             };

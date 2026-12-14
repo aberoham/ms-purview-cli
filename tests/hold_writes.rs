@@ -1764,6 +1764,7 @@ async fn another_listed_mailbox_still_absent_after_the_add_exits_4() {
         reasons.contains("mailbox #3 of the hold list is absent"),
         "{reasons}"
     );
+    assert!(reasons.contains("adds a listed source"), "{reasons}");
 }
 
 #[tokio::test]
@@ -2054,4 +2055,114 @@ async fn a_hold_read_back_with_its_list_keeps_the_source_add_advice() {
     let reasons = run.json()["outcome"]["reasons"].to_string();
     assert!(!reasons.contains("SourcesUnverified"), "{reasons}");
     assert!(reasons.contains("adds a missing source"), "{reasons}");
+}
+
+fn three_person_hold() -> Value {
+    let mut record = two_person_hold(None);
+    record["description"] = json!(format!(
+        "Placed. {MARKER} [[purview-hold-sources v1: mailbox {ALEX_ID} {ALEX}; \
+         mailbox {SAM_ID} {SAM}; mailbox 00000000-0000-4000-8000-000000000073 \
+         kim@contoso.example]]"
+    ));
+    record
+}
+
+#[tokio::test]
+async fn hold_source_add_advises_no_add_when_the_list_is_gone_after_the_post() {
+    let record = three_person_hold();
+    let mut stripped = record.clone();
+    stripped["description"] = json!("Placed.");
+    let harness = signed_in().await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("")))
+        .respond_with(json_response(200, record.clone()))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("")))
+        .respond_with(json_response(200, stripped))
+        .with_priority(2)
+        .mount(&harness.graph)
+        .await;
+    ready_to_add(&harness, record).await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(200, page(vec![user_source(ALEX, "applied")])))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![
+            user_source(ALEX, "applied"),
+            user_source(SAM, "applied"),
+        ]),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(201, user_source(SAM, "applied")))
+        .mount(&harness.graph)
+        .await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    assert_eq!(writes(&harness).await.len(), 1);
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(
+        reasons.contains("mailbox #3 of the hold list is absent"),
+        "{reasons}"
+    );
+    assert!(!reasons.contains("hold source add"), "{reasons}");
+}
+
+#[tokio::test]
+async fn a_create_whose_query_and_list_changed_advises_only_recreating() {
+    let harness = signed_in().await;
+    let mut answer = policy("", "pending");
+    answer["contentQuery"] = json!("subject:orders");
+    ready(&harness, json_response(201, answer.clone())).await;
+    let mut record = answer;
+    record["description"] = json!("Placed.");
+    get(&harness, &hold_path(""), record).await;
+    get(&harness, &hold_path("/userSources"), page(Vec::new())).await;
+    get(&harness, &hold_path("/siteSources"), page(Vec::new())).await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    assert_eq!(writes(&harness).await.len(), 1);
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(reasons.contains("create the hold again"), "{reasons}");
+    assert!(reasons.contains("SourcesUnverified"), "{reasons}");
+    assert!(!reasons.contains("add any missing mailbox"), "{reasons}");
+    assert!(!reasons.contains("adds a missing source"), "{reasons}");
+}
+
+#[tokio::test]
+async fn a_create_read_back_that_fails_points_to_hold_get_not_source_add() {
+    let harness = signed_in().await;
+    ready(&harness, json_response(201, policy("", "pending"))).await;
+    Mock::given(method("POST"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(201, user_source(ALEX, "applied")))
+        .mount(&harness.graph)
+        .await;
+    let refused = json!({"error": {"code": "Forbidden", "message": "x"}});
+    for tail in ["", "/userSources", "/siteSources"] {
+        Mock::given(method("GET"))
+            .and(path(hold_path(tail)))
+            .respond_with(json_response(403, refused.clone()))
+            .mount(&harness.graph)
+            .await;
+    }
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(reasons.contains("HoldNotRead"), "{reasons}");
+    assert!(reasons.contains("check them with"), "{reasons}");
+    assert!(!reasons.contains("hold source add"), "{reasons}");
 }

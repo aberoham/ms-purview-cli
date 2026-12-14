@@ -263,7 +263,9 @@ auth status --verbose` logs the request on standard error.
   creating the hold again.
 - **Exit 4 from `hold create` or `hold source add`**: the requests were sent,
   and the read after them gives reasons: `SourcesIncomplete` (a mailbox is
-  missing; `purview hold source add` adds one the hold's list holds),
+  missing; when the result advises it, `purview hold source add` adds one the
+  hold's list holds, and when the hold could not be read in full it gives the
+  `hold get` command to check first),
   `QueryChanged`, `HoldNotRead`, `HoldScopeUnverified` or `HoldNotApplied`.
   From `hold create`, `SourcesUnverified` means the description read back
   does not hold the hold list written, so `hold source add` cannot add to the

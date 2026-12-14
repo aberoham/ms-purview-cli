@@ -834,7 +834,12 @@ with
 when a source's shape is missing, unknown or typed as another kind;
 .Li sourceCheck ,
 when the description holds the hold's intended list
-.Pq each listed source Li present , conflicting , absent No or Li unread , No and the sources the list does not hold ;
+.Pq each listed source Li present , conflicting , absent No or Li unread , No and the sources the list does not hold ,
+with
+.Li query
+.Li matches , changed No or Li unreadable
+when the list or the hold has a query, else
+.Li null ;
 a listed source is
 .Li absent
 only when both source lists were read in full;
@@ -912,6 +917,7 @@ The result is that record with
 .Li effective ,
 .Li effectiveReasons ,
 .Li resume
+.Pq the Cm hold get No command, as the signed-in account
 and one
 .Li sourceOutcomes
 entry per mailbox
@@ -3570,11 +3576,19 @@ Templates
 .Li search_description ,
 .Li export_name
 .Pq default Dq {action} {utc_date} {utc_hhmm}Z ,
+.Li hold_name
+.Pq default Dq Hold {case_short} {utc_date} {utc_hhmm}Z ,
+.Li hold_description
+.Pq default Dq Preservation hold placed by purview-cli. Requested by {requester}. {marker} ,
 and non-blank
 .Li marker
 .Pq default Li [created-by:purview-cli] .
 Template variables:
-.Li {topic} , {requester} , {user} , {query_summary} , {yyyy_mm} , {utc_date} , {utc_hhmm} , {action} , {marker} .
+.Li {topic} , {requester} , {user} , {query_summary} , {yyyy_mm} , {utc_date} , {utc_hhmm} , {action} , {marker} , {case_short} .
+.Li {case_short}
+is the first eight hexadecimal digits of the case id, for the hold templates
+only, which may not use
+.Li {topic} , {query_summary} No or Li {action} .
 .It Li guard
 .Li specific_terms
 and
@@ -4252,8 +4266,12 @@ never matches a name.
 Check
 .Cm hold list .
 .It Li HoldPrecheckFailed
-.Cm hold get
-could not find the hold with certainty: the case's hold list stopped before
+.Cm hold get ,
+.Cm hold create
+or
+.Cm hold source add
+could not find the hold, or show that no hold in the case has the name, with
+certainty: the case's hold list stopped before
 its last page, or holds an entry that is not an object, has no usable id, or
 .Pq for Ar HOLD
 has a display name that cannot be read.
@@ -4421,6 +4439,10 @@ A search's additional sources do not match the intended list in its description
 add missing sources with
 .Cm search source add
 or create a new search.
+For
+.Cm hold source add ,
+the hold has no hold list or a malformed one, or the source cannot be shown
+absent.
 .It Li TargetAppeared
 Another process created the destination file while a download ran
 .Pq existing file kept ;

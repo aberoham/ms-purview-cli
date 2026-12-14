@@ -105,6 +105,16 @@ fn hold_warnings(query: Option<&str>) -> Vec<String> {
     warnings
 }
 
+/// The command that reads the hold again, as the signed-in account
+/// (`docs/SPEC.md` section 3.3, `resume`).
+fn hold_get_command(account: &str, case: CaseId, hold: &HoldId) -> String {
+    format!(
+        "purview --account={} hold get {case} --hold-id={}",
+        super::operation::shell_word(account),
+        super::operation::shell_word(hold.as_str())
+    )
+}
+
 /// The case name a person types to approve: its display name, or its id
 /// when the terminal would show the name as nothing.
 fn typed_name(case: &CaseRef) -> String {
@@ -205,7 +215,7 @@ enum QueryWanted<'a> {
 /// `userSources`, `siteSources`, `effective`, `effectiveReasons` and
 /// `resume` to `result`, and returns the source check.
 fn state_reasons(
-    case: CaseId,
+    resume: String,
     hold: &HoldId,
     read: &ReadBack,
     list: &HoldList,
@@ -279,13 +289,7 @@ fn state_reasons(
             .unwrap_or_else(|| vec!["the hold was not read".to_owned()]);
         object.insert("effective".into(), json!(not_effective.is_empty()));
         object.insert("effectiveReasons".into(), json!(not_effective));
-        object.insert(
-            "resume".into(),
-            json!(format!(
-                "purview hold get {case} --hold-id={}",
-                super::operation::shell_word(hold.as_str())
-            )),
-        );
+        object.insert("resume".into(), json!([resume]));
     }
     check
 }
@@ -736,7 +740,7 @@ impl WriteCommand for HoldCreate {
                     result = record.clone();
                 }
                 Some(state_reasons(
-                    planned.case,
+                    hold_get_command(&after.session.account.email, planned.case, id),
                     id,
                     read,
                     &planned.list,
@@ -786,12 +790,10 @@ impl WriteCommand for HoldCreate {
             object.insert("sourceOutcomes".into(), Value::Array(outcomes));
         }
         if let Some(id) = &hold {
+            let command = hold_get_command(&after.session.account.email, planned.case, id);
             let _ = writeln!(
                 after.session.env.stderr,
-                "notice: a hold may take up to 24 hours to apply (Docs); check it with 'purview \
-                 hold get {} --hold-id={}'",
-                planned.case,
-                super::operation::shell_word(id.as_str())
+                "notice: a hold may take up to 24 hours to apply (Docs); check it with '{command}'"
             );
         }
         if reasons
@@ -1193,7 +1195,7 @@ impl WriteCommand for HoldSourceAdd {
         let mut result = read.record.clone().unwrap_or_else(|| json!({}));
         let mut reasons = Vec::new();
         let check = state_reasons(
-            planned.case,
+            hold_get_command(&after.session.account.email, planned.case, &planned.hold),
             &planned.hold,
             &read,
             &planned.list,
@@ -1239,12 +1241,10 @@ impl WriteCommand for HoldSourceAdd {
                 }]),
             );
         }
+        let command = hold_get_command(&after.session.account.email, planned.case, &planned.hold);
         let _ = writeln!(
             after.session.env.stderr,
-            "notice: a hold may take up to 24 hours to apply (Docs); check it with 'purview hold \
-             get {} --hold-id={}'",
-            planned.case,
-            super::operation::shell_word(planned.hold.as_str())
+            "notice: a hold may take up to 24 hours to apply (Docs); check it with '{command}'"
         );
         Ok(Applied::Result { result, reasons })
     }

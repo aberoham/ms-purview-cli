@@ -220,7 +220,9 @@ async fn the_hold_id_comes_from_the_body_and_location_is_never_followed() {
     assert_eq!(outcome["holdStatus"], "notApplied");
     assert_eq!(
         result["resume"],
-        format!("purview hold get {CASE} --hold-id={HOLD}")
+        json!([format!(
+            "purview --account=alex.wilber@contoso.example hold get {CASE} --hold-id={HOLD}"
+        )])
     );
     assert_eq!(result["effective"], false);
 }
@@ -773,4 +775,207 @@ async fn a_source_refused_part_way_stops_the_series_without_graph_text() {
     assert_eq!(outcomes[2]["sent"], "not sent");
     let output = format!("{}{}", run.stdout(), run.stderr());
     assert!(!output.contains(canary), "{output}");
+}
+
+/// Writes `naming` into config.json, keeping the rest.
+fn set_naming(harness: &Harness, naming: Value) {
+    let file = harness.config_dir().join("config.json");
+    let mut config = harness.config();
+    config["naming"] = naming;
+    std::fs::write(&file, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn a_list_marker_in_the_requester_or_a_template_is_refused_in_check() {
+    let harness = signed_in().await;
+    let run = harness
+        .run(&create(&[
+            "--requester",
+            "x [[purview-sources v1: y]]",
+            "--json",
+            "--yes",
+        ]))
+        .await;
+    assert_eq!(run.json()["error"]["code"], "SourceRefused");
+    let mut naming = harness.config()["naming"].clone();
+    if !naming.is_object() {
+        naming = json!({});
+    }
+    naming["hold_description"] = json!("Kept. [[purview-hold-sources v1: z]]");
+    set_naming(&harness, naming);
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "SourceRefused");
+    assert!(graph_requests(&harness)
+        .await
+        .iter()
+        .all(|request| !request.url.path().starts_with(CASES)));
+}
+
+#[tokio::test]
+async fn a_hold_status_that_is_not_a_string_fails_closed() {
+    let harness = signed_in().await;
+    let mut source = user_source(ALEX, "applying");
+    source["holdStatus"] = json!(2);
+    ready(&harness, json_response(201, policy("", "pending"))).await;
+    after_series(&harness, policy("", "pending"), vec![source]).await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+}
+
+#[tokio::test]
+async fn recipient_restrictions_get_no_keyword_warning() {
+    let harness = signed_in().await;
+    ready(&harness, json_response(201, policy("", "pending"))).await;
+    let run = harness
+        .run(&create(&[
+            "--kql",
+            "to:kim@fabrikam.example OR cc:kim@fabrikam.example OR bcc:kim@fabrikam.example",
+            "--json",
+            "--dry-run",
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(!warnings.contains("relies on keywords"), "{warnings}");
+}
+
+#[tokio::test]
+async fn without_yes_off_a_terminal_nothing_is_sent() {
+    let harness = signed_in().await;
+    ready(&harness, json_response(201, policy("", "pending"))).await;
+    let run = harness.run(&create(&["--json"])).await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_409_on_a_source_request_stays_a_source_refusal() {
+    let harness = signed_in().await;
+    ready(&harness, json_response(201, policy("", "pending"))).await;
+    Mock::given(method("POST"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(
+            409,
+            json!({"error": {"code": "Conflict", "message": "x"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    get(&harness, &hold_path(""), policy("", "pending")).await;
+    get(&harness, &hold_path("/userSources"), page(Vec::new())).await;
+    get(&harness, &hold_path("/siteSources"), page(Vec::new())).await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let document = run.json();
+    assert_eq!(
+        document["results"]["result"]["sourceOutcomes"][0]["code"],
+        "Conflict"
+    );
+    assert!(document.get("error").is_none());
+    assert!(!document["outcome"].to_string().contains("HoldNameInUse"));
+}
+
+#[tokio::test]
+async fn hold_source_add_refuses_a_query_added_or_removed() {
+    let mut added = two_person_hold(None);
+    added["contentQuery"] = json!("sent>=2025-01-01");
+    let mut removed = two_person_hold(Some("sent>=2025-01-01"));
+    removed["contentQuery"] = json!("");
+    for record in [added, removed] {
+        let harness = signed_in().await;
+        ready_to_add(&harness, record).await;
+        get(
+            &harness,
+            &hold_path("/userSources"),
+            page(vec![user_source(ALEX, "applied")]),
+        )
+        .await;
+        let mut args = add();
+        args.push("--yes");
+        let run = harness.run(&args).await;
+        assert_eq!(
+            run.json()["error"]["code"],
+            "HoldNotAddable",
+            "{}",
+            run.stdout()
+        );
+        assert!(writes(&harness).await.is_empty());
+    }
+}
+
+/// `hold source add` with the hold read as `plan` before approval and as
+/// `after` once the POST is answered, and Sam read back as `sam`.
+async fn add_and_read(after: Value, sam: &str, alex_kept: bool) -> (Harness, Run) {
+    let harness = signed_in().await;
+    case(&harness).await;
+    let before = two_person_hold(None);
+    get(&harness, &holds_path(), page(vec![before.clone()])).await;
+    get(&harness, &hold_path("/siteSources"), page(Vec::new())).await;
+    person(&harness, SAM, SAM_ID).await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("")))
+        .respond_with(json_response(200, before))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    get(&harness, &hold_path(""), after).await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(200, page(vec![user_source(ALEX, "applied")])))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    let mut later = vec![user_source(SAM, sam)];
+    if alex_kept {
+        later.insert(0, user_source(ALEX, "applied"));
+    }
+    get(&harness, &hold_path("/userSources"), page(later)).await;
+    Mock::given(method("POST"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(201, user_source(SAM, "applied")))
+        .mount(&harness.graph)
+        .await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    (harness, run)
+}
+
+#[tokio::test]
+async fn hold_source_add_reports_not_applied_from_the_read_under_a_pending_hold() {
+    let mut pending = two_person_hold(None);
+    pending["status"] = json!("pending");
+    let (harness, run) = add_and_read(pending, "notApplied", true).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(writes(&harness).await.len(), 1);
+    let outcome = &run.json()["results"]["result"]["sourceOutcomes"][0];
+    assert_eq!(outcome["holdStatus"], "notApplied");
+}
+
+#[tokio::test]
+async fn hold_source_add_fails_closed_on_the_read_after_its_201() {
+    let mut disabled = two_person_hold(None);
+    disabled["isEnabled"] = json!(false);
+    let mut changed = two_person_hold(None);
+    changed["contentQuery"] = json!("sent>=2025-01-01");
+    let cases = [
+        ("disabled", disabled, true, "HoldNotApplied"),
+        ("query", changed, true, "QueryChanged"),
+        ("removed", two_person_hold(None), false, "SourcesIncomplete"),
+        // notApplied under a policy that reads success fails closed.
+        ("settled", two_person_hold(None), true, "HoldNotApplied"),
+    ];
+    for (name, after, alex_kept, code) in cases {
+        let sam = if name == "settled" {
+            "notApplied"
+        } else {
+            "applying"
+        };
+        let (_, run) = add_and_read(after, sam, alex_kept).await;
+        assert_eq!(run.outcome.exit_code, 4, "{name}: {}", run.stdout());
+        let reasons = run.json()["outcome"]["reasons"].to_string();
+        assert!(reasons.contains(code), "{name}: {reasons}");
+    }
 }

@@ -163,7 +163,7 @@ offered: `entra` keeps it only for compatibility, and `purview` has none to keep
 | **local** | none, no sign-in | nothing outside the local filesystem |
 | **auth** | the Microsoft identity platform only: the device-code, authorization (browser, through the system browser and a loopback listener) and token endpoints | local credentials and account metadata |
 | **read** | Graph `GET`, download `GET`, and token-endpoint refreshes | nothing in the tenant; downloads write local files |
-| **write** | Graph `GET` for preflight, token-endpoint refreshes, then exactly one Graph `POST` after approval (a search with sources sends an approved series, section 6.2) | Purview state: see section 6.1 |
+| **write** | Graph `GET` for preflight, token-endpoint refreshes, then exactly one Graph `POST` after approval (a search with sources, and `hold create`, send an approved series, section 6.2) | Purview state: see section 6.1 |
 
 Designed, not built (phase 8): `hold release` sends one Graph `DELETE` after approval in
 place of the `POST`, the only `DELETE` the tool would send (sections 4.3 and 6.10). The
@@ -2975,7 +2975,7 @@ route exists, and no `PATCH`, `PUT` or `DELETE`.
 
 `GraphClient` has two request methods: `get(ReadRoute)` (from PR 1.3) and
 `send_write(ApprovedWrite)` (from PR 2.1, together with its argument type). A unit test
-asserts that `WriteRoute::ALL` equals the table above. No `PATCH`, `PUT` or
+asserts that `WriteRoute::all()` equals the table above, with the hold routes built so far. No `PATCH`, `PUT` or
 `DELETE` exists anywhere in the crate; a test scans the source tree for those method names.
 Adding a write needs a reviewed design, a change to that test and an update to
 `docs/safety.md`.
@@ -6003,7 +6003,7 @@ tests/fixtures/exchanges/          estimate-flow, report-flow, export-flow, toke
   - the Redactor replaces live secrets and JSON Web Tokens.
 - **`Location`:** key form and path form, mixed case, a wrong case id, a foreign host and a
   malformed operation id each give the expected result or error.
-- **Routes:** `WriteRoute::ALL` equals the seven pairs; the source scan finds no
+- **Routes:** `WriteRoute::all()` equals the nine pairs; the source scan finds no
   `PATCH`/`PUT`/`DELETE`.
 - **Model:**
   - placeholder date and seven-digit fractions;

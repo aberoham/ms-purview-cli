@@ -218,6 +218,10 @@ run with `python3`.
   looks each `--person` up (`PersonReads::hold`, the holds' not-found
   sentence), writes `HoldList` (with the query's digest) into the
   description and plans `WritePlan::create_hold` with the case name typed;
+  `recheck` reads the case, its hold names (`name_free`, shared with
+  `plan`) and each person again (`HoldNameInUse` for a name taken since,
+  else `HoldChanged`; a broken sign-in kept); `--kql` is trimmed and
+  checked as `sent_text`;
   `refusal` turns a 409 `Conflict` into `HoldNameInUse` with status 409 and
   a fixed message; `applied` reads the hold and both source lists once
   (`read_back`) and gives `sourceOutcomes`, `effective`, `resume` and the

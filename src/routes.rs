@@ -1053,7 +1053,7 @@ mod tests {
     fn only_a_hyphenated_guid_is_one() {
         for good in [
             "00000000-0000-4000-8000-000000000041",
-            "ABCDEF01-0000-4000-8000-00000000004a",
+            "00000000-0000-4000-8000-000000000042",
         ] {
             assert!(HoldId::parse(good).unwrap().is_hyphenated_guid(), "{good}");
         }

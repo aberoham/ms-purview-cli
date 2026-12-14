@@ -856,14 +856,17 @@ and `search source add` send add source. No
 comments, and `tests/write_allow_list.rs` scans the source tree for them
 and for calls that would choose a method at run time. Adding a write needs a
 reviewed design, a change to that test and an update to `docs/safety.md`.
-Designed, not built (`docs/SPEC.md` sections 4.3 and 6.10): phase 8 adds
-create hold, add a user source to a hold, add a site source to a hold and
-release hold, eleven routes in all. Release is a `DELETE`, the only one; the
-rule above then reads "no `PATCH` or `PUT`; one `DELETE`, the release of a
-hold policy", and the test allows the word in `src/routes.rs` and one
-`.delete(` call in `GraphClient::send_write` only. Phase 10 adds three more
-`POST`s (create review set, add to review set, export review set), and two
-later (create a saved query, apply tags). Until then the rule above stands.
+Designed, not built (`docs/SPEC.md` sections 4.3, 6.10 and 3.5): phase 8
+adds create hold, add a user source to a hold and add a site source to a
+hold (`POST`s, PR 8.2) and release hold (PR 8.3). Release is a `DELETE`, the
+only one; once PR 8.3 lands the rule above reads "no `PATCH` or `PUT`; one
+`DELETE`, the release of a hold policy", and the test allows the word in
+`src/routes.rs` and one `.delete(` call in `GraphClient::send_write` only.
+Until PR 8.3 lands, no `DELETE` may exist. Phase 10 adds three `POST`s
+(create review set, add to review set, export review set), and two later
+(create a saved query, apply tags). Phases 8 and 10 may land in either
+order, so each write pull request adds its routes to the count it finds
+and updates this paragraph. Until then the rule above stands.
 No route may add custodians, non-custodial data sources or holds;
 `AddSource` adds a search's additional sources (a mailbox or a site) only.
 A search with sources is the one plan that holds several requests: the

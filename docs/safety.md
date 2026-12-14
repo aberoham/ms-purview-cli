@@ -586,14 +586,18 @@ The hold is then read by its id, and an answer with another id is refused.
   flags of `search create`, without `--allow-generic` or `--agreed-term`), it keeps only
   what the query matches. The query is checked by the parser, but the guard's
   generic-query refusal does not apply: a broad hold keeps more, which is the safe
-  direction. The plan says that content outside the query is not kept, since Purview
-  clears it every seven to fourteen days, that a query-based hold needs a higher licence
-  tier, and, when the query relies on keywords rather than dates, participants or item
-  types, that keyword conditions do not apply reliably to encrypted or partially indexed
-  items. The query's digest is recorded in the hold's list of intended sources, and the
-  create's answer must echo the query unchanged, else the command exits 4.
-- The plan lists every request and every source. It says that the content, including items
-  users delete, is kept until the hold is released; that the hold is listed in the case, on
+  direction. For a query-based hold the plan says that matching content, including items
+  users delete, is kept until the hold is released; that content that does not match is
+  cleared every seven to fourteen days, except where more than five holds apply to a
+  location, and that partially indexed items are always kept (Microsoft's hold guidance);
+  that a query-based hold needs a higher licence tier; and, when the query relies on
+  keywords rather than dates, participants or item types, that keyword conditions do not
+  apply reliably to encrypted or partially indexed items. The query's digest is recorded
+  in the hold's list of intended sources. If the create's answer does not echo the query
+  unchanged, no source is added and the command exits 4; the final read is checked the
+  same way.
+- The plan lists every request and every source. For a hold without a query it says that
+  all content, including items users delete, is kept until the hold is released; that the hold is listed in the case, on
   each held mailbox and in the tenant's hold reporting; and that it may take up to 24 hours
   to take effect. It warns that each held user needs a licence with eDiscovery hold rights,
   and that a team's group mailbox does not hold the team's files, which are in its
@@ -628,6 +632,11 @@ The hold is then read by its id, and an answer with another id is refused.
   establishes everything the hold covers: each mailbox's address and included sources (with
   the OneDrive address when it includes one) and each site's URL. If that cannot be
   established, nothing is sent.
+- The hold's current query is compared with the one its list of intended sources records.
+  A query that differs, or a list that cannot be read, does not stop the release, which is
+  the remedy for such a hold, but the plan warns; a hold with no list (one placed in the
+  portal) is said to have no recorded intent. The comparison is made again after approval,
+  and a different result stops the command with `HoldChanged`.
 - The plan shows all of it, with the hold's names, query, errors, addresses and URLs placed
   where `--wrap-untrusted` wraps them. Whenever the case holds another hold, whatever its
   status, the plan warns, in case that hold is meant to replace this one: release the old
@@ -656,9 +665,9 @@ The hold is then read by its id, and an answer with another id is refused.
   no hold, custodian or non-custodial source left does a notice suggest `case close`, which
   still makes its own checks.
 
-**The allow list.** The write allow list grows to eleven routes: three more `POST`s (create
+**The allow list.** The write allow list gains four routes: three more `POST`s (create
 a hold, add a user source to it, add a site source to it) and one `DELETE` (release a
-hold). `tests/write_allow_list.rs` will allow the word `DELETE` only in `src/routes.rs`,
+hold), whatever phase 10 has added by then. No `DELETE` exists before the release lands. `tests/write_allow_list.rs` will allow the word `DELETE` only in `src/routes.rs`,
 and one `.delete(` HTTP call only in `GraphClient::send_write`. `PATCH` and `PUT` stay
 forbidden everywhere.
 
@@ -673,9 +682,14 @@ review set, which Microsoft says cannot be deleted from its case. `review-set ad
 search's results into a review set, which cannot be undone: the search goes through the
 same preflight as an export (its scope, its sources and the guard on its current query),
 the size check against its latest estimate, and the duplicate check, and approval needs the
-review set's name typed at a terminal, or `--yes`. `review-set export` collects the review
-set's content and downloads its summary and load files only, until a live check shows the
-layout. The allow list grows by three `POST`s, and two more if saved queries and tags are
+review set's name typed at a terminal, or `--yes`; with partially indexed items included,
+the size compared covers them too, or the command refuses, and the size limit is
+overridden only with `--allow-large` and a reason. `review-set export` needs an active
+case and no export already running, reads the review set again after approval, and
+downloads nothing unless the operation Graph names is a review-set export of that set with
+the planned name; it then downloads the summary and load files only, until a live check
+shows the layout. A `Location` header the tool does not accept stops either command, with
+the candidate operations shown and nothing downloaded. The allow list grows by three `POST`s, and two more if saved queries and tags are
 built; no route updates or deletes a review set or a query, and the tool never sends
 `purgeData`.
 

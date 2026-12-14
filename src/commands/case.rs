@@ -792,8 +792,8 @@ fn ownership(
     }
 }
 
-/// The case, which must be active. A match by name writes no notice: a
-/// later failure under `--json` must leave stderr empty, so the plan's
+/// The case, which must be active. A match by name writes no notice,
+/// which a later failure under `--json` would leave on stderr; the plan's
 /// preflight says it instead.
 async fn active_case(
     preflight: &mut Preflight<'_>,

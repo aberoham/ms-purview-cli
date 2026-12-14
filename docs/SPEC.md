@@ -206,9 +206,8 @@ Human output for 3, 4, 5 and 130 goes to stderr, apart from tables already writt
   case, and needs the case list to reach its last page. Several matches fail with
   `AmbiguousCase`, listing id, status and creation date but not the name; none fails with
   `CaseNotFound`. A name match prints `notice:` on stderr with the id it matched, except in a
-  write command, whose plan says in its preflight that the case (or search) was matched by
-  its display name and which writes no notice, so that a failure under `--json` leaves
-  stderr empty (section 6.2). An id is
+  write command, which writes no such notice during preflight and states the match in its
+  plan's preflight instead (section 6.2). An id is
   used as given, with no read of the case: a command that reads below the case gets Graph's
   answer to that read. `case get` reads a matched case again by its id, so a name and an id
   give the same record. Diagnostics never repeat the argument, a name or other tenant text.
@@ -4809,7 +4808,8 @@ audit log, not to a log inside the case (Docs).
   A case or search given by name is resolved quietly (`resolve_case_quietly`,
   `resolve_search_quietly`): the plan's preflight says it was matched by its display name
   (`case <id>: active, matched by its display name`, or `<case|search> <id>: matched by its
-  display name`), and nothing goes to stderr, before or after the send.
+  display name`), and no notice of the match is written to stderr, before or after the send.
+  Other stderr output, such as the progress lines of a wait or a retry, is unchanged.
 - **What may be sent before approval.**
   - To the Purview Graph origin: only these `GET`s, and no other method.
   - To the identity provider: token exchanges are allowed (a refresh of an expired token is

@@ -146,7 +146,8 @@ run with `python3`.
   and never writes the `notice:` of a match by name: its plan's
   preflight says it (`active_case_line`, `matched_line`, and
   `action::Checked::scope_lines` from `case_by_name` and
-  `search_by_name`), so a failure under `--json` leaves stderr empty.
+  `search_by_name`). The match itself never reaches stderr; waits and
+  retries may still write progress lines there.
 - `src/commands/` holds the bodies of the read commands: `case.rs`,
   `search.rs` and `operation.rs`, with key resolution in `mod.rs`.
   `case.rs` also holds `CaseClose`, the `WriteCommand` of `case close`:

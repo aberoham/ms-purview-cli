@@ -507,9 +507,9 @@ pub async fn check_search(
     override_reason: Option<&str>,
     log: &mut (dyn Write + Send),
 ) -> Result<Checked> {
-    // A match by name writes no notice: a later failure under `--json`
-    // must leave stderr empty, so the plan's preflight says it instead
-    // (`scope_lines`).
+    // A match by name writes no notice, which a later failure under
+    // `--json` would leave on stderr; the plan's preflight says it
+    // instead (`scope_lines`).
     let case_by_name = matches!(case, CaseKey::Name(_));
     let search_by_name = matches!(search, SearchKey::Name(_));
     let (case, _) = case_id_quietly(graph, case, log).await?;

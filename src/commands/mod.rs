@@ -191,8 +191,8 @@ pub fn shown_rows(session: &Session<'_>, rows: Vec<Vec<String>>) -> Vec<Vec<Stri
 }
 
 /// `resolve_case` with no notice of a match by name, for a write command:
-/// a later failure under `--json` must leave stderr empty, so its plan's
-/// preflight says it instead (`active_case_line`, `matched_line`).
+/// the notice would stay on stderr after a later failure under `--json`,
+/// so its plan's preflight says it instead (`active_case_line`, `matched_line`).
 pub async fn resolve_case_quietly(
     graph: &GraphClient,
     key: &CaseKey,
@@ -315,8 +315,8 @@ pub async fn resolve_search(
 }
 
 /// `resolve_search` with no notice of a match by name, for a write
-/// command: a later failure under `--json` must leave stderr empty, so
-/// its plan's preflight says it instead (`matched_line`).
+/// command: the notice would stay on stderr after a later failure under
+/// `--json`, so its plan's preflight says it instead (`matched_line`).
 pub async fn resolve_search_quietly(
     graph: &GraphClient,
     case: CaseId,

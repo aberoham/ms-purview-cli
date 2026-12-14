@@ -3733,8 +3733,9 @@ design:
   first such row in report order, every such row counts as joined, and each of those
   records, in `export index` and `export read` alike, carries `keyCopies`, the number of
   items in the `.pst` whose key was read and is that key (`null` when not joined, and on
-  `.msg` records); an item whose key could not be read (`ItemsTooLarge`,
-  `JoinKeyMissing`) is not counted, and those reasons say the count may be short. It
+  `.msg` records); an item whose key could not be read is not counted, and
+  the reason that reports it (`ItemsTooLarge` or `JoinKeyMissing` in `export index`,
+  `ItemsFailed` or `JoinKeyMissing` in `export read`) says the count may be short. It
   is a per-`.pst` number from the join, distinct from `--thread-dedup`'s `copies`, which
   counts repeats across the whole run. If PR 9.0 shows that a row's `Target path` gives
   the item's folder, rows and items are paired by folder first.

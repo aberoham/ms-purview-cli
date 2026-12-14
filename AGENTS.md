@@ -612,9 +612,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   read, each a `GET`, the directory reads `Groups`, `Group`, `Users` and `User` among them),
   `HoldId` (opaque, 1 to 128 characters, no white space, control or
   invisible character, `/ \ ? # % { }`, no leading `-`, never `.` or
-  `..`, nothing trimmed), `ReviewSetId` (the same rules), `LegalHold`,
-  `ReviewSets`, `ReviewSet` and `ReviewSetQueries` among the reads,
-  `WriteRoute` with `WriteRoute::ALL`, `Query` and
+  `..`, nothing trimmed; opaque for reads, while a create's answer must
+  also pass `is_hyphenated_guid`, the form observed in PR 8.0a),
+  `ReviewSetId` (the same rules, opaque), `LegalHold`, `ReviewSets`,
+  `ReviewSet` and `ReviewSetQueries` among the reads, `WriteRoute` with
+  `WriteRoute::all()`, `Query` and
   `build_url`, which encodes each path segment on its own and refuses
   `.`, `..` and empty segments.
 - `src/graph.rs` is `GraphClient`, the only Graph transport: `get`,
@@ -952,7 +954,9 @@ search with sources (the create, then one `AddSource` per source,
 `AddHoldUserSource` per mailbox), each under one approval.
 `ApprovedWrite::split_series` yields the create and a `PendingSources`, which
 `bind_sources` fills with the search or hold id from the create's answer (a
-hold's only when the answer echoes the query sent; never from `Location`);
+hold's only when it is a hyphenated GUID and the answer echoes the query
+sent, else `Unbound::NotGuid` or `QueryChanged` and no source is sent; never
+from `Location`);
 the runner sends them from its one `send_write` call, and the first source
 that does not succeed stops the series. A 409 `Conflict` on a hold's create
 is `HoldNameInUse` (`WriteCommand::refusal`), and nothing more is sent.

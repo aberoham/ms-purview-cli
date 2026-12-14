@@ -255,8 +255,8 @@ which on stderr and in `outcome`, and is not complete.
 ## Plan, show, then approve
 
 Every write (`case create`, `case close`, `search create`,
-`search source add`, `estimate`, `report`, `export create`) runs the same
-way:
+`search source add`, `hold create`, `hold source add`, `estimate`, `report`,
+`export create`) runs the same way:
 
 1. Run it with `--dry-run`. It runs the read-only checks, prints the plan
    and sends nothing.

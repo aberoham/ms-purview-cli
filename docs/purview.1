@@ -3138,18 +3138,25 @@ download the report with
 .Cm operation get Ar CASE OP Fl -check ,
 or pass its file path.
 .Sh WRITE SAFETY
-Seven commands modify Microsoft Purview:
+Nine commands modify Microsoft Purview:
 .Cm case create ,
 .Cm case close ,
 .Cm search create ,
 .Cm search source add ,
+.Cm hold create ,
+.Cm hold source add ,
 .Cm estimate ,
 .Cm report ,
 and
 .Cm export create .
 .Nm
-never places, changes, or releases a legal hold, never adds custodians or
-non-custodial data sources, and never deletes or reopens a case; it adds a
+places a hold only through
+.Cm hold create
+and adds a mailbox to a hold only through
+.Cm hold source add ;
+it never releases a hold, changes a hold's query or description, or removes
+a hold source, never adds custodians or non-custodial data sources, and never
+deletes or reopens a case; it adds a
 search's additional sources only through
 .Cm search create
 with
@@ -3203,7 +3210,7 @@ otherwise, if both standard input and standard error are terminals and
 .Fl -no-input
 is not set, the plan is printed to standard error followed by
 .Li "Apply? [y/N]"
-.Pq only Li y No or Li yes No approves\&; Cm case close No requires typing the case name ;
+.Pq only Li y No or Li yes No approves\&; Cm case close , hold create No and Cm hold source add No require typing the case name ;
 otherwise no Purview write is sent and the command exits 3 with
 .Li ConfirmationRequired
 .Pq or Li Declined No if refused at the prompt .
@@ -3216,32 +3223,45 @@ or under
 prints the plan with a warning and exits 0.
 .It
 For
-.Cm case close , search source add , estimate , report ,
+.Cm case close , search source add , hold source add , estimate , report ,
 and
 .Cm export create ,
 key preflight checks run again after approval and before sending; changes
-fail with the check's error or
-.Li SearchChanged .
+fail with the check's error,
+.Li SearchChanged
+or
+.Li HoldChanged .
 .It
 One-POST rule: an approved plan is sent as a single HTTP POST with the exact
 planned bytes and is never retried automatically.
-A search with named sources is one plan holding an ordered series: the create,
-then one POST per source whose path holds
+A search with named sources, and
+.Cm hold create ,
+are each one plan holding an ordered series: the create, then one POST per
+source whose path holds
 .Li {search}
+or
+.Li {hold}
 until the create answers; one approval covers the series, and each request is
 sent once.
+A hold's id is taken from the create's answer only when it is a hyphenated
+GUID and the answer echoes the query sent; otherwise no source is sent and the
+command exits 4.
 For a single request
-.Pq and for the initial create POST of a named search ,
+.Pq and for the initial create POST of a named search or a hold ,
 a refused connection means nothing was sent, a 4xx response other than 408 or
 429 is a clean refusal, and any unclear outcome
 .Pq no answer, timeout, HTTP 408, 429, 5xx, redirect, or unreadable 2xx
 runs read-only reconciliation to list candidate objects or operations and exits
 1 with
 .Li WriteOutcomeUnknown .
-For the follow-up source requests of a named search, the search itself has
-already been created: the first source request that fails, is refused, or has
-an unclear outcome stops the remaining requests, reads back the search's
-additional sources, and exits 4 with
+A hold's create refused with HTTP 409
+.Li Conflict
+exits 1 with
+.Li HoldNameInUse .
+For the follow-up source requests of a named search or a hold, the search or
+hold itself has already been created: the first source request that fails, is
+refused, or has an unclear outcome stops the remaining requests, reads back
+the sources, and exits 4 with
 .Li SourcesIncomplete
 and
 .Li sourceOutcomes .

@@ -2052,8 +2052,13 @@ command uses the id alone: every later read, the recheck and the write.
 `HoldId::parse` is tightened in PR 8.1: non-empty, not `.` or `..` (refused today, and
 still refused), at most 128 characters, and no white
 space, control or invisible character, `/`, `\`, `?`, `#`, `%`, `{` or `}`, and no leading
-`-`, so that an id can never read as an option; after PR 8.0a,
-if every id observed is a GUID or 32 hexadecimal digits, it accepts only those forms. A
+`-`, so that an id can never read as an option. Settled after PR 8.0a (maintainer, 14
+December 2026): the hold id bound from a create's `201` answer must be a hyphenated GUID,
+the form observed (Observed, PR 8.0a; `HoldId::is_hyphenated_guid`). Any other id is
+treated like an unreadable answer: no source is sent, the command exits 4 with
+`SourcesIncomplete`, and the id is shown only if it passes `HoldId::parse`.
+`HoldId::parse` itself stays opaque for reads (`hold list`, `hold get`, `--hold-id`), so
+that existing holds of any safe form stay readable. A
 hold id printed in a command goes through `shell_word` (`commands/operation.rs`), as other
 printed values do, and is attached with `=` (`--hold-id=<id>`), as `--account=` is printed
 today (section 3.3).

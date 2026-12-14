@@ -83,8 +83,7 @@ PR 8.1.
 - **Purging data.** Graph's `purgeData` is `POST …/searches/{search}/purgeData`, to
   "Delete Exchange mailbox items or Microsoft Teams messages contained in an eDiscovery
   search", at most 100 items per location (Docs, "ediscoverySearch: purgeData";
-  "caseOperation resource type" lists the action). Operations of that action appear in field use of v0.9.0 (Observed, from
-  `operation list`), and the tool never sends it.
+  "caseOperation resource type" lists the action). The tool never sends it.
 - **National clouds** (US Government Community Cloud High, Department of Defense, China).
 - **Rendering attachments, or extracting them in bulk.** `export read` reports each
   attachment's name, size, `contentType` and whether it is embedded, not its content.
@@ -2612,8 +2611,9 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   (Docs)." Approval needs the review set's display name typed at a terminal, or `--yes`,
   because the add cannot be undone.
 - **Recheck.** After approval and before the request, the case, the review set and the
-  search are read again, with the search's preflight, as `report` rechecks; a change
-  refuses and nothing is sent.
+  search are read again, with the search's preflight, and the duplicate-operation check is
+  made again (unless `--allow-concurrent`), as `report` rechecks; a change refuses and
+  nothing is sent.
 - **Sending and after.** The one `POST`, then `ActionRun::after_send`: the operation from
   `Location` under section 4.4's rule (key or path form, the Graph origin, the case posted
   to and a valid operation id; anything else is `UnexpectedLocation`, which stops the
@@ -2644,16 +2644,19 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
 - **Preflight.** The case must be active (`CaseNotActive` otherwise); the review set is
   read by `--review-set-id`; active `contentExport` operations in the case block the plan
   (`ConcurrentOperation`), unless `--allow-concurrent`, and `--after-running` waits them
-  out, as for an export.
+  out, as for an export. Any `addToReviewSet` operation in the case that has not finished
+  also blocks the plan (`ReviewSetFilling`) when its `reviewSet` is this set or cannot be
+  read, since the set's content is still changing; `--after-running` waits for it too,
+  and `--allow-concurrent` does not override it.
 - **Plan.** The case, the review set (id, name), the body, and what the set holds as far
   as it can be read: each `addToReviewSet` operation for the set with its search's latest
   estimate. Graph documents no count of a review set's items, so the plan says the total
   is not known; an add whose search cannot be read adds a line saying its size is not
-  shown. Effects: "Collects a copy of every item in the review set, with its content,
-  into export packages."
+  shown. Effects: "Collects a copy of the items the review set holds when the export runs,
+  with their content, into export packages."
 - **Recheck.** After approval and before the request, the case (still active) and the
-  review set (same id and name) are read again, and the duplicate check is made again; a
-  change refuses and nothing is sent.
+  review set (same id and name) are read again, and the duplicate check and the check for
+  unfinished adds are made again; a change refuses and nothing is sent.
 - **The operation.** The header must pass section 4.4's rule; anything else is
   `UnexpectedLocation`, which stops the command, fetches nothing and shows the
   reconciliation candidates (`started_since` over `contentExport` operations, each read
@@ -6481,7 +6484,8 @@ Results go into `docs/api-notes.md` with counts and timings only.
   person's OneDrive and one site whose owner agrees. Whether the String or the object form
   of `site` is accepted, and whether a read site source carries `site.webUrl` without
   `$expand=site`. Without both, `--with-onedrive` and `--site` are left out of phase 8.
-- **PR 8.0c: a team's group mailbox (gates `--team`).** With a team whose owners agree,
+- **PR 8.0c: a team's group mailbox (gates `--team`, with PR 8.0b, since a `--team` needs
+  a `--site`).** With a team whose owners agree,
   whether a group mailbox is accepted as a hold's `userSource` and reads back with the
   group's mail. Without it, `--team` is left out of phase 8.
 - **PR 8.0d: a name in two cases.** Two cases, each with a hold of the same name and one
@@ -6551,8 +6555,8 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. Phase 6, PR 
   unit tests (`the_write_routes_are_exactly_the_seven_posts`, `all_lists_every_variant_once`)
   and in the doc comment of `tests/write_allow_list.rs` updated for three more routes, all
   `POST`, with `DELETE` still refused everywhere.
-- Ships only after PR 8.0a; `--with-onedrive`, `--site` and `--team` each only after their
-  check.
+- Ships only after PR 8.0a; `--with-onedrive` and `--site` only after PR 8.0b, and
+  `--team` only after both PR 8.0b and PR 8.0c, since a `--team` needs a `--site`.
 
 **PR 8.3: `hold release`.**
 - Scope: `WriteRoute::ReleaseHold` and `WriteMethod`; the one `.delete(` in `send_write`;
@@ -6783,8 +6787,9 @@ only.
   preflight (scope, sources, guard) refused; `--include-partially-indexed` with no
   `unindexedItemsSize` refused with `VolumeUnchecked`, and `--allow-large` without
   `--reason` refused; a duplicate operation blocking the plan; an unusable `Location`
-  stopping with candidates and nothing fetched; an operation of another action or review
-  set downloading nothing; an unclear outcome giving candidates; the Teams context flags
+  stopping with candidates and nothing fetched; a duplicate add that starts between the
+  plan and the recheck refusing with nothing sent; an operation of another action or
+  review set downloading nothing; an unclear outcome giving candidates; the Teams context flags
   required; `parse` and `case record` never reading an add's file as a search's report.
 - Ships only after PR 10.0.
 
@@ -6796,7 +6801,9 @@ only.
   until a count can gate the content, `AGENTS.md`'s write allow list and the allow-list
   test, which gains one `POST`, and, from PR 10.0's files, whether `export index` and
   `export read` read a review-set export.
-- Tests: a closed case refused; a duplicate export blocking the plan; a review set renamed
+- Tests: a closed case refused; a duplicate export blocking the plan; an unfinished add to
+  the same review set, or one whose review set cannot be read, blocking the plan and the
+  recheck, waited out by `--after-running` and not overridden by `--allow-concurrent`; a review set renamed
   after approval refused; a `Location` outside the accepted forms stopping with candidates
   and nothing fetched; an operation of another action, review set or output name
   downloading nothing; an operation whose `reviewSet` cannot be read exiting 4 with

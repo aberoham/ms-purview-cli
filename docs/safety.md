@@ -717,7 +717,8 @@ review set or output name, or one whose review set cannot be read (an export has
 search). Only an unclear outcome lists candidate operations, shown by operation id,
 status and date only, never used. Graph's message is dropped when a create or export
 request fails or its outcome is unclear, since it could repeat the review set's or the
-export's name or description; the error keeps the code and HTTP status. A run stopped while `--after-running` waits has
+export's name or description; a refusal (4xx) keeps its code and HTTP status, and an unclear outcome is
+`WriteOutcomeUnknown` with a fixed reason. A run stopped while `--after-running` waits has
 sent nothing. One stopped after the request and before the operation finished
 (`--no-wait`, the deadline or Ctrl-C) says the operation was submitted and not verified,
 and `operation get --wait --check` shows its review set, and the search for an add or

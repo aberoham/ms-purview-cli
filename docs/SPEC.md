@@ -2725,8 +2725,9 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   today (`commands/action.rs`). The first exists as it is; the second and third come from
   `operation::stopped`, whose output today gives the operation, its last status and the
   resume command but not what was sent. PR 10.2 extends that output (`Applied::Produced`)
-  with the review set id and the search id, and PR 10.3 with the `outputName`, under keys
-  of `output::UNTRUSTED_KEYS` with `--wrap-untrusted` applied:
+  with the review set id and the search id, which are validated ids and stay unwrapped as
+  every other id does, and PR 10.3 with the `outputName`, under its key of
+  `output::UNTRUSTED_KEYS` with `--wrap-untrusted` applied to that document:
   - While `--after-running` waits, before the plan: nothing was sent. The deadline exits 5
     and Ctrl-C 130, and the command is run again.
   - After the `POST`, before the operation finished (`--no-wait`, the `--wait-timeout`
@@ -6984,7 +6985,7 @@ only.
   reconciliation, `ReviewSetNameInUse`; Graph's message dropped from `review-set
   create`'s errors, with `without_graph_text`'s fixed wording made route-specific;
   `operation::stopped`'s output extended with what was sent (the review set and search
-  ids) under untrusted keys; `docs/safety.md`, `AGENTS.md`'s write allow list
+  ids, unwrapped like every validated id); `docs/safety.md`, `AGENTS.md`'s write allow list
   and the allow-list test, which gains two `POST`s.
 - Tests: no write before approval and one request after; a search that fails the
   preflight (scope, sources, guard) refused; `--include-partially-indexed` with no
@@ -6995,9 +6996,9 @@ only.
   refusing with `TooLarge` or `VolumeUnchecked` before `SearchChanged`, and a newer estimate
   within the limit refusing with `SearchChanged`; `--no-wait` and the deadline giving a
   `submitted`, unverified result with `operation get --wait --check` and the review set and
-  search ids sent, canary text in them wrapped under `--wrap-untrusted`; a 4xx and a 5xx
-  answer to `review-set create` whose message holds a canary name or description giving
-  the code and status with a fixed message or reason, and no canary in stdout or stderr;
+  search ids sent; a 4xx answer to `review-set create` whose message holds a canary name
+  or description keeping its code and status with a fixed message, and a 5xx giving
+  `WriteOutcomeUnknown` with its fixed reason, with no canary in stdout or stderr;
   Ctrl-C during
   `--after-running` reporting nothing sent, Ctrl-C during the download reporting a verified
   operation with `operation get --check`, and `operation get --check` on an
@@ -7047,7 +7048,8 @@ only.
   the export `POST` whose message holds a canary `outputName` giving `WriteOutcomeUnknown`
   with its fixed reason and no canary anywhere in stdout or stderr, and a 4xx refusal
   keeping its code and status with a fixed message; the deadline, Ctrl-C during the wait
-  and Ctrl-C during the download each giving its stage's result and resume command; and
+  and Ctrl-C during the download each giving its stage's result and resume command, with
+  a canary `outputName` wrapped under `--wrap-untrusted` in those stopped documents too; and
   `operation get
   --check` on an export showing its `reviewSet` id and `outputName`; canary text in
   another export's `outputName` in the plan under `--wrap-untrusted`;

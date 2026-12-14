@@ -411,7 +411,12 @@ pub async fn get(
             HoldFound::One(list) => {
                 object.insert(
                     "sourceCheck".into(),
-                    holds::source_check(&list, users_items, sites_items),
+                    holds::source_check(
+                        &list,
+                        hold.raw.get("contentQuery"),
+                        users_items,
+                        sites_items,
+                    ),
                 );
             }
             HoldFound::Malformed => {

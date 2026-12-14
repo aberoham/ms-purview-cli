@@ -1044,6 +1044,7 @@ impl WriteCommand for Report {
                     query: Some(&query),
                     action: Some(self.flags.collect.label()),
                     now: Some(preflight.clock.now()),
+                    case_short: None,
                 },
             )?,
         };

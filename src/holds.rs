@@ -4,8 +4,11 @@
 //! The hold list is its own type with its own marker, so that a search's
 //! list (`sources::IntendedList`, which must hold a mailbox) and a hold's
 //! (which may hold sites alone) can never be read as each other. The two
-//! share only the entry format. PR 8.1 reads the list; writing it comes
-//! with `hold create`.
+//! share only the entry format. A hold list may also open with one
+//! `query sha256:<hex>` entry, the SHA-256 of the `contentQuery` sent, so
+//! that `hold source add` can tell the hold still holds what its plan
+//! showed; a list without it records a hold with no query. `hold create`
+//! writes the list.
 //!
 //! What a hold covers is its sources as read, not its list. A source's
 //! kind comes from the collection it was read from. The "List userSources"
@@ -25,12 +28,27 @@ pub const LIST_START: &str = "[[purview-hold-sources v1:";
 pub const LIST_END: &str = "]]";
 /// What marks text as holding a hold list, of any version.
 const MARKER: &str = "[[purview-hold-sources";
+/// The start of the list's query entry.
+const QUERY_ENTRY: &str = "query sha256:";
+
+/// The SHA-256 of `query`'s UTF-8 bytes, as 64 lower-case hexadecimal
+/// digits: what a hold list records of the `contentQuery` sent.
+pub fn query_sha256(query: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(query.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
 /// The sources a hold is meant to have, in send order: people's
-/// mailboxes, teams, OneDrives, then sites. Unlike a search's list, it may
-/// hold sites alone.
+/// mailboxes, teams, OneDrives, then sites, and the digest of its query
+/// when it has one. Unlike a search's list, it may hold sites alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HoldList(Vec<Intended>);
+pub struct HoldList {
+    query: Option<String>,
+    sources: Vec<Intended>,
+}
 
 impl HoldList {
     /// The list in send order. `None` when it is empty, when two entries
@@ -45,18 +63,54 @@ impl HoldList {
                 .iter()
                 .any(|b| a.same(b) || same_mail(a, b))
         });
-        (!sources.is_empty() && !repeated).then_some(Self(sources))
+        (!sources.is_empty() && !repeated).then_some(Self {
+            query: None,
+            sources,
+        })
+    }
+
+    /// The list, recording `query` as the hold's `contentQuery` by its
+    /// SHA-256.
+    pub fn with_query(mut self, query: &str) -> Self {
+        self.query = Some(query_sha256(query));
+        self
     }
 
     pub fn sources(&self) -> &[Intended] {
-        &self.0
+        &self.sources
+    }
+
+    /// The SHA-256 the list records of the hold's query, or `None` for a
+    /// hold with no query.
+    pub fn query_digest(&self) -> Option<&str> {
+        self.query.as_deref()
+    }
+
+    /// `[[purview-hold-sources v1: query sha256:…; mailbox <id> <mail>]]`,
+    /// the one form `find` accepts.
+    pub fn render(&self) -> String {
+        format!("{LIST_START} {}{LIST_END}", self.entries())
+    }
+
+    /// Whether `content_query`, as the hold reads it, is what the list
+    /// records: `matches`, `changed` or `unreadable`, or `None` when the
+    /// list records no query and the hold has none.
+    pub fn query_state(&self, content_query: Option<&Value>) -> Option<&'static str> {
+        match (query_of(content_query), &self.query) {
+            (QueryRead::Unreadable, _) => Some("unreadable"),
+            (QueryRead::None, None) => None,
+            (QueryRead::Text(query), Some(digest)) if query_sha256(query) == *digest => {
+                Some("matches")
+            }
+            _ => Some("changed"),
+        }
     }
 
     /// The position of each source among those of its kind, from 1:
     /// `site #2`.
     pub fn label(&self, index: usize) -> String {
-        let kind = self.0[index].kind();
-        let position = self.0[..=index]
+        let kind = self.sources[index].kind();
+        let position = self.sources[..=index]
             .iter()
             .filter(|source| source.kind() == kind)
             .count();
@@ -65,7 +119,11 @@ impl HoldList {
 
     /// The entries as the list's one accepted form writes them.
     fn entries(&self) -> String {
-        let entries: Vec<String> = self.0.iter().map(Intended::encode).collect();
+        let mut entries: Vec<String> = Vec::new();
+        if let Some(digest) = &self.query {
+            entries.push(format!("{QUERY_ENTRY}{digest}"));
+        }
+        entries.extend(self.sources.iter().map(Intended::encode));
         entries.join("; ")
     }
 }
@@ -121,8 +179,29 @@ pub fn find(description: Option<&str>) -> HoldFound {
     let Some(entries) = body[..end].strip_prefix(' ') else {
         return HoldFound::Malformed;
     };
-    let sources: Option<Vec<Intended>> = entries.split("; ").map(Intended::decode).collect();
-    match sources.and_then(HoldList::new) {
+    let mut parts: Vec<&str> = entries.split("; ").collect();
+    // One query entry, first, with exactly 64 lower-case hexadecimal digits.
+    let query = match parts
+        .first()
+        .and_then(|first| first.strip_prefix(QUERY_ENTRY))
+    {
+        Some(digest)
+            if digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) =>
+        {
+            parts.remove(0);
+            Some(digest.to_owned())
+        }
+        Some(_) => return HoldFound::Malformed,
+        None => None,
+    };
+    let sources: Option<Vec<Intended>> = parts.into_iter().map(Intended::decode).collect();
+    let list = sources
+        .and_then(HoldList::new)
+        .map(|list| HoldList { query, ..list });
+    match list {
         // Only the list's own form is accepted: entries in send order.
         Some(list) if list.entries() == entries => HoldFound::One(list),
         _ => HoldFound::Malformed,
@@ -418,6 +497,89 @@ pub fn not_effective(hold: &Value, users: ReadList<'_>, sites: ReadList<'_>) -> 
     reasons
 }
 
+/// Why a hold that `hold create` placed, or `hold source add` extended,
+/// reads as failed after its requests (`docs/SPEC.md` section 3.5,
+/// "Result"), each a reason code and fixed text naming sources by kind and
+/// position only. Unlike `not_effective`, a hold still being applied
+/// passes: `status` `Success` or `Pending` (ignoring ASCII case),
+/// `isEnabled` `true`, `errors` an empty array, the scope established, and
+/// each source's `holdStatus` `applied`, `applying`, or `notApplied` while
+/// `status` is `Pending` (Docs: a hold can take up to 24 hours; Observed,
+/// PR 8.0a: a source read `notApplied` under a pending policy, then
+/// `applied` under `Success` within ten minutes). Anything missing,
+/// unknown or of another type fails. Whether every listed source is
+/// present, and the query, are the command's own checks.
+pub fn placement_problems(
+    hold: &Value,
+    users: ReadList<'_>,
+    sites: ReadList<'_>,
+) -> Vec<(&'static str, String)> {
+    const FAILED: &str = "HoldNotApplied";
+    let mut problems = Vec::new();
+    let mut pending = false;
+    match hold.get("status") {
+        Some(Value::String(status)) if status.eq_ignore_ascii_case("success") => {}
+        Some(Value::String(status)) if status.eq_ignore_ascii_case("pending") => pending = true,
+        Some(Value::String(status)) if status.eq_ignore_ascii_case("error") => {
+            problems.push((FAILED, "the hold's status is Error".to_owned()))
+        }
+        Some(Value::String(_)) => problems.push((
+            FAILED,
+            "the hold's status is not one Graph documents".to_owned(),
+        )),
+        None | Some(Value::Null) => {
+            problems.push((FAILED, "the hold's status was not returned".to_owned()))
+        }
+        Some(_) => problems.push((FAILED, "the hold's status is not a string".to_owned())),
+    }
+    if hold.get("isEnabled") != Some(&Value::Bool(true)) {
+        problems.push((
+            FAILED,
+            "the hold is not enabled (isEnabled is not true)".to_owned(),
+        ));
+    }
+    match hold.get("errors") {
+        Some(Value::Array(errors)) if errors.is_empty() => {}
+        Some(Value::Array(errors)) => {
+            problems.push((FAILED, format!("the hold lists {} errors", errors.len())))
+        }
+        _ => problems.push((
+            FAILED,
+            "the hold's errors were not returned as a list".to_owned(),
+        )),
+    }
+    if let Err(reason) = scope(users, sites) {
+        problems.push((
+            "HoldScopeUnverified",
+            format!("the hold's scope cannot be established: {reason}"),
+        ));
+    }
+    for (kind, list) in [(Kind::User, users), (Kind::Site, sites)] {
+        for (index, item) in list.unwrap_or_default().iter().enumerate() {
+            let at = format!("{} #{}", kind.noun(), index + 1);
+            match hold_status(item.get("holdStatus")) {
+                Some("applied" | "applying") => {}
+                Some("notApplied") if pending => {}
+                Some("notApplied") => problems.push((
+                    FAILED,
+                    format!(
+                        "{at} reads holdStatus notApplied under a hold whose status is Success"
+                    ),
+                )),
+                Some(status) => problems.push((FAILED, format!("{at} reads holdStatus {status}"))),
+                None if item.get("holdStatus").is_none() => {
+                    problems.push((FAILED, format!("{at} has no holdStatus")))
+                }
+                None => problems.push((
+                    FAILED,
+                    format!("{at} reads a holdStatus Graph does not document"),
+                )),
+            }
+        }
+    }
+    problems
+}
+
 /// Whether `item`, read from `kind`'s list, names the listed source by the
 /// field the check compares, whatever its type: a user source's `email`
 /// for a mailbox or team, its `siteWebUrl` for a OneDrive, and a site
@@ -546,7 +708,16 @@ fn listed_entry(label: String, intended: &Intended, state: &str, item: Option<&V
 /// by address or URL but carries an `@odata.type` other than its list's,
 /// and, for a listed OneDrive, when a user source gives its URL as
 /// `siteWebUrl` with an `includedSources` that cannot be read.
-pub fn source_check(list: &HoldList, users: ReadList<'_>, sites: ReadList<'_>) -> Value {
+///
+/// `query` says whether the hold's `contentQuery` is what the list
+/// records (`HoldList::query_state`): `matches`, `changed`, `unreadable`,
+/// or `null` when the list records no query and the hold has none.
+pub fn source_check(
+    list: &HoldList,
+    content_query: Option<&Value>,
+    users: ReadList<'_>,
+    sites: ReadList<'_>,
+) -> Value {
     let lists = [(Kind::User, users), (Kind::Site, sites)];
     let both_read = users.is_some() && sites.is_some();
     let mut used: Vec<Vec<bool>> = lists
@@ -624,7 +795,11 @@ pub fn source_check(list: &HoldList, users: ReadList<'_>, sites: ReadList<'_>) -
             }
         }
     }
-    json!({"listed": listed, "unlisted": unlisted})
+    json!({
+        "query": list.query_state(content_query),
+        "listed": listed,
+        "unlisted": unlisted,
+    })
 }
 
 #[cfg(test)]
@@ -802,14 +977,14 @@ mod tests {
             user("ALEX@contoso.example", "mailbox"),
         ];
         let wider = [users[0].clone()];
-        let check = source_check(&list, Some(&wider), Some(&[]));
+        let check = source_check(&list, None, Some(&wider), Some(&[]));
         assert_eq!(check["listed"][0]["state"], "conflicting");
         assert_eq!(check["listed"][0]["id"], "u1");
         assert_eq!(check["unlisted"], json!([]));
         let sites = [site_source(
             "https://contoso.sharepoint.example/sites/orders/",
         )];
-        let check = source_check(&list, Some(&users), Some(&sites));
+        let check = source_check(&list, None, Some(&users), Some(&sites));
         assert_eq!(check["listed"][0]["state"], "present");
         assert_eq!(check["listed"][1]["state"], "present");
         assert_eq!(check["listed"][1]["namedSource"], SITE);
@@ -820,29 +995,29 @@ mod tests {
         );
         // Absent needs both lists read: either one unread leaves every
         // unmatched entry unread.
-        let check = source_check(&list, Some(&[]), None);
+        let check = source_check(&list, None, Some(&[]), None);
         assert_eq!(check["listed"][0]["state"], "unread");
         assert_eq!(check["listed"][1]["state"], "unread");
-        let check = source_check(&list, None, Some(&[]));
+        let check = source_check(&list, None, None, Some(&[]));
         assert_eq!(check["listed"][0]["state"], "unread");
         assert_eq!(check["listed"][1]["state"], "unread");
-        let check = source_check(&list, Some(&users[1..]), None);
+        let check = source_check(&list, None, Some(&users[1..]), None);
         assert_eq!(check["listed"][0]["state"], "present");
         assert_eq!(check["listed"][1]["state"], "unread");
-        let check = source_check(&list, Some(&[]), Some(&[]));
+        let check = source_check(&list, None, Some(&[]), Some(&[]));
         assert_eq!(check["listed"][0]["state"], "absent");
         assert_eq!(check["listed"][1]["state"], "absent");
         let mut other_type = users[1].clone();
         other_type["@odata.type"] = json!("#microsoft.graph.security.siteSource");
         // A source with the listed address but another kind's type shows
         // neither presence nor absence.
-        let check = source_check(&list, Some(&[other_type]), Some(&[]));
+        let check = source_check(&list, None, Some(&[other_type]), Some(&[]));
         assert_eq!(check["listed"][0]["state"], "unread");
         assert_eq!(check["listed"][1]["state"], "absent");
         assert_eq!(check["unlisted"].as_array().unwrap().len(), 1);
         let mut typed_site = sites[0].clone();
         typed_site["@odata.type"] = json!("#microsoft.graph.security.userSource");
-        let check = source_check(&list, Some(&[]), Some(&[typed_site]));
+        let check = source_check(&list, None, Some(&[]), Some(&[typed_site]));
         assert_eq!(check["listed"][0]["state"], "absent");
         assert_eq!(check["listed"][1]["state"], "unread");
         // A user source typed as a site source, whose siteWebUrl is a
@@ -856,19 +1031,19 @@ mod tests {
         let mut typed_user = user("alex@contoso.example", "mailbox,site");
         typed_user["siteWebUrl"] = json!(drive);
         typed_user["@odata.type"] = json!("#microsoft.graph.security.siteSource");
-        let check = source_check(&only, Some(&[typed_user]), Some(&[]));
+        let check = source_check(&only, None, Some(&[typed_user]), Some(&[]));
         assert_eq!(check["listed"][0]["state"], "unread");
         // A mistyped source in the other collection counts the same: a
         // user-typed object in siteSources with the listed address, and a
         // site-typed object in userSources with the listed site's URL.
         let mut user_in_sites = user("alex@contoso.example", "mailbox");
         user_in_sites["@odata.type"] = json!("#microsoft.graph.security.userSource");
-        let check = source_check(&list, Some(&[]), Some(&[user_in_sites]));
+        let check = source_check(&list, None, Some(&[]), Some(&[user_in_sites]));
         assert_eq!(check["listed"][0]["state"], "unread");
         assert_eq!(check["listed"][1]["state"], "absent");
         let mut site_in_users = site_source(SITE);
         site_in_users["@odata.type"] = json!("#microsoft.graph.security.siteSource");
-        let check = source_check(&list, Some(&[site_in_users]), Some(&[]));
+        let check = source_check(&list, None, Some(&[site_in_users]), Some(&[]));
         assert_eq!(check["listed"][0]["state"], "absent");
         assert_eq!(check["listed"][1]["state"], "unread");
     }
@@ -935,7 +1110,7 @@ mod tests {
         wider["holdStatus"] = json!("applying");
         // The one user source is matched to the mailbox and also covers
         // the OneDrive.
-        let check = source_check(&list, Some(&[wider.clone()]), Some(&[]));
+        let check = source_check(&list, None, Some(&[wider.clone()]), Some(&[]));
         for entry in 0..2 {
             assert_eq!(check["listed"][entry]["state"], "conflicting");
             assert_eq!(check["listed"][entry]["id"], "u1");
@@ -944,18 +1119,23 @@ mod tests {
         assert_eq!(check["unlisted"], json!([]));
         // A OneDrive listed alone is conflicting with that source too.
         let only = HoldList::new(vec![onedrive]).unwrap();
-        let check = source_check(&only, Some(&[wider.clone()]), Some(&[]));
+        let check = source_check(&only, None, Some(&[wider.clone()]), Some(&[]));
         assert_eq!(check["listed"][0]["state"], "conflicting");
         assert_eq!(check["unlisted"], json!([]));
         // A site source for the OneDrive is present, and the user source
         // is then not listed.
-        let check = source_check(&only, Some(&[wider.clone()]), Some(&[site_source(DRIVE)]));
+        let check = source_check(
+            &only,
+            None,
+            Some(&[wider.clone()]),
+            Some(&[site_source(DRIVE)]),
+        );
         assert_eq!(check["listed"][0]["state"], "present");
         assert_eq!(check["unlisted"][0]["source"], "user source #1");
         // A user source that does not include site does not cover it.
         let mut mailbox_only = wider;
         mailbox_only["includedSources"] = json!("mailbox");
-        let check = source_check(&only, Some(&[mailbox_only.clone()]), Some(&[]));
+        let check = source_check(&only, None, Some(&[mailbox_only.clone()]), Some(&[]));
         assert_eq!(check["listed"][0]["state"], "absent");
         // One whose includedSources cannot be read may cover it: missing,
         // blank or holding an undocumented value leaves it unread.
@@ -967,8 +1147,166 @@ mod tests {
                 }
                 Some(value) => unknown["includedSources"] = json!(value),
             }
-            let check = source_check(&only, Some(&[unknown]), Some(&[]));
+            let check = source_check(&only, None, Some(&[unknown]), Some(&[]));
             assert_eq!(check["listed"][0]["state"], "unread", "{included:?}");
         }
+    }
+
+    #[test]
+    fn a_hold_list_records_its_query_by_digest_and_round_trips() {
+        let list = HoldList::new(vec![mailbox()])
+            .unwrap()
+            .with_query("sent>=2025-01-01");
+        let rendered = list.render();
+        assert!(
+            rendered.starts_with(&format!("{LIST_START} query sha256:")),
+            "{rendered}"
+        );
+        assert_eq!(
+            find(Some(&format!("Hold. {rendered} m"))),
+            HoldFound::One(list.clone())
+        );
+        assert_eq!(
+            list.query_digest().unwrap(),
+            query_sha256("sent>=2025-01-01")
+        );
+        // Known value, from `printf 'a' | shasum -a 256`.
+        assert_eq!(
+            query_sha256("a"),
+            "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+        );
+        let digest = query_sha256("x");
+        let entry = mailbox().encode();
+        for bad in [
+            // Upper case, short, a second query entry, a query entry last,
+            // and a query alone.
+            format!(
+                "{LIST_START} query sha256:{}; {entry}{LIST_END}",
+                digest.to_uppercase()
+            ),
+            format!(
+                "{LIST_START} query sha256:{}; {entry}{LIST_END}",
+                &digest[1..]
+            ),
+            format!("{LIST_START} query sha256:{digest}; query sha256:{digest}; {entry}{LIST_END}"),
+            format!("{LIST_START} {entry}; query sha256:{digest}{LIST_END}"),
+            format!("{LIST_START} query sha256:{digest}{LIST_END}"),
+            format!("{LIST_START} query md5:{digest}; {entry}{LIST_END}"),
+        ] {
+            assert_eq!(find(Some(&bad)), HoldFound::Malformed, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_query_state_compares_the_hold_with_its_list() {
+        let none = HoldList::new(vec![mailbox()]).unwrap();
+        let some = none.clone().with_query("sent>=2025-01-01");
+        for absent in [
+            None,
+            Some(&Value::Null),
+            Some(&json!("")),
+            Some(&json!("  ")),
+        ] {
+            assert_eq!(none.query_state(absent), None);
+            assert_eq!(some.query_state(absent), Some("changed"));
+        }
+        assert_eq!(none.query_state(Some(&json!("x"))), Some("changed"));
+        assert_eq!(
+            some.query_state(Some(&json!("sent>=2025-01-01"))),
+            Some("matches")
+        );
+        assert_eq!(
+            some.query_state(Some(&json!("sent>=2025-01-01 "))),
+            Some("changed")
+        );
+        assert_eq!(none.query_state(Some(&json!(3))), Some("unreadable"));
+        assert_eq!(some.query_state(Some(&json!(["x"]))), Some("unreadable"));
+        let check = source_check(&some, Some(&json!("y")), Some(&[]), Some(&[]));
+        assert_eq!(check["query"], "changed");
+        let check = source_check(&none, None, Some(&[]), Some(&[]));
+        assert_eq!(check["query"], Value::Null);
+    }
+
+    #[test]
+    fn a_placed_hold_passes_while_pending_and_fails_closed_otherwise() {
+        let codes = |hold: &Value, users: &[Value]| -> Vec<String> {
+            placement_problems(hold, Some(users), Some(&[]))
+                .into_iter()
+                .map(|(code, message)| format!("{code}: {message}"))
+                .collect()
+        };
+        let with = |status: &str| {
+            let mut source = user("alex@contoso.example", "mailbox");
+            source["holdStatus"] = json!(status);
+            vec![source]
+        };
+        let pending = json!({"status": "pending", "isEnabled": true, "errors": []});
+        let success = json!({"status": "Success", "isEnabled": true, "errors": []});
+        for status in ["applied", "applying", "notApplied"] {
+            assert!(codes(&pending, &with(status)).is_empty(), "{status}");
+        }
+        assert!(codes(&success, &with("applied")).is_empty());
+        assert!(codes(&success, &with("applying")).is_empty());
+        assert_eq!(
+            codes(&success, &with("notApplied")),
+            [
+                "HoldNotApplied: user source #1 reads holdStatus notApplied under a hold whose \
+              status is Success"
+            ]
+        );
+        for status in ["partial", "removing", "APPLIED", "held"] {
+            assert_eq!(codes(&pending, &with(status)).len(), 1, "{status}");
+        }
+        let mut missing = with("applied");
+        missing[0].as_object_mut().unwrap().remove("holdStatus");
+        assert_eq!(
+            codes(&pending, &missing),
+            ["HoldNotApplied: user source #1 has no holdStatus"]
+        );
+        let mut number = with("applied");
+        number[0]["holdStatus"] = json!(1);
+        assert_eq!(codes(&pending, &number).len(), 1);
+        for (hold, expected) in [
+            (
+                json!({"status": "Error", "isEnabled": true, "errors": []}),
+                "status is Error",
+            ),
+            (
+                json!({"isEnabled": true, "errors": []}),
+                "status was not returned",
+            ),
+            (
+                json!({"status": 1, "isEnabled": true, "errors": []}),
+                "status is not a string",
+            ),
+            (
+                json!({"status": "Paused", "isEnabled": true, "errors": []}),
+                "not one Graph documents",
+            ),
+            (
+                json!({"status": "Pending", "isEnabled": false, "errors": []}),
+                "not enabled",
+            ),
+            (json!({"status": "Pending", "errors": []}), "not enabled"),
+            (
+                json!({"status": "Pending", "isEnabled": true, "errors": ["x"]}),
+                "lists 1 errors",
+            ),
+            (
+                json!({"status": "Pending", "isEnabled": true}),
+                "not returned as a list",
+            ),
+            (
+                json!({"status": "Pending", "isEnabled": true, "errors": "x"}),
+                "not returned as a list",
+            ),
+        ] {
+            let found = codes(&hold, &with("applied"));
+            assert_eq!(found.len(), 1, "{hold}: {found:?}");
+            assert!(found[0].contains(expected), "{hold}: {found:?}");
+        }
+        let unverified = placement_problems(&pending, Some(&with("applied")), None);
+        assert_eq!(unverified.len(), 1);
+        assert_eq!(unverified[0].0, "HoldScopeUnverified");
     }
 }

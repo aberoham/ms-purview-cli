@@ -310,6 +310,7 @@ impl CaseCreate {
             query: None,
             action: None,
             now: Some(self.now),
+            case_short: None,
         };
         let name = match &self.name {
             Some(name) => name.clone(),

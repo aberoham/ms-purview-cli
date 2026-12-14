@@ -279,6 +279,29 @@ pub fn only_copilot(node: &Node) -> bool {
     })
 }
 
+/// Whether the query relies on keywords anywhere, a `NOT` included: any
+/// word or phrase, or any `subject:` restriction. For a query-based hold,
+/// keyword conditions do not apply reliably to encrypted or partially
+/// indexed items (Docs), and an excluding keyword decides what is cleared
+/// as much as an including one does (Derived). Only `participants:`,
+/// `from:`, `to:`, `cc:`, `bcc:`, `sent`, `date` and `kind:` are the
+/// reliable conditions (`docs/SPEC.md` section 6.10).
+pub fn relies_on_keywords(node: &Node) -> bool {
+    match node {
+        Node::Leaf(Leaf {
+            kind: LeafKind::Word(_) | LeafKind::Phrase(_),
+            ..
+        })
+        | Node::Leaf(Leaf {
+            kind: LeafKind::Restriction(Restriction::Subject { .. }),
+            ..
+        }) => true,
+        Node::Leaf(_) => false,
+        Node::Not { inner, .. } | Node::Group { inner, .. } => relies_on_keywords(inner),
+        Node::And(children) | Node::Or(children) => children.iter().any(relies_on_keywords),
+    }
+}
+
 /// Whether any `participants:`, `from:`, `to:`, `cc:` or `bcc:`
 /// restriction appears in `node`, negated or not.
 pub fn has_address_restriction(node: &Node) -> bool {
@@ -501,5 +524,34 @@ mod tests {
         assert!(parse(&nots).unwrap_err().reason.contains("nested"));
         let parens = "(".repeat(100_000);
         assert!(parse(&parens).is_err());
+    }
+
+    #[test]
+    fn keyword_reliance_counts_words_phrases_and_subject_even_under_not() {
+        for (query, expected) in [
+            ("\"orders-api\"", true),
+            ("orders", true),
+            ("sent>=2025-01-01 AND NOT orders", true),
+            ("participants:alex@contoso.example AND subject:\"q3\"", true),
+            ("NOT subject:q3 AND kind:email", true),
+            (
+                "participants:alex@contoso.example AND sent>=2025-01-01",
+                false,
+            ),
+            (
+                "to:alex@contoso.example OR cc:sam@contoso.example OR bcc:kim@contoso.example",
+                false,
+            ),
+            (
+                "date>=2025-01-01 AND kind:email AND NOT from:alex@contoso.example",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                relies_on_keywords(&parse(query).unwrap()),
+                expected,
+                "{query}"
+            );
+        }
     }
 }

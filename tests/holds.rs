@@ -605,6 +605,7 @@ async fn the_source_check_compares_the_hold_list_with_the_sources_read() {
     assert_eq!(
         results["sourceCheck"],
         json!({
+            "query": null,
             "listed": [
                 {"source": "mailbox #1", "namedSource": "alex@contoso.example",
                  "state": "conflicting", "id": "u1", "holdStatus": "applying"},
@@ -902,6 +903,7 @@ async fn a_listed_onedrive_that_a_wider_user_source_covers_is_conflicting() {
     assert_eq!(
         run.json()["results"]["sourceCheck"],
         json!({
+            "query": null,
             "listed": [
                 {"source": "mailbox #1", "namedSource": "alex@contoso.example",
                  "state": "conflicting", "id": "u1", "holdStatus": "applying"},

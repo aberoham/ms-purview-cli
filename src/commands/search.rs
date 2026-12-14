@@ -445,6 +445,7 @@ impl SearchCreate {
                     query: Some(&self.kql),
                     action: None,
                     now: Some(self.now),
+                    case_short: None,
                 },
             )?,
         };

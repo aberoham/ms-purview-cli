@@ -958,11 +958,13 @@ its scope cannot be established
 .Pq Li HoldScopeUnverified ,
 its description does not hold the hold list written
 .Pq Li SourcesUnverified ,
-in which case a missing mailbox is added in the Purview portal, since
-.Cm hold source add
-works only from that list, unless
+in which case, when the hold reads enabled and no
 .Li QueryChanged
-is also given, when the release rule below applies,
+is given, a missing mailbox is added in the Purview portal, since
+.Cm hold source add
+works only from that list; with
+.Li QueryChanged
+the release rule below applies,
 or the hold or a source reads as failed
 .Pq Li HoldNotApplied :
 a status other than
@@ -4592,9 +4594,11 @@ For
 and, after its POST,
 .Cm hold source add ,
 an exit-4 reason: the hold read back does not hold the hold list written or
-planned against; add any missing mailbox in the Purview portal, unless
+planned against; when the hold reads enabled and no
 .Li QueryChanged
-is also given, when the release rule of
+is given, add any missing mailbox in the Purview portal; with
+.Li QueryChanged
+the release rule of
 .Cm hold create
 applies.
 .It Li TargetAppeared

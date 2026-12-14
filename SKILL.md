@@ -161,8 +161,9 @@ When the requester names the people, search only them:
 
 ## Holds
 
-Place a hold only when a person has asked for one for a named matter, and
-show them the dry-run plan first. A hold keeps content, including items users
+Place a hold only for preservation a requester has asked for in writing,
+never for research, and show them the dry-run plan first. Release one only
+after the person who asked for it agrees in writing. A hold keeps content, including items users
 delete, until it is released, and the tool cannot release it, change its
 query or remove a source; a mistaken hold is replaced under the release rule
 below, with `purview hold create`.
@@ -185,8 +186,8 @@ below, with `purview hold create`.
   says to run its `hold get` command first), `QueryChanged`, `HoldNotRead`,
   `HoldScopeUnverified`, `HoldNotApplied` or `SourcesUnverified` (the
   description read back no longer holds the hold list, so `hold source add`
-  cannot add to it; add a missing mailbox in the portal, unless `QueryChanged`
-  is also given).
+  cannot add to it; add a missing mailbox in the portal only when the hold
+  reads `isEnabled: true` and no `QueryChanged` is given).
 - The release rule, which every hold result repeats: never release or remove a
   hold before a replacement is verified. The replacement is made with `purview
   hold create`, so that its hold list can be checked; one made any other way

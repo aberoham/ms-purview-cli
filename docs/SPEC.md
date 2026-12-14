@@ -3732,7 +3732,9 @@ design:
   items of one key in one `.pst` are taken together: every item with the key joins the
   first such row in report order, every such row counts as joined, and each of those
   records, in `export index` and `export read` alike, carries `keyCopies`, the number of
-  items with that key in the `.pst` (`null` when not joined, and on `.msg` records). It
+  items in the `.pst` whose key was read and is that key (`null` when not joined, and on
+  `.msg` records); an item whose key could not be read (`ItemsTooLarge`,
+  `JoinKeyMissing`) is not counted, and those reasons say the count may be short. It
   is a per-`.pst` number from the join, distinct from `--thread-dedup`'s `copies`, which
   counts repeats across the whole run. If PR 9.0 shows that a row's `Target path` gives
   the item's folder, rows and items are paired by folder first.
@@ -6382,9 +6384,9 @@ needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice af
   `itemClass`; a `.pst` that fails mid-walk exits 4 with `PstUnreadable` after the
   earlier records; two PST rows of one key with the same `Target path` both join and are
   not counted as repeated; rows of one key differing only in `immutableId` join with
-  `immutableId` `null`, and `--immutable-id` with either ID selects their items; an item
-  whose property context passes the budget in the pre-scan is listed unjoined and exits
-  4 with `ItemsTooLarge`; a PST of more than 10,000 items under `--json` without
+  `immutableId` `null`; an item whose property context passes the budget in the pre-scan
+  is listed unjoined and exits 4 with `ItemsTooLarge`, and a readable copy of the same key
+  gives `keyCopies` 1; a PST of more than 10,000 items under `--json` without
   `--force-buffer` is refused with only the error document on stdout and nothing on
   stderr, from an input that also raises a warning.
 
@@ -6395,7 +6397,9 @@ needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice af
   `TooManyItems`; the PST refusal removed from `export read`, with the texts of section
   4.12's "Refusals that stay" updated (the `PstPart` message, `PST_WARNING`,
   `docs/safety.md`, the Clap help, the manual page, `SKILL.md`) and the stderr advice.
-- Tests: byte-identical output for `--jobs 1` and `--jobs 8`, with and without
+- Tests: rows of one key differing only in `immutableId` give `immutableId` `null`, and
+  `--immutable-id` with either ID, or both together, selects their items with no
+  `SelectionUnmatched`; byte-identical output for `--jobs 1` and `--jobs 8`, with and without
   `--thread-dedup`, including duplicate keys in distant folders; the record keys are the
   same for `.msg` and PST items; the stderr list of items with an error shows no `.pst`
   entry name, and its advice names no `export attachment` command for a PST item; a

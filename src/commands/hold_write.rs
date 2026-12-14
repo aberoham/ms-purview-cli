@@ -125,9 +125,25 @@ fn typed_name(case: &CaseRef) -> String {
         .unwrap_or_else(|| case.id.to_string())
 }
 
+/// A listed source for a plan's effects: its directory object id, never
+/// its address, which reaches the plan only in the request body's
+/// `email`, a key `--wrap-untrusted` wraps.
+fn source_text(source: &Intended) -> String {
+    match source {
+        Intended::Mailbox { id, .. } => {
+            format!("the mailbox of user {id} (its address is in the request body)")
+        }
+        other => other.describe(),
+    }
+}
+
 /// The case `key` names, which must be active.
 async fn active_case(preflight: &mut Preflight<'_>, key: &CaseKey, what: &str) -> Result<CaseRef> {
-    let case = resolve_case(preflight.graph, key, preflight.log).await?;
+    // Graph's message is dropped: a failed read's text can quote tenant
+    // text, as hold reads do (`commands::without_graph_message`).
+    let case = resolve_case(preflight.graph, key, preflight.log)
+        .await
+        .map_err(without_graph_message)?;
     if case.record.status != CaseStatus::Active {
         return Err(PurviewError::CaseNotActive(format!(
             "case {} is {}, not active, so {what}; nothing was sent",
@@ -544,6 +560,17 @@ impl WriteCommand for HoldCreate {
                 .map_err(|error| incomplete(error.to_string()))?,
         };
         let listed = items.len();
+        let unusable = items
+            .iter()
+            .filter(|item| !item["id"].as_str().is_some_and(|id| !id.trim().is_empty()))
+            .count();
+        if unusable > 0 {
+            return Err(PurviewError::HoldPrecheckFailed(format!(
+                "{unusable} entries of the hold list of case {} have no usable id, so the list \
+                 cannot be trusted to show every hold; nothing was sent",
+                case.id
+            )));
+        }
         let (matches, unreadable) = split_by_name(items, &name);
         if unreadable > 0 {
             return Err(PurviewError::HoldPrecheckFailed(format!(
@@ -602,7 +629,7 @@ impl WriteCommand for HoldCreate {
             list.sources()
                 .iter()
                 .enumerate()
-                .map(|(index, source)| format!("{}: {}", list.label(index), source.describe())),
+                .map(|(index, source)| format!("{}: {}", list.label(index), source_text(source))),
         );
         effects.extend(hold_effects(sources.len(), self.kql.is_some()));
         if self.kql.is_none() {
@@ -700,9 +727,16 @@ impl WriteCommand for HoldCreate {
             created: Err(Unbound::NoId),
             sends: vec![SourceSend::NotSent; planned.list.sources().len()],
         });
-        let mut result = response.body.unwrap_or_else(|| json!({}));
+        // The create's answer is not evidence of the policy's state: the
+        // result holds the policy only as read after the requests, and
+        // otherwise only the validated id.
+        drop(response.body);
         let mut reasons = Vec::new();
         let hold = series.hold().cloned();
+        let mut result = match &hold {
+            Some(id) => json!({ "id": id.as_str() }),
+            None => json!({}),
+        };
         match &series.created {
             Err(Unbound::NoId) => reasons.push(json!({
                 "code": "SourcesIncomplete",
@@ -863,6 +897,8 @@ pub struct HoldSourceAdd {
     case: CaseKey,
     hold: HoldKey,
     address: String,
+    /// `naming.marker`, shown for information only.
+    marker: String,
     planned: Option<PlannedAdd>,
     expect_digest: Option<String>,
 }
@@ -873,10 +909,9 @@ struct PlannedAdd {
     hold: HoldId,
     list: HoldList,
     index: usize,
-    /// The subject of the hold as the plan read it.
+    /// The subject of the hold as the plan read it, whose sources the
+    /// read after the request must all still show.
     subject: Value,
-    /// The labels of the listed sources present at the plan.
-    present: Vec<String>,
 }
 
 impl HoldSourceAdd {
@@ -891,6 +926,7 @@ impl HoldSourceAdd {
             case,
             hold,
             address,
+            marker: String::new(),
             planned: None,
             expect_digest: None,
         })
@@ -901,6 +937,47 @@ impl HoldSourceAdd {
     pub fn expecting(mut self, digest: Option<String>) -> Self {
         self.expect_digest = digest;
         self
+    }
+
+    /// The hold as the plan read it (`docs/SPEC.md` section 3.5): its
+    /// status, enabled state, errors and query, whether its description
+    /// holds `naming.marker`, and each source with its `holdStatus`. Tenant
+    /// text sits under `contentQuery`, `errors`, `email` and `siteWebUrl`,
+    /// which `--wrap-untrusted` wraps.
+    fn hold_state(&self, hold: &HoldId, now: &HoldNow) -> Value {
+        let raw = &now.record.raw;
+        let field = |key: &str| raw.get(key).cloned().unwrap_or(Value::Null);
+        let marked = !self.marker.is_empty()
+            && now
+                .record
+                .description
+                .as_deref()
+                .is_some_and(|description| description.contains(&self.marker));
+        let mut sources = Vec::new();
+        for (index, user) in now.users.iter().enumerate() {
+            sources.push(json!({
+                "source": format!("user source #{}", index + 1),
+                "email": user.get("email").cloned().unwrap_or(Value::Null),
+                "includedSources": user.get("includedSources").cloned().unwrap_or(Value::Null),
+                "holdStatus": user.get("holdStatus").cloned().unwrap_or(Value::Null),
+            }));
+        }
+        for (index, site) in now.sites.iter().enumerate() {
+            sources.push(json!({
+                "source": format!("site source #{}", index + 1),
+                "siteWebUrl": site.pointer("/site/webUrl").cloned().unwrap_or(Value::Null),
+                "holdStatus": site.get("holdStatus").cloned().unwrap_or(Value::Null),
+            }));
+        }
+        json!({
+            "hold": hold.as_str(),
+            "status": field("status"),
+            "isEnabled": field("isEnabled"),
+            "errors": field("errors"),
+            "contentQuery": field("contentQuery"),
+            "marked": marked,
+            "sources": sources,
+        })
     }
 
     async fn person(&self, preflight: &mut Preflight<'_>) -> Result<(String, String)> {
@@ -1032,6 +1109,12 @@ impl WriteCommand for HoldSourceAdd {
         self.expect_digest.as_deref()
     }
 
+    /// Keeps `naming.marker`, which the plan shows for information only.
+    fn check(&mut self, settings: &WriteSettings) -> Result<()> {
+        self.marker = settings.naming.marker.clone();
+        Ok(())
+    }
+
     async fn plan(&mut self, preflight: &mut Preflight<'_>) -> Result<Planned> {
         let case =
             active_case(preflight, &self.case, "no source can be added to its holds").await?;
@@ -1075,18 +1158,13 @@ impl WriteCommand for HoldSourceAdd {
         let mut effects = vec![format!(
             "Adds {} of the hold list, {}, to hold {hold} in case {}.",
             now.list.label(index),
-            source.describe(),
+            source_text(source),
             case.id
         )];
         effects.extend(hold_effects(1, query.is_some()));
         effects.push("Adds no custodians or non-custodial data sources.".to_owned());
-        let present: Vec<String> = states
-            .iter()
-            .enumerate()
-            .filter(|(_, state)| *state == "present")
-            .map(|(at, _)| now.list.label(at))
-            .collect();
         let preflight_lines = vec![
+            self.hold_state(&hold, &now),
             Value::String(format!("case {}: active", case.id)),
             Value::String(format!(
                 "hold {hold}: enabled, query {}, hold list of {} sources",
@@ -1125,7 +1203,6 @@ impl WriteCommand for HoldSourceAdd {
             subject: now.subject.clone(),
             list: now.list,
             index,
-            present,
         });
         Ok(Planned::Write(plan))
     }
@@ -1192,7 +1269,10 @@ impl WriteCommand for HoldSourceAdd {
             &mut after.session.env.stderr,
         )
         .await;
-        let mut result = read.record.clone().unwrap_or_else(|| json!({}));
+        let mut result = read
+            .record
+            .clone()
+            .unwrap_or_else(|| json!({ "id": planned.hold.as_str() }));
         let mut reasons = Vec::new();
         let check = state_reasons(
             hold_get_command(&after.session.account.email, planned.case, &planned.hold),
@@ -1217,17 +1297,12 @@ impl WriteCommand for HoldSourceAdd {
                 ),
             }));
         }
-        for (at, other) in listed.iter().enumerate() {
-            let other_label = planned.list.label(at);
-            if planned.present.contains(&other_label) && other["state"] != "present" {
-                reasons.push(json!({
-                    "code": "SourcesIncomplete",
-                    "message": format!(
-                        "{other_label} was present when the plan was shown and now reads {}",
-                        other["state"].as_str().unwrap_or("unread")
-                    ),
-                }));
-            }
+        for removed in holds::removed_since(
+            &planned.subject,
+            read.users.as_deref(),
+            read.sites.as_deref(),
+        ) {
+            reasons.push(json!({"code": "SourcesIncomplete", "message": removed}));
         }
         if let Value::Object(object) = &mut result {
             object.insert(

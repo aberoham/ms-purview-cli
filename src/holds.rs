@@ -448,6 +448,30 @@ pub fn subject(hold: &Value, users: ReadList<'_>, sites: ReadList<'_>) -> Result
     }))
 }
 
+/// The sources of `before`, a hold's `subject`, that a later read of the
+/// hold's two source lists no longer shows as they were: each named by its
+/// kind and position in `before`. A source changed in any scope field, or
+/// gone, counts. Empty when the later lists cannot establish a scope, which
+/// `placement_problems` reports on its own.
+pub fn removed_since(before: &Value, users: ReadList<'_>, sites: ReadList<'_>) -> Vec<String> {
+    let Ok(now) = scope(users, sites) else {
+        return Vec::new();
+    };
+    let mut removed = Vec::new();
+    for (key, kind) in [("users", "user source"), ("sites", "site source")] {
+        let later = now[key].as_array().cloned().unwrap_or_default();
+        for (index, entry) in before[key].as_array().into_iter().flatten().enumerate() {
+            if !later.contains(entry) {
+                removed.push(format!(
+                    "{kind} #{} of the read before approval is no longer held as it was",
+                    index + 1
+                ));
+            }
+        }
+    }
+    removed
+}
+
 /// A `holdStatus` that is exactly one of the documented values (Docs), or
 /// `None` for any other value. Unlike the policy's `status`, it is
 /// compared case-sensitively: Graph documents it as an enumeration in
@@ -1359,5 +1383,27 @@ mod tests {
             subject(&hold, Some(&[first.clone()]), Some(&[])).unwrap()
         );
         assert!(subject(&hold, Some(&[first]), None).is_err());
+    }
+
+    #[test]
+    fn a_source_gone_or_changed_since_the_plan_is_named_by_position() {
+        let hold = json!({"id": "h"});
+        let mut alex = user("alex@contoso.example", "mailbox");
+        alex["id"] = json!("u1");
+        let mut sam = user("sam@contoso.example", "mailbox");
+        sam["id"] = json!("u2");
+        let before = subject(&hold, Some(&[alex.clone(), sam.clone()]), Some(&[])).unwrap();
+        assert!(removed_since(&before, Some(&[sam.clone(), alex.clone()]), Some(&[])).is_empty());
+        let gone = removed_since(&before, Some(&[sam.clone()]), Some(&[]));
+        assert_eq!(gone.len(), 1);
+        assert!(gone[0].starts_with("user source #1"), "{gone:?}");
+        let mut widened = sam.clone();
+        widened["includedSources"] = json!("mailbox");
+        widened["email"] = json!("kim@contoso.example");
+        assert_eq!(
+            removed_since(&before, Some(&[alex, widened]), Some(&[])).len(),
+            1
+        );
+        assert!(removed_since(&before, None, Some(&[])).is_empty());
     }
 }

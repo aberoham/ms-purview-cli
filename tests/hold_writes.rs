@@ -7,6 +7,10 @@
 
 mod support;
 
+use std::sync::Arc;
+
+use ms_purview_cli::env::ScriptedInput;
+
 use ms_purview_cli::holds::query_sha256;
 use serde_json::{json, Value};
 use support::*;
@@ -978,4 +982,425 @@ async fn hold_source_add_fails_closed_on_the_read_after_its_201() {
         let reasons = run.json()["outcome"]["reasons"].to_string();
         assert!(reasons.contains(code), "{name}: {reasons}");
     }
+}
+
+const CASE_NAME: &str = "Records research - Orders review";
+
+/// Runs `args` at a terminal with `answers` typed.
+async fn at_a_terminal(harness: &Harness, args: &[&str], answers: &[&str]) -> Run {
+    let input = Arc::new(ScriptedInput::new(answers));
+    harness
+        .run_with(args, move |env, _| {
+            env.stdin_is_terminal = true;
+            env.stderr_is_terminal = true;
+            env.input = input;
+        })
+        .await
+}
+
+#[tokio::test]
+async fn hold_create_at_a_terminal_needs_the_case_name_typed() {
+    for (answers, sent) in [(&["y"][..], 0), (&["yes"][..], 0), (&[CASE_NAME][..], 2)] {
+        let harness = signed_in().await;
+        ready(&harness, json_response(201, policy("", "pending"))).await;
+        after_series(
+            &harness,
+            policy("", "pending"),
+            vec![user_source(ALEX, "applying")],
+        )
+        .await;
+        let run = at_a_terminal(&harness, &create(&["--json"]), answers).await;
+        assert_eq!(writes(&harness).await.len(), sent, "{answers:?}");
+        if sent == 0 {
+            assert_eq!(run.json()["error"]["code"], "Declined", "{answers:?}");
+        } else {
+            assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+            assert!(run
+                .stderr()
+                .contains(&format!("Type the case name to apply ({CASE_NAME}): ")));
+        }
+    }
+}
+
+#[tokio::test]
+async fn hold_source_add_at_a_terminal_needs_the_case_name_typed() {
+    for (answers, sent) in [(&["y"][..], 0), (&[CASE_NAME][..], 1)] {
+        let (harness, run) = add_with(
+            two_person_hold(None),
+            "applying",
+            true,
+            |args| {
+                let mut args = args;
+                args.retain(|arg| *arg != "--yes");
+                args
+            },
+            answers,
+        )
+        .await;
+        assert_eq!(writes(&harness).await.len(), sent, "{answers:?}");
+        if sent == 0 {
+            assert_eq!(run.json()["error"]["code"], "Declined");
+        } else {
+            assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_hold_series_digest_covers_every_source() {
+    let harness = signed_in().await;
+    ready(&harness, json_response(201, policy("", "pending"))).await;
+    person(&harness, SAM, SAM_ID).await;
+    let run = harness
+        .run(&create(&["--person", SAM, "--json", "--dry-run"]))
+        .await;
+    let digest = run.json()["results"]["plan"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The same people in another order: another description and another
+    // source order, so another digest; nothing is sent.
+    let run = harness
+        .run(&[
+            "hold",
+            "create",
+            CASE,
+            "--name",
+            "Hold orders",
+            "--person",
+            SAM,
+            "--person",
+            ALEX,
+            "--expect-digest",
+            &digest,
+            "--json",
+            "--yes",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "DigestMismatch");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_marker_rendered_from_a_template_is_refused_before_the_hold_list() {
+    let harness = signed_in().await;
+    let mut naming = harness.config()["naming"].clone();
+    if !naming.is_object() {
+        naming = json!({});
+    }
+    naming["hold_description"] = json!("Kept. [[purview-{requester}");
+    set_naming(&harness, naming);
+    case(&harness).await;
+    let run = harness
+        .run(&create(&[
+            "--requester",
+            "hold-sources v1: x]]",
+            "--json",
+            "--yes",
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "SourceRefused");
+    let reads = graph_requests(&harness).await;
+    assert!(reads
+        .iter()
+        .any(|r| r.url.path() == format!("{CASES}/{CASE}")));
+    assert!(!reads.iter().any(|r| r.url.path() == holds_path()));
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn hold_source_add_refuses_a_hold_whose_subject_changed_after_approval() {
+    let harness = signed_in().await;
+    case(&harness).await;
+    let before = two_person_hold(None);
+    let mut renamed = before.clone();
+    renamed["displayName"] = json!("Hold orders renamed");
+    get(&harness, &holds_path(), page(vec![before.clone()])).await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("")))
+        .respond_with(json_response(200, before))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    get(&harness, &hold_path(""), renamed).await;
+    get(&harness, &hold_path("/siteSources"), page(Vec::new())).await;
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![user_source(ALEX, "applied")]),
+    )
+    .await;
+    person(&harness, SAM, SAM_ID).await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "HoldChanged");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_unclear_create_is_sent_once_and_lists_the_hold_by_name() {
+    let harness = signed_in().await;
+    case(&harness).await;
+    person(&harness, ALEX, ALEX_ID).await;
+    Mock::given(method("GET"))
+        .and(path(holds_path()))
+        .respond_with(json_response(200, page(Vec::new())))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    get(
+        &harness,
+        &holds_path(),
+        page(vec![
+            json!({"id": HOLD, "displayName": "Hold orders", "createdDateTime": "2026-01-05T09:00:00Z"}),
+            json!({"id": OTHER_HOLD, "displayName": "Another", "createdDateTime": "2026-01-05T09:00:00Z"}),
+        ]),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(holds_path()))
+        .respond_with(json_response(
+            503,
+            json!({"error": {"code": "ServiceUnavailable", "message": "x"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "WriteOutcomeUnknown");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains(HOLD), "{message}");
+    assert!(!message.contains(OTHER_HOLD), "{message}");
+    assert_eq!(writes(&harness).await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_unclear_source_add_is_sent_once_and_reads_the_source() {
+    let harness = signed_in().await;
+    ready_to_add(&harness, two_person_hold(None)).await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(200, page(vec![user_source(ALEX, "applied")])))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![
+            user_source(ALEX, "applied"),
+            user_source(SAM, "applying"),
+        ]),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(
+            503,
+            json!({"error": {"code": "ServiceUnavailable", "message": "x"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "WriteOutcomeUnknown");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("mailbox #2 present"),
+        "{error}"
+    );
+    assert_eq!(writes(&harness).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_case_read_error_drops_graphs_message_in_both_commands() {
+    let canary = "Canary case text 5d2e";
+    for args in [create(&["--json", "--yes"]), {
+        let mut args = add();
+        args.push("--yes");
+        args
+    }] {
+        let harness = signed_in().await;
+        Mock::given(method("GET"))
+            .and(path(format!("{CASES}/{CASE}")))
+            .respond_with(json_response(
+                403,
+                json!({"error": {"code": "Forbidden", "message": canary}}),
+            ))
+            .mount(&harness.graph)
+            .await;
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "Forbidden", "{}", run.stdout());
+        let output = format!("{}{}", run.stdout(), run.stderr());
+        assert!(!output.contains(canary), "{output}");
+    }
+}
+
+#[tokio::test]
+async fn a_hold_list_entry_without_a_usable_id_refuses_the_create() {
+    for id in [Value::Null, json!(""), json!(7)] {
+        let harness = signed_in().await;
+        case(&harness).await;
+        let mut entry = json!({"displayName": "Another"});
+        if !id.is_null() {
+            entry["id"] = id.clone();
+        }
+        get(&harness, &holds_path(), page(vec![entry])).await;
+        let run = harness.run(&create(&["--json", "--yes"])).await;
+        assert_eq!(run.json()["error"]["code"], "HoldPrecheckFailed", "{id}");
+        assert!(writes(&harness).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_policy_that_cannot_be_read_after_the_series_shows_no_state() {
+    let harness = signed_in().await;
+    ready(&harness, json_response(201, policy("", "success"))).await;
+    Mock::given(method("POST"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(201, user_source(ALEX, "applied")))
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("")))
+        .respond_with(json_response(
+            404,
+            json!({"error": {"code": "NotFound", "message": "x"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![user_source(ALEX, "applying")]),
+    )
+    .await;
+    get(&harness, &hold_path("/siteSources"), page(Vec::new())).await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let result = &run.json()["results"]["result"];
+    assert_eq!(result["id"], HOLD);
+    for key in ["status", "isEnabled", "errors", "displayName"] {
+        assert!(result.get(key).is_none(), "{key}: {result}");
+    }
+    assert_eq!(result["sourceOutcomes"][0]["readBack"], "present");
+    assert!(run.json()["outcome"].to_string().contains("HoldNotRead"));
+}
+
+#[tokio::test]
+async fn hold_source_add_detects_an_unlisted_or_conflicting_source_removed() {
+    let mut conflicting = user_source(ALEX, "applied");
+    conflicting["includedSources"] = json!("mailbox,site");
+    conflicting["siteWebUrl"] =
+        json!("https://contoso-my.sharepoint.example/personal/alex_contoso_example");
+    let unlisted = user_source("kim@contoso.example", "applied");
+    for extra in [conflicting, unlisted] {
+        let harness = signed_in().await;
+        ready_to_add(&harness, two_person_hold(None)).await;
+        let mut before = vec![extra.clone()];
+        if extra["email"] != ALEX {
+            before.insert(0, user_source(ALEX, "applied"));
+        }
+        Mock::given(method("GET"))
+            .and(path(hold_path("/userSources")))
+            .respond_with(json_response(200, page(before)))
+            .up_to_n_times(2)
+            .with_priority(1)
+            .mount(&harness.graph)
+            .await;
+        // Afterwards Sam is held and the extra source is gone.
+        let mut after = vec![user_source(SAM, "applying")];
+        if extra["email"] != ALEX {
+            after.insert(0, user_source(ALEX, "applied"));
+        }
+        get(&harness, &hold_path("/userSources"), page(after)).await;
+        Mock::given(method("POST"))
+            .and(path(hold_path("/userSources")))
+            .respond_with(json_response(201, user_source(SAM, "applied")))
+            .mount(&harness.graph)
+            .await;
+        let mut args = add();
+        args.push("--yes");
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+        let reasons = run.json()["outcome"]["reasons"].to_string();
+        assert!(reasons.contains("no longer held as it was"), "{reasons}");
+    }
+}
+
+#[tokio::test]
+async fn the_source_add_plan_shows_the_holds_state_wrapped_and_no_address_in_effects() {
+    let harness = signed_in().await;
+    let mut record = two_person_hold(Some("sent>=2025-01-01"));
+    record["errors"] = json!(["Canary error 9b1f"]);
+    ready_to_add(&harness, record).await;
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![user_source(ALEX, "partial")]),
+    )
+    .await;
+    let mut args = add();
+    args.extend(["--dry-run", "--wrap-untrusted"]);
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let plan = &run.json()["results"]["plan"];
+    let state = &plan["preflight"][0];
+    assert_eq!(state["status"], "success");
+    assert_eq!(state["marked"], true);
+    assert_eq!(state["sources"][0]["holdStatus"], "partial");
+    let wrapped = state.to_string();
+    assert!(!wrapped.contains("\"Canary error 9b1f\""), "{wrapped}");
+    assert!(!wrapped.contains(&format!("\"{ALEX}\"")), "{wrapped}");
+    assert!(!plan["effects"].to_string().contains("@contoso.example"));
+}
+
+/// `hold source add` against a hold of Alex and Sam with Alex present: the
+/// plan's reads, the POST, and a read after it with Sam as `sam`. `args`
+/// adjusts the command line; `answers` are typed at a terminal when given.
+async fn add_with(
+    record: Value,
+    sam: &str,
+    alex_kept: bool,
+    args: impl Fn(Vec<&'static str>) -> Vec<&'static str>,
+    answers: &[&str],
+) -> (Harness, Run) {
+    let harness = signed_in().await;
+    ready_to_add(&harness, record).await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(200, page(vec![user_source(ALEX, "applied")])))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    let mut later = vec![user_source(SAM, sam)];
+    if alex_kept {
+        later.insert(0, user_source(ALEX, "applied"));
+    }
+    get(&harness, &hold_path("/userSources"), page(later)).await;
+    Mock::given(method("POST"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(201, user_source(SAM, "applied")))
+        .mount(&harness.graph)
+        .await;
+    let mut base = add();
+    base.push("--yes");
+    let line = args(base);
+    let run = at_a_terminal(&harness, &line, answers).await;
+    (harness, run)
 }

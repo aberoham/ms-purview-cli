@@ -1449,6 +1449,28 @@ mod tests {
             plan.digest(),
             hold_series(Some("sent>=2025-01-01")).digest()
         );
+        // A change to a source alone, with the create's body the same,
+        // changes the digest.
+        let other_source = WritePlan::create_hold(
+            hold_text(),
+            case,
+            &CreateHold {
+                display_name: "h",
+                description: "d",
+                content_query: None,
+            },
+            &[
+                HoldSource::Mailbox {
+                    email: "alex@contoso.example",
+                },
+                HoldSource::Mailbox {
+                    email: "kim@contoso.example",
+                },
+            ],
+        )
+        .unwrap();
+        assert_ne!(plan.digest(), other_source.digest());
+        assert_eq!(plan.digest(), hold_series(None).digest());
         assert!(WritePlan::create_hold(
             hold_text(),
             case,

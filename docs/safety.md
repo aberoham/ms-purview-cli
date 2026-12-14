@@ -652,7 +652,9 @@ The hold is then read by its id, and an answer with another id is refused.
 - One approval covers the create and every source request. Graph's error text from these
   requests, which can repeat an address, is not shown.
 - Approval needs the case name typed at a terminal, for `hold create` and `hold source add`
-  alike, or `--yes`. `--dry-run`, `--expect-digest`, `--no-write` and the read-only refusal
+  alike, or `--yes`. After approval `hold create` reads the case, its hold list and each
+  person again before the create: a hold that took the name is `HoldNameInUse`, and an
+  inactive case, an unreadable list or a changed directory entry is `HoldChanged`. `--dry-run`, `--expect-digest`, `--no-write` and the read-only refusal
   apply as to every write.
 - The hold's own list of intended sources is written into its description, in a form a
   search's list cannot be mistaken for. `hold source add` adds only a source that list holds

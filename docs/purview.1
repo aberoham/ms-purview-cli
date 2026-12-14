@@ -905,6 +905,15 @@ and the hold list
 with the query's SHA-256 when there is a query, are added.
 A description, requester or template that holds a list marker is refused
 .Pq Li SourceRefused .
+.Fl -kql
+is trimmed, and one with a control or invisible character, a line break
+included, is refused.
+After approval the case, its hold list and each person are read again before
+the create is sent: a hold in the case that has the name by then is
+.Li HoldNameInUse ;
+a case no longer active, a hold list that cannot be read in full, or a person
+the directory no longer gives with the planned id and address is
+.Li HoldChanged .
 .Pp
 The hold id is taken from the create's answer, never from its
 .Li Location
@@ -4304,9 +4313,13 @@ Microsoft Graph returned an HTTP error without an
 field, or with one that is not a plain identifier, which the tool does not show;
 check the status and message, and retry transient 5xx responses.
 .It Li HoldChanged
+.Cm hold create :
+the case is no longer active, its hold list could not be read in full, or a
+person's directory record changed after the plan was shown.
 .Cm hold source add :
 the hold, its sources or the person's directory record changed after the
-plan was shown; nothing was sent.
+plan was shown.
+Either way nothing was sent.
 Run the command again.
 .It Li HoldNameInUse
 .Cm hold create :
@@ -4333,7 +4346,7 @@ or
 could not find the hold, or show that no hold in the case has the name, with
 certainty: the case's hold list stopped before
 its last page, or holds an entry that is not an object, has no usable id, or
-.Pq for Ar HOLD
+.Pq for Ar HOLD No and for the name check of Cm hold create
 has a display name that cannot be read.
 Retry once reads succeed; with
 .Cm hold get ,

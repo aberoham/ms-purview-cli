@@ -2338,7 +2338,15 @@ Places one hold policy and adds every named source to it under one approval.
   warnings are those of section 6.10. Approval needs the case's display name typed at a
   terminal, or `--yes`. The default `naming.hold_name` holds the time, so, as for `report`,
   the human plan of a run without `--name` prints the `--name` and `--expect-digest` to give
-  a later run (section 6.2).
+  a later run (section 6.2). `--kql` is trimmed and checked as the other text sent (no
+  control or invisible character, a line break included), since the create's answer must
+  echo the query byte for byte.
+- **Recheck.** After approval and before the create, the case is read again by id and must
+  still be active, the case's hold list is read again to its last page and must still hold
+  no hold with the planned name (`HoldNameInUse` if one appeared), and each `--person` is
+  looked up again and must give the plan's hold list exactly. Any other difference, or a
+  read that fails, is `HoldChanged` and nothing is sent; a broken sign-in stays its own
+  error.
 - **Sending.** The create, then each source in order, from the
   runner's one `send_write` call. `{hold}` is bound to the `id` of the create's answer
   body, checked as a `HoldId`; a create without a usable id stops the series and exits 4.

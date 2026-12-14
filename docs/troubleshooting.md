@@ -219,8 +219,8 @@ auth status --verbose` logs the request on standard error.
   message lists ids, statuses and creation dates. Pass one id with
   `--hold-id`; `purview hold list <case>` lists them. `HoldPrecheckFailed`,
   which `hold create` and `hold source add` also give, means a later page of the case's hold list failed, the list stopped
-  early, or it holds an entry with no usable id (or, for `<hold>`, no
-  readable name); retry once reads succeed. A first page that fails gives
+  early, or it holds an entry with no usable id (or, for `<hold>` and for
+  `hold create`'s name check, no readable name); retry once reads succeed. A first page that fails gives
   Graph's own error code instead.
 - **`AmbiguousReviewSet`, `ReviewSetNotFound` and `ReviewSetPrecheckFailed`**
   (`review-set get`): a `<review-set>` matched several review sets, by name or
@@ -240,6 +240,9 @@ auth status --verbose` logs the request on standard error.
   which a hold's query may not hold; remove it, or place the hold without a
   query. On `hold source add`, the existing hold's query holds `itemclass:` or
   cannot be parsed, so no source is added under it. Nothing was sent.
+- **`HoldChanged`** (`hold create`): after approval the case was no longer
+  active, its hold list could not be read in full, or the directory no longer
+  gave a `--person` as planned. Nothing was sent; run the command again.
 - **`HoldNotAddable`, `HoldChanged` and `HoldScopeUnverified`** (`hold source
   add`): the hold is disabled, or its query is not the one its hold list
   records; the hold, its sources or the person's directory record changed

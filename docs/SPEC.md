@@ -2634,6 +2634,11 @@ an exact name in use refuses (`ReviewSetNameInUse`). `naming.marker` is added to
 description. The plan's effects say: "Creates an empty review set in the case. Purview
 says a review set cannot be deleted from its case (Docs)." An unclear outcome lists the
 review sets with the planned name as candidates and exits 1 with `WriteOutcomeUnknown`.
+Graph's message is dropped from every error of the create request, since it can echo the
+name or description sent: as `cli`'s `without_graph_text` does for source requests today,
+a 4xx keeps its code and HTTP status with a fixed message, and a `WriteOutcomeUnknown`
+(any of section 4.3's unclear outcomes) gets a fixed reason. PR 10.2 makes that fixed
+wording route-specific, since today's speaks of a source.
 
 ##### `purview review-set add <case> --review-set-id ID <search> (--teams-context | --no-teams-context) [--include-partially-indexed] [--allow-generic] [--agreed-term TEXT]... [--allow-large] [--reason TEXT] [--after-running | --allow-concurrent] [--no-wait | [--wait-timeout DUR] [--poll-interval DUR]] [--no-download] [--out DIR] [--expect-digest HEX]` (write: action)
 
@@ -2717,7 +2722,11 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   Whether an operation's `createdBy` identifies the account is for PR 10.0 to observe: a
   hold's did not (Observed, PR 8.0a).
 - **Stopped early.** Three stages, as `ActionRun` and `wait_for_active` tell them apart
-  today (`commands/action.rs`):
+  today (`commands/action.rs`). The first exists as it is; the second and third come from
+  `operation::stopped`, whose output today gives the operation, its last status and the
+  resume command but not what was sent. PR 10.2 extends that output (`Applied::Produced`)
+  with the review set id and the search id, and PR 10.3 with the `outputName`, under keys
+  of `output::UNTRUSTED_KEYS` with `--wrap-untrusted` applied:
   - While `--after-running` waits, before the plan: nothing was sent. The deadline exits 5
     and Ctrl-C 130, and the command is run again.
   - After the `POST`, before the operation finished (`--no-wait`, the `--wait-timeout`
@@ -2727,7 +2736,10 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
     `purview operation get <case> <op> --wait --check` to resume.
   - During the download, after the operation was verified (Ctrl-C, exit 130): the result
     says it was verified, and some evidence files may already be in the data directory.
-    It gives `purview operation get <case> <op> --check`, which downloads the rest.
+    It gives `purview operation get <case> <op> --check`, which downloads the rest into
+    the default data directory, never into an `--out DIR` the command was given
+    (`commands/operation.rs`), so after a run with `--out` it may download evidence a
+    second time, there.
   `operation get --check` on an `addToReviewSet` operation reads its `reviewSet` and
   `search` and shows their ids in its result, and downloads the evidence files only after
   the action and detail agree; after the second stage the operator compares those ids with
@@ -2788,11 +2800,10 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   while `--after-running` waits; `submitted` and not verified, with the `outputName` sent,
   after the `POST` and before the operation finished; verified, with some files possibly
   downloaded, during the download.
-- **Graph's message.** A `WriteOutcomeUnknown` from the export `POST` (no answer, a
-  timeout, 429, a 5xx or an unreadable 2xx) and a 4xx refusal drop Graph's message and keep
-  its code and HTTP status only, as the hold routes do (PR 8.2), because the message
-  can echo the `outputName` or description sent. `review-set create` does the same, since
-  its message can echo the review set's name.
+- **Graph's message.** Dropped from every error of the export request, since it can echo
+  the `outputName` or description sent, as for `review-set create` (above): a 4xx keeps
+  its code and HTTP status with a fixed message, and a `WriteOutcomeUnknown` (section
+  4.3's unclear outcomes) gets a fixed reason that speaks of the export.
 - **Evidence and download.** `evidence_files` gains a second rule: for action
   `contentExport` with export detail, the summary and load files of `exportFileMetadata`,
   named by a pattern PR 10.0 records, and never a content part; for other pairs, nothing.
@@ -6630,9 +6641,10 @@ Results go into `docs/api-notes.md` with counts and timings only.
     same term: one with no date restriction, one with `date>=` the cutoff and one with
     `date<=` the day before it. Each gets an estimate, and an item report where the site's
     rows show which documents matched. The site's row in each Locations file isolates its
-    documents. An operator passes only when the search without a restriction finds every
-    known document, its search finds exactly the known documents on its own side of the
-    cutoff, and none of the three estimates fails for the site. A count that merely falls
+    documents. An operator passes only when the baseline's and that operator's estimates
+    and item reports succeed with the site searched in full, the baseline finds every
+    known document, and the operator's search finds exactly the known documents on its own
+    side of the cutoff; a failure of the other operator's search does not affect it. A count that merely falls
     is not a pass, since it could mean every document was excluded.
   - Each operator is decided on its own: one that passes is accepted in the query of a
     hold with a site or OneDrive source, and one that does not, or is not tested, stays
@@ -6969,7 +6981,10 @@ only.
   `--no-download`, `--out`, `--expect-digest`), the recheck with the estimate read again
   and the size check repeated (`SearchChanged`, `ReviewSetChanged`), `after_send` over
   `addToReviewSet` operations with section 4.4's `Location` rule, the `evidence_files` rule for adds,
-  reconciliation, `ReviewSetNameInUse`; `docs/safety.md`, `AGENTS.md`'s write allow list
+  reconciliation, `ReviewSetNameInUse`; Graph's message dropped from `review-set
+  create`'s errors, with `without_graph_text`'s fixed wording made route-specific;
+  `operation::stopped`'s output extended with what was sent (the review set and search
+  ids) under untrusted keys; `docs/safety.md`, `AGENTS.md`'s write allow list
   and the allow-list test, which gains two `POST`s.
 - Tests: no write before approval and one request after; a search that fails the
   preflight (scope, sources, guard) refused; `--include-partially-indexed` with no
@@ -6979,7 +6994,11 @@ only.
   without it (`Override::Named`, section 6.4); a size check that blocks at the recheck
   refusing with `TooLarge` or `VolumeUnchecked` before `SearchChanged`, and a newer estimate
   within the limit refusing with `SearchChanged`; `--no-wait` and the deadline giving a
-  `submitted`, unverified result with `operation get --wait --check`, Ctrl-C during
+  `submitted`, unverified result with `operation get --wait --check` and the review set and
+  search ids sent, canary text in them wrapped under `--wrap-untrusted`; a 4xx and a 5xx
+  answer to `review-set create` whose message holds a canary name or description giving
+  the code and status with a fixed message or reason, and no canary in stdout or stderr;
+  Ctrl-C during
   `--after-running` reporting nothing sent, Ctrl-C during the download reporting a verified
   operation with `operation get --check`, and `operation get --check` on an
   add showing its `reviewSet` and `search` ids; a duplicate
@@ -7006,7 +7025,8 @@ only.
 **PR 10.3: `review-set export`.**
 - Scope: `WriteRoute::ExportReviewSet`, the export body, the active-case and duplicate
   checks, the unfinished-add check (`ReviewSetFilling`), Graph's message dropped from the
-  export request's errors, the three stages of "Stopped early", the recheck (`ReviewSetChanged`
+  export request's errors (a fixed export wording), `operation::stopped`'s output given the
+  `outputName` sent, the three stages of "Stopped early", the recheck (`ReviewSetChanged`
   for a renamed set), the flags (`--no-wait`, the timing flags, `--no-download`, `--out`,
   `--expect-digest`), section 4.4's `Location` rule (and the compliance form only if PR
   10.0 observed it), the operation check (`contentExport`, export detail, `outputName`,
@@ -7025,8 +7045,10 @@ only.
   date only, with `outputName` never in the error; `--no-wait` giving a `submitted`,
   unverified result with the `outputName` sent under its untrusted key; a `5xx` answer to
   the export `POST` whose message holds a canary `outputName` giving `WriteOutcomeUnknown`
-  with the code and status only and no canary anywhere in stdout or stderr, and a 4xx
-  refusal the same; and `operation get
+  with its fixed reason and no canary anywhere in stdout or stderr, and a 4xx refusal
+  keeping its code and status with a fixed message; the deadline, Ctrl-C during the wait
+  and Ctrl-C during the download each giving its stage's result and resume command; and
+  `operation get
   --check` on an export showing its `reviewSet` id and `outputName`; canary text in
   another export's `outputName` in the plan under `--wrap-untrusted`;
   content parts never fetched as evidence.

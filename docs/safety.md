@@ -715,14 +715,16 @@ not the one sent, stops either command with exit 1, nothing downloaded, and the
 search, or one whose review set or search cannot be read; for an export, another action,
 review set or output name, or one whose review set cannot be read (an export has no
 search). Only an unclear outcome lists candidate operations, shown by operation id,
-status and date only, never used; Graph's message on a failed export request is dropped,
-since it could repeat the export's name. A run stopped while `--after-running` waits has
+status and date only, never used. Graph's message is dropped when a create or export
+request fails or its outcome is unclear, since it could repeat the review set's or the
+export's name or description; the error keeps the code and HTTP status. A run stopped while `--after-running` waits has
 sent nothing. One stopped after the request and before the operation finished
 (`--no-wait`, the deadline or Ctrl-C) says the operation was submitted and not verified,
 and `operation get --wait --check` shows its review set, and the search for an add or
 the output name for an export, to compare. One stopped during the download says the
 operation was verified, that some files may already be downloaded, and gives
-`operation get --check`. `review-set add` reads the search's latest estimate again
+`operation get --check`, which downloads into the default data directory, not into an
+`--out` directory the first run was given. `review-set add` reads the search's latest estimate again
 after approval and repeats the size check. Review-set names and export names are tenant
 text, wrapped by `--wrap-untrusted`. The allow list grows by three `POST`s, and two more if saved queries and tags are
 built; no route updates or deletes a review set or a query, and the tool never sends

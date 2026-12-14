@@ -1826,3 +1826,27 @@ async fn ready_to_add_without_sites(harness: &Harness, record: Value) {
     get(harness, &hold_path(""), record).await;
     person(harness, SAM, SAM_ID).await;
 }
+
+#[tokio::test]
+async fn the_hold_create_plan_gives_the_repeat_hint_only_without_a_digest() {
+    let harness = signed_in().await;
+    ready(&harness, json_response(201, policy("", "pending"))).await;
+    let run = harness.run(&create(&["--json", "--dry-run"])).await;
+    let digest = run.json()["results"]["plan"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = harness.run(&create(&["--dry-run"])).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(
+        run.stdout().contains("in a later run, add: "),
+        "{}",
+        run.stdout()
+    );
+    let run = harness
+        .run(&create(&["--dry-run", "--expect-digest", &digest]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(run.stdout().contains(&digest), "{}", run.stdout());
+    assert!(!run.stdout().contains("in a later run"), "{}", run.stdout());
+}

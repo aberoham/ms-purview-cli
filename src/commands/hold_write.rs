@@ -696,8 +696,13 @@ impl WriteCommand for HoldCreate {
             },
             &sources,
         )?
-        .with_typed_confirmation(typed_name(&case))
-        .with_reuse_hint(reuse);
+        .with_typed_confirmation(typed_name(&case));
+        // A run held to a digest already has its name and digest.
+        let plan = if self.expect_digest.is_none() {
+            plan.with_reuse_hint(reuse)
+        } else {
+            plan
+        };
         self.planned = Some(PlannedHold {
             case: case.id,
             name,

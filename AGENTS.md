@@ -220,8 +220,9 @@ run with `python3`.
   description and plans `WritePlan::create_hold` with the case name typed;
   `recheck` reads the case, its hold names (`name_free`, shared with
   `plan`) and each person again (`HoldNameInUse` for a name taken since,
-  else `HoldChanged`; a broken sign-in kept); `--kql` is trimmed and
-  checked as `sent_text`;
+  else `HoldChanged`; a broken sign-in kept); `cli`'s `HoldQueryArgs::built`
+  trims and checks `--kql` as `sent_text`, and a query built from the other
+  flags with `check_sent_text` under those flags' names;
   `refusal` turns a 409 `Conflict` into `HoldNameInUse` with status 409 and
   a fixed message; `applied` reads the hold and both source lists once
   (`read_back`) and gives `sourceOutcomes`, `effective`, `resume` and the
@@ -232,8 +233,8 @@ run with `python3`.
   (`SourcesUnverified`), be enabled with the query its list records
   (`HoldNotAddable`) and have an established scope (`HoldScopeUnverified`);
   the person must be listed with the same id and address and absent;
-  `recheck` compares `holds::subject`, the source's state and the directory
-  (`HoldChanged`); `applied` reads the hold again and fails closed as
+  `recheck` reads the case (still active), then compares `holds::subject`,
+  the source's state and the directory (`HoldChanged`); `applied` reads the hold again and fails closed as
   `hold create` does.
 - `src/commands/review_set.rs` is `review-set list` and `review-set get`,
   read-only (`docs/SPEC.md` section 3.5, phase 10, PR 10.1), modelled on

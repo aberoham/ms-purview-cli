@@ -907,7 +907,8 @@ A description, requester or template that holds a list marker is refused
 .Pq Li SourceRefused .
 .Fl -kql
 is trimmed, and one with a control or invisible character, a line break
-included, is refused.
+included, is refused; a query built from the other query flags is checked the
+same way.
 After approval the case, its hold list and each person are read again before
 the create is sent: a hold in the case that has the name by then is
 .Li HoldNameInUse ;
@@ -1019,10 +1020,10 @@ whether its description holds
 .Li naming.marker ,
 and each source with its
 .Li holdStatus .
-After approval the hold, its sources and the person are read again.
+After approval the case, the hold, its sources and the person are read again.
 The command refuses
 .Pq Li HoldChanged
-when the hold's
+when the case is no longer active, when the hold's
 .Li id ,
 .Li displayName ,
 .Li description ,
@@ -4317,8 +4318,8 @@ check the status and message, and retry transient 5xx responses.
 the case is no longer active, its hold list could not be read in full, or a
 person's directory record changed after the plan was shown.
 .Cm hold source add :
-the hold, its sources or the person's directory record changed after the
-plan was shown.
+the case is no longer active, or the hold, its sources or the person's
+directory record changed after the plan was shown.
 Either way nothing was sent.
 Run the command again.
 .It Li HoldNameInUse

@@ -245,7 +245,7 @@ auth status --verbose` logs the request on standard error.
   gave a `--person` as planned. Nothing was sent; run the command again.
 - **`HoldNotAddable`, `HoldChanged` and `HoldScopeUnverified`** (`hold source
   add`): the hold is disabled, or its query is not the one its hold list
-  records; the hold, its sources or the person's directory record changed
+  records; the case is no longer active, or the hold, its sources or the person's directory record changed
   between the plan and approval (run the command again); or a source of the
   hold has a shape the tool cannot read. Nothing was sent.
 - **Exit 4 from `hold create` with no source sent, and no `resume`**:

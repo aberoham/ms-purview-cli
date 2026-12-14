@@ -2405,9 +2405,9 @@ its own approval, as `search source add` does for a search (section 3.5).
   established (`SourceRefused`, `HoldScopeUnverified`). `--site` gets the local URL check
   only, the site-root rule of `hold create` included.
 - Approval needs the case's display name typed at a terminal, or `--yes`.
-- After approval the hold, both source lists and, for a person, team or OneDrive, the
-  directory entry are read again, as `search source add` rereads them
-  (`commands/search.rs`): a subject other than the plan's (above), the source now present or
+- After approval the case, the hold, both source lists and, for a person, team or
+  OneDrive, the directory entry are read again, as `search source add` rereads them
+  (`commands/search.rs`): a case no longer active, a subject other than the plan's (above), the source now present or
   conflicting, or a
   directory entry that no longer gives the listed id and address refuses with
   `HoldChanged`.

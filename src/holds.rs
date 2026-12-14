@@ -129,6 +129,37 @@ pub fn find(description: Option<&str>) -> HoldFound {
     }
 }
 
+/// A hold's `contentQuery` as every phase 8 command reads it
+/// (`docs/SPEC.md` section 3.5): absent, `null`, or a string that is empty
+/// or holds only white space is no query; any other string is a query,
+/// compared byte for byte; any other type cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryRead<'a> {
+    None,
+    Text(&'a str),
+    Unreadable,
+}
+
+/// `contentQuery` read by that rule.
+pub fn query_of(value: Option<&Value>) -> QueryRead<'_> {
+    match value {
+        None | Some(Value::Null) => QueryRead::None,
+        Some(Value::String(query)) if query.trim().is_empty() => QueryRead::None,
+        Some(Value::String(query)) => QueryRead::Text(query),
+        Some(_) => QueryRead::Unreadable,
+    }
+}
+
+/// Whether a hold's `contentQuery` is the query sent (`None` for no
+/// query): no query by the rule above, or the same string byte for byte.
+pub fn query_is(value: Option<&Value>, sent: Option<&str>) -> bool {
+    match (query_of(value), sent) {
+        (QueryRead::None, None) => true,
+        (QueryRead::Text(found), Some(sent)) => found == sent,
+        _ => false,
+    }
+}
+
 /// The collection a source was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

@@ -4465,14 +4465,18 @@ async fn run_write(
                 })
                 .await?;
             // A series sends its create, then each source request bound to
-            // the search the create made, once each, from this one call
-            // site; the first source that does not succeed stops it.
-            let source_request = matches!(write.route(), crate::routes::WriteRoute::AddSource(..));
+            // the search or hold the create made, once each, from this one
+            // call site; the first source that does not succeed stops it.
+            let source_request = matches!(
+                write.route(),
+                crate::routes::WriteRoute::AddSource(..)
+                    | crate::routes::WriteRoute::AddHoldUserSource(..)
+            );
             let (first, mut pending) = write.split_series();
             let mut queue = std::collections::VecDeque::from([first]);
             let mut created: Option<(safety::WritePlan, crate::graph::WriteResponse)> = None;
             let mut series = pending.as_ref().map(|pending| safety::SeriesOutcome {
-                search: None,
+                created: Err(safety::Unbound::NoId),
                 sends: vec![safety::SourceSend::NotSent; pending.len()],
             });
             let mut next_source = 0;
@@ -4482,6 +4486,12 @@ async fn run_write(
                     created = Some(match sent {
                         Ok(sent) => sent,
                         Err(error) => {
+                            // A command may tell one refusal apart, such as
+                            // a hold name used in another case (409).
+                            let error = match error {
+                                error @ PurviewError::Graph(_) => command.refusal(error),
+                                other => other,
+                            };
                             // A named create can echo the list in its description.
                             let error = if source_request || pending.is_some() {
                                 without_graph_text(error)
@@ -4495,12 +4505,16 @@ async fn run_write(
                         }
                     });
                     let bound = match (pending.take(), &created) {
-                        (Some(pending), Some((_, response))) => pending.bind_sources(response),
+                        (Some(pending), Some((_, response))) => {
+                            Some(pending.bind_sources(response))
+                        }
                         _ => None,
                     };
-                    if let (Some((search, requests)), Some(series)) = (bound, series.as_mut()) {
-                        series.search = Some(search);
-                        queue.extend(requests);
+                    if let (Some(bound), Some(series)) = (bound, series.as_mut()) {
+                        series.created = bound.map(|(made, requests)| {
+                            queue.extend(requests);
+                            made
+                        });
                     }
                     continue;
                 }

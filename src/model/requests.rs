@@ -66,6 +66,43 @@ impl Serialize for AdditionalSource<'_> {
     }
 }
 
+/// `POST …/{case}/legalHolds` (`docs/SPEC.md` section 7.5). Without a
+/// query the hold keeps all content in its sources and `contentQuery` is
+/// left out of the body (Docs); with one it keeps what the query matches.
+/// It has no field for sources: each is added by its own request.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateHold<'a> {
+    pub display_name: &'a str,
+    pub description: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_query: Option<&'a str>,
+}
+
+/// One source of a hold, as the "Create userSource" example sends it
+/// (Docs; Observed, PR 8.0a): `{"email", "includedSources": "mailbox"}`,
+/// with no `@odata.type`. A separate type from `AdditionalSource`, so a
+/// search's source body cannot be sent to a hold or the reverse. A site
+/// source waits for the live check of PR 8.0b.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoldSource<'a> {
+    Mailbox { email: &'a str },
+}
+
+impl Serialize for HoldSource<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(2))?;
+        match self {
+            Self::Mailbox { email } => {
+                map.serialize_entry("email", email)?;
+                map.serialize_entry("includedSources", "mailbox")?;
+            }
+        }
+        map.end()
+    }
+}
+
 /// `POST …/searches/{search}/estimateStatistics`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -194,6 +231,35 @@ impl Serialize for ExportFormat {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hold_and_its_source_serialise_as_documented() {
+        let hold = serde_json::to_value(super::CreateHold {
+            display_name: "h",
+            description: "d",
+            content_query: None,
+        })
+        .unwrap();
+        assert_eq!(
+            hold,
+            serde_json::json!({"displayName": "h", "description": "d"})
+        );
+        let hold = serde_json::to_value(super::CreateHold {
+            display_name: "h",
+            description: "d",
+            content_query: Some("sent>=2025-01-01"),
+        })
+        .unwrap();
+        assert_eq!(hold["contentQuery"], "sent>=2025-01-01");
+        let source = serde_json::to_value(super::HoldSource::Mailbox {
+            email: "alex@contoso.example",
+        })
+        .unwrap();
+        assert_eq!(
+            source,
+            serde_json::json!({"email": "alex@contoso.example", "includedSources": "mailbox"})
+        );
+    }
+
     #[test]
     fn a_source_serialises_as_one_of_two_shapes() {
         let mailbox = serde_json::to_value(super::AdditionalSource::Mailbox {

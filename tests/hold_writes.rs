@@ -1420,6 +1420,9 @@ async fn a_create_answering_an_id_that_is_not_a_guid_sends_no_source() {
     let document = run.json();
     let reasons = document["outcome"]["reasons"].to_string();
     assert!(reasons.contains("not a hyphenated GUID"), "{reasons}");
+    assert!(!reasons.contains("holds nothing"), "{reasons}");
+    assert!(reasons.contains("is not known"), "{reasons}");
+    assert!(reasons.contains(RELEASE_RULE), "{reasons}");
     // The unvalidated id is never shown: no key wraps it.
     assert!(!run.stdout().contains("junk-id"), "{}", run.stdout());
     assert!(!run.stderr().contains("junk-id"), "{}", run.stderr());
@@ -2379,11 +2382,17 @@ async fn hold_source_add_advises_no_add_for_an_absent_site_of_a_mixed_list() {
 #[tokio::test]
 async fn a_disabled_hold_is_not_said_to_hold_nothing() {
     for (value, wording) in [
-        (json!(false), "reads disabled"),
-        (json!("yes"), "isEnabled that is missing"),
+        (Some(json!(false)), "reads disabled"),
+        (Some(json!("yes")), "isEnabled that is missing"),
+        (None, "isEnabled that is missing"),
     ] {
         let mut record = two_person_hold(None);
-        record["isEnabled"] = value;
+        match value {
+            Some(value) => record["isEnabled"] = value,
+            None => {
+                record.as_object_mut().unwrap().remove("isEnabled");
+            }
+        }
         let harness = signed_in().await;
         ready_to_add(&harness, record).await;
         get(
@@ -2400,6 +2409,8 @@ async fn a_disabled_hold_is_not_said_to_hold_nothing() {
         assert!(message.contains(wording), "{message}");
         assert!(message.contains("not confirmed"), "{message}");
         assert!(!message.contains("holds nothing"), "{message}");
+        assert!(!message.contains("release"), "{message}");
+        assert!(!message.contains("remove"), "{message}");
         assert!(writes(&harness).await.is_empty());
     }
 }
@@ -2426,5 +2437,112 @@ async fn an_unclear_create_that_lists_no_hold_names_the_account_in_its_command()
             "purview --account=alex.wilber@contoso.example hold list {CASE}"
         )),
         "{whole}"
+    );
+}
+
+#[tokio::test]
+async fn hold_source_add_gives_no_portal_advice_for_a_disabled_hold_without_its_list() {
+    let mut after = three_person_hold();
+    after["description"] = json!("Placed.");
+    after["isEnabled"] = json!(false);
+    let (_harness, run) = add_then_read(after).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(reasons.contains("SourcesUnverified"), "{reasons}");
+    assert!(!reasons.contains("add any missing mailbox"), "{reasons}");
+}
+
+#[tokio::test]
+async fn hold_create_gives_no_portal_advice_for_a_disabled_hold_without_its_list() {
+    let harness = signed_in().await;
+    let mut record = policy("", "pending");
+    ready(&harness, json_response(201, record.clone())).await;
+    record["description"] = json!("Placed.");
+    record["isEnabled"] = json!(false);
+    after_series(&harness, record, Vec::new()).await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(reasons.contains("SourcesUnverified"), "{reasons}");
+    assert!(!reasons.contains("add any missing mailbox"), "{reasons}");
+}
+
+#[tokio::test]
+async fn hold_source_add_with_an_unknown_hold_id_names_the_account_in_its_hint() {
+    let harness = signed_in().await;
+    let mut other = two_person_hold(None);
+    other["id"] = json!(OTHER_HOLD);
+    case(&harness).await;
+    get(&harness, &holds_path(), page(vec![other])).await;
+    let run = harness.run(&add()).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(
+        run.json()["error"]["code"],
+        "HoldNotFound",
+        "{}",
+        run.stdout()
+    );
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.contains(&format!(
+            "'purview --account=alex.wilber@contoso.example hold list {CASE}' lists them"
+        )),
+        "{message}"
+    );
+    assert_eq!(writes(&harness).await.len(), 0);
+}
+
+async fn case_list(harness: &Harness) {
+    get(
+        harness,
+        CASES,
+        page(vec![graph_fixture("case-get.json", &harness.graph.uri())]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_case_given_by_name_writes_no_notice_when_a_later_read_fails() {
+    let mut by_name_add = add();
+    by_name_add[3] = CASE_NAME;
+    by_name_add.push("--yes");
+    let mut by_name_create = create(&["--json", "--yes"]);
+    by_name_create[2] = CASE_NAME;
+    for args in [by_name_create.clone(), by_name_add] {
+        let harness = signed_in().await;
+        case(&harness).await;
+        case_list(&harness).await;
+        person(&harness, ALEX, ALEX_ID).await;
+        Mock::given(method("GET"))
+            .and(path(holds_path()))
+            .respond_with(json_response(
+                403,
+                json!({"error": {"code": "Forbidden", "message": "x"}}),
+            ))
+            .mount(&harness.graph)
+            .await;
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{args:?}: {}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "Forbidden", "{args:?}");
+        assert_eq!(run.stderr(), "", "{args:?}");
+        assert_eq!(writes(&harness).await.len(), 0, "{args:?}");
+    }
+    // A dry run says in its preflight that the case was matched by name,
+    // and writes nothing to stderr.
+    let harness = signed_in().await;
+    ready(&harness, ResponseTemplate::new(500)).await;
+    case_list(&harness).await;
+    let mut dry = by_name_create;
+    dry.retain(|arg| *arg != "--yes");
+    dry.push("--dry-run");
+    let run = harness.run(&dry).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.stderr(), "");
+    let preflight = run.json()["results"]["plan"]["preflight"].clone();
+    assert!(
+        preflight.as_array().unwrap().contains(&json!(format!(
+            "case {CASE}: active, matched by its display name"
+        ))),
+        "{preflight}"
     );
 }

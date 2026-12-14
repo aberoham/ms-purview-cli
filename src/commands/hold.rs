@@ -332,15 +332,24 @@ fn matching(case: CaseId, items: Vec<Value>, key: &HoldKey) -> Result<(Vec<HoldR
     Ok((matched, by_name))
 }
 
+/// `hold get` has no signed-in account in hand when it looks the hold up,
+/// so its hint names no account; `hold source add` gives its own command
+/// through `not_found_listing`.
 fn not_found(case: CaseId, key: &HoldKey) -> PurviewError {
+    not_found_listing(case, key, &format!("purview hold list {case}"))
+}
+
+/// `HoldNotFound` for `key` in `case`, naming `list_command` as the
+/// command that lists the case's holds.
+pub fn not_found_listing(case: CaseId, key: &HoldKey, list_command: &str) -> PurviewError {
     PurviewError::HoldNotFound(match key {
         HoldKey::Id(_) => format!(
             "no hold in case {case} has that id; --hold-id matches ids only, never a name; \
-             'purview hold list {case}' lists them"
+             '{list_command}' lists them"
         ),
         HoldKey::IdOrName(_) => format!(
             "no hold in case {case} has that id or display name, which must match exactly; \
-             'purview hold list {case}' lists them"
+             '{list_command}' lists them"
         ),
     })
 }

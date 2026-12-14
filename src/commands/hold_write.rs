@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 use super::directory::{find_person, PersonReads};
 use super::hold::resolve_hold;
 use super::{
-    candidates, case_status, check_sent_text, reconcile_notes, resolve_case, sent_text,
-    split_by_name, with_marker, without_graph_message,
+    candidates, case_id_quietly, case_status, check_sent_text, reconcile_notes, resolve_case,
+    sent_text, split_by_name, with_marker, without_graph_message,
 };
 use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, WriteResponse};
@@ -146,6 +146,15 @@ fn hold_list_command(account: &str, case: CaseId) -> String {
     )
 }
 
+/// The plan's preflight line for the case: a case given by name says it
+/// was matched by name, which `case_id` would otherwise write to stderr.
+fn case_line(case: CaseId, key: &CaseKey) -> Value {
+    Value::String(match key {
+        CaseKey::Name(_) => format!("case {case}: active, matched by its display name"),
+        CaseKey::Id(_) => format!("case {case}: active"),
+    })
+}
+
 /// The case name a person types to approve: its display name, or its id
 /// when the terminal would show the name as nothing.
 fn typed_name(case: &CaseRef) -> String {
@@ -168,11 +177,16 @@ fn source_text(source: &Intended) -> String {
     }
 }
 
-/// The case `key` names, which must be active.
+/// The case `key` names, which must be active. A match by name writes no
+/// notice: a later failure under `--json` must leave stderr empty, so the
+/// plan's preflight says it instead (`case_line`).
 async fn active_case(preflight: &mut Preflight<'_>, key: &CaseKey, what: &str) -> Result<CaseRef> {
     // Graph's message is dropped: a failed read's text can quote tenant
     // text, as hold reads do (`commands::without_graph_message`).
-    let case = resolve_case(preflight.graph, key, preflight.log)
+    let (id, _) = case_id_quietly(preflight.graph, key, preflight.log)
+        .await
+        .map_err(without_graph_message)?;
+    let case = resolve_case(preflight.graph, &CaseKey::Id(id), preflight.log)
         .await
         .map_err(without_graph_message)?;
     if case.record.status != CaseStatus::Active {
@@ -724,7 +738,7 @@ impl WriteCommand for HoldCreate {
                 .to_owned(),
         );
         let preflight_lines = vec![
-            Value::String(format!("case {}: active", case.id)),
+            case_line(case.id, &self.case),
             Value::String(format!(
                 "holds listed in the case: {listed}; none has this name"
             )),
@@ -871,8 +885,10 @@ impl WriteCommand for HoldCreate {
             Err(Unbound::NoId) => reasons.push(json!({
                 "code": "SourcesIncomplete",
                 "message": format!(
-                    "Graph's answer to the create gave no usable hold id, so no source was sent; \
-                     a hold it made holds nothing. '{}' lists the case's holds",
+                    "Graph's answer to the create gave no usable hold id, so no source was sent \
+                     and nothing was read back: whether a hold was created, and what it holds, \
+                     is not known. '{}' lists the case's holds; check one with the planned name \
+                     with 'purview hold get', and {RELEASE_ADVICE}",
                     hold_list_command(&after.session.account.email, planned.case)
                 ),
             })),
@@ -882,8 +898,9 @@ impl WriteCommand for HoldCreate {
                 "code": "SourcesIncomplete",
                 "message": format!(
                     "Graph's answer to the create gave a hold id that is not a hyphenated GUID, \
-                     the form observed (PR 8.0a), so no source was sent; a hold it made holds \
-                     nothing. '{}' lists the case's holds",
+                     the form observed (PR 8.0a), so no source was sent and nothing was read \
+                     back: what the hold holds is not known. '{}' lists the case's holds; check \
+                     one with the planned name with 'purview hold get', and {RELEASE_ADVICE}",
                     hold_list_command(&after.session.account.email, planned.case)
                 ),
             })),
@@ -909,8 +926,8 @@ impl WriteCommand for HoldCreate {
             None => None,
         };
         // Each piece of advice rests on the facts verified for it. A hold
-        // whose query is not the one approved is to be removed and created
-        // again, so nothing is advised about adding to it.
+        // whose query is not the one approved gets only `RELEASE_ADVICE`,
+        // so nothing is advised about adding to it.
         let record = read.as_ref().and_then(|read| read.record.as_ref());
         let query_kept = !matches!(series.created, Err(Unbound::QueryChanged(_)))
             && record.is_none_or(|record| {
@@ -925,7 +942,8 @@ impl WriteCommand for HoldCreate {
                 if let Some(record) = &read.record {
                     result = record.clone();
                     if !list_kept {
-                        let advice = if query_kept {
+                        let enabled = record.get("isEnabled") == Some(&Value::Bool(true));
+                        let advice = if query_kept && enabled {
                             "; add any missing mailbox in the Purview portal"
                         } else {
                             ""
@@ -1219,7 +1237,16 @@ async fn hold_now(
     case: CaseId,
     key: &HoldKey,
 ) -> Result<(HoldId, HoldNow)> {
-    let (id, record, _) = resolve_hold(preflight.graph, case, key, preflight.log).await?;
+    let (id, record, _) = resolve_hold(preflight.graph, case, key, preflight.log)
+        .await
+        .map_err(|error| match error {
+            PurviewError::HoldNotFound(_) => super::hold::not_found_listing(
+                case,
+                key,
+                &hold_list_command(&preflight.account.email, case),
+            ),
+            error => error,
+        })?;
     let list = match holds::find(record.description.as_deref()) {
         HoldFound::One(list) => list,
         HoldFound::None => {
@@ -1403,7 +1430,7 @@ impl WriteCommand for HoldSourceAdd {
         effects.push("Adds no custodians or non-custodial data sources.".to_owned());
         let preflight_lines = vec![
             self.hold_state(&hold, &now),
-            Value::String(format!("case {}: active", case.id)),
+            case_line(case.id, &self.case),
             Value::String(format!(
                 "hold {hold}: enabled, query {}, hold list of {} sources",
                 if query.is_some() {
@@ -1578,7 +1605,12 @@ impl WriteCommand for HoldSourceAdd {
         // against is a reason of its own, with the portal advice only while
         // its query is the one the list records.
         if read.record.is_some() && !list_kept {
-            let advice = if query_kept {
+            let enabled = read
+                .record
+                .as_ref()
+                .and_then(|record| record.get("isEnabled"))
+                == Some(&Value::Bool(true));
+            let advice = if query_kept && enabled {
                 "; add any missing mailbox in the Purview portal"
             } else {
                 ""

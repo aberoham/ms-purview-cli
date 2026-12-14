@@ -3721,8 +3721,8 @@ design:
 - **Reading the key.** The contents table template has no `PidTagInternetMessageId`
   column (Docs, MS-PST 2.4.4.5.1), so the key is read from each message's property
   context, that one property alone, unless PR 9.0 finds Graph's writer adds the column.
-- **Pre-scan.** Items stream, so an item's `keyCopies` and whether its key is ambiguous
-  must be known before it is written. With `--report`, before a `.pst`'s first item is
+- **Pre-scan.** Items stream, so an item's `keyCopies` must be known before it is
+  written; whether a key is ambiguous is known from the report alone (below). With `--report`, before a `.pst`'s first item is
   admitted, the reader reads every item's key and counts them in a map of SHA-256
   digests, about 32 bytes and a count per item, held for that `.pst` only (Derived),
   under the per-`.pst` row budget.
@@ -3743,8 +3743,9 @@ design:
   `RowsUnjoined` (`src/export/join.rs`, `src/export/index.rs`). Rows in a `PSTs.` part are
   instead grouped by part, `.pst` entry and key before that check, so copies whose paths
   repeat are not counted as repeated; the repeated-path rule stays for `.msg` rows. The
-  rows of a skipped transcript part (below) are set aside at the same point, before
-  `repeated`, `unusable` and `Join::left` count anything.
+  rows of a skipped transcript part (below) are set aside at the same point, once
+  `normalise_target_path` has split out the part name and before `repeated` and
+  `Join::left` count anything; a row with no usable path is still `unusable`.
 - **Agreement.** The rows of one key agree when they are equal in every row field either
   reader shows, selects or filters on: `export index`'s row fields (`key`, `keyKind`,
   `class`, `date`, `sender`, `senderDomain`, `recipientCount`, `title`,
@@ -6307,7 +6308,9 @@ not been done; sections 3.5 and 7.5 describe it as built.
     development tool, published as the share that match, not a count), what a mail row's
     `Target path` holds after the `.pst` name (its shape only, never a value), how often
     an Internet message ID repeats inside one `.pst` and whether the rows of one such key
-    agree in their shown fields (both as ratios), whether
+    agree in every field either reader shows, selects or filters on, `immutableId` apart,
+    and whether copies of one key in one `.pst` share one Immutable ID (all as ratios),
+    whether
     Teams items or Copilot conversations appear inside a `.pst`, and with which classes.
     These are read with a development-only tool, such as libpff's `pffinfo`, outside the
     published tree.

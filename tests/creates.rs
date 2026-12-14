@@ -792,7 +792,7 @@ async fn a_query_flag_with_a_hidden_character_is_refused_by_flag_and_position() 
     // at either end of an address was trimmed away by the query builder
     // before it was checked.
     const CANARY: &str = "canaryq7";
-    let cases: [(&[&str], &str); 7] = [
+    let cases: [(&[&str], &str); 8] = [
         (
             &["--kql", "\"canaryq7\u{200B}\" AND subject:orders"],
             "--kql ",
@@ -803,6 +803,11 @@ async fn a_query_flag_with_a_hidden_character_is_refused_by_flag_and_position() 
         ),
         (
             &["--kql", "\"canaryq7\" AND subject:orders\u{2028}"],
+            "--kql ",
+        ),
+        // The parser reads a line separator inside a phrase as part of it.
+        (
+            &["--kql", "\"canaryq7\u{2028}orders\" AND subject:orders"],
             "--kql ",
         ),
         (

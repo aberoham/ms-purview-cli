@@ -1191,11 +1191,12 @@ otherwise):
   The same range without `kind:email` succeeded with its collection complete. The cause is
   not known.
 - `POST …/reviewSets/{set}/export` answered `202 Accepted` with an empty body and a
-  `Location` on Graph's origin under
+  `Location` on Graph's origin with the path
   `/v1.0/security/cases/ediscoverycases('<case>')/operations('<op>')`, not under the
   `/v1.0/compliance/ediscovery/` path of Microsoft's documented example.
-- Not yet observed: the export's files and their layout, and a list of the review set's
-  saved queries.
+- Not yet observed: the export operation's completion and fields (`outputName`,
+  `exportFileMetadata`, `reviewSet`), the files and their layout, and a list of the review
+  set's saved queries.
 
 ### PR 10.1: review-set reads
 

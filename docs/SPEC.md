@@ -4798,7 +4798,7 @@ audit log, not to a log inside the case (Docs).
     plan, with a warning that a run would send nothing, and exits 0. The preflight reads
     still run. On a run that is not a dry run, a blocked plan is refused first, with its
     own error. For `report` and `export create`, whose default `naming.export_name` holds the
-    time, the human plan of a run without the flag prints, on the line after its digest, the
+    time, and for `hold create`, whose default `naming.hold_name` does, the human plan of a run without the flag prints, on the line after its digest, the
     `--name` and `--expect-digest` to give a later run (the name only when it is letters,
     digits, spaces and `.`, `_`, `:` or `-`; a run given `--name` is shown the digest
     option alone); the JSON plan has no key for it.

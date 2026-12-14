@@ -243,13 +243,19 @@ auth status --verbose` logs the request on standard error.
   records; the hold, its sources or the person's directory record changed
   between the plan and approval (run the command again); or a source of the
   hold has a shape the tool cannot read. Nothing was sent.
-- **Exit 4 from `hold create` with no source sent**: Graph's answer to the
-  create gave no usable hold id, an id that is not a hyphenated GUID, or a
-  query other than the one sent. No source request was sent and the result
-  has no `resume`. A hold may exist that holds nothing: `purview hold list
-  <case>` lists the case's holds; check any with the planned name with
+- **Exit 4 from `hold create` with no source sent, and no `resume`**:
+  Graph's answer to the create gave no usable hold id, or an id that is not
+  a hyphenated GUID. No source request was sent and the hold was not read
+  back. A hold may exist that holds nothing: `purview hold list <case>`
+  lists the case's holds; check any with the planned name with
   `purview hold get <case> --hold-id=<id>`, and release one that holds
   nothing in the Purview portal before creating the hold again.
+- **`QueryChanged` from `hold create` with no source sent**: Graph's answer
+  to the create gave its hold id but a query other than the one sent. No
+  source request was sent. The hold was read back by that id, and the
+  result's `resume` gives the `purview hold get` command that reads it
+  again. The hold holds nothing: release it in the Purview portal before
+  creating the hold again.
 - **Exit 4 from `hold create` or `hold source add`**: the requests were sent,
   and the read after them gives reasons: `SourcesIncomplete` (a mailbox is
   missing; `purview hold source add` adds one the hold's list holds),
@@ -458,7 +464,8 @@ create`):
     for `case close`) was declined. Re-run and confirm when ready.
   - `DigestMismatch`: with `--expect-digest` on any write command, the
     plan's digest differed from the approved one. Compare the two plans. On
-    `report` and `export create` the default name (`naming.export_name`)
+    `report` and `export create` the default name (`naming.export_name`),
+    and on `hold create` the default hold name (`naming.hold_name`),
     includes the time, so running again a minute after a dry run produces
     another request; pass the exact `--name` and `--expect-digest` printed on
     the dry run's plan. A `case create` default name holds the month, and any

@@ -50,9 +50,10 @@ Every write runs the same steps, in this order:
      warning that a run would send nothing, and exits 0. The default name of
      `report` and `export create`
      comes from `naming.export_name` (default `{action} {utc_date}
-     {utc_hhmm}Z`), which holds the time, so a run after a dry run plans
-     another body unless it is given the dry run's `displayName` with
-     `--name`; the plan for a person says which options to add. A name or
+     {utc_hhmm}Z`), and that of `hold create` from `naming.hold_name`
+     (default `Hold {case_short} {utc_date} {utc_hhmm}Z`); each holds the
+     time, so a run after a dry run plans another body unless it is given
+     the dry run's `displayName` with `--name`; the plan for a person says which options to add. A name or
      description rendered from another `naming` template with a date or time
      variable, such as the default case name's month, changes the same way;
      give it explicitly, or approve the new plan. The digest covers method,
@@ -638,7 +639,8 @@ The hold is then read by its id, and an answer with another id is refused.
   SharePoint site, or its members' chats and OneDrives. The team's site holds its standard
   channels' files only: each private or shared channel has a SharePoint site of its own,
   held only when named with `--site`.
-- The result exits 0 only when every source is present and the hold reads as succeeded
+- The result exits 0 only when every source of the hold list is present (for `hold
+  source add`, the others as well as the one it adds) and the hold reads as succeeded
   or still pending: status `Success` or `Pending`, enabled, no errors listed, its sources
   established, and each source applied or being applied, or not yet applied while the
   hold is pending. Anything else exits 4, including a status or source state that is

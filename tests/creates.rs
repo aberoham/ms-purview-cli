@@ -692,6 +692,47 @@ async fn search_create_without_yes_exits_3_and_sends_nothing() {
     assert!(writes(&harness).await.is_empty());
 }
 
+/// The digests of two ordinary queries, recorded before `--kql` was
+/// trimmed and the query flags were checked as text sent: the checks must
+/// leave the body of a query that was already valid byte for byte the same.
+#[tokio::test]
+async fn an_ordinary_query_keeps_its_digest() {
+    let harness = ready_for_search(created_search(QUERY)).await;
+    let run = harness
+        .run(&search_create(&[
+            "--json",
+            "--dry-run",
+            "--exclude-from",
+            "sam@contoso.example",
+            "--since",
+            "2025-01-01",
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(
+        run.json()["results"]["plan"]["digest"],
+        "abfade2948873e402b6e911588fb99d41d56dadccb1c0772b721998bbb0f8830"
+    );
+    let run = harness
+        .run(&[
+            "--json",
+            "--dry-run",
+            "search",
+            "create",
+            CASE,
+            "--name",
+            "orders-api-mail",
+            "--kql",
+            QUERY,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(
+        run.json()["results"]["plan"]["digest"],
+        "5cb3833743f3c140c01e20f5fc020c9cbea125bab1347b18da60ba61061fcec0"
+    );
+}
+
 #[tokio::test]
 async fn a_search_name_in_use_is_refused() {
     let harness = signed_in().await;

@@ -636,6 +636,83 @@ async fn operation_list_marks_ambiguous_exports_and_explains_them() {
     assert_eq!(json.json(), json!({"results": [entry], "count": 1}));
 }
 
+/// A review set export as Graph documents `ediscoveryExportOperation`,
+/// whose `outputName` its creator typed, here with a terminal escape.
+fn review_set_export(id: &str) -> Value {
+    json!({
+        "@odata.type": "#microsoft.graph.security.ediscoveryExportOperation",
+        "id": id,
+        "action": "contentExport",
+        "status": "succeeded",
+        "percentProgress": 100,
+        "createdDateTime": "2026-01-02T13:00:00Z",
+        "completedDateTime": "2026-01-02T13:05:00Z",
+        "outputName": "canary-output \u{1b}[31mred",
+        "description": "canary-description",
+    })
+}
+
+#[tokio::test]
+async fn wrap_untrusted_marks_an_export_s_output_name_in_operation_get_and_list() {
+    let harness = signed_in().await;
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0005";
+    Mock::given(method("GET"))
+        .and(path(operation_path(id)))
+        .respond_with(json_response(200, review_set_export(id)))
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(case_path("/operations")))
+        .respond_with(json_response(
+            200,
+            json!({"value": [review_set_export(id)]}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    let wrapped = |document: &Value, pointer: &str| {
+        let value = document.pointer(pointer).unwrap().as_str().unwrap();
+        let marker = value
+            .strip_prefix("[UNTRUSTED:")
+            .and_then(|rest| rest.split(']').next())
+            .unwrap_or_else(|| panic!("{pointer} is not wrapped: {value}"));
+        assert!(value.contains("canary-"), "{pointer}");
+        assert!(
+            value.ends_with(&format!("[/UNTRUSTED:{marker}]")),
+            "{pointer}"
+        );
+    };
+    let get = harness
+        .run(&["--json", "--wrap-untrusted", "operation", "get", CASE, id])
+        .await;
+    assert_eq!(get.outcome.exit_code, 0, "{}", get.stderr());
+    wrapped(&get.json(), "/results/outputName");
+    wrapped(&get.json(), "/results/description");
+    assert_eq!(get.json()["results"]["action"], "contentExport");
+    let list = harness
+        .run(&["--json", "--wrap-untrusted", "operation", "list", CASE])
+        .await;
+    assert_eq!(list.outcome.exit_code, 0, "{}", list.stderr());
+    wrapped(&list.json(), "/results/0/outputName");
+
+    // Without the flag JSON keeps Graph's text, and human views never
+    // print the escape.
+    let plain = harness.run(&["--json", "operation", "get", CASE, id]).await;
+    assert_eq!(
+        plain.json()["results"]["outputName"],
+        "canary-output \u{1b}[31mred"
+    );
+    for args in [
+        &["operation", "get", CASE, id][..],
+        &["operation", "list", CASE][..],
+        &["--plain", "operation", "list", CASE][..],
+    ] {
+        let human = harness.run(args).await;
+        assert_eq!(human.outcome.exit_code, 0, "{}", human.stderr());
+        assert!(!human.stdout().contains('\u{1b}'), "{args:?}");
+        assert!(!human.stderr().contains('\u{1b}'), "{args:?}");
+    }
+}
+
 #[tokio::test]
 async fn report_and_export_filters_need_resolve_and_are_refused_before_sign_in() {
     let harness = Harness::new().await;

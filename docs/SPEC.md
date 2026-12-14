@@ -2623,8 +2623,8 @@ relationship, Docs), an export with its `reviewSetQuery` when it has one
 (`ediscoveryExportOperation` has no `search` relationship, Docs). An add whose `search`
 cannot be read is listed with `search: null` and a reason. `displayName`, `description`,
 each query's `displayName` and `contentQuery`, and each export's `outputName` sit under
-keys of `output::UNTRUSTED_KEYS`; PR 10.1 adds `outputName` to that list, since another
-client's export name is tenant text.
+keys of `output::UNTRUSTED_KEYS`; `outputName` is already in that list, since another
+client's export name is tenant text and `operation get` prints it as Graph sends it.
 
 ##### `purview review-set create <case> --name NAME [--description TEXT]` (write: create)
 
@@ -6965,7 +6965,7 @@ only.
 
 **PR 10.1: `review-set list` and `review-set get`.** Read-only.
 - Scope: `ReadRoute::ReviewSets`, `ReviewSet` and `ReviewSetQueries`; `ReviewSetId`; the
-  `<review-set>` resolution; `outputName` added to `output::UNTRUSTED_KEYS`; the manual
+  `<review-set>` resolution (`outputName` is already in `output::UNTRUSTED_KEYS`); the manual
   page, `SKILL.md`.
 - Tests: a list that stops early; two review sets where one's id is the other's name; a
   GET by id answering another id; canary text in names, descriptions, saved queries and an

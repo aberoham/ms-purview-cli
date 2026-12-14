@@ -1153,6 +1153,42 @@ In field use of v0.9.0, on one consenting mailbox:
   still being observed, as are the `DELETE` and the search-source read in the same case.
   (Not checked)
 
+### PR 10.0 (partial): a review set, adds and their operations
+
+In field use of v0.9.0, in a case made for the check (each point Observed unless labelled
+otherwise):
+
+- `POST …/{case}/reviewSets` answered `201 Created` with the review set's record. The id
+  had the hyphenated GUID form (8-4-4-4-12). `createdBy.user` carried an object id, a
+  display name and a user principal name, and `createdBy.application` the app
+  registration. The `201` body held no `size`.
+- The create's `Location` header named a host outside Graph's origin, in OData key form,
+  as a hold's create did (PR 8.0a).
+- `POST …/reviewSets/{set}/addToReviewSet` answered `202 Accepted` with an empty body and a
+  `Location` on Graph's origin, path
+  `/v1.0/security/cases/ediscoverycases('<case>')/operations('<op>')`: the case segment in
+  lower case, in OData key form.
+- The add's operation read `running` at once and `succeeded` within minutes. Its record
+  had `action` `addToReviewSet`, `additionalDataOptions`, `itemsToInclude`,
+  `cloudAttachmentVersion` and `documentVersion` (both `latest`), `createdBy` (a user with
+  an object id; `application` `null`), and `reportFileMetadata` naming a file on a host
+  that matches the download host pattern of `docs/SPEC.md` section 4.7.
+- While the operation ran, `reviewSet` and `search` read `null`; the finished record had
+  neither key. Every way tried to read them was refused with `400`: `$expand=reviewSet,search`
+  and `$select` of either (no such property on `caseOperation`), a type-cast path segment
+  with or without `$expand`, and the relationship as a path segment after the cast
+  ("Specified HTTP method is not allowed"). So an add's review set and search cannot be
+  read back from its operation through Graph v1.0 as tried. (Derived)
+- Graph accepted further adds to the same review set while the first add's operation was
+  still running, each answered `202`. `itemsToInclude` `searchHits,partiallyIndexed` and
+  `additionalDataOptions` `linkedFiles,messageConversationExpansion` were both accepted.
+- An estimate of a search over one named mailbox, whose query was a `sent>=` and `sent<=`
+  range `AND kind:email`, finished `failed` at 0% with `resultInfo` `null` and no files, on
+  repeated runs. The same range without `kind:email` succeeded with its collection
+  complete. The cause is unknown. (Not checked)
+- Not yet observed: an export of a review set, its files and layout, and a list of the
+  review set's saved queries.
+
 ### PR 10.1: review-set reads
 
 In field use, before release:

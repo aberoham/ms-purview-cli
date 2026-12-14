@@ -512,11 +512,23 @@ fn percent_decode(text: &str) -> Option<String> {
 /// GUIDs (Observed, PR 8.0a and PR 10.0); whether Graph's paging links keep
 /// a GUID's letter case is not known (Assumption).
 fn same_opaque_id(mine: &str, theirs: &str) -> bool {
+    /// A GUID in its hyphenated 8-4-4-4-12 form only: `Uuid::parse_str`
+    /// also accepts 32 bare hexadecimal digits, braces and a `urn:uuid:`
+    /// prefix, and an id of 32 hexadecimal digits (the form of an operation
+    /// id) stays exact.
+    fn is_hyphenated_guid(text: &str) -> bool {
+        text.len() == 36
+            && text.char_indices().all(|(at, c)| match at {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    }
+
     match (percent_decode(mine), percent_decode(theirs)) {
         (Some(mine), Some(theirs)) => {
             mine == theirs
-                || (Uuid::parse_str(&mine).is_ok()
-                    && Uuid::parse_str(&theirs).is_ok()
+                || (is_hyphenated_guid(&mine)
+                    && is_hyphenated_guid(&theirs)
                     && mine.eq_ignore_ascii_case(&theirs))
         }
         _ => false,
@@ -780,6 +792,19 @@ mod tests {
             upper[5] = format!("{guid}x");
             let next = build_url(&base(), &upper, &Query::new()).unwrap();
             assert!(!same_list_path(&route, &own, &next), "{route:?}");
+        }
+        // 32 bare hexadecimal digits, which `Uuid::parse_str` reads as a
+        // GUID, and other GUID spellings stay exact.
+        for id in [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaa00ab",
+            "urn:uuid:00000000-0000-4000-8000-0000000000ab",
+        ] {
+            let route = ReadRoute::ReviewSetQueries(case, ReviewSetId::parse(id).unwrap());
+            let own = build_url(&base(), &route.segments(), &Query::new()).unwrap();
+            let mut upper = route.segments();
+            upper[5] = id.to_uppercase();
+            let next = build_url(&base(), &upper, &Query::new()).unwrap();
+            assert!(!same_list_path(&route, &own, &next), "{id}");
         }
         // A case GUID keeps comparing ignoring case.
         let route = ReadRoute::ReviewSets(case);

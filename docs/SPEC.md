@@ -6982,6 +6982,14 @@ only.
   content.
 - List the review set's queries, and read the export operation's `reviewSet` with and
   without `$expand`.
+- Covered so far by `docs/api-notes.md`, "PR 10.0 (partial)": the create (answer, id form,
+  `createdBy`); the adds (the two-valued `itemsToInclude` and
+  `messageConversationExpansion` accepted, the `Location` header's form and host, the
+  operation's fields and its report file's host); and the add operation's `reviewSet` and
+  `search`, which read `null` while it runs, are absent once it finishes, and were refused
+  with `400` with `$expand`, `$select` and a type-cast path. The `search` body shape is not
+  recorded there. Not yet covered: the exports, their files and layout, the list of
+  queries, and the export operation's `reviewSet`. PR 10.0 is not done.
 
 **PR 10.1: `review-set list` and `review-set get`.** Read-only. Built.
 - Scope: `ReadRoute::ReviewSets`, `ReviewSet` and `ReviewSetQueries`; `ReviewSetId`; the

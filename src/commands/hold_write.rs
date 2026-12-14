@@ -1,0 +1,1293 @@
+//! `hold create` and `hold source add` (`docs/SPEC.md` sections 3.5 and
+//! 6.10, PR 8.2): place a hold policy on named people's mailboxes, with or
+//! without a query, and add a mailbox its hold list holds. Sites, OneDrives
+//! and teams wait for the live checks of PR 8.0b and 8.0c. Nothing here
+//! releases a hold, changes its query or description, or removes a source.
+
+use std::io::Write;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
+
+use super::directory::{find_person, PersonReads};
+use super::hold::resolve_hold;
+use super::{
+    candidates, case_status, check_sent_text, reconcile_notes, resolve_case, sent_text,
+    split_by_name, with_marker, without_graph_message,
+};
+use crate::error::{PurviewError, Result};
+use crate::graph::{GraphClient, WriteResponse};
+use crate::holds::{self, HoldFound, HoldList, QueryRead};
+use crate::kql::{enforce, Override};
+use crate::model::requests::{CreateHold, HoldSource};
+use crate::model::valid::{CaseKey, CaseRef, HoldKey};
+use crate::model::wire::{CaseStatus, HoldRecord};
+use crate::naming::{Naming, Values};
+use crate::routes::{CaseId, HoldId, HoldSources, Query, ReadRoute};
+use crate::safety::{
+    After, Applied, PlanText, Planned, Preflight, Reconciled, ReuseName, SeriesOutcome, SourceSend,
+    Unbound, WriteCommand, WritePlan, WriteSettings,
+};
+use crate::sources::Intended;
+
+/// The literal markers a hold's description may hold only in the one list
+/// the tool writes: a search's list and a hold's.
+const LIST_MARKERS: [&str; 2] = ["[[purview-sources", "[[purview-hold-sources"];
+
+/// Whether `text` holds the start of a search's or a hold's list.
+fn holds_list_marker(text: &str) -> bool {
+    LIST_MARKERS.iter().any(|marker| text.contains(marker))
+}
+
+fn list_marker_refused(what: &str) -> PurviewError {
+    PurviewError::SourceRefused(format!(
+        "{what} holds '[[purview-sources' or '[[purview-hold-sources', which only the tool's own \
+         list of a hold's sources may hold; nothing was sent"
+    ))
+}
+
+/// `the hold`'s effects for `count` sources: all content without a query,
+/// or what the query matches (`docs/SPEC.md` section 6.10).
+fn hold_effects(count: usize, query: bool) -> Vec<String> {
+    let sources = if count == 1 {
+        "1 source".to_owned()
+    } else {
+        format!("{count} sources")
+    };
+    let mut effects = if query {
+        vec![format!(
+            "Places a query-based preservation hold on {sources}. Content that matches the \
+             query, including items users delete, is kept until the hold is released. Content \
+             that does not match is cleared every seven to fourteen days, except in a location \
+             where more than five holds apply, where nothing is cleared; partially indexed items \
+             are always kept."
+        )]
+    } else {
+        vec![format!(
+            "Places a preservation hold on {sources}. Their content, including items users \
+             delete, is kept until the hold is released, for as long as that takes."
+        )]
+    };
+    effects.push(
+        "The hold is listed in the case's Hold policies, on each held mailbox, and in the \
+         tenant's hold reporting. It may take up to 24 hours to take effect."
+            .to_owned(),
+    );
+    effects
+}
+
+/// The warnings every hold plan carries, and those of a query.
+fn hold_warnings(query: Option<&str>) -> Vec<String> {
+    let mut warnings = vec![
+        "each held user needs a licence with eDiscovery hold rights (Docs)".to_owned(),
+        "this tool cannot narrow a hold later: it removes no source and changes no query. To \
+         hold less, create another hold, then release this one in the Purview portal"
+            .to_owned(),
+    ];
+    if let Some(query) = query {
+        warnings.push(
+            "a query-based hold needs a higher licence tier than a hold of all content (Docs)"
+                .to_owned(),
+        );
+        if crate::kql::parser::parse(query)
+            .map_or(true, |node| crate::kql::parser::relies_on_keywords(&node))
+        {
+            warnings.push(
+                "the query relies on keywords (a word, a phrase or subject:, excluded ones \
+                 included): keyword conditions do not apply reliably to encrypted or partially \
+                 indexed items, and an excluded keyword decides what is cleared as much as an \
+                 included one. Date, participant and type conditions are the reliable ones (Docs)"
+                    .to_owned(),
+            );
+        }
+    }
+    warnings
+}
+
+/// The case name a person types to approve: its display name, or its id
+/// when the terminal would show the name as nothing.
+fn typed_name(case: &CaseRef) -> String {
+    case.record
+        .display_name
+        .clone()
+        .filter(|name| !crate::output::sanitize(name).trim().is_empty())
+        .unwrap_or_else(|| case.id.to_string())
+}
+
+/// The case `key` names, which must be active.
+async fn active_case(preflight: &mut Preflight<'_>, key: &CaseKey, what: &str) -> Result<CaseRef> {
+    let case = resolve_case(preflight.graph, key, preflight.log).await?;
+    if case.record.status != CaseStatus::Active {
+        return Err(PurviewError::CaseNotActive(format!(
+            "case {} is {}, not active, so {what}; nothing was sent",
+            case.id,
+            case_status(&case.record.status)
+        )));
+    }
+    Ok(case)
+}
+
+/// The two source lists of a hold, each read to its last page, else
+/// `None`. A broken sign-in is the error.
+async fn source_lists(
+    graph: &GraphClient,
+    case: CaseId,
+    hold: &HoldId,
+    log: &mut (dyn Write + Send),
+) -> Result<(Option<Vec<Value>>, Option<Vec<Value>>)> {
+    let mut lists = Vec::new();
+    for kind in [HoldSources::User, HoldSources::Site] {
+        let read = graph
+            .list(
+                &ReadRoute::LegalHoldSources(case, hold.clone(), kind),
+                &Query::new(),
+                log,
+            )
+            .await
+            .and_then(|listing| listing.complete());
+        lists.push(match read {
+            Ok(items) => Some(items),
+            Err(error) if error.is_token_unavailable() => return Err(error),
+            Err(_) => None,
+        });
+    }
+    let sites = lists.pop().flatten();
+    let users = lists.pop().flatten();
+    Ok((users, sites))
+}
+
+/// The policy as read after the requests: the record, when it read, and
+/// both source lists when each reached its last page.
+struct ReadBack {
+    record: Option<Value>,
+    users: Option<Vec<Value>>,
+    sites: Option<Vec<Value>>,
+}
+
+async fn read_back(
+    graph: &GraphClient,
+    case: CaseId,
+    hold: &HoldId,
+    log: &mut (dyn Write + Send),
+) -> ReadBack {
+    let record = graph
+        .get(
+            &ReadRoute::LegalHold(case, hold.clone()),
+            &Query::new(),
+            log,
+        )
+        .await
+        .ok()
+        .filter(|record| record["id"].as_str() == Some(hold.as_str()));
+    let (users, sites) = source_lists(graph, case, hold, log)
+        .await
+        .unwrap_or((None, None));
+    ReadBack {
+        record,
+        users,
+        sites,
+    }
+}
+
+/// What the hold's query must be after the requests.
+#[derive(Clone, Copy)]
+enum QueryWanted<'a> {
+    /// The query `hold create` sent, `None` for none.
+    Sent(Option<&'a str>),
+    /// What the hold list records, for `hold source add`, which sends none.
+    Listed,
+}
+
+/// The reasons and fields of a hold's result, from the read after its
+/// requests (`docs/SPEC.md` section 3.5, "Result"): the policy's own state,
+/// its scope, its query, and the sources the list does not hold. Adds
+/// `userSources`, `siteSources`, `effective`, `effectiveReasons` and
+/// `resume` to `result`, and returns the source check.
+fn state_reasons(
+    case: CaseId,
+    hold: &HoldId,
+    read: &ReadBack,
+    list: &HoldList,
+    wanted: QueryWanted<'_>,
+    result: &mut Value,
+    reasons: &mut Vec<Value>,
+) -> Value {
+    let reason = |code: &str, message: String| json!({"code": code, "message": message});
+    let (users, sites) = (read.users.as_deref(), read.sites.as_deref());
+    let check = holds::source_check(
+        list,
+        read.record
+            .as_ref()
+            .and_then(|record| record.get("contentQuery")),
+        users,
+        sites,
+    );
+    match &read.record {
+        None => reasons.push(reason(
+            "HoldNotRead",
+            format!("hold {hold} could not be read after the requests, so its state is not known"),
+        )),
+        Some(record) => {
+            for (code, message) in holds::placement_problems(record, users, sites) {
+                reasons.push(reason(code, message));
+            }
+            let same = match wanted {
+                QueryWanted::Sent(sent) => holds::query_is(record.get("contentQuery"), sent),
+                QueryWanted::Listed => {
+                    matches!(
+                        list.query_state(record.get("contentQuery")),
+                        None | Some("matches")
+                    )
+                }
+            };
+            if !same {
+                reasons.push(reason(
+                    "QueryChanged",
+                    format!(
+                        "hold {hold} reads a contentQuery other than the one approved, so it may \
+                         not hold what was approved"
+                    ),
+                ));
+            }
+        }
+    }
+    for entry in check["unlisted"].as_array().into_iter().flatten() {
+        reasons.push(reason(
+            "SourcesIncomplete",
+            format!(
+                "{} of the hold is a source its hold list does not hold",
+                entry["source"].as_str().unwrap_or("a source")
+            ),
+        ));
+    }
+    if let Value::Object(object) = result {
+        for (key, items) in [("userSources", users), ("siteSources", sites)] {
+            match items {
+                Some(items) => {
+                    object.insert(key.into(), Value::Array(items.to_vec()));
+                }
+                None => {
+                    object.remove(key);
+                }
+            }
+        }
+        let not_effective = read
+            .record
+            .as_ref()
+            .map(|record| holds::not_effective(record, users, sites))
+            .unwrap_or_else(|| vec!["the hold was not read".to_owned()]);
+        object.insert("effective".into(), json!(not_effective.is_empty()));
+        object.insert("effectiveReasons".into(), json!(not_effective));
+        object.insert(
+            "resume".into(),
+            json!(format!(
+                "purview hold get {case} --hold-id={}",
+                super::operation::shell_word(hold.as_str())
+            )),
+        );
+    }
+    check
+}
+
+/// `hold create <case> --person ADDRESS... [query flags]`.
+pub struct HoldCreate {
+    case: CaseKey,
+    /// `--name`, checked; else `naming.hold_name`.
+    name: Option<String>,
+    description: Option<String>,
+    requester: Option<String>,
+    /// The query built from the query flags, or `None` for a hold of all
+    /// content.
+    kql: Option<String>,
+    /// `--person`, each a full address, none repeated.
+    persons: Vec<String>,
+    now: DateTime<Utc>,
+    naming: Option<Naming>,
+    /// What the plan sends to, for the result and reconciliation.
+    planned: Option<PlannedHold>,
+    expect_digest: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct PlannedHold {
+    case: CaseId,
+    name: String,
+    list: HoldList,
+}
+
+/// The flags of `hold create`, with the query already built.
+#[derive(Debug, Clone)]
+pub struct HoldCreateFlags {
+    pub case: CaseKey,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub requester: Option<String>,
+    pub kql: Option<String>,
+    pub persons: Vec<String>,
+}
+
+impl HoldCreate {
+    /// Checks the flags before sign-in: each `--person` a full address,
+    /// none repeated, at least one; the text flags trimmed, and blank text
+    /// or text with a control or invisible character refused.
+    pub fn new(flags: HoldCreateFlags, now: DateTime<Utc>) -> Result<Self> {
+        let persons = super::search::checked_persons(&flags.persons)?;
+        if persons.is_empty() {
+            return Err(PurviewError::SourceRefused(
+                "a hold needs at least one --person: a hold has no tenant-wide scope; nothing \
+                 was sent"
+                    .to_owned(),
+            ));
+        }
+        let checked = |flag: &str, value: Option<String>| -> Result<Option<String>> {
+            value.map(|value| sent_text(flag, &value)).transpose()
+        };
+        Ok(Self {
+            case: flags.case,
+            name: checked("--name", flags.name)?,
+            description: checked("--description", flags.description)?,
+            requester: checked("--requester", flags.requester)?,
+            kql: flags.kql,
+            persons,
+            now,
+            naming: None,
+            planned: None,
+            expect_digest: None,
+        })
+    }
+
+    /// Holds a run to an earlier plan's digest (`--expect-digest`,
+    /// already checked).
+    pub fn expecting(mut self, digest: Option<String>) -> Self {
+        self.expect_digest = digest;
+        self
+    }
+
+    fn values<'a>(&'a self, user: &'a str, case_short: &'a str) -> Values<'a> {
+        Values {
+            topic: None,
+            requester: self.requester.as_deref(),
+            user,
+            query: None,
+            action: None,
+            now: Some(self.now),
+            case_short: Some(case_short),
+        }
+    }
+
+    /// The people's mailboxes from the directory, in `--person` order.
+    /// Two people who are one user are refused by position.
+    async fn intended(&self, preflight: &mut Preflight<'_>) -> Result<HoldList> {
+        let mut sources: Vec<Intended> = Vec::new();
+        for (index, address) in self.persons.iter().enumerate() {
+            let flag = format!("--person #{}", index + 1);
+            let person = find_person(
+                preflight.graph,
+                address,
+                &flag,
+                PersonReads {
+                    onedrive: false,
+                    names: false,
+                    hold: true,
+                },
+                preflight.log,
+            )
+            .await?;
+            if let Some(first) = sources.iter().position(
+                |source| matches!(source, Intended::Mailbox { id, .. } if *id == person.id),
+            ) {
+                return Err(PurviewError::SourceRefused(format!(
+                    "{flag} and --person #{} name the same user; nothing was sent",
+                    first + 1
+                )));
+            }
+            sources.push(Intended::Mailbox {
+                id: person.id,
+                mail: person.mail,
+            });
+        }
+        // Two entries with one address are refused above by user; a list
+        // that still repeats an address is not one the source check can read.
+        let list = HoldList::new(sources).ok_or_else(|| {
+            PurviewError::SourceRefused(
+                "two --person values give one mail address in the directory; nothing was sent"
+                    .to_owned(),
+            )
+        })?;
+        Ok(match &self.kql {
+            Some(query) => list.with_query(query),
+            None => list,
+        })
+    }
+}
+
+/// `id (created date)` for each hold, never its name.
+fn hold_candidates(holds: &[HoldRecord]) -> String {
+    candidates(holds.iter().map(|hold| {
+        (
+            hold.id
+                .as_deref()
+                .and_then(HoldId::parse)
+                .map(|id| id.to_string()),
+            String::new(),
+            hold.created_date_time,
+        )
+    }))
+}
+
+#[async_trait]
+impl WriteCommand for HoldCreate {
+    fn expected_digest(&self) -> Option<&str> {
+        self.expect_digest.as_deref()
+    }
+
+    /// The hold templates' variables, the literal text of the description
+    /// for list markers, and the query: parsed as for a search, web
+    /// addresses refused, `itemclass:` refused, and no generic-query
+    /// refusal (`docs/SPEC.md` section 3.5).
+    fn check(&mut self, settings: &WriteSettings) -> Result<()> {
+        let naming = &settings.naming;
+        naming.check_hold_templates()?;
+        for (what, text) in [
+            ("--description", self.description.clone()),
+            ("--requester", self.requester.clone()),
+            (
+                "naming.hold_description",
+                Some(naming.hold_description.literal_text()),
+            ),
+            ("naming.marker", Some(naming.marker.clone())),
+        ] {
+            if text.as_deref().is_some_and(holds_list_marker) {
+                return Err(list_marker_refused(what));
+            }
+        }
+        if let Some(kql) = &self.kql {
+            enforce(kql, &settings.guard, Override::Named)?;
+            let node = crate::kql::parser::parse(kql)?;
+            if crate::kql::parser::has_item_class(&node) {
+                return Err(PurviewError::HoldQueryRefused(
+                    "--kql holds an itemclass: restriction, which a hold's query may not hold \
+                     until a search has shown what it does (#34): a hold that clears what it was \
+                     meant to keep cannot be undone; nothing was sent"
+                        .to_owned(),
+                ));
+            }
+        }
+        self.naming = Some(naming.clone());
+        Ok(())
+    }
+
+    async fn plan(&mut self, preflight: &mut Preflight<'_>) -> Result<Planned> {
+        let naming = self
+            .naming
+            .clone()
+            .ok_or_else(|| PurviewError::message("hold create ran without its checks"))?;
+        let case = active_case(preflight, &self.case, "no hold can be placed in it").await?;
+        let case_short: String = case.id.to_string().chars().take(8).collect();
+        let user = preflight.account.email.clone();
+        // The rendered text is checked before the hold list or the
+        // directory is read.
+        let (name, reuse) = match &self.name {
+            Some(name) => (name.clone(), ReuseName::Given),
+            None => {
+                let name = naming.render(&naming.hold_name, &self.values(&user, &case_short))?;
+                check_sent_text("the hold name from naming.hold_name", &name)?;
+                if name.is_empty() {
+                    return Err(PurviewError::message(
+                        "naming.hold_name rendered an empty name; pass --name",
+                    ));
+                }
+                (name, ReuseName::Rendered)
+            }
+        };
+        let rendered = match &self.description {
+            Some(description) => description.clone(),
+            None => naming.render(&naming.hold_description, &self.values(&user, &case_short))?,
+        };
+        if holds_list_marker(&rendered) {
+            return Err(list_marker_refused("the hold description"));
+        }
+        let (listing, failure) = preflight
+            .graph
+            .list_partial(
+                &ReadRoute::LegalHolds(case.id),
+                &Query::new(),
+                preflight.log,
+            )
+            .await
+            .map_err(|error| {
+                without_graph_message(error)
+                    .context("checking whether a hold in the case has the name already")
+            })?;
+        let incomplete = |why: String| {
+            PurviewError::HoldPrecheckFailed(format!(
+                "the hold list of case {} cannot be read in full, so it cannot be shown that no \
+                 hold has the name: {why}; nothing was sent",
+                case.id
+            ))
+        };
+        let items = match failure {
+            Some(error) if error.is_token_unavailable() => return Err(error),
+            Some(error) => {
+                return Err(incomplete(format!(
+                    "a read failed ({})",
+                    super::case::failure_text(&error)
+                )))
+            }
+            None => listing
+                .complete()
+                .map_err(|error| incomplete(error.to_string()))?,
+        };
+        let listed = items.len();
+        let (matches, unreadable) = split_by_name(items, &name);
+        if unreadable > 0 {
+            return Err(PurviewError::HoldPrecheckFailed(format!(
+                "{unreadable} entries of the hold list of case {} have a display name that cannot \
+                 be read, so it cannot be shown that none has the name; nothing was sent",
+                case.id
+            )));
+        }
+        if !matches.is_empty() {
+            let holds: Vec<HoldRecord> = matches
+                .into_iter()
+                .filter_map(HoldRecord::from_value)
+                .collect();
+            return Err(PurviewError::HoldNameInUse {
+                status: 0,
+                message: format!(
+                    "{} in case {} already {} the hold name; nothing was sent: {}. Choose \
+                     another --name",
+                    if holds.len() == 1 {
+                        "a hold".to_owned()
+                    } else {
+                        format!("{} holds", holds.len())
+                    },
+                    case.id,
+                    if holds.len() == 1 { "has" } else { "have" },
+                    hold_candidates(&holds)
+                ),
+            });
+        }
+        let list = self.intended(preflight).await?;
+        let mut description = with_marker(rendered, &naming.marker);
+        if !description.is_empty() {
+            description.push(' ');
+        }
+        description.push_str(&list.render());
+        check_sent_text("the hold description", &description)?;
+        let sources: Vec<HoldSource<'_>> = list
+            .sources()
+            .iter()
+            .filter_map(|source| match source {
+                Intended::Mailbox { mail, .. } => Some(HoldSource::Mailbox { email: mail }),
+                _ => None,
+            })
+            .collect();
+        let mut effects = vec![format!(
+            "Creates a hold policy in case {}, then adds {} to it, one request each, under this \
+             one approval:",
+            case.id,
+            if sources.len() == 1 {
+                "1 mailbox".to_owned()
+            } else {
+                format!("{} mailboxes", sources.len())
+            }
+        )];
+        effects.extend(
+            list.sources()
+                .iter()
+                .enumerate()
+                .map(|(index, source)| format!("{}: {}", list.label(index), source.describe())),
+        );
+        effects.extend(hold_effects(sources.len(), self.kql.is_some()));
+        if self.kql.is_none() {
+            effects.push("Sends no query: the hold keeps all content in its sources.".to_owned());
+        }
+        effects.push("Adds no custodians or non-custodial data sources.".to_owned());
+        let mut warnings = hold_warnings(self.kql.as_deref());
+        warnings.push(format!(
+            "hold names are unique across the tenant, and this plan can check only the holds of \
+             case {}: if a hold in another case has this name, Graph refuses the create (HTTP \
+             409, Observed) and the command exits with HoldNameInUse, having created nothing",
+            case.id
+        ));
+        warnings.push(
+            "a source's holdStatus reads notApplied at first, while the hold is pending; the \
+             result reads the hold once, and 'purview hold get' reads it again later"
+                .to_owned(),
+        );
+        let preflight_lines = vec![
+            Value::String(format!("case {}: active", case.id)),
+            Value::String(format!(
+                "holds listed in the case: {listed}; none has this name"
+            )),
+            Value::String("directory: each --person found as one user".to_owned()),
+            Value::String(match &self.kql {
+                Some(_) => {
+                    "query: parsed; the generic-query refusal does not apply to a hold".to_owned()
+                }
+                None => "query: none, so the hold keeps all content".to_owned(),
+            }),
+        ];
+        let plan = WritePlan::create_hold(
+            PlanText {
+                command: "hold create",
+                account: user,
+                tenant: preflight.account.tenant_id.clone(),
+                effects,
+                warnings,
+                preflight: preflight_lines,
+            },
+            case.id,
+            &CreateHold {
+                display_name: &name,
+                description: &description,
+                content_query: self.kql.as_deref(),
+            },
+            &sources,
+        )?
+        .with_typed_confirmation(typed_name(&case))
+        .with_reuse_hint(reuse);
+        self.planned = Some(PlannedHold {
+            case: case.id,
+            name,
+            list,
+        });
+        Ok(Planned::Write(plan))
+    }
+
+    /// A 409 `Conflict` on the create: a hold in another case has the
+    /// name, since hold names are unique across the tenant (Observed, PR
+    /// 8.0d). Graph's message is dropped: it repeats the name.
+    fn refusal(&self, error: PurviewError) -> PurviewError {
+        match &error {
+            PurviewError::Graph(details) if details.status == 409 && details.code == "Conflict" => {
+                PurviewError::HoldNameInUse {
+                    status: 409,
+                    message: "Graph refused the hold's name (HTTP 409, Conflict): a hold in \
+                              another case of the tenant has it, and hold names are unique \
+                              across the tenant. Nothing was created and no source was sent. \
+                              Choose another --name"
+                        .to_owned(),
+                }
+            }
+            _ => error,
+        }
+    }
+
+    async fn applied(&mut self, after: &mut After<'_>, response: WriteResponse) -> Result<Applied> {
+        let Some(planned) = self.planned.clone() else {
+            return Err(PurviewError::message(
+                "hold create was applied without a plan",
+            ));
+        };
+        let log = &mut after.session.env.stderr;
+        if response.status != 201 {
+            let _ = writeln!(
+                log,
+                "warning: Graph answered HTTP {}, where 201 was observed",
+                response.status
+            );
+        }
+        // The Location header is never read: in PR 8.0a it named a host
+        // other than Graph's (Observed).
+        let series = after.series.take().unwrap_or(SeriesOutcome {
+            created: Err(Unbound::NoId),
+            sends: vec![SourceSend::NotSent; planned.list.sources().len()],
+        });
+        let mut result = response.body.unwrap_or_else(|| json!({}));
+        let mut reasons = Vec::new();
+        let hold = series.hold().cloned();
+        match &series.created {
+            Err(Unbound::NoId) => reasons.push(json!({
+                "code": "SourcesIncomplete",
+                "message": format!(
+                    "Graph's answer to the create gave no usable hold id, so no source was sent; \
+                     a hold it made holds nothing. 'purview hold list {}' lists the case's holds",
+                    planned.case
+                ),
+            })),
+            Err(Unbound::QueryChanged(id)) => reasons.push(json!({
+                "code": "QueryChanged",
+                "message": format!(
+                    "Graph's answer to the create gave a contentQuery other than the one sent, so \
+                     no source was placed under hold {id}; it holds nothing. Remove it in the \
+                     Purview portal and create the hold again"
+                ),
+            })),
+            Ok(_) => {}
+        }
+        let read = match &hold {
+            Some(id) => Some(
+                read_back(
+                    &after.session.graph,
+                    planned.case,
+                    id,
+                    &mut after.session.env.stderr,
+                )
+                .await,
+            ),
+            None => None,
+        };
+        let check = match (&hold, &read) {
+            (Some(id), Some(read)) => {
+                if let Some(record) = &read.record {
+                    result = record.clone();
+                }
+                Some(state_reasons(
+                    planned.case,
+                    id,
+                    read,
+                    &planned.list,
+                    QueryWanted::Sent(self.kql.as_deref()),
+                    &mut result,
+                    &mut reasons,
+                ))
+            }
+            _ => None,
+        };
+        let mut outcomes = Vec::new();
+        for (index, send) in series.sends.iter().enumerate() {
+            let label = planned.list.label(index);
+            let entry = check
+                .as_ref()
+                .map(|check| check["listed"][index].clone())
+                .unwrap_or(Value::Null);
+            let read_back = entry["state"].as_str().unwrap_or("unread").to_owned();
+            let mut outcome = json!({
+                "source": label,
+                "sent": send.label(),
+                "readBack": read_back,
+                "holdStatus": entry.get("holdStatus").cloned().unwrap_or(Value::Null),
+            });
+            let detail = match send {
+                SourceSend::Sent { status } => {
+                    outcome["status"] = json!(status);
+                    format!(" (HTTP {status})")
+                }
+                SourceSend::Refused { code, status } => {
+                    outcome["status"] = json!(status);
+                    outcome["code"] = json!(code);
+                    format!(" ({code}, HTTP {status})")
+                }
+                SourceSend::Unclear | SourceSend::NotSent => String::new(),
+            };
+            let sent = matches!(send, SourceSend::Sent { .. });
+            if series.created.is_ok() && (!sent || read_back != "present") {
+                reasons.push(json!({
+                    "code": "SourcesIncomplete",
+                    "message": format!("{label}: {}{detail}; read back: {read_back}", send.label()),
+                }));
+            }
+            outcomes.push(outcome);
+        }
+        if let Value::Object(object) = &mut result {
+            object.insert("sourceOutcomes".into(), Value::Array(outcomes));
+        }
+        if let Some(id) = &hold {
+            let _ = writeln!(
+                after.session.env.stderr,
+                "notice: a hold may take up to 24 hours to apply (Docs); check it with 'purview \
+                 hold get {} --hold-id={}'",
+                planned.case,
+                super::operation::shell_word(id.as_str())
+            );
+        }
+        if reasons
+            .iter()
+            .any(|reason| reason["code"] == "SourcesIncomplete")
+            && series.created.is_ok()
+        {
+            reasons.push(json!({
+                "code": "SourcesIncomplete",
+                "message": "the hold holds only the sources it reads; 'purview hold source add' \
+                            adds a missing source of its hold list",
+            }));
+        }
+        Ok(Applied::Result { result, reasons })
+    }
+
+    /// An unclear create: the case's holds with the planned name, as
+    /// candidates. A hold's `createdBy` cannot identify the account
+    /// (Observed, PR 8.0a), so the match is by name only.
+    async fn reconcile(&mut self, preflight: &mut Preflight<'_>) -> Result<Reconciled> {
+        let Some(planned) = self.planned.clone() else {
+            return Ok(Reconciled::default());
+        };
+        let (listing, failure) = preflight
+            .graph
+            .list_partial(
+                &ReadRoute::LegalHolds(planned.case),
+                &Query::new(),
+                preflight.log,
+            )
+            .await
+            .map_err(without_graph_message)?;
+        let incomplete = failure.is_some() || listing.stopped.is_some();
+        let (matches, unreadable) = split_by_name(listing.items, &planned.name);
+        let holds: Vec<HoldRecord> = matches
+            .into_iter()
+            .filter_map(HoldRecord::from_value)
+            .collect();
+        let candidates: Vec<String> = holds
+            .iter()
+            .map(|hold| {
+                format!(
+                    "hold {} in case {}",
+                    hold_candidates(std::slice::from_ref(hold)),
+                    planned.case
+                )
+            })
+            .collect();
+        Ok(Reconciled {
+            notes: reconcile_notes(
+                "hold",
+                candidates.is_empty(),
+                incomplete,
+                failure.as_ref(),
+                unreadable,
+                format!("purview hold list {}", planned.case),
+            ),
+            candidates,
+        })
+    }
+}
+
+/// `hold source add <case> --hold-id ID --person ADDRESS`: one mailbox of
+/// the hold's list that a complete read shows absent, under its own
+/// approval.
+pub struct HoldSourceAdd {
+    case: CaseKey,
+    hold: HoldKey,
+    address: String,
+    planned: Option<PlannedAdd>,
+    expect_digest: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct PlannedAdd {
+    case: CaseId,
+    hold: HoldId,
+    list: HoldList,
+    index: usize,
+    /// The subject of the hold as the plan read it.
+    subject: Value,
+    /// The labels of the listed sources present at the plan.
+    present: Vec<String>,
+}
+
+impl HoldSourceAdd {
+    /// Checks the flags before sign-in.
+    pub fn new(case: CaseKey, hold: HoldKey, person: &str) -> Result<Self> {
+        let address = crate::sources::mail_address(person).ok_or_else(|| {
+            PurviewError::SourceRefused(
+                "--person is not a full address (name@domain); nothing was sent".to_owned(),
+            )
+        })?;
+        Ok(Self {
+            case,
+            hold,
+            address,
+            planned: None,
+            expect_digest: None,
+        })
+    }
+
+    /// Holds a run to an earlier plan's digest (`--expect-digest`,
+    /// already checked).
+    pub fn expecting(mut self, digest: Option<String>) -> Self {
+        self.expect_digest = digest;
+        self
+    }
+
+    async fn person(&self, preflight: &mut Preflight<'_>) -> Result<(String, String)> {
+        let person = find_person(
+            preflight.graph,
+            &self.address,
+            "--person",
+            PersonReads {
+                onedrive: false,
+                names: false,
+                hold: true,
+            },
+            preflight.log,
+        )
+        .await?;
+        Ok((person.id, person.mail))
+    }
+}
+
+/// The hold, its list, its subject and both source lists as they read now.
+struct HoldNow {
+    record: HoldRecord,
+    list: HoldList,
+    subject: Value,
+    users: Vec<Value>,
+    sites: Vec<Value>,
+}
+
+/// Reads the hold by id and both source lists to their last pages, and
+/// refuses what `hold source add` may not extend: no single well-formed
+/// hold list (`SourcesUnverified`), a disabled hold or a query other than
+/// the list records (`HoldNotAddable`), and a scope that cannot be
+/// established (`HoldScopeUnverified`).
+async fn hold_now(
+    preflight: &mut Preflight<'_>,
+    case: CaseId,
+    key: &HoldKey,
+) -> Result<(HoldId, HoldNow)> {
+    let (id, record, _) = resolve_hold(preflight.graph, case, key, preflight.log).await?;
+    let list = match holds::find(record.description.as_deref()) {
+        HoldFound::One(list) => list,
+        HoldFound::None => {
+            return Err(PurviewError::SourcesUnverified(format!(
+                "hold {id} has no hold list in its description, so this command cannot tell which \
+                 sources it should have; nothing was sent"
+            )))
+        }
+        HoldFound::Malformed => {
+            return Err(PurviewError::SourcesUnverified(format!(
+                "the hold list in the description of hold {id} is not of the tool's form; nothing \
+                 was sent"
+            )))
+        }
+    };
+    if record.raw.get("isEnabled") != Some(&Value::Bool(true)) {
+        return Err(PurviewError::HoldNotAddable(format!(
+            "hold {id} is not enabled (isEnabled is not true), so it holds nothing now; nothing \
+             was sent"
+        )));
+    }
+    if let Some(state) = list.query_state(record.raw.get("contentQuery")) {
+        if state != "matches" {
+            return Err(PurviewError::HoldNotAddable(format!(
+                "the query of hold {id} is not the one its hold list records ({state}), so the \
+                 hold no longer holds what its plan said; nothing was sent"
+            )));
+        }
+    }
+    let (users, sites) = source_lists(preflight.graph, case, &id, preflight.log).await?;
+    let subject =
+        holds::subject(&record.raw, users.as_deref(), sites.as_deref()).map_err(|reason| {
+            PurviewError::HoldScopeUnverified(format!(
+                "the scope of hold {id} cannot be established: {reason}; nothing was sent"
+            ))
+        })?;
+    Ok((
+        id,
+        HoldNow {
+            record,
+            list,
+            subject,
+            users: users.unwrap_or_default(),
+            sites: sites.unwrap_or_default(),
+        },
+    ))
+}
+
+impl HoldNow {
+    /// Each listed source's state, `present`, `conflicting`, `absent` or
+    /// `unread`.
+    fn states(&self) -> Vec<String> {
+        let check = holds::source_check(
+            &self.list,
+            self.record.raw.get("contentQuery"),
+            Some(&self.users),
+            Some(&self.sites),
+        );
+        check["listed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| entry["state"].as_str().unwrap_or("unread").to_owned())
+            .collect()
+    }
+}
+
+/// Refuses a listed source that is not absent.
+fn not_absent(list: &HoldList, index: usize, hold: &HoldId, state: &str) -> Option<PurviewError> {
+    let label = list.label(index);
+    match state {
+        "absent" => None,
+        "present" => Some(PurviewError::SourceRefused(format!(
+            "{label} of hold {hold} is present already; nothing was sent"
+        ))),
+        "conflicting" => Some(PurviewError::SourceRefused(format!(
+            "{label} of hold {hold} has a user source with the listed address but other included \
+             sources, so adding it again could not make it match the hold list; nothing was sent"
+        ))),
+        _ => Some(PurviewError::SourcesUnverified(format!(
+            "{label} of hold {hold} cannot be shown absent from the hold's sources; nothing was \
+             sent"
+        ))),
+    }
+}
+
+#[async_trait]
+impl WriteCommand for HoldSourceAdd {
+    fn expected_digest(&self) -> Option<&str> {
+        self.expect_digest.as_deref()
+    }
+
+    async fn plan(&mut self, preflight: &mut Preflight<'_>) -> Result<Planned> {
+        let case =
+            active_case(preflight, &self.case, "no source can be added to its holds").await?;
+        let (hold, now) = hold_now(preflight, case.id, &self.hold).await?;
+        let (person, mail) = self.person(preflight).await?;
+        let listed = now
+            .list
+            .sources()
+            .iter()
+            .position(|source| matches!(source, Intended::Mailbox { id, .. } if *id == person));
+        let Some(index) = listed else {
+            return Err(PurviewError::SourceRefused(format!(
+                "--person names a user whose mailbox is not in the hold list of hold {hold}; only \
+                 a source the list holds can be added; nothing was sent"
+            )));
+        };
+        let Intended::Mailbox {
+            mail: listed_mail, ..
+        } = &now.list.sources()[index]
+        else {
+            return Err(PurviewError::message("the listed source is not a mailbox"));
+        };
+        // The list's address is what is sent. If the directory now gives
+        // the user another one, it may belong to someone else by now.
+        if !listed_mail.eq_ignore_ascii_case(&mail) {
+            return Err(PurviewError::SourceRefused(format!(
+                "--person names the user of {} of hold {hold}, whose mail address in the \
+                 directory is no longer the one in the hold list; nothing was sent",
+                now.list.label(index)
+            )));
+        }
+        let states = now.states();
+        if let Some(error) = not_absent(&now.list, index, &hold, &states[index]) {
+            return Err(error);
+        }
+        let query = match holds::query_of(now.record.raw.get("contentQuery")) {
+            QueryRead::Text(query) => Some(query.to_owned()),
+            _ => None,
+        };
+        let source = &now.list.sources()[index];
+        let mut effects = vec![format!(
+            "Adds {} of the hold list, {}, to hold {hold} in case {}.",
+            now.list.label(index),
+            source.describe(),
+            case.id
+        )];
+        effects.extend(hold_effects(1, query.is_some()));
+        effects.push("Adds no custodians or non-custodial data sources.".to_owned());
+        let present: Vec<String> = states
+            .iter()
+            .enumerate()
+            .filter(|(_, state)| *state == "present")
+            .map(|(at, _)| now.list.label(at))
+            .collect();
+        let preflight_lines = vec![
+            Value::String(format!("case {}: active", case.id)),
+            Value::String(format!(
+                "hold {hold}: enabled, query {}, hold list of {} sources",
+                if query.is_some() {
+                    "as its list records"
+                } else {
+                    "none"
+                },
+                now.list.sources().len()
+            )),
+            Value::String(format!(
+                "sources read to the end: {} user, {} site; {} is absent",
+                now.users.len(),
+                now.sites.len(),
+                now.list.label(index)
+            )),
+            Value::String("directory: --person found as the listed user".to_owned()),
+        ];
+        let plan = WritePlan::add_hold_source(
+            PlanText {
+                command: "hold source add",
+                account: preflight.account.email.clone(),
+                tenant: preflight.account.tenant_id.clone(),
+                effects,
+                warnings: hold_warnings(query.as_deref()),
+                preflight: preflight_lines,
+            },
+            case.id,
+            hold.clone(),
+            &HoldSource::Mailbox { email: listed_mail },
+        )?
+        .with_typed_confirmation(typed_name(&case));
+        self.planned = Some(PlannedAdd {
+            case: case.id,
+            hold,
+            subject: now.subject.clone(),
+            list: now.list,
+            index,
+            present,
+        });
+        Ok(Planned::Write(plan))
+    }
+
+    /// The hold, its sources and the person again, after approval: the
+    /// subject must be the plan's, the source still absent, and the
+    /// directory must still give the listed id and address.
+    async fn recheck(&mut self, preflight: &mut Preflight<'_>) -> Result<()> {
+        let Some(planned) = self.planned.clone() else {
+            return Err(PurviewError::message(
+                "hold source add was approved without a plan",
+            ));
+        };
+        let hold = &planned.hold;
+        let changed = |what: &str| {
+            PurviewError::HoldChanged(format!(
+                "hold {hold} changed after the plan was shown ({what}); nothing was sent. Run the \
+                 command again to see a new plan"
+            ))
+        };
+        let (_, now) = hold_now(preflight, planned.case, &HoldKey::Id(hold.clone()))
+            .await
+            .map_err(|error| match error {
+                PurviewError::TokenUnavailable(_) => error,
+                other => changed(&other.to_string()),
+            })?;
+        if now.subject != planned.subject {
+            return Err(changed(
+                "its name, description, query, enabled state or sources",
+            ));
+        }
+        let state = now.states()[planned.index].clone();
+        if state != "absent" {
+            return Err(changed(&format!(
+                "{} now reads {state}",
+                planned.list.label(planned.index)
+            )));
+        }
+        let (person, mail) = self.person(preflight).await?;
+        let same = matches!(&planned.list.sources()[planned.index],
+            Intended::Mailbox { id, mail: listed } if *id == person && listed.eq_ignore_ascii_case(&mail));
+        if !same {
+            return Err(changed(&format!(
+                "the directory no longer gives {} as the hold list holds it",
+                planned.list.label(planned.index)
+            )));
+        }
+        Ok(())
+    }
+
+    async fn applied(&mut self, after: &mut After<'_>, response: WriteResponse) -> Result<Applied> {
+        let Some(planned) = self.planned.clone() else {
+            return Err(PurviewError::message(
+                "hold source add was applied without a plan",
+            ));
+        };
+        // Built from a read after the 201, never from the answer, which
+        // read applied a minute before a read gave notApplied (Observed,
+        // PR 8.0a). The Location header is never read.
+        let read = read_back(
+            &after.session.graph,
+            planned.case,
+            &planned.hold,
+            &mut after.session.env.stderr,
+        )
+        .await;
+        let mut result = read.record.clone().unwrap_or_else(|| json!({}));
+        let mut reasons = Vec::new();
+        let check = state_reasons(
+            planned.case,
+            &planned.hold,
+            &read,
+            &planned.list,
+            QueryWanted::Listed,
+            &mut result,
+            &mut reasons,
+        );
+        let listed = check["listed"].as_array().cloned().unwrap_or_default();
+        let entry = listed.get(planned.index).cloned().unwrap_or(Value::Null);
+        let read_back = entry["state"].as_str().unwrap_or("unread").to_owned();
+        let label = planned.list.label(planned.index);
+        if read_back != "present" {
+            reasons.push(json!({
+                "code": "SourcesIncomplete",
+                "message": format!(
+                    "Graph accepted {label} (HTTP {}), but a complete read of the hold's sources \
+                     shows it {read_back}",
+                    response.status
+                ),
+            }));
+        }
+        for (at, other) in listed.iter().enumerate() {
+            let other_label = planned.list.label(at);
+            if planned.present.contains(&other_label) && other["state"] != "present" {
+                reasons.push(json!({
+                    "code": "SourcesIncomplete",
+                    "message": format!(
+                        "{other_label} was present when the plan was shown and now reads {}",
+                        other["state"].as_str().unwrap_or("unread")
+                    ),
+                }));
+            }
+        }
+        if let Value::Object(object) = &mut result {
+            object.insert(
+                "sourceOutcomes".into(),
+                json!([{
+                    "source": label,
+                    "sent": "sent",
+                    "status": response.status,
+                    "readBack": read_back,
+                    "holdStatus": entry.get("holdStatus").cloned().unwrap_or(Value::Null),
+                }]),
+            );
+        }
+        let _ = writeln!(
+            after.session.env.stderr,
+            "notice: a hold may take up to 24 hours to apply (Docs); check it with 'purview hold \
+             get {} --hold-id={}'",
+            planned.case,
+            super::operation::shell_word(planned.hold.as_str())
+        );
+        Ok(Applied::Result { result, reasons })
+    }
+
+    /// After an unclear outcome: both source lists once, and the source's
+    /// state. Nothing is sent again.
+    async fn reconcile(&mut self, preflight: &mut Preflight<'_>) -> Result<Reconciled> {
+        let Some(planned) = self.planned.clone() else {
+            return Ok(Reconciled::default());
+        };
+        let (users, sites) =
+            source_lists(preflight.graph, planned.case, &planned.hold, preflight.log).await?;
+        let check = holds::source_check(&planned.list, None, users.as_deref(), sites.as_deref());
+        let state = check["listed"][planned.index]["state"]
+            .as_str()
+            .unwrap_or("unread")
+            .to_owned();
+        let label = planned.list.label(planned.index);
+        let note = match state.as_str() {
+            "present" => format!(
+                "A complete read shows {label} present on hold {}.",
+                planned.hold
+            ),
+            "absent" => format!(
+                "A complete read shows {label} absent from hold {}; 'purview hold source add' \
+                 sends it only after a complete read shows it absent again.",
+                planned.hold
+            ),
+            "conflicting" => format!(
+                "A complete read shows a user source with the address of {label} on hold {}, but \
+                 with other included sources.",
+                planned.hold
+            ),
+            _ => format!(
+                "The hold's sources could not be read to their end; check with 'purview hold get \
+                 {} --hold-id={}'.",
+                planned.case,
+                super::operation::shell_word(planned.hold.as_str())
+            ),
+        };
+        Ok(Reconciled {
+            candidates: Vec::new(),
+            notes: vec![note],
+        })
+    }
+}

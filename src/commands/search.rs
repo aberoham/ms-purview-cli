@@ -526,6 +526,7 @@ impl SearchCreate {
                 PersonReads {
                     onedrive: self.with_onedrive,
                     names: true,
+                    hold: false,
                 },
                 preflight.log,
             )
@@ -1227,6 +1228,7 @@ impl SourceAdd {
                     PersonReads {
                         onedrive: *onedrive,
                         names: false,
+                        hold: false,
                     },
                     preflight.log,
                 )

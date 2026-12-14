@@ -81,6 +81,13 @@ const NOT_FOUND: &str = "matches no user in the directory by mail or sign-in nam
      not looked up). A person who has left and whose account was deleted cannot be named here: \
      search their inactive mailbox in the Purview portal";
 
+/// The refusal of an address that names no user, for a hold: an inactive
+/// mailbox cannot be named here, and a hold on one is placed in the
+/// Purview portal (`docs/SPEC.md` section 3.5, `hold create`).
+const NOT_FOUND_FOR_HOLD: &str = "matches no user in the directory by mail or sign-in name (an \
+     alias is not looked up). A person who has left and whose account was deleted cannot be \
+     named here: a hold on their inactive mailbox is placed in the Purview portal";
+
 /// What `find_person` reads beyond the user's id and mail.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PersonReads {
@@ -89,6 +96,9 @@ pub struct PersonReads {
     /// Their names, for `search create`'s own-name warning alone, so that
     /// no other command reads them.
     pub names: bool,
+    /// The lookup is for a hold, whose refusal of an address that names
+    /// no user speaks of holds.
+    pub hold: bool,
 }
 
 /// Finds the person `address` names, for the flag `flag` (such as
@@ -143,7 +153,11 @@ pub async fn find_person(
             {
                 Ok(user) => user,
                 Err(error) if !error.is_token_unavailable() && error.metadata().1 == 404 => {
-                    return Err(refused(NOT_FOUND))
+                    return Err(refused(if reads.hold {
+                        NOT_FOUND_FOR_HOLD
+                    } else {
+                        NOT_FOUND
+                    }))
                 }
                 Err(error) => return Err(read_failed(error, flag, "User.Read.All")),
             }

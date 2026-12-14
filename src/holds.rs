@@ -423,6 +423,31 @@ pub fn scope(users: ReadList<'_>, sites: ReadList<'_>) -> Result<Value, String> 
     Ok(Value::Object(out))
 }
 
+/// The subject of a hold write (`docs/SPEC.md` section 3.5): the hold's
+/// `id`, `displayName`, `description`, `contentQuery` and `isEnabled`, and
+/// each source's kind, `id` and scope fields, sorted by kind and `id`.
+/// Fields that change while a hold is applied (`status`, `errors`, each
+/// `holdStatus`, the `lastModified` fields, `createdBy` and a source's
+/// `displayName`) are left out. `Err` when the scope cannot be established.
+pub fn subject(hold: &Value, users: ReadList<'_>, sites: ReadList<'_>) -> Result<Value, String> {
+    let mut scope = scope(users, sites)?;
+    for key in ["users", "sites"] {
+        if let Some(Value::Array(entries)) = scope.get_mut(key) {
+            entries.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        }
+    }
+    let field = |key: &str| hold.get(key).cloned().unwrap_or(Value::Null);
+    Ok(json!({
+        "id": field("id"),
+        "displayName": field("displayName"),
+        "description": field("description"),
+        "contentQuery": field("contentQuery"),
+        "isEnabled": field("isEnabled"),
+        "users": scope["users"],
+        "sites": scope["sites"],
+    }))
+}
+
 /// A `holdStatus` that is exactly one of the documented values (Docs), or
 /// `None` for any other value. Unlike the policy's `status`, it is
 /// compared case-sensitively: Graph documents it as an enumeration in
@@ -1308,5 +1333,31 @@ mod tests {
         let unverified = placement_problems(&pending, Some(&with("applied")), None);
         assert_eq!(unverified.len(), 1);
         assert_eq!(unverified[0].0, "HoldScopeUnverified");
+    }
+
+    #[test]
+    fn the_subject_leaves_out_what_changes_while_a_hold_applies() {
+        let hold = json!({"id": "h", "displayName": "n", "description": "d", "isEnabled": true,
+                          "status": "pending", "errors": []});
+        let mut first = user("alex@contoso.example", "mailbox");
+        first["id"] = json!("u2");
+        let mut second = user("sam@contoso.example", "mailbox");
+        second["id"] = json!("u1");
+        let one = subject(&hold, Some(&[first.clone(), second.clone()]), Some(&[])).unwrap();
+        assert_eq!(one["users"][0]["id"], "u1");
+        assert_eq!(one["contentQuery"], Value::Null);
+        let mut later = hold.clone();
+        later["status"] = json!("success");
+        let mut applied = first.clone();
+        applied["holdStatus"] = json!("notApplied");
+        let two = subject(&later, Some(&[second.clone(), applied]), Some(&[])).unwrap();
+        assert_eq!(one, two);
+        let mut disabled = hold.clone();
+        disabled["isEnabled"] = json!(false);
+        assert_ne!(
+            subject(&disabled, Some(&[first.clone()]), Some(&[])).unwrap(),
+            subject(&hold, Some(&[first.clone()]), Some(&[])).unwrap()
+        );
+        assert!(subject(&hold, Some(&[first]), None).is_err());
     }
 }

@@ -65,6 +65,31 @@
 .Ar CASE
 .Ar HOLD | Fl -hold-id Ar ID
 .Nm
+.Cm hold create
+.Fl -person Ar ADDRESS
+.No ...
+.Op Fl -name Ar NAME
+.Op Fl -description Ar TEXT
+.Op Fl -requester Ar TEXT
+.Op Fl -term Ar TEXT
+.No ...
+.Op Fl -participant Ar ADDR
+.No ...
+.Op Fl -since Ar YYYY-MM-DD
+.Op Fl -until Ar YYYY-MM-DD
+.Op Fl -kind Cm email | teams
+.Op Fl -exclude-from Ar ADDR
+.No ...
+.Op Fl -kql Ar KQL
+.Op Fl -expect-digest Ar SHA256
+.Ar CASE
+.Nm
+.Cm hold source add
+.Fl -hold-id Ar ID
+.Fl -person Ar ADDRESS
+.Op Fl -expect-digest Ar SHA256
+.Ar CASE
+.Nm
 .Cm review-set list
 .Ar CASE
 .Nm
@@ -353,12 +378,17 @@ token refreshes when needed
 .It Em write
 Runs read-only preflight checks, builds a plan, requires approval, and sends
 one HTTP POST to Microsoft Graph
-.Pq or, for a named Cm search create , No an ordered series of POSTs under one approval
-.Pq Cm case create , case close , search create , search source add , estimate , report , export create .
+.Pq or, for a named Cm search create No and for Cm hold create , No an ordered series of POSTs under one approval
+.Pq Cm case create , case close , search create , search source add , hold create , hold source add , estimate , report , export create .
 .El
 .Pp
 .Nm
-never places, changes, or releases a legal hold, never adds custodians or
+places a hold only through
+.Cm hold create
+and adds a hold source only through
+.Cm hold source add ;
+it never releases a hold, changes a hold's query or description, or removes
+a hold source, never adds custodians or
 non-custodial data sources, never creates, adds to, or exports a review set,
 never deletes or reopens a case, and never prints authentication tokens.
 .Pp
@@ -755,7 +785,7 @@ when the query is neither text nor null.
 JSON results are Graph's records as they came.
 A list that stops before its last page exits 4 with the entries read
 .Pq Li ListIncomplete .
-Read-only: no command places, changes, or releases a hold.
+Read-only.
 .It Cm hold get Ar CASE Ar HOLD | Fl -hold-id Ar ID
 Show one hold policy with its user and site sources, each read to the last
 page.
@@ -820,6 +850,160 @@ source reads
 .Li effective
 is the policy's own report, not what each workload has done; a hold can take
 up to 24 hours to apply (Docs).
+.It Cm hold create Ar CASE
+Place one preservation hold policy in the active
+.Ar CASE ,
+then add each
+.Fl -person Ns 's
+mailbox to it, one POST each, under one approval.
+Each address is looked up in the directory as for
+.Cm search create ;
+an address that names no user is refused by its position, and a hold on an
+inactive mailbox is placed in the Purview portal.
+Sites, OneDrives and teams are not offered.
+Without query flags the hold keeps all content in the mailboxes, including
+items users delete, until it is released.
+With them it keeps what the query matches: the query is parsed as for
+.Cm search create ,
+a web address is refused, the generic-query refusal does not apply, and
+.Li itemclass:\&
+is refused
+.Pq Li HoldQueryRefused .
+Microsoft clears content that does not match every seven to fourteen days,
+except in a location where more than five holds apply, and always keeps
+partially indexed items.
+A query that relies on keywords gets a stronger warning.
+.Pp
+The case's hold list is read to its last page first; a hold in the case with
+the name is refused
+.Pq Li HoldNameInUse ,
+and an entry whose name cannot be read fails with
+.Li HoldPrecheckFailed .
+Hold names are unique across the tenant, and the plan cannot check other
+cases: Graph refuses a name a hold in another case has with HTTP 409, which
+exits 1 with
+.Li HoldNameInUse ,
+having created nothing and sent no source.
+The name comes from
+.Li naming.hold_name
+unless
+.Fl -name
+is given, and the description from
+.Li naming.hold_description
+unless
+.Fl -description
+is given; then
+.Li naming.marker
+and the hold list
+.Pq Li [[purview-hold-sources v1: ...]] ,
+with the query's SHA-256 when there is a query, are added.
+A description, requester or template that holds a list marker is refused
+.Pq Li SourceRefused .
+.Pp
+The hold id is taken from the create's answer, never from its
+.Li Location
+header, and the answer must echo the query sent; otherwise no source is sent
+and the command exits 4
+.Pq Li SourcesIncomplete No or Li QueryChanged .
+After the requests the hold and both source lists are read once.
+The result is that record with
+.Li userSources ,
+.Li siteSources ,
+.Li effective ,
+.Li effectiveReasons ,
+.Li resume
+and one
+.Li sourceOutcomes
+entry per mailbox
+.Pq Li source , sent , status , code , readBack , holdStatus ,
+with
+.Li holdStatus
+from the read, never from the add's answer.
+It exits 4 when a source is missing
+.Pq Li SourcesIncomplete ,
+the query differs
+.Pq Li QueryChanged ,
+the hold could not be read
+.Pq Li HoldNotRead ,
+its scope cannot be established
+.Pq Li HoldScopeUnverified ,
+or the hold or a source reads as failed
+.Pq Li HoldNotApplied :
+a status other than
+.Li success
+or
+.Li pending ,
+.Li isEnabled
+not true, a non-empty
+.Li errors ,
+or a
+.Li holdStatus
+other than
+.Li applied
+or
+.Li applying ,
+except
+.Li notApplied
+while the hold is pending.
+A hold may take up to 24 hours to apply;
+.Cm hold get
+reads it again.
+This is a write command; see
+.Sx WRITE SAFETY .
+Approval at a terminal needs the case's display name typed.
+Accepts:
+.Bl -tag -width Ds -compact
+.It Fl -person Ar ADDRESS
+Hold this person's mailbox; repeatable, at least one.
+.It Fl -name Ar NAME
+The hold's display name.
+.It Fl -description Ar TEXT
+The hold's description, before the marker and the hold list.
+.It Fl -requester Ar TEXT
+Who asked for the hold, for
+.Li {requester} .
+.It Fl -term , -participant , -since , -until , -kind , -exclude-from , -kql
+The query flags of
+.Cm search create ,
+without the Copilot flags,
+.Fl -agreed-term
+and
+.Fl -allow-generic .
+.It Fl -expect-digest Ar SHA256
+Send only if the plan's digest is this one.
+.El
+.It Cm hold source add Ar CASE
+Add the mailbox of
+.Fl -person Ar ADDRESS
+to the hold
+.Fl -hold-id Ar ID ,
+which matches an id only.
+The hold must hold one hold list in its description
+.Pq else Li SourcesUnverified ,
+be enabled with the query its list records
+.Pq else Li HoldNotAddable ,
+and have a scope that can be established
+.Pq else Li HoldScopeUnverified .
+The person must be in the list with the same directory id and address, and a
+complete read must show the mailbox absent; a source present already, or one
+with the address but other included sources, is refused
+.Pq Li SourceRefused .
+After approval the hold, its sources and the person are read again, and any
+change refuses
+.Pq Li HoldChanged .
+After the POST the hold is read again, with the same exit-4 reasons as
+.Cm hold create .
+This is a write command; see
+.Sx WRITE SAFETY .
+Accepts:
+.Bl -tag -width Ds -compact
+.It Fl -hold-id Ar ID
+The hold's id.
+.It Fl -person Ar ADDRESS
+The person whose mailbox to add.
+.It Fl -expect-digest Ar SHA256
+Send only if the plan's digest is this one.
+.El
 .It Cm review-set list Ar CASE
 List the review sets in
 .Ar CASE ,
@@ -2764,7 +2948,7 @@ and
 .Cm export create
 share the concurrency, wait, and download options below.
 Every write command
-.Pq Cm case create , case close , search create , search source add , estimate , report , No and Cm export create
+.Pq Cm case create , case close , search create , search source add , hold create , hold source add , estimate , report , No and Cm export create
 takes
 .Fl -expect-digest .
 .Bl -tag -width Ds
@@ -3586,6 +3770,20 @@ an operation could not be read
 the hold list could not be read to its last page
 .Pq Li ListIncomplete .
 .It
+.Cm hold create
+and
+.Cm hold source add :
+a source was not added or not shown present
+.Pq Li SourcesIncomplete ,
+the hold's query is not the one approved
+.Pq Li QueryChanged ,
+the hold could not be read
+.Pq Li HoldNotRead ,
+its scope cannot be established
+.Pq Li HoldScopeUnverified ,
+or the hold or a source reads as failed
+.Pq Li HoldNotApplied .
+.It
 .Cm review-set list :
 the review-set list could not be read to its last page
 .Pq Li ListIncomplete .
@@ -4031,6 +4229,21 @@ Microsoft Graph returned an HTTP error without an
 .Li error.code
 field, or with one that is not a plain identifier, which the tool does not show;
 check the status and message, and retry transient 5xx responses.
+.It Li HoldChanged
+.Cm hold source add :
+the hold, its sources or the person's directory record changed after the
+plan was shown; nothing was sent.
+Run the command again.
+.It Li HoldNameInUse
+.Cm hold create :
+a hold in the case has the name, or Graph refused it with HTTP 409 because a
+hold in another case has it; hold names are unique across the tenant.
+Nothing was created.
+Choose another
+.Fl -name .
+.It Li HoldNotAddable
+.Cm hold source add :
+the hold is not enabled, or its query is not the one its hold list records.
 .It Li HoldNotFound
 No hold policy in the case has that id
 .Pq or, for Ar HOLD , No that exact display name ;
@@ -4046,6 +4259,15 @@ its last page, or holds an entry that is not an object, has no usable id, or
 has a display name that cannot be read.
 Retry once reads succeed, or pass
 .Fl -hold-id .
+.It Li HoldQueryRefused
+.Cm hold create :
+the query holds
+.Li itemclass:\& ,
+which a hold's query may not hold.
+.It Li HoldScopeUnverified
+.Cm hold source add :
+a source of the hold has a shape that is missing, unknown or typed as another
+kind, so its scope cannot be established.
 .It Li HostileZip
 A zip archive failed validation
 .Pq invalid zip, too many entries, path traversal name, size over limit, or compression ratio over 1,000:1 past 1 MiB ;

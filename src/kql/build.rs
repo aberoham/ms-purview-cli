@@ -40,7 +40,8 @@ pub enum Copilot {
 }
 
 impl QueryFlags {
-    fn is_empty(&self) -> bool {
+    /// Whether no query flag is given, `--kql` apart.
+    pub fn is_empty(&self) -> bool {
         self.terms.is_empty()
             && self.participants.is_empty()
             && self.since.is_none()

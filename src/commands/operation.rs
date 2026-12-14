@@ -683,7 +683,12 @@ fn short_id(operation: &OperationId) -> String {
 }
 
 /// The exit-4 reason for a finished operation that did not succeed, or
-/// `None` when it succeeded.
+/// `None` when it succeeded. The reason is fixed text with the status and
+/// `resultInfo`'s numeric code and subcode: it is added to the document
+/// after `--wrap-untrusted` has run, so it never holds Graph's message,
+/// which can quote tenant text (Observed in a 409 that repeated a hold's
+/// name), nor an unknown status, which is Graph's own text. Both stay in
+/// the record, where `resultInfo` is wrapped.
 pub(crate) fn incomplete_reason(record: &OperationRecord) -> Option<Value> {
     let code = match &record.status {
         OperationStatus::Succeeded => return None,
@@ -693,15 +698,21 @@ pub(crate) fn incomplete_reason(record: &OperationRecord) -> Option<Value> {
         OperationStatus::NotStarted | OperationStatus::Running => return None,
         OperationStatus::Missing | OperationStatus::Other(_) => "UnknownStatus",
     };
-    let mut message = format!(
-        "the operation finished with status {}",
-        record.status.as_str()
-    );
+    let mut message = match &record.status {
+        OperationStatus::Missing | OperationStatus::Other(_) => {
+            "the operation finished with a status this tool does not know".to_owned()
+        }
+        status => format!("the operation finished with status {}", status.as_str()),
+    };
     if let Some(info) = &record.result_info {
-        let summary = info.summary();
-        if !summary.is_empty() {
-            message.push_str(": ");
-            message.push_str(&summary);
+        if let Some(code) = info.code {
+            message.push_str(&format!("; code {code}"));
+        }
+        if let Some(subcode) = info.subcode {
+            message.push_str(&format!("; subcode {subcode}"));
+        }
+        if info.message.as_deref().is_some_and(|text| !text.is_empty()) {
+            message.push_str("; Graph's message is in the record's resultInfo");
         }
     }
     Some(json!({"code": code, "message": message}))
@@ -724,7 +735,7 @@ fn show(
         action,
         Action::Estimate | Action::ExportReport | Action::ExportResult
     );
-    // The reason quotes Graph's result message, which can hold a URL.
+    // The reason is fixed text, but redaction is kept as a second guard.
     let reason = incomplete_reason(record).map(|mut reason| {
         let message = shown(session, reason["message"].as_str().unwrap_or_default());
         reason["message"] = json!(message);

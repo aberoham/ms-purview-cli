@@ -2326,6 +2326,10 @@ async fn the_hold_plan_warning_gives_the_release_rule() {
     let warnings = run.json()["results"]["plan"]["warnings"].to_string();
     assert!(warnings.contains(RELEASE_RULE), "{warnings}");
     assert!(warnings.contains("whose query reads matches"), "{warnings}");
+    assert!(
+        warnings.contains("made with 'purview hold create'"),
+        "{warnings}"
+    );
     assert!(!warnings.contains("does not read changed"), "{warnings}");
 }
 
@@ -2367,4 +2371,32 @@ async fn hold_source_add_advises_no_add_for_an_absent_site_of_a_mixed_list() {
         "{reasons}"
     );
     assert!(!reasons.contains("hold source add' adds"), "{reasons}");
+}
+
+#[tokio::test]
+async fn a_disabled_hold_is_not_said_to_hold_nothing() {
+    for (value, wording) in [
+        (json!(false), "reads disabled"),
+        (json!("yes"), "isEnabled that is missing"),
+    ] {
+        let mut record = two_person_hold(None);
+        record["isEnabled"] = value;
+        let harness = signed_in().await;
+        ready_to_add(&harness, record).await;
+        get(
+            &harness,
+            &hold_path("/userSources"),
+            page(vec![user_source(ALEX, "applied")]),
+        )
+        .await;
+        let mut args = add();
+        args.push("--yes");
+        let run = harness.run(&args).await;
+        assert_eq!(run.json()["error"]["code"], "HoldNotAddable");
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(message.contains(wording), "{message}");
+        assert!(message.contains("not confirmed"), "{message}");
+        assert!(!message.contains("holds nothing"), "{message}");
+        assert!(writes(&harness).await.is_empty());
+    }
 }

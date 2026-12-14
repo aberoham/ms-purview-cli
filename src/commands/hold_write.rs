@@ -83,14 +83,16 @@ fn hold_effects(count: usize, query: bool) -> Vec<String> {
 /// that reads holding no source may go without one. Nothing else in the
 /// tool advises removing or releasing a hold.
 pub const RELEASE_ADVICE: &str = "never release or remove this hold before a replacement is \
-     verified: the replacement must read effective true in 'purview hold get' (Success, enabled, \
-     no errors, every source applied), with a sourceCheck that is not null, shows every listed \
-     source present and no source its list does not hold, and whose query reads matches (null \
-     only for a hold with no query; changed or unreadable fail), sources that \
-     cover every location this hold should keep, and a query that keeps at least what this one \
-     kept, which you compare yourself; a create that stopped part way does not qualify. Only a \
-     hold that 'purview hold get' shows holding no source may be removed in the Purview portal \
-     without a replacement";
+     verified: the replacement is made with 'purview hold create', so that its hold list can be \
+     checked (one made any other way cannot be verified by this tool, and releasing the old hold \
+     then is the case owner's decision on their own checks), and must read effective true in \
+     'purview hold get' (Success, enabled, no errors, every source applied), with a sourceCheck \
+     that is not null, shows every listed source present and no source its list does not hold, \
+     and whose query reads matches (null only for a hold with no query; changed or unreadable \
+     fail), sources that cover every location this hold should keep, and a query that keeps at \
+     least what this one kept, which you compare yourself; a create that stopped part way does \
+     not qualify. Only a hold that 'purview hold get' shows holding no source may be removed in \
+     the Purview portal without a replacement";
 
 /// The plan warning on narrowing a hold, which ends in `RELEASE_ADVICE`.
 fn replacement_warning() -> String {
@@ -1225,10 +1227,16 @@ async fn hold_now(
             )))
         }
     };
+    // A release can be asynchronous or partial (Docs), so a disabled hold
+    // is not said to hold nothing: only that it reads disabled.
     if record.raw.get("isEnabled") != Some(&Value::Bool(true)) {
+        let reads = match record.raw.get("isEnabled") {
+            Some(Value::Bool(false)) => "reads disabled (isEnabled is false)",
+            _ => "has an isEnabled that is missing or not true or false",
+        };
         return Err(PurviewError::HoldNotAddable(format!(
-            "hold {id} is not enabled (isEnabled is not true), so it holds nothing now; nothing \
-             was sent"
+            "hold {id} {reads}, so no source is added to it; whether it still preserves content \
+             is not confirmed. Nothing was sent"
         )));
     }
     if let Some(state) = list.query_state(record.raw.get("contentQuery")) {

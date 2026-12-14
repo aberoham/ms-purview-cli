@@ -692,6 +692,194 @@ async fn search_create_without_yes_exits_3_and_sends_nothing() {
     assert!(writes(&harness).await.is_empty());
 }
 
+/// The digests of two ordinary queries, recorded before `--kql` was
+/// trimmed and the query flags were checked as text sent: the checks must
+/// leave the body of a query that was already valid byte for byte the same.
+#[tokio::test]
+async fn an_ordinary_query_keeps_its_digest() {
+    let harness = ready_for_search(created_search(QUERY)).await;
+    let run = harness
+        .run(&search_create(&[
+            "--json",
+            "--dry-run",
+            "--exclude-from",
+            "sam@contoso.example",
+            "--since",
+            "2025-01-01",
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(
+        run.json()["results"]["plan"]["digest"],
+        "abfade2948873e402b6e911588fb99d41d56dadccb1c0772b721998bbb0f8830"
+    );
+    let run = harness
+        .run(&[
+            "--json",
+            "--dry-run",
+            "search",
+            "create",
+            CASE,
+            "--name",
+            "orders-api-mail",
+            "--kql",
+            QUERY,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(
+        run.json()["results"]["plan"]["digest"],
+        "5cb3833743f3c140c01e20f5fc020c9cbea125bab1347b18da60ba61061fcec0"
+    );
+}
+
+/// `search create --kql <query> --dry-run`, under `--json`.
+fn kql_dry_run(query: &str) -> Vec<&str> {
+    vec![
+        "--json",
+        "--dry-run",
+        "search",
+        "create",
+        CASE,
+        "--name",
+        "orders-api-mail",
+        "--kql",
+        query,
+    ]
+}
+
+#[tokio::test]
+async fn a_padded_kql_is_trimmed_and_keeps_its_inner_line_breaks() {
+    let harness = ready_for_search(created_search(QUERY)).await;
+    let padded = format!(" \n\t{QUERY} \r\n");
+    let run = harness.run(&kql_dry_run(&padded)).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let plan = &run.json()["results"]["plan"];
+    assert_eq!(plan["body"]["contentQuery"], QUERY);
+    // The same body, so the same digest, as the query given unpadded.
+    assert_eq!(
+        plan["digest"],
+        "5cb3833743f3c140c01e20f5fc020c9cbea125bab1347b18da60ba61061fcec0"
+    );
+    let multiline = "\"orders-api\" AND\n\tparticipants:alex@contoso.example";
+    let run = harness
+        .run(&kql_dry_run(&format!("\n {multiline}\n")))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(
+        run.json()["results"]["plan"]["body"]["contentQuery"],
+        multiline
+    );
+}
+
+#[tokio::test]
+async fn a_blank_kql_is_refused_before_sign_in() {
+    let harness = signed_in().await;
+    let run = harness.run(&kql_dry_run(" \n\t ")).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.contains("--kql was given an empty value"),
+        "{message}"
+    );
+    assert_eq!(run.stderr(), "");
+    assert!(graph_requests(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_query_flag_with_a_hidden_character_is_refused_by_flag_and_position() {
+    // Each value holds the canary, which no output may repeat. A character
+    // at either end of an address was trimmed away by the query builder
+    // before it was checked.
+    const CANARY: &str = "canaryq7";
+    let cases: [(&[&str], &str); 8] = [
+        (
+            &["--kql", "\"canaryq7\u{200B}\" AND subject:orders"],
+            "--kql ",
+        ),
+        (
+            &["--kql", "\"canaryq7\" AND\u{0007} subject:orders"],
+            "--kql ",
+        ),
+        (
+            &["--kql", "\"canaryq7\" AND subject:orders\u{2028}"],
+            "--kql ",
+        ),
+        // The parser reads a line separator inside a phrase as part of it.
+        (
+            &["--kql", "\"canaryq7\u{2028}orders\" AND subject:orders"],
+            "--kql ",
+        ),
+        (
+            &["--term", "orders", "--term", "canaryq7\u{2028}"],
+            "--term #2 ",
+        ),
+        (
+            &[
+                "--term",
+                "orders",
+                "--participant",
+                "alex@contoso.example",
+                "--participant",
+                "canaryq7@contoso.example\t",
+            ],
+            "--participant #2 ",
+        ),
+        (
+            &[
+                "--term",
+                "orders",
+                "--exclude-from",
+                "\u{200B}canaryq7@contoso.example",
+            ],
+            "--exclude-from #1 ",
+        ),
+        (
+            &[
+                "--term",
+                "orders",
+                "--exclude-from",
+                "sam@contoso.example",
+                "--exclude-from",
+                "canaryq7@contoso.example\n",
+            ],
+            "--exclude-from #2 ",
+        ),
+    ];
+    for (query, named) in cases {
+        let harness = signed_in().await;
+        let mut args = vec![
+            "--json",
+            "--yes",
+            "search",
+            "create",
+            CASE,
+            "--name",
+            "orders-api-mail",
+        ];
+        args.extend_from_slice(query);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{named}: {}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "CommandFailed", "{named}");
+        let message = error["message"].as_str().unwrap().to_owned();
+        assert!(message.starts_with(named), "{named}: {message}");
+        assert!(message.contains("control or invisible"), "{message}");
+        assert!(!run.stdout().contains(CANARY), "{named}");
+        assert_eq!(run.stderr(), "", "{named}");
+        assert!(graph_requests(&harness).await.is_empty(), "{named}");
+        assert!(
+            harness
+                .identity
+                .received_requests()
+                .await
+                .expect("the mock identity platform records requests")
+                .is_empty(),
+            "{named}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_search_name_in_use_is_refused() {
     let harness = signed_in().await;
@@ -740,7 +928,7 @@ async fn a_case_that_is_not_active_is_refused() {
 }
 
 #[tokio::test]
-async fn a_case_named_by_its_display_name_is_resolved() {
+async fn a_case_named_by_its_display_name_is_resolved_and_said_in_the_plan() {
     let harness = ready_for_search(created_search(QUERY)).await;
     mount_get(
         &harness,
@@ -752,14 +940,49 @@ async fn a_case_named_by_its_display_name_is_resolved() {
     args[2] = "Records research - Orders review";
     let run = harness.run(&args).await;
     assert_eq!(run.outcome.exit_code, 3, "{}", run.stdout());
+    let plan = &run.json()["plan"];
     assert_eq!(
-        run.json()["plan"]["path"],
+        plan["path"],
         format!("/security/cases/ediscoveryCases/{CASE}/searches")
     );
+    // The match is in the plan's preflight, not on stderr.
     assert_eq!(
-        run.stderr(),
-        format!("notice: matched case {CASE} by its display name\n")
+        plan["preflight"][0],
+        format!("case {CASE}: active, matched by its display name")
     );
+    assert_eq!(run.stderr(), "");
+}
+
+#[tokio::test]
+async fn a_case_named_by_its_display_name_writes_no_notice_when_a_later_read_fails() {
+    let harness = signed_in().await;
+    mount_get(
+        &harness,
+        CASES,
+        graph_fixture("cases-list.json", &harness.graph.uri()),
+    )
+    .await;
+    mount_get(
+        &harness,
+        &format!("{CASES}/{CASE}"),
+        graph_fixture("case-get.json", &harness.graph.uri()),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path(searches_path()))
+        .respond_with(json_response(
+            403,
+            json!({"error": {"code": "Forbidden", "message": "x"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    let mut args = search_create(&["--json", "--yes"]);
+    args[2] = "Records research - Orders review";
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "Forbidden");
+    assert_eq!(run.stderr(), "");
+    assert!(writes(&harness).await.is_empty());
 }
 
 #[tokio::test]

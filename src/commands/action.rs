@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::download::{fetch, Request};
 use super::operation::{incomplete_reason, stopped, MessageAt, Resume};
-use super::{case_id, resolve_search, Produced};
+use super::{case_id_quietly, matched_line, resolve_search_quietly, Produced};
 use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, WriteResponse};
 use crate::kql::{enforce, GuardConfig, Override};
@@ -358,6 +358,10 @@ pub struct Checked {
     /// For a search over named sources, the intended list its additional
     /// sources were shown to equal; `None` for a tenant-wide search.
     pub sources: Option<IntendedList>,
+    /// Whether the case and the search were matched by their display
+    /// names, which the plan's preflight says.
+    pub case_by_name: bool,
+    pub search_by_name: bool,
 }
 
 impl Checked {
@@ -380,10 +384,17 @@ impl Checked {
 
     /// The plan's preflight lines for the scope and the sources.
     pub fn scope_lines(&self) -> Vec<Value> {
-        let mut lines = vec![Value::String(format!(
+        let mut lines = Vec::new();
+        if self.case_by_name {
+            lines.push(matched_line("case", self.case));
+        }
+        if self.search_by_name {
+            lines.push(matched_line("search", self.search.id));
+        }
+        lines.push(Value::String(format!(
             "search {}: dataSourceScopes {ALL_TENANT_MAILBOXES}",
             self.search.id
-        ))];
+        )));
         match &self.sources {
             None => lines.push(Value::String(
                 "sources: the custodian, non-custodial and additional source lists are empty"
@@ -496,8 +507,13 @@ pub async fn check_search(
     override_reason: Option<&str>,
     log: &mut (dyn Write + Send),
 ) -> Result<Checked> {
-    let case = case_id(graph, case, log).await?;
-    let search = resolve_search(graph, case, search, log).await?;
+    // A match by name writes no notice, which a later failure under
+    // `--json` would leave on stderr; the plan's preflight says it
+    // instead (`scope_lines`).
+    let case_by_name = matches!(case, CaseKey::Name(_));
+    let search_by_name = matches!(search, SearchKey::Name(_));
+    let (case, _) = case_id_quietly(graph, case, log).await?;
+    let search = resolve_search_quietly(graph, case, search, log).await?;
     match search.record.data_source_scopes.as_deref() {
         Some(ALL_TENANT_MAILBOXES) => {}
         None => {
@@ -584,6 +600,8 @@ pub async fn check_search(
         narrowed: analysis.narrowed,
         uncommon: analysis.uncommon_words(),
         sources,
+        case_by_name,
+        search_by_name,
     })
 }
 

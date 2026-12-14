@@ -3641,7 +3641,9 @@ bytes. So:
   (`config::data_dir()`, `dirs::data_local_dir()/purview`), and in tests the directory a
   test sets, so no test touches real user state. `scratch/` is created 0700 through
   `config::ensure_private_dir`, which checks only the final path, so the root is checked
-  with `config::check_dir_kind` first and refused if it is a link. `defaults.data_dir`
+  with `config::check_dir_kind` first, after `config::normalise` as `download.rs` does,
+  since a trailing separator would make the check follow the link, and refused if it is
+  a link. `defaults.data_dir`
   from `config.json` is not used, so
   `export read` and `export attachment` still read no configuration; `export index` reads
   only `limits`, as today (Derived, from `src/config.rs` and `src/export/`). The
@@ -3719,8 +3721,8 @@ design:
 - **Reading the key.** The contents table template has no `PidTagInternetMessageId`
   column (Docs, MS-PST 2.4.4.5.1), so the key is read from each message's property
   context, that one property alone, unless PR 9.0 finds Graph's writer adds the column.
-- **Pre-scan.** Items stream, so an item could otherwise be written as joined before a
-  later item with the same key appears. With `--report`, before a `.pst`'s first item is
+- **Pre-scan.** Items stream, so an item's `keyCopies` and whether its key is ambiguous
+  must be known before it is written. With `--report`, before a `.pst`'s first item is
   admitted, the reader reads every item's key and counts them in a map of SHA-256
   digests, about 32 bytes and a count per item, held for that `.pst` only (Derived),
   under the per-`.pst` row budget.
@@ -3729,18 +3731,41 @@ design:
   PR 9.0 measures, as a ratio, how often a key repeats inside a `.pst`). So the rows and
   items of one key in one `.pst` are taken together: every item with the key joins the
   first such row in report order, every such row counts as joined, and each of those
-  records carries `keyCopies`, the number of items with that key in the `.pst` (`null`
-  when not joined, and on `.msg` records). This rests on the Assumption that the rows of
-  one message's copies agree in the fields a record shows. If PR 9.0 shows that a row's
-  `Target path` gives the item's folder, rows and items are paired by folder first.
-- **Ambiguity.** Only when the rows of one key in one `.pst` disagree in a field the
-  record shows (class, date, sender, subject), so that which row belongs to which item
-  cannot be told, do none of them join; a new reason, `JoinAmbiguous`, gives the count.
-  The choice between this rule and the stricter one, where any repeated key is ambiguous,
-  is section 12.5, question 16.
+  records, in `export index` and `export read` alike, carries `keyCopies`, the number of
+  items with that key in the `.pst` (`null` when not joined, and on `.msg` records). It
+  is a per-`.pst` number from the join, distinct from `--thread-dedup`'s `copies`, which
+  counts repeats across the whole run. If PR 9.0 shows that a row's `Target path` gives
+  the item's folder, rows and items are paired by folder first.
+- **Rows grouped before duplicate paths are counted.** `Join::add` keeps one row per
+  `Target path` and counts the rest as `repeated`, which `export index` adds to
+  `RowsUnjoined` (`src/export/join.rs`, `src/export/index.rs`). Rows in a `PSTs.` part are
+  instead grouped by part, `.pst` entry and key before that check, so copies whose paths
+  repeat are not counted as repeated; the repeated-path rule stays for `.msg` rows. The
+  rows of a skipped transcript part (below) are set aside at the same point, before
+  `repeated`, `unusable` and `Join::left` count anything.
+- **Agreement.** The rows of one key agree when they are equal in every row field either
+  reader shows, selects or filters on: `export index`'s row fields (`key`, `keyKind`,
+  `class`, `date`, `sender`, `senderDomain`, `recipientCount`, `title`,
+  `conversationType`, `workload`, `hasAttachment`, `internetMessageId`, `locationId`,
+  `exportStatus`), `export read`'s (`date`, `workload`, `conversationName`, `locationId`,
+  `exportStatus`) and the fields the `parse items` filters read. `immutableId` is the
+  exception: each copy is a separate mailbox item and may have its own Immutable ID
+  (Assumption; PR 9.0 measures whether copies in one `.pst` share one). Rows of one key
+  that differ only in `immutableId` still join; the records then give `immutableId`
+  `null`, and `--immutable-id` selects the key's items when it equals any of the key's
+  rows' IDs.
+- **Ambiguity.** Only when the rows of one key in one `.pst` do not agree, so that which
+  row belongs to which item cannot be told, do none of them join; a new reason,
+  `JoinAmbiguous`, gives the count. The choice between this rule and the stricter one,
+  where any repeated key is ambiguous, is section 12.5, question 16.
 - **No key.** An item or row with no Internet message ID cannot join; `JoinKeyMissing`
   gives the count. Items such as drafts and some calendar items may have none
   (Assumption).
+- **An item past its budget.** In `export read` it is `entryTooLarge`, as today, under
+  `ItemsFailed`. `export index` records have no `error` field, so there such an item,
+  met in the pre-scan or the walk, is still listed, with `joined: false` and the
+  contents-table fields it has, counted by a new reason, `ItemsTooLarge` (exit 4), and
+  not under `JoinKeyMissing`; the remaining items are listed as usual.
 - **Exit codes follow today's rules.** In `export index` every unjoined item or row
   makes exit 4, as `EntriesUnjoined` and `RowsUnjoined` do. In `export read` only an item
   read without a row (ambiguous or keyless included) makes exit 4, as `ItemsUnjoined`
@@ -3815,17 +3840,17 @@ differences:
   ordinary message properties (Derived).
 - **Named properties** live in the store's name-to-id map, not in each item (Docs). No
   property section 4.11 reads is named, so none is needed now.
-- **Record additions.** A PST record keeps every field of section 4.11 and adds `item`
-  and `folder`. `folder` is the folder path as text from the tenant, and `export
-  index`'s `itemClass` is the message class the sender's client wrote, so both join
-  `output::UNTRUSTED_KEYS` (which covers `class` today, not differently named keys) and
-  are sanitised for the terminal. A `.msg` record gains both
-  as `null`, so every record has the same keys. New `error` value: `pstItemUnreadable`
-  (the item's node or property context cannot be read; the walk continues; it counts
-  under `ItemsFailed`). A `.pst` that cannot be opened, or that the reader refuses
-  (`pstUnsupported`), writes no record of its own: the run continues with the next
-  `.pst` and exits 4 with the reason `PstUnreadable`, whose message gives the counts of
-  each cause, never a name.
+- **Record additions.** A PST record keeps every field of section 4.11 and adds `item`,
+  `folder` and `keyCopies` (question 4; a number, so not wrapped). `folder` is the folder
+  path as text from the tenant, and `export index`'s `itemClass` is the message class the
+  sender's client wrote, so both join `output::UNTRUSTED_KEYS` (which covers `class`
+  today, not differently named keys) and are sanitised for the terminal. A `.msg` record
+  gains all three as `null`, so every record has the same keys. New `error` value:
+  `pstItemUnreadable` (the item's node or property context cannot be read; the walk
+  continues; it counts under `ItemsFailed`). A `.pst` that cannot be opened, or that the
+  reader refuses (`pstUnsupported`), writes no record of its own: the run continues with
+  the next `.pst` and exits 4 with the reason `PstUnreadable`, whose message gives the
+  counts of each cause, never a name.
 - The Copilot exclusion keys on the message class (`is_copilot_class`), which a PST item
   has as `.msg` does (Derived).
 
@@ -3891,7 +3916,11 @@ so a PST attachment's file is
 still created new. The part number is the digits after `PSTs.` in the part's name
 (`PSTs.001.…` gives `001`), never the rest of the name, which holds the export's name;
 positions restart in each part and node identifiers repeat across files, so both are
-needed. The result gains `item`, `null` for a `.msg`.
+needed. When the part's name (the manifest's server name, else the zip's own name) has no
+digits there, as after a rename with no usable manifest, the part number is the fixed
+`000`, never any part of the file's name. Two such parts written to one `--out` can then
+meet the same name: the file is created new, so the second is refused, never overwritten,
+with a message suggesting another `--out`. The result gains `item`, `null` for a `.msg`.
 
 **Refusals that stay.** Each reader keeps its `PstPart` refusal, exactly as section 3.5
 describes, until the PR that teaches it PST (section 11: PR 9.4 for `export index`, 9.5
@@ -6330,7 +6359,8 @@ needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice af
   (question 2 of section 4.12), the walk that lists items without bodies, `item`,
   `folder`, `itemClass`,
   `itemSize` and `itemDelivered`, the key pre-scan and the scoped Internet message ID
-  join with `keyCopies`, `JoinAmbiguous`, `JoinKeyMissing` and `PstUnreadable`; the PST
+  join with `keyCopies`, the agreement rule, PST rows grouped before repeated paths are
+  counted, `JoinAmbiguous`, `JoinKeyMissing`, `ItemsTooLarge` and `PstUnreadable`; the PST
   refusal removed
   from `export index` only, with the message, plan warning and documents of section 4.12's
   "Refusals that stay" updated, the Clap help included. The manual page and `SKILL.md`.
@@ -6350,13 +6380,18 @@ needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice af
   skipped with a warning beside a `PSTs.` part, its rows counted as a skipped part's and
   the run exiting 0; `--wrap-untrusted` wraps `folder` and
   `itemClass`; a `.pst` that fails mid-walk exits 4 with `PstUnreadable` after the
-  earlier records; a PST of more than 10,000 items under `--json` without
+  earlier records; two PST rows of one key with the same `Target path` both join and are
+  not counted as repeated; rows of one key differing only in `immutableId` join with
+  `immutableId` `null`, and `--immutable-id` with either ID selects their items; an item
+  whose property context passes the budget in the pre-scan is listed unjoined and exits
+  4 with `ItemsTooLarge`; a PST of more than 10,000 items under `--json` without
   `--force-buffer` is refused with only the error document on stdout and nothing on
   stderr, from an input that also raises a warning.
 
 **PR 9.5: `export read` on PST parts.**
 - Scope: PST items through the window, workers and reorder buffer of section 4.11, the
-  record additions of section 4.12, `--item`, `catch_unwind` on the reader thread,
+  record additions of section 4.12 (`keyCopies` among them, beside `copies`), `--item`,
+  `catch_unwind` on the reader thread,
   `TooManyItems`; the PST refusal removed from `export read`, with the texts of section
   4.12's "Refusals that stay" updated (the `PstPart` message, `PST_WARNING`,
   `docs/safety.md`, the Clap help, the manual page, `SKILL.md`) and the stderr advice.
@@ -6376,8 +6411,10 @@ needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice af
   remaining PST refusal removed, with the texts of section 4.12's "Refusals that stay",
   the Clap help included.
 - Tests: two items of one `.pst` whose first attachments have one type are written to
-  two files; `--item` is refused for a `.msg`; `export read`'s stderr advice gives the
-  PST form with `--item`; the `PstPart` message test.
+  two files; `--item` is refused for a `.msg`; a part whose name has no number after
+  `PSTs.` writes `pst-000-…`, and a second such part into one `--out` is refused, not
+  overwritten; `export read`'s stderr advice gives the PST form with `--item`; the
+  `PstPart` message test.
 
 **PR 9.7: CI cross-check.**
 - Scope: `tests/scripts/pst-crosscheck.py` (development only), a CI job that runs it on
@@ -6587,7 +6624,8 @@ that needs it.
     `JoinKeyMissing`, `PstUnreadable` and `TooManyItems`, the item error
     `pstItemUnreadable`, `--item`'s rules, the
     `pstUnsupported` cause, and the `export index` keys `itemClass`, `itemSize` and
-    `itemDelivered`, `keyCopies`; `export index` opening every `.pst` to list its items.
+    `itemDelivered`, `keyCopies` in both readers' records, `ItemsTooLarge`; `export
+    index` opening every `.pst` to list its items.
     Are these the right names? Should `export index` also offer a form that lists `.pst`
     entries without opening them, should it gain `--max-entry-bytes` rather than a
     built-in 64 MiB item budget, and should the readers accept a `.pst` file extracted by
@@ -6601,15 +6639,15 @@ that needs it.
     limit on one PST's size should apply? No value is proposed: none has been measured.
 16. Copies of one message in one `.pst` (items sharing an Internet message ID) all join
     the first row of that key, with `keyCopies`; none joins (`JoinAmbiguous`) only when
-    the rows of that key disagree in a shown field (Assumption, until PR 9.0 measures how
-    often keys repeat). The stricter alternative makes every repeated key ambiguous,
-    which would make most real mailboxes exit 4. An item or row with no Internet message
-    ID cannot join (`JoinKeyMissing`). `export index` exits 4 for any of them, items or
-    rows, as it
-    does for unjoined entries and rows today; `export read` exits 4 only for such items,
-    and counts such rows in its summary, as it does for rows without an item (section
-    3.5). Is the copies rule acceptable, and should items without a key be reported
-    without making the run incomplete?
+    the rows of that key disagree in a field either reader shows, selects or filters on,
+    `immutableId` apart (Assumption, until PR 9.0 measures how often keys repeat and
+    whether copies share an Immutable ID). The stricter alternative makes every repeated
+    key ambiguous, which would make most real mailboxes exit 4. An item or row with no
+    Internet message ID cannot join (`JoinKeyMissing`). `export index` exits 4 for any of
+    them, items or rows, as it does for unjoined entries and rows today; `export read`
+    exits 4 only for such items, and counts such rows in its summary, as it does for rows
+    without an item (section 3.5). Is the copies rule acceptable, and should items
+    without a key be reported without making the run incomplete?
 17. ANSI PSTs are refused as `pstUnsupported`, on the Assumption that Graph writes Unicode
     PSTs. Accept that unless PR 9.0 finds an ANSI file?
 18. In the one PST export observed, a Teams transcript came as HTML in the `Items.` part,

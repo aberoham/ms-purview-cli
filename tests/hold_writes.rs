@@ -1179,6 +1179,9 @@ async fn an_unclear_create_is_sent_once_and_lists_the_hold_by_name() {
     assert!(message.contains(HOLD), "{message}");
     assert!(!message.contains(OTHER_HOLD), "{message}");
     assert_eq!(writes(&harness).await.len(), 1);
+    // Any recovery command printed is run as the signed-in account.
+    let whole = run.stdout() + &run.stderr();
+    assert!(!whole.contains("'purview hold"), "{whole}");
 }
 
 #[tokio::test]
@@ -2399,4 +2402,29 @@ async fn a_disabled_hold_is_not_said_to_hold_nothing() {
         assert!(!message.contains("holds nothing"), "{message}");
         assert!(writes(&harness).await.is_empty());
     }
+}
+
+#[tokio::test]
+async fn an_unclear_create_that_lists_no_hold_names_the_account_in_its_command() {
+    let harness = signed_in().await;
+    case(&harness).await;
+    person(&harness, ALEX, ALEX_ID).await;
+    get(&harness, &holds_path(), page(Vec::new())).await;
+    Mock::given(method("POST"))
+        .and(path(holds_path()))
+        .respond_with(json_response(
+            503,
+            json!({"error": {"code": "ServiceUnavailable", "message": "x"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let whole = run.stdout() + &run.stderr();
+    assert!(
+        whole.contains(&format!(
+            "purview --account=alex.wilber@contoso.example hold list {CASE}"
+        )),
+        "{whole}"
+    );
 }

@@ -138,6 +138,14 @@ fn hold_get_command(account: &str, case: CaseId, hold: &HoldId) -> String {
     )
 }
 
+/// `purview hold list` for `case`, as the signed-in account.
+fn hold_list_command(account: &str, case: CaseId) -> String {
+    format!(
+        "purview --account={} hold list {case}",
+        super::operation::shell_word(account)
+    )
+}
+
 /// The case name a person types to approve: its display name, or its id
 /// when the terminal would show the name as nothing.
 fn typed_name(case: &CaseRef) -> String {
@@ -864,8 +872,8 @@ impl WriteCommand for HoldCreate {
                 "code": "SourcesIncomplete",
                 "message": format!(
                     "Graph's answer to the create gave no usable hold id, so no source was sent; \
-                     a hold it made holds nothing. 'purview hold list {}' lists the case's holds",
-                    planned.case
+                     a hold it made holds nothing. '{}' lists the case's holds",
+                    hold_list_command(&after.session.account.email, planned.case)
                 ),
             })),
             // The id is not shown: it failed the form a create's answer must
@@ -875,8 +883,8 @@ impl WriteCommand for HoldCreate {
                 "message": format!(
                     "Graph's answer to the create gave a hold id that is not a hyphenated GUID, \
                      the form observed (PR 8.0a), so no source was sent; a hold it made holds \
-                     nothing. 'purview hold list {}' lists the case's holds",
-                    planned.case
+                     nothing. '{}' lists the case's holds",
+                    hold_list_command(&after.session.account.email, planned.case)
                 ),
             })),
             Err(Unbound::QueryChanged(id)) => reasons.push(json!({
@@ -1074,7 +1082,7 @@ impl WriteCommand for HoldCreate {
                 incomplete,
                 failure.as_ref(),
                 unreadable,
-                format!("purview hold list {}", planned.case),
+                hold_list_command(&preflight.account.email, planned.case),
             ),
             candidates,
         })
@@ -1668,11 +1676,9 @@ impl WriteCommand for HoldSourceAdd {
             ),
             _ if users.is_some() && !complete => format!(
                 "The user sources of hold {} were read in full and do not show {label}, but the \
-                 site sources could not be read, so it is not shown absent; check with 'purview \
-                 hold get {} --hold-id={}'.",
+                 site sources could not be read, so it is not shown absent; check with '{}'.",
                 planned.hold,
-                planned.case,
-                super::operation::shell_word(planned.hold.as_str())
+                hold_get_command(&preflight.account.email, planned.case, &planned.hold)
             ),
             "absent" => format!(
                 "A complete read shows {label} absent from hold {}; 'purview hold source add' \
@@ -1680,10 +1686,8 @@ impl WriteCommand for HoldSourceAdd {
                 planned.hold
             ),
             _ => format!(
-                "The hold's sources could not be read to their end; check with 'purview hold get \
-                 {} --hold-id={}'.",
-                planned.case,
-                super::operation::shell_word(planned.hold.as_str())
+                "The hold's sources could not be read to their end; check with '{}'.",
+                hold_get_command(&preflight.account.email, planned.case, &planned.hold)
             ),
         };
         Ok(Reconciled {

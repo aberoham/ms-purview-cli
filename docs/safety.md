@@ -90,7 +90,7 @@ build if `PATCH`, `PUT` or `DELETE` appears anywhere in the crate, or if an
 HTTP POST is built anywhere outside `GraphClient::send_write` and the identity
 platform's token and device-code client (`src/auth.rs`).
 The hold commands designed for phase 8 would change this rule; see "Designed,
-not built: holds" below.
+not built: holds and review sets" below.
 
 Under JavaScript Object Notation (JSON) output (`--json`), exit 0 prints
 `{"results": {"applied", "plan", "result"}, "count": 1}`, with `applied` false
@@ -547,11 +547,11 @@ candidate: check it with `purview case get` or `purview search get` before
 running the command again. Purview may not list a new case, search or
 operation at once.
 
-## Designed, not built: holds
+## Designed, not built: holds and review sets
 
 This section describes rules for commands that do not exist yet, apart from the
 read-only `hold list` and `hold get`. They are designed in `docs/SPEC.md` section 6.10 and
-planned as phase 8. Until they ship, everything above still holds: the tool places, changes
+planned as phase 8, and the review-set commands of phase 10. Until they ship, everything above still holds: the tool places, changes
 and releases no hold. Phase 9's `export create --format` is built in report-only mode and
 described above; the live check that would let it download a PST export's other parts
 (PR 9.0) has not been done.
@@ -579,9 +579,19 @@ The hold is then read by its id, and an answer with another id is refused.
   only, and must name a site's root, not a subsite, because Microsoft places a hold on a
   subsite on its parent site instead; an encoded path separator (`%2F` or `%5C`) in it is
   refused. A refusal names the flag and its position, never the
-  address or URL.
-- The hold has no query, so it keeps all content in its sources. The query flags are
-  refused.
+  address or URL. A hold that names a `--team` must name at least one `--site` too, since
+  the team's channel files are in its SharePoint site; the tool does not check that the
+  site is the team's, and the plan says so.
+- Without query flags the hold keeps all content in its sources. With them (the query
+  flags of `search create`, without `--allow-generic` or `--agreed-term`), it keeps only
+  what the query matches. The query is checked by the parser, but the guard's
+  generic-query refusal does not apply: a broad hold keeps more, which is the safe
+  direction. The plan says that content outside the query is not kept, since Purview
+  clears it every seven to fourteen days, that a query-based hold needs a higher licence
+  tier, and, when the query relies on keywords rather than dates, participants or item
+  types, that keyword conditions do not apply reliably to encrypted or partially indexed
+  items. The query's digest is recorded in the hold's list of intended sources, and the
+  create's answer must echo the query unchanged, else the command exits 4.
 - The plan lists every request and every source. It says that the content, including items
   users delete, is kept until the hold is released; that the hold is listed in the case, on
   each held mailbox and in the tenant's hold reporting; and that it may take up to 24 hours
@@ -604,7 +614,8 @@ The hold is then read by its id, and an answer with another id is refused.
 - The hold's own list of intended sources is written into its description, in a form a
   search's list cannot be mistaken for. `hold source add` adds only a source that list holds
   and a complete read shows missing, never one that is present with other included
-  sources (a OneDrive held through its owner's mailbox source included), only to a hold that is enabled and has no query, and
+  sources (a OneDrive held through its owner's mailbox source included), only to a hold that is enabled and whose query is still the
+  one its list records, and
   reads the hold and the directory again after approval; a `--site` URL is checked for its
   form only. The tool never adds a source a
   plan did not show, never changes a hold's query or description, and never removes one
@@ -620,7 +631,8 @@ The hold is then read by its id, and an answer with another id is refused.
 - The plan shows all of it, with the hold's names, query, errors, addresses and URLs placed
   where `--wrap-untrusted` wraps them. Whenever the case holds another hold, whatever its
   status, the plan warns, in case that hold is meant to replace this one: release the old
-  hold only once the new one shows effective, has no query, shows every listed source
+  hold only once the new one shows effective, has no query or one you have compared with
+  the old hold's, shows every listed source
   present with no other, and lists every location the old hold should keep. The warning is
   advice; the tool does not enforce the order.
 - The plan warns that once no hold keeps it, content in these locations may be permanently
@@ -652,6 +664,20 @@ forbidden everywhere.
 
 **`case close`.** It still refuses a case with any hold, because closing a case turns its
 holds off without these checks. Its message will name `purview hold release`.
+
+### Review sets (phase 10)
+
+Designed in `docs/SPEC.md` section 3.5 ("Review-set commands") and phase 10; nothing is
+built. `review-set list` and `review-set get` only read. `review-set create` adds an empty
+review set, which Microsoft says cannot be deleted from its case. `review-set add` copies a
+search's results into a review set, which cannot be undone: the search goes through the
+same preflight as an export (its scope, its sources and the guard on its current query),
+the size check against its latest estimate, and the duplicate check, and approval needs the
+review set's name typed at a terminal, or `--yes`. `review-set export` collects the review
+set's content and downloads its summary and load files only, until a live check shows the
+layout. The allow list grows by three `POST`s, and two more if saved queries and tags are
+built; no route updates or deletes a review set or a query, and the tool never sends
+`purgeData`.
 
 ## The guard against generic tenant-wide searches
 

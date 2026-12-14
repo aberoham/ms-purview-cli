@@ -60,9 +60,10 @@ Every write runs the same steps, in this order:
      cover the search's query, which the command reads and checks again before
      it sends; `search create` sends the query in its body.
 6. **Send.** The approved request is sent once, exactly as planned. It is
-   never sent again automatically. A search with named sources is the one plan
-   that holds several requests, sent in order under its one approval (see
-   `search create` below). If the connection to Graph is refused before
+   never sent again automatically. Two plans hold several requests, each sent
+   in order under its one approval: a search with named sources (see `search
+   create` below) and `hold create` (the hold, then one request per mailbox).
+   The digest covers every request of the series. If the connection to Graph is refused before
    sending, the command fails with `CommandFailed` (status 0) and nothing was sent. For
    a single-request write (or the create request of a source series), a refusal
    from Graph (a 4xx other than 408 and 429) fails with Graph's error and
@@ -72,10 +73,12 @@ Every write runs the same steps, in this order:
    fails with `WriteOutcomeUnknown`. In a source series, once the create
    succeeds, a source request that Graph refuses, that has an unclear outcome
    or that fails to send stops the series, reads the sources back and exits 4
-   with `SourcesIncomplete` (the search already exists).
+   with `SourcesIncomplete` (the search or hold already exists). A hold's
+   create refused with HTTP 409 `Conflict` fails with `HoldNameInUse` instead,
+   and nothing more is sent.
 
-The code makes the order hard to break. The write allow list (`WriteRoute::ALL`
-in `src/routes.rs`) has exactly seven Microsoft Graph POST routes: creating a
+The code makes the order hard to break. The write allow list (`WriteRoute::all()`
+in `src/routes.rs`) has exactly nine Microsoft Graph POST routes: creating a
 case (`POST /security/cases/ediscoveryCases`), closing a case
 (`POST …/{case}/close`), creating a search (`POST …/{case}/searches`), adding
 an additional source (`POST …/{case}/searches/{search}/additionalSources`),
@@ -529,7 +532,8 @@ data directory; a later `download` reuses that file.
 If the POST gets no answer after connecting, times out, gets HTTP 408, 429
 or a 5xx, or gets an answer that cannot be read, it is not sent again. (A refused
 connection before reaching Graph fails with `CommandFailed`, status 0, with
-nothing sent.) On an unclear outcome of a single-request write or a search create:
+nothing sent.) On an unclear outcome of a single-request write, a search create
+or a hold create:
 
 - `case create` lists the cases with the planned name;
 - `search create` lists the case's searches with the planned name;
@@ -538,6 +542,11 @@ nothing sent.) On an unclear outcome of a single-request write or a search creat
   user or site source, since Graph refused duplicates, Observed, while a
   duplicate OneDrive source is not yet observed), or unread (`purview search
   get <case> <search>`);
+- `hold create` lists the case's holds with the planned name, by name alone,
+  since a hold's `createdBy` does not identify the account (Observed);
+- `hold source add` reads the hold's source lists once and reports whether the
+  mailbox is present, absent, held with other included sources, or unread
+  (`purview hold get <case> --hold-id=<id>`);
 - `case close` reads the case once and shows its status;
 - `estimate` lists the estimates of the case created since just before the
   request by the signed-in account (or with no creator recorded);
@@ -548,7 +557,8 @@ nothing sent.) On an unclear outcome of a single-request write or a search creat
 The command then fails with `WriteOutcomeUnknown`, naming each candidate by
 id. Entries on pages read before a page failed are still shown, with a note
 that the list stopped early. Names are not unique, so a match is only a
-candidate: check it with `purview case get` or `purview search get` before
+candidate: check it with `purview case get`, `purview search get` or `purview
+hold get` before
 running the command again. Purview may not list a new case, search or
 operation at once.
 

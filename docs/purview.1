@@ -911,7 +911,8 @@ header, and the answer must echo the query sent; otherwise no source is sent
 and the command exits 4
 .Pq Li SourcesIncomplete No or Li QueryChanged .
 After the requests the hold and both source lists are read once.
-The result is that record with
+The result is that record, or only the hold's id when the record cannot be
+read, with
 .Li userSources ,
 .Li siteSources ,
 .Li effective ,
@@ -994,11 +995,23 @@ The person must be in the list with the same directory id and address, and a
 complete read must show the mailbox absent; a source present already, or one
 with the address but other included sources, is refused
 .Pq Li SourceRefused .
+The plan shows the hold's status,
+.Li isEnabled ,
+.Li errors ,
+.Li contentQuery ,
+whether its description holds
+.Li naming.marker ,
+and each source with its
+.Li holdStatus .
 After approval the hold, its sources and the person are read again, and any
 change refuses
 .Pq Li HoldChanged .
 After the POST the hold is read again, with the same exit-4 reasons as
-.Cm hold create .
+.Cm hold create ,
+and
+.Li SourcesIncomplete
+for any source read before approval that the hold no longer holds as it was,
+listed or not.
 This is a write command; see
 .Sx WRITE SAFETY .
 Accepts:

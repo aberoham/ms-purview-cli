@@ -2964,8 +2964,10 @@ directory reads lie below `/v1.0/users`, outside the case routes: `ReadRoute::Us
 object id; `DirectoryKey` is a full address or a GUID, one path segment). They need the
 delegated permission `User.Read.All` (Docs; Observed). `ReadRoute::Groups` and
 `ReadRoute::Group` read the groups collection by mail and a single group by id with
-`GroupMember.Read.All` (Docs). No custodian, non-custodial or hold
-route exists, and no `PATCH`, `PUT` or `DELETE`.
+`GroupMember.Read.All` (Docs). No custodian or non-custodial route exists, and
+no `PATCH`, `PUT` or `DELETE`. The hold routes are `CreateHold` and
+`AddHoldUserSource` (PR 8.2, below) and the reads `LegalHolds`, `LegalHold`
+and `LegalHoldSources`.
 
 `ReadRoute`: list and get cases, searches and operations; the search's `custodianSources`,
 `noncustodialSources` and `additionalSources` (Docs, section 6.4); the search's

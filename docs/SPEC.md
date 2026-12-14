@@ -2055,8 +2055,10 @@ space, control or invisible character, `/`, `\`, `?`, `#`, `%`, `{` or `}`, and 
 `-`, so that an id can never read as an option. Settled after PR 8.0a (maintainer, 14
 December 2026): the hold id bound from a create's `201` answer must be a hyphenated GUID,
 the form observed (Observed, PR 8.0a; `HoldId::is_hyphenated_guid`). Any other id is
-treated like an unreadable answer: no source is sent, the command exits 4 with
-`SourcesIncomplete`, and the id is shown only if it passes `HoldId::parse`.
+treated like an unreadable answer: no source is sent, nothing is read back, the command
+exits 4 with `SourcesIncomplete`, and the id is never shown. The reason says that whether
+a hold was created, and what it holds, is not known, and gives `hold list` (with the
+signed-in account) and then `hold get` to check under the release rule.
 `HoldId::parse` itself stays opaque for reads (`hold list`, `hold get`, `--hold-id`), so
 that existing holds of any safe form stay readable. A
 hold id printed in a command goes through `shell_word` (`commands/operation.rs`), as other
@@ -2380,10 +2382,13 @@ Places one hold policy and adds every named source to it under one approval.
   description on the final read that does not hold exactly the hold list written
   (`SourcesUnverified`; Graph's limit on a description's length is not documented, and the
   tool sets none). With that reason the result does not advise `hold source add`, which
-  works only from the list, and says to add a missing mailbox in the Purview portal, unless
-  the query also differs (`QueryChanged`), when it gives only the release rule
-  (`RELEASE_ADVICE`, "Replacing a hold" below). A
-  create answer whose id is not a hyphenated GUID is reported without the id. The pending
+  works only from the list. It says to add a missing mailbox in the Purview portal only
+  when the policy read back has `isEnabled` `true` and the query is the one sent; when the
+  query differs (`QueryChanged`) it gives only the release rule (`RELEASE_ADVICE`,
+  "Replacing a hold" below), and for a hold that reads disabled, or whose `isEnabled`
+  cannot be read, it gives neither. A create answer whose id is not a hyphenated GUID is
+  reported without the id, and the hold is not said to hold anything or nothing, since it
+  was not read back. The pending
   states are allowed because the hold may take up to 24 hours (Docs); the result says so,
   and gives `purview hold get <case-id> --hold-id=<hold-id>` to check it later. Exit 0
   therefore means nothing reads as failed, not that the hold is effective.
@@ -5534,8 +5539,10 @@ eDiscovery").
   source add` alike, or `--yes`. `--dry-run`, `--expect-digest`, `--no-write` and the
   read-only refusal apply as to every write.
 - A series that stops part way leaves a hold with some of its sources: it holds those, and
-  the result says which are missing. `hold source add` adds them from the hold list; `hold
-  release` removes the whole hold.
+  the result says which are missing. `hold source add` adds them from the hold list. `hold
+  release` removes the whole hold, and only under the release rule ("Replacing a hold"
+  below): not before a replacement made with `hold create` is verified, unless `hold get`
+  shows the hold holding no source.
 
 **Rules for releasing a hold** (`hold release`).
 

@@ -252,10 +252,10 @@ auth status --verbose` logs the request on standard error.
 - **Exit 4 from `hold create` with no source sent, and no `resume`**:
   Graph's answer to the create gave no usable hold id, or an id that is not
   a hyphenated GUID. No source request was sent and the hold was not read
-  back. A hold may exist that holds nothing: `purview hold list <case>`
-  lists the case's holds; check any with the planned name with
-  `purview hold get <case> --hold-id=<id>`, and follow the release rule
-  below.
+  back, so whether a hold was created, and what it holds, is not known.
+  `purview --account=<you> hold list <case>` lists the case's holds; check
+  any with the planned name with `purview hold get <case> --hold-id=<id>`,
+  and follow the release rule below.
 - **`QueryChanged` from `hold create` with no source sent**: Graph's answer
   to the create gave its hold id but a query other than the one sent. No
   source request was sent. The hold was read back by that id, and the
@@ -285,8 +285,11 @@ auth status --verbose` logs the request on standard error.
   From `hold create`, or from `hold source add` after its POST,
   `SourcesUnverified` means the description read back does not hold the hold
   list written or planned against, so `hold source add` cannot add to the
-  hold: add any missing mailbox in the Purview portal, unless the result also
-  gives `QueryChanged`. With `QueryChanged`, follow the release rule above.
+  hold. When the hold read back has `isEnabled` true and the result gives no
+  `QueryChanged`, the result advises adding any missing mailbox in the
+  Purview portal; it gives no such advice for a hold that reads disabled or
+  whose `isEnabled` cannot be read. With `QueryChanged`, follow the release
+  rule above.
   A source reads `notApplied` while the hold is pending, which is not a
   reason; a hold may take up to 24 hours to apply. Read it again later with
   the result's `resume` command.

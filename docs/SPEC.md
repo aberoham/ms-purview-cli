@@ -2357,8 +2357,10 @@ Places one hold policy and adds every named source to it under one approval.
   `{hold}` is bound, the answer's `contentQuery` is compared with the one sent (no query,
   by the rule above, when none was sent); a mismatch stops the series there, with no source request
   sent, and exits 4 with `QueryChanged` and the hold's id, so that no source is placed
-  under a policy other than the one approved. The hold then exists with no sources; it
-  holds nothing, and `hold release` removes it.
+  under a policy other than the one approved. The hold then exists with no source sent;
+  the result gives the release rule (`RELEASE_ADVICE`, "Replacing a hold" below), under
+  which a hold is removed without a replacement only once `hold get` shows it holding no
+  source.
 - **Result.** The policy as read once after the series, with `sourceOutcomes` as for
   `search create`: `{"source": "mailbox #1", "sent", "status"?, "code"?, "readBack",
   "holdStatus"}`, and `effective`. `holdStatus` and every state below come from that read,
@@ -2378,7 +2380,9 @@ Places one hold policy and adds every named source to it under one approval.
   description on the final read that does not hold exactly the hold list written
   (`SourcesUnverified`; Graph's limit on a description's length is not documented, and the
   tool sets none). With that reason the result does not advise `hold source add`, which
-  works only from the list, and says to add a missing mailbox in the Purview portal. A
+  works only from the list, and says to add a missing mailbox in the Purview portal, unless
+  the query also differs (`QueryChanged`), when it gives only the release rule
+  (`RELEASE_ADVICE`, "Replacing a hold" below). A
   create answer whose id is not a hyphenated GUID is reported without the id. The pending
   states are allowed because the hold may take up to 24 hours (Docs); the result says so,
   and gives `purview hold get <case-id> --hold-id=<hold-id>` to check it later. Exit 0
@@ -2400,7 +2404,10 @@ its own approval, as `search source add` does for a search (section 3.5).
   records: no query (`hold create`'s rule) when the list records none, or a string whose SHA-256 is the
   list's `query` digest. Otherwise the command refuses (`HoldNotAddable`), because the hold
   no longer holds what its plan said (its query was changed in the portal, or a query
-  was added or removed), or is not holding at all.
+  was added or removed), or reads disabled. A disabled hold is not said to hold nothing:
+  a release can be asynchronous or partial (Docs), so the message says only that it reads
+  disabled (or that `isEnabled` cannot be read) and that whether it still preserves
+  content is not confirmed.
 - It refuses a source not in the list, one already present, one whose `sourceCheck` reads
   `conflicting` (a user source with the listed address but other `includedSources`, or a
   listed OneDrive given as a user source's `siteWebUrl`; Graph
@@ -2463,11 +2470,8 @@ Deletes one hold policy, which releases every mailbox and site in it (Docs).
   information) and, when the hold carries a hold list, whether the scope equals it. When the
   case's hold list, already read to find `--hold-id`, shows any other hold, the plan always
   warns, whatever that hold's status reads (a hold whose series stopped part way reads
-  `Success` and enabled with only its first sources): "If another hold in this case replaces
-  this one, release this one only once `hold get` shows the other hold effective, with no
-  query or a query you have compared with this one's, and its source check shows every
-  listed source present and no other, and its list covers every location this hold should
-  keep." It counts the other holds that do not read
+  `Success` and enabled with only its first sources) and gives the release rule,
+  `RELEASE_ADVICE` ("Replacing a hold" below). It counts the other holds that do not read
   `Success` and enabled, by id. The warning is advisory, as "Replacing a hold" below says.
   The warnings of section 6.10 follow.
 - **Untrusted text in the plan.** Every string in the plan's `preflight` that comes from the
@@ -2542,10 +2546,13 @@ Deletes one hold policy, which releases every mailbox and site in it (Docs).
 
 `case close` keeps refusing a case with any hold, custodian or non-custodial source
 (`CaseHasHolds`), because closing a case turns its holds off (Docs), which would release
-them without this command's checks. Once phase 8 ships, its message names `purview hold
-release <case-id> --hold-id=<id>` for each hold, at most ten, with the count of the rest,
-each id through `shell_word`, and the Purview portal for custodians and non-custodial
-sources. `case::hold_counts` keeps the ids of the holds it reads for this and runs each
+them without this command's checks. Built (PR 8.2): its message gives the counts, says the
+tool closes only a case with none of them, and that releasing a hold, or removing a
+custodian or data source and so its hold, is the case owner's decision, under the release
+rule (`RELEASE_ADVICE`, "Replacing a hold" below); it instructs no removal. Designed for
+PR 8.3: the message also names `purview hold release <case-id> --hold-id=<id>` for each
+hold, as the command that rule governs, at most ten, with the count of the rest, each id
+through `shell_word`. `case::hold_counts` keeps the ids of the holds it reads for this and runs each
 through `HoldId::parse` before it is printed; an id that is missing, not a string or
 refused by the parse is counted, never echoed, and the message then points to `purview
 hold list <case-id>` for it.
@@ -2554,15 +2561,22 @@ hold list <case-id>` for it.
 (`DELETE …/userSources/{id}` and `…/siteSources/{id}`, Docs), but each would add another
 `DELETE` to the allow list, the hold list would no longer match the sources and could not be
 corrected (a description update is a `PATCH`), and a mistaken removal starts the same delay
-hold as a release. A hold that names a wrong source is replaced: create the correct hold,
-check it with `hold get`, and release the old one only once the new one shows
-`effective: true` (`Success`, enabled, no errors, every source `applied`), a query that
-keeps at least what the old one kept (a hold with no query, by `hold create`'s rule, keeps everything;
-the tool does not compare two queries, so a query on either hold is the operator's
-comparison), a `sourceCheck` with every listed source `present` and no source
-the list does not hold, and a list that covers every location the old hold should have
-kept, compared by the operator from the two `hold get` documents. A create that stopped
-part way, with one source applied, does not qualify, however `effective` reads. The tool
+hold as a release. A hold that names a wrong source is replaced, under one rule that every
+plan, result and reason of the hold writes gives (`RELEASE_ADVICE` in
+`commands/hold_write.rs`, and `CaseHasHolds` from `case close`): never release or remove a
+hold before a replacement is verified. The replacement is made with `hold create`, so that
+its hold list can be checked; one made any other way cannot be verified by this tool, and
+releasing the old hold then is the case owner's decision on their own checks. The
+replacement must read `effective: true` in `hold get` (`Success`, enabled, no errors, every
+source `applied`), with a `sourceCheck` that is not `null`, shows every listed source
+`present` and no source the list does not hold, and whose `query` reads `matches` (`null`
+only for a hold with no query; `changed` or `unreadable` fail); its list must cover every
+location the old hold should have kept, and its query keep at least what the old one kept
+(a hold with no query keeps everything; the tool does not compare two queries, so this is
+the operator's comparison from the two `hold get` documents). A create that stopped part
+way, with one source applied, does not qualify, however `effective` reads. Only a hold
+that `hold get` shows holding no source may be removed in the Purview portal without a
+replacement. The tool
 does not enforce this order; the release plan always warns when the case holds another
 hold (above).
 `effective` is the policy's own report: the tool cannot show that every item stayed

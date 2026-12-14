@@ -987,6 +987,11 @@ reads it again.
 .Pp
 Every release or removal advice, in a plan or a result, is one rule: never
 release or remove a hold before a replacement is verified.
+The replacement is made with
+.Cm hold create ,
+so that its hold list can be checked; one made any other way cannot be
+verified by this tool, and releasing the old hold then is the case owner's
+decision on their own checks.
 The replacement must read
 .Li effective
 true in
@@ -4385,7 +4390,10 @@ Choose another
 .Fl -name .
 .It Li HoldNotAddable
 .Cm hold source add :
-the hold is not enabled, or its query is not the one its hold list records.
+the hold reads disabled, or its
+.Li isEnabled
+cannot be read, which does not show that it no longer preserves content; or
+its query is not the one its hold list records.
 .It Li HoldNotFound
 No hold policy in the case has that id
 .Pq or, for Ar HOLD , No that exact display name ;

@@ -244,8 +244,9 @@ auth status --verbose` logs the request on standard error.
   active, its hold list could not be read in full, or the directory no longer
   gave a `--person` as planned. Nothing was sent; run the command again.
 - **`HoldNotAddable`, `HoldChanged` and `HoldScopeUnverified`** (`hold source
-  add`): the hold is disabled, or its query is not the one its hold list
-  records; the case is no longer active, or the hold, its sources or the person's directory record changed
+  add`): the hold reads disabled (or its `isEnabled` cannot be read), which
+  does not show that it no longer preserves content, or its query is not the
+  one its hold list records; the case is no longer active, or the hold, its sources or the person's directory record changed
   between the plan and approval (run the command again); or a source of the
   hold has a shape the tool cannot read. Nothing was sent.
 - **Exit 4 from `hold create` with no source sent, and no `resume`**:
@@ -260,16 +261,20 @@ auth status --verbose` logs the request on standard error.
   source request was sent. The hold was read back by that id, and the
   result's `resume` gives the `purview hold get` command that reads it
   again. Follow the release rule below.
-- **The release rule** for every hold the tool reports on: never release or remove a hold before a replacement is verified. The
-  replacement must read `effective: true` in `purview hold get` (`Success`,
-  enabled, no errors, every source applied), with a `sourceCheck` that is not
-  null, shows every listed source present and no source its list does not
-  hold, and whose `query` reads `matches` (`null` only for a hold with no
-  query; `changed` or `unreadable` fail); its sources must cover every location the old
-  hold should keep, and its query must keep at least what the old one kept,
-  which you compare yourself. A create that stopped part way does not
-  qualify. Only a hold that `purview hold get` shows holding no source may be
-  removed in the Purview portal without a replacement.
+- **The release rule** for every hold the tool reports on: never release or
+  remove a hold before a replacement is verified. The replacement is made with
+  `purview hold create`, so that its hold list can be checked; one made any
+  other way cannot be verified by this tool, and releasing the old hold then
+  is the case owner's decision on their own checks. The replacement must read
+  `effective: true` in `purview hold get` (`Success`, enabled, no errors,
+  every source applied), with a `sourceCheck` that is not null, shows every
+  listed source present and no source its list does not hold, and whose
+  `query` reads `matches` (`null` only for a hold with no query; `changed` or
+  `unreadable` fail); its sources must cover every location the old hold
+  should keep, and its query must keep at least what the old one kept, which
+  you compare yourself. A create that stopped part way does not qualify. Only
+  a hold that `purview hold get` shows holding no source may be removed in the
+  Purview portal without a replacement.
 - **Exit 4 from `hold create` or `hold source add`**: the requests were sent,
   and the read after them gives reasons: `SourcesIncomplete` (a mailbox is
   missing; the result advises `purview hold source add` only when a complete

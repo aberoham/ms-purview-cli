@@ -164,7 +164,8 @@ When the requester names the people, search only them:
 Place a hold only when a person has asked for one for a named matter, and
 show them the dry-run plan first. A hold keeps content, including items users
 delete, until it is released, and the tool cannot release it, change its
-query or remove a source; a mistaken hold is replaced in the Purview portal.
+query or remove a source; a mistaken hold is replaced under the release rule
+below, with `purview hold create`.
 
 - `purview hold create <case> --person ADDRESS... --dry-run` plans a hold on
   those people's mailboxes; add `search create`'s query flags (`--term`,
@@ -186,14 +187,17 @@ query or remove a source; a mistaken hold is replaced in the Purview portal.
   description read back no longer holds the hold list, so `hold source add`
   cannot add to it; add a missing mailbox in the portal, unless `QueryChanged`
   is also given).
-- The release rule, which every hold result repeats: never release or
-  remove a hold before a replacement is verified. The replacement must read
-  `effective: true` in `purview hold get` (`Success`, enabled, no errors,
-  every source applied), with a `sourceCheck` that is not null, shows every
-  listed source present and no source its list does not hold, and whose
-  `query` reads `matches` (`null` only for a hold with no query; `changed` or
-  `unreadable` fail); its sources must cover every location the old hold should keep,
-  and its query must keep at least what the old one kept, which you compare
+- The release rule, which every hold result repeats: never release or remove a
+  hold before a replacement is verified. The replacement is made with `purview
+  hold create`, so that its hold list can be checked; one made any other way
+  cannot be verified by this tool, and releasing the old hold then is the case
+  owner's decision on their own checks. The replacement must read `effective:
+  true` in `purview hold get` (`Success`, enabled, no errors, every source
+  applied), with a `sourceCheck` that is not null, shows every listed source
+  present and no source its list does not hold, and whose `query` reads
+  `matches` (`null` only for a hold with no query; `changed` or `unreadable`
+  fail); its sources must cover every location the old hold should keep, and
+  its query must keep at least what the old one kept, which you compare
   yourself. A create that stopped part way does not qualify. Only a hold that
   `purview hold get` shows holding no source may be removed in the Purview
   portal without a replacement.

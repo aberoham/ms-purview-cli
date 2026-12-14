@@ -4,7 +4,7 @@
 
 use crate::error::{PurviewError, Result};
 use crate::model::wire::{CaseRecord, OperationRecord, OperationStatus, SearchRecord};
-use crate::routes::{CaseId, HoldId, OperationId, SearchId};
+use crate::routes::{CaseId, HoldId, OperationId, ReviewSetId, SearchId};
 
 /// A `<case>` argument: a case id, or else an exact display name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +81,45 @@ impl HoldKey {
         if text.trim().is_empty() {
             return Err(PurviewError::message(
                 "<hold> was given an empty value; pass a hold id or its exact display name",
+            ));
+        }
+        Ok(Self::IdOrName(text.to_owned()))
+    }
+}
+
+/// How `review-set get` names a review set (`docs/SPEC.md` section 3.5).
+/// Either way it is found in the case's review-set list before any read of
+/// the set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewSetKey {
+    /// `--review-set-id`: matches a review set's `id` only, never a name.
+    Id(ReviewSetId),
+    /// `<review-set>`: one review set's `id` or one review set's exact
+    /// `displayName`, compared whole. The id observed was a hyphenated
+    /// GUID (Observed, `docs/api-notes.md`, "PR 10.0 (partial)"), but any
+    /// opaque id is accepted, so the text is kept as given.
+    IdOrName(String),
+}
+
+impl ReviewSetKey {
+    /// `--review-set-id ID`, refused unless `ReviewSetId::parse` accepts
+    /// it. The value is never repeated.
+    pub fn id(text: &str) -> Result<Self> {
+        ReviewSetId::parse(text).map(Self::Id).ok_or_else(|| {
+            PurviewError::message(
+                "--review-set-id is not a review set id: an id is 1 to 128 characters with no \
+                 white space, control or invisible character, none of / \\ ? # % { }, and no \
+                 leading -; 'purview review-set list <case>' lists the ids",
+            )
+        })
+    }
+
+    /// `<review-set>`, refused when blank.
+    pub fn id_or_name(text: &str) -> Result<Self> {
+        if text.trim().is_empty() {
+            return Err(PurviewError::message(
+                "<review-set> was given an empty value; pass a review set id or its exact \
+                 display name",
             ));
         }
         Ok(Self::IdOrName(text.to_owned()))

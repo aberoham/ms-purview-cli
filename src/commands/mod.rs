@@ -13,6 +13,7 @@ pub mod operation;
 pub mod parse;
 pub mod record;
 pub mod report;
+pub mod review_set;
 pub mod search;
 
 use std::io::Write;

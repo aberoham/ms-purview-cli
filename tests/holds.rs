@@ -1463,3 +1463,73 @@ async fn a_blank_marker_stops_both_hold_reads_before_sign_in() {
     }
     assert!(requests(&harness).await.is_empty());
 }
+
+#[tokio::test]
+async fn a_source_paging_link_to_the_hold_id_in_another_case_is_not_followed() {
+    let harness = signed_in().await;
+    // An opaque id may be case-sensitive: `holda` is not `HoldA`.
+    let id = "HoldA";
+    let other = hold_path("holda", "/userSources");
+    mount_hold(
+        &harness,
+        vec![hold(id, "Weekly")],
+        hold(id, "Weekly"),
+        json!({
+            "value": [user_source("u1", "alex@contoso.example")],
+            "@odata.nextLink": format!("{}{other}", harness.graph.uri()),
+        }),
+        page(vec![]),
+    )
+    .await;
+    mount(
+        &harness,
+        &other,
+        200,
+        page(vec![user_source("u9", "sam@contoso.example")]),
+    )
+    .await;
+    let run = harness
+        .run(&["--json", "hold", "get", CASE, "--hold-id", id])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(run.json()["results"].get("userSources").is_none());
+    assert!(
+        run.stderr()
+            .contains("could not read the hold's userSources"),
+        "{}",
+        run.stderr()
+    );
+    assert!(!paths(&requests(&harness).await).contains(&other));
+}
+
+#[tokio::test]
+async fn a_source_paging_link_with_a_guid_id_in_other_letter_case_is_followed() {
+    let harness = signed_in().await;
+    let id = "00000000-0000-4000-8000-0000000000bc";
+    let upper = hold_path(&id.to_uppercase(), "/userSources");
+    mount_hold(
+        &harness,
+        vec![hold(id, "Weekly")],
+        hold(id, "Weekly"),
+        json!({
+            "value": [user_source("u1", "alex@contoso.example")],
+            "@odata.nextLink": format!("{}{upper}", harness.graph.uri()),
+        }),
+        page(vec![]),
+    )
+    .await;
+    mount(
+        &harness,
+        &upper,
+        200,
+        page(vec![user_source("u2", "sam@contoso.example")]),
+    )
+    .await;
+    let run = harness
+        .run(&["--json", "hold", "get", CASE, "--hold-id", id])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let users = &run.json()["results"]["userSources"];
+    assert_eq!(users[0]["id"], "u1", "{users}");
+    assert_eq!(users[1]["id"], "u2", "{users}");
+}

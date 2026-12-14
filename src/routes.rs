@@ -35,6 +35,28 @@ pub struct OperationId(String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HoldId(String);
 
+/// A review set id, as Graph returns it. The one observed had the
+/// hyphenated GUID form (Observed, `docs/api-notes.md`, "PR 10.0
+/// (partial)"); the type still accepts any opaque text under `HoldId`'s
+/// rules: one path segment, never read as an option.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ReviewSetId(String);
+
+/// Whether `text` can stand as one opaque path segment: 1 to `max`
+/// characters with no white space, control or invisible character, none of
+/// `/ \ ? # % { }`, no leading `-`, and neither `.` nor `..`, which a path
+/// reads as navigation. Nothing is trimmed.
+fn is_opaque_segment(text: &str, max: usize) -> bool {
+    let refused = |c: char| {
+        c.is_whitespace()
+            || c.is_control()
+            || crate::kql::lexer::is_hidden(c)
+            || matches!(c, '/' | '\\' | '?' | '#' | '%' | '{' | '}')
+    };
+    let fits = !text.is_empty() && text.chars().count() <= max;
+    fits && !text.starts_with('-') && !text.chars().any(refused) && !matches!(text, "." | "..")
+}
+
 impl CaseId {
     /// The nil GUID, used only to spell the routes in `WriteRoute::ALL`.
     pub const NIL: Self = Self(Uuid::nil());
@@ -71,18 +93,21 @@ impl HoldId {
     /// given. `.` and `..` are refused, since a path reads them as
     /// navigation.
     pub fn parse(text: &str) -> Option<Self> {
-        let refused = |c: char| {
-            c.is_whitespace()
-                || c.is_control()
-                || crate::kql::lexer::is_hidden(c)
-                || matches!(c, '/' | '\\' | '?' | '#' | '%' | '{' | '}')
-        };
-        let fits = !text.is_empty() && text.chars().count() <= Self::MAX_LEN;
-        (fits
-            && !text.starts_with('-')
-            && !text.chars().any(refused)
-            && !matches!(text, "." | ".."))
-        .then(|| Self(text.to_owned()))
+        is_opaque_segment(text, Self::MAX_LEN).then(|| Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl ReviewSetId {
+    /// The longest id accepted, as for `HoldId`.
+    pub const MAX_LEN: usize = 128;
+
+    /// Accepts what `HoldId::parse` accepts, by the same rules.
+    pub fn parse(text: &str) -> Option<Self> {
+        is_opaque_segment(text, Self::MAX_LEN).then(|| Self(text.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -109,6 +134,12 @@ impl fmt::Display for OperationId {
 }
 
 impl fmt::Display for HoldId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl fmt::Display for ReviewSetId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
     }
@@ -206,6 +237,12 @@ pub enum ReadRoute {
     LegalHold(CaseId, HoldId),
     /// `…/{case}/legalHolds/{hold}/userSources` or `siteSources`
     LegalHoldSources(CaseId, HoldId, HoldSources),
+    /// `…/{case}/reviewSets` (Docs)
+    ReviewSets(CaseId),
+    /// `…/{case}/reviewSets/{set}`: one review set (Docs).
+    ReviewSet(CaseId, ReviewSetId),
+    /// `…/{case}/reviewSets/{set}/queries`: its saved queries (Docs).
+    ReviewSetQueries(CaseId, ReviewSetId),
     /// `/users`, filtered by `mail` (Observed, PR 7.0); needs
     /// `User.Read.All`.
     Users,
@@ -218,6 +255,21 @@ pub enum ReadRoute {
 }
 
 impl ReadRoute {
+    /// The positions in `segments` of opaque ids (`HoldId`, `ReviewSetId`),
+    /// which Graph may treat as case-sensitive (Assumption) and so are
+    /// compared exactly unless both are GUIDs (`same_opaque_id`); every
+    /// other segment is a route name, a GUID or a hexadecimal id, compared
+    /// ignoring ASCII case.
+    pub fn opaque_positions(&self) -> &'static [usize] {
+        match self {
+            Self::LegalHold(..)
+            | Self::LegalHoldSources(..)
+            | Self::ReviewSet(..)
+            | Self::ReviewSetQueries(..) => &[5],
+            _ => &[],
+        }
+    }
+
     /// The path segments below the Graph base, each encoded on its own when
     /// the URL is built.
     pub fn segments(&self) -> Vec<String> {
@@ -266,6 +318,11 @@ impl ReadRoute {
                 &hold.to_string(),
                 sources.segment(),
             ]),
+            Self::ReviewSets(case) => push(&[&case.to_string(), "reviewSets"]),
+            Self::ReviewSet(case, set) => push(&[&case.to_string(), "reviewSets", set.as_str()]),
+            Self::ReviewSetQueries(case, set) => {
+                push(&[&case.to_string(), "reviewSets", set.as_str(), "queries"])
+            }
             Self::Users | Self::User(_) | Self::Groups | Self::Group(_) => {}
         }
         segments
@@ -450,6 +507,61 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Whether two encoded segments name the same opaque id: equal exactly
+/// once percent-decoded, or, when both are GUIDs, equal ignoring ASCII
+/// case, as case GUIDs are. Hold and review set ids seen in field use were
+/// GUIDs (Observed, PR 8.0a and PR 10.0); whether Graph's paging links keep
+/// a GUID's letter case is not known (Assumption).
+fn same_opaque_id(mine: &str, theirs: &str) -> bool {
+    /// A GUID in its hyphenated 8-4-4-4-12 form only: `Uuid::parse_str`
+    /// also accepts 32 bare hexadecimal digits, braces and a `urn:uuid:`
+    /// prefix, and an id of 32 hexadecimal digits (the form of an operation
+    /// id) stays exact.
+    fn is_hyphenated_guid(text: &str) -> bool {
+        text.len() == 36
+            && text.char_indices().all(|(at, c)| match at {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    }
+
+    match (percent_decode(mine), percent_decode(theirs)) {
+        (Some(mine), Some(theirs)) => {
+            mine == theirs
+                || (is_hyphenated_guid(&mine)
+                    && is_hyphenated_guid(&theirs)
+                    && mine.eq_ignore_ascii_case(&theirs))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `next`, a paging link, has the path of `own`, the URL `route`
+/// was read from: the same number of segments, each opaque id of `route`
+/// the same by `same_opaque_id`, and every other segment equal ignoring
+/// ASCII case.
+pub fn same_list_path(route: &ReadRoute, own: &Url, next: &Url) -> bool {
+    let (Some(own), Some(next)) = (own.path_segments(), next.path_segments()) else {
+        return false;
+    };
+    let (own, next): (Vec<&str>, Vec<&str>) = (own.collect(), next.collect());
+    if own.len() != next.len() {
+        return false;
+    }
+    let offset = own.len().saturating_sub(route.segments().len());
+    let exact = route.opaque_positions();
+    own.iter()
+        .zip(&next)
+        .enumerate()
+        .all(|(index, (mine, theirs))| {
+            if index >= offset && exact.contains(&(index - offset)) {
+                same_opaque_id(mine, theirs)
+            } else {
+                mine.eq_ignore_ascii_case(theirs)
+            }
+        })
+}
+
 /// The URL of `segments` below `base`, each segment percent-encoded on its
 /// own, with `query` appended. A segment that would navigate (`.` or `..`)
 /// or is empty is refused, so no id can address another path.
@@ -566,6 +678,7 @@ mod tests {
         let search = SearchId::parse(SEARCH).unwrap();
         let operation = OperationId::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAA0001").unwrap();
         let hold = HoldId::parse("hold:1+2").unwrap();
+        let set = ReviewSetId::parse("set:1+2").unwrap();
         let prefix = "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases";
         for (route, tail) in [
             (ReadRoute::Cases, String::new()),
@@ -614,9 +727,109 @@ mod tests {
                 ReadRoute::LegalHoldSources(case, hold, HoldSources::Site),
                 format!("/{CASE}/legalHolds/hold:1+2/siteSources"),
             ),
+            (ReadRoute::ReviewSets(case), format!("/{CASE}/reviewSets")),
+            (
+                ReadRoute::ReviewSet(case, set.clone()),
+                format!("/{CASE}/reviewSets/set:1+2"),
+            ),
+            (
+                ReadRoute::ReviewSetQueries(case, set),
+                format!("/{CASE}/reviewSets/set:1+2/queries"),
+            ),
         ] {
             let url = build_url(&base(), &route.segments(), &Query::new()).unwrap();
             assert_eq!(url.as_str(), format!("{prefix}{tail}"), "{route:?}");
+        }
+    }
+
+    #[test]
+    fn paging_paths_compare_opaque_ids_exactly_and_names_ignoring_case() {
+        let case = CaseId::parse(CASE).unwrap();
+        let set = ReviewSetId::parse("SetA:1").unwrap();
+        let route = ReadRoute::ReviewSetQueries(case, set.clone());
+        let own = build_url(&base(), &route.segments(), &Query::new()).unwrap();
+        let link = |path: &str| Url::parse(&format!("https://graph.microsoft.com{path}")).unwrap();
+        let tail = format!("security/cases/ediscoveryCases/{CASE}/reviewSets");
+        for (path, same) in [
+            (format!("/v1.0/{tail}/SetA:1/queries"), true),
+            (format!("/v1.0/{tail}/SetA%3A1/queries"), true),
+            (
+                format!("/V1.0/{}/SetA:1/QUERIES", tail.to_uppercase()),
+                true,
+            ),
+            (format!("/v1.0/{tail}/seta:1/queries"), false),
+            (format!("/v1.0/{tail}/SETA:1/queries"), false),
+            (format!("/v1.0/{tail}/SetA:1/queries/x"), false),
+            (format!("/v1.0/{tail}/SetA:1"), false),
+        ] {
+            assert_eq!(same_list_path(&route, &own, &link(&path)), same, "{path}");
+        }
+        let hold = HoldId::parse("HoldA").unwrap();
+        let route = ReadRoute::LegalHoldSources(case, hold, HoldSources::User);
+        let own = build_url(&base(), &route.segments(), &Query::new()).unwrap();
+        let tail = format!("security/cases/ediscoveryCases/{CASE}/legalHolds");
+        assert!(same_list_path(
+            &route,
+            &own,
+            &link(&format!("/v1.0/{tail}/HoldA/userSources"))
+        ));
+        assert!(!same_list_path(
+            &route,
+            &own,
+            &link(&format!("/v1.0/{tail}/holda/userSources"))
+        ));
+        // An opaque id that is a GUID compares ignoring case, as a case
+        // GUID does; a GUID and a non-GUID never match.
+        let guid = "00000000-0000-4000-8000-0000000000ab";
+        for route in [
+            ReadRoute::ReviewSetQueries(case, ReviewSetId::parse(guid).unwrap()),
+            ReadRoute::LegalHoldSources(case, HoldId::parse(guid).unwrap(), HoldSources::Site),
+        ] {
+            let own = build_url(&base(), &route.segments(), &Query::new()).unwrap();
+            let mut upper = route.segments();
+            upper[5] = guid.to_uppercase();
+            let next = build_url(&base(), &upper, &Query::new()).unwrap();
+            assert!(same_list_path(&route, &own, &next), "{route:?}");
+            upper[5] = format!("{guid}x");
+            let next = build_url(&base(), &upper, &Query::new()).unwrap();
+            assert!(!same_list_path(&route, &own, &next), "{route:?}");
+        }
+        // 32 bare hexadecimal digits, which `Uuid::parse_str` reads as a
+        // GUID, and other GUID spellings stay exact.
+        for id in [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaa00ab",
+            "urn:uuid:00000000-0000-4000-8000-0000000000ab",
+        ] {
+            let route = ReadRoute::ReviewSetQueries(case, ReviewSetId::parse(id).unwrap());
+            let own = build_url(&base(), &route.segments(), &Query::new()).unwrap();
+            let mut upper = route.segments();
+            upper[5] = id.to_uppercase();
+            let next = build_url(&base(), &upper, &Query::new()).unwrap();
+            assert!(!same_list_path(&route, &own, &next), "{id}");
+        }
+        // A case GUID keeps comparing ignoring case. The GUID has letters,
+        // so that its upper-case form differs.
+        let lettered = "00000000-0000-4000-8000-0000000000ab";
+        let route = ReadRoute::ReviewSets(CaseId::parse(lettered).unwrap());
+        let own = build_url(&base(), &route.segments(), &Query::new()).unwrap();
+        let upper = lettered.to_uppercase();
+        assert_ne!(upper, lettered);
+        assert!(same_list_path(
+            &route,
+            &own,
+            &link(&format!(
+                "/v1.0/security/cases/ediscoveryCases/{upper}/reviewSets"
+            ))
+        ));
+        for route in [
+            ReadRoute::LegalHold(case, HoldId::parse("h").unwrap()),
+            ReadRoute::ReviewSet(case, set),
+        ] {
+            let position = route.opaque_positions()[0];
+            assert!(matches!(
+                route.segments()[position].as_str(),
+                "h" | "SetA:1"
+            ));
         }
     }
 
@@ -707,12 +920,16 @@ mod tests {
             "--hold-id",
         ] {
             assert!(HoldId::parse(bad).is_none(), "{bad:?}");
+            assert!(ReviewSetId::parse(bad).is_none(), "{bad:?}");
         }
         let longest = "a".repeat(HoldId::MAX_LEN);
         assert!(HoldId::parse(&longest).is_some());
         assert!(HoldId::parse(&format!("{longest}a")).is_none());
+        assert!(ReviewSetId::parse(&longest).is_some());
+        assert!(ReviewSetId::parse(&format!("{longest}a")).is_none());
         for good in [CASE, "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001", "a-b", "A.b"] {
             assert_eq!(HoldId::parse(good).unwrap().as_str(), good);
+            assert_eq!(ReviewSetId::parse(good).unwrap().as_str(), good);
         }
     }
 

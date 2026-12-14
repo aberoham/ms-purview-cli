@@ -13,6 +13,7 @@ the binary has `purview version`, `purview auth login` (device code, or
 `--browser`), `auth refresh`, `auth status`, `auth list` and `auth logout`,
 `case list`, `case get`, `case record`, `case create`, `search list`, `search get`,
 `hold list`, `hold get` (with `--hold-id`),
+`review-set list`, `review-set get` (with `--review-set-id`),
 `case close`, `search create` (with `--person`, `--team`, `--with-onedrive` and
 `--site`), `search source add`, `estimate`, `report`, `export create` (with
 `--format msg|pst`), `export index`, `export read`,
@@ -29,17 +30,20 @@ framework (`src/safety.rs`) with `--yes`, `--dry-run` and `--no-write`. Do not a
 stubs for commands that a later pull request owns.
 
 The tool never places, changes or releases a hold (`hold list` and `hold
-get` only read), never deletes or reopens a case, and sends a Purview write only after a plan has been approved
+get` only read), never creates, adds to or exports a review set
+(`review-set list` and `review-set get` only read), never deletes or reopens a case, and sends a Purview write only after a plan has been approved
 (`docs/SPEC.md` section 6). Keep it that way unless a change introduces a
 reviewed design.
 
 `docs/SPEC.md` phases 8 (holds: place, with or without a query, add listed
 sources, release), 9 (`export create --format pst`) and 10 (review sets:
 list, create, add a search, export) are such designs, written for review.
-PR 8.1 (`hold list` and `hold get`, read-only) and PR 9.1 (`export create
---format`, in report-only mode) are built; the writes of PR 8.2 and 8.3, PR
+PR 8.1 (`hold list` and `hold get`, read-only), PR 9.1 (`export create
+--format`, in report-only mode) and PR 10.1 (`review-set list` and
+`review-set get`, read-only) are built; the writes of PR 8.2 and 8.3, PR
 9.0 (the live check of a PST export made by the tool, which would lift the
-report-only rule) and all of phase 10 are not. Until a pull request
+report-only rule), PR 10.0 (the live check of review sets) and the writes
+of phase 10 are not. Until a pull request
 implements one, the rules in this file describe the tool. The phase 8 write pull requests change this
 paragraph, the write allow list below and `SKILL.md`'s "Never place holds".
 
@@ -194,6 +198,30 @@ run with `python3`.
   `scope`/`scopeReason`, `sourceCheck` and `effective`/`effectiveReasons`
   from `src/holds.rs`. `QUERY` and the human `Query` read `(unreadable)`
   for a `contentQuery` that is neither a string nor `null`.
+- `src/commands/review_set.rs` is `review-set list` and `review-set get`,
+  read-only (`docs/SPEC.md` section 3.5, phase 10, PR 10.1), modelled on
+  `hold.rs`. `review-set list` reads `ReadRoute::ReviewSets` through
+  `list_partial`; a list that stops early is exit 4 with `ListIncomplete`,
+  a first page that fails the command's error. Columns `ID`, `NAME`,
+  `CREATED`, `MARKED` (`naming.marker` in the description, read before
+  sign-in, for information only). `resolve_review_set` finds a
+  `ReviewSetKey` (`model/valid.rs`: `--review-set-id`, an id only, or
+  `<review-set>`, one set's id or exact name) in the case's review-set list
+  read to its last page: a later page that fails or a list that stops
+  early, an entry with no non-empty string `id`, a matched id that
+  `ReviewSetId::parse` refuses, or (for `<review-set>`) an unreadable
+  `displayName` is `ReviewSetPrecheckFailed`; no match `ReviewSetNotFound`;
+  several `AmbiguousReviewSet` (ids and dates, never a name). The set is
+  read by id (`ReadRoute::ReviewSet`) and an answer with another id
+  refuses. `review-set get` then reads `ReadRoute::ReviewSetQueries` to its
+  last page and puts it on the record as `queries`, or warns (code and
+  status only) and removes the key. Every read drops Graph's message
+  (`without_graph_message`); a first page of the review-set list that
+  answers 400 naming a content search case (Observed, `docs/api-notes.md`)
+  keeps Graph's code and status with the fixed `NO_REVIEW_SETS` message
+  (`list_error`). The case and name-match notices are
+  written only after the last read. No `operations` key until PR 10.0
+  shows an operation's relationships can be read.
 - `src/holds.rs` is a hold's intended list and state: `HoldList` and
   `find` (`[[purview-hold-sources v1: …]]`, the entry format of
   `sources::Intended`, sites alone allowed, read only: rendering comes with
@@ -440,11 +468,11 @@ run with `python3`.
   as `redact::urls_in_text` detects one) is refused anywhere in a query,
   so `kql` never prints a URL and prints its JSON `kql` as given.
 - `src/model/wire.rs` holds the wire records (`CaseRecord`,
-  `SearchRecord`, `HoldRecord`, `OperationRecord` and its typed details), each read field
+  `SearchRecord`, `HoldRecord`, `ReviewSetRecord`, `OperationRecord` and its typed details), each read field
   by field from the JSON so that no field is required and a field of the
   wrong type is `None`; each keeps the JSON it came from in `raw`.
   `src/model/valid.rs` holds the validated inputs (`CaseKey`, `SearchKey`,
-  `HoldKey`,
+  `HoldKey`, `ReviewSetKey`,
   `CaseRef`, `SearchRef`, `PollTarget`). `src/model/requests.rs` holds the
   request bodies (`CreateCase`, `CreateSearch`); a search's
   `dataSourceScopes` is `AllTenantMailboxes`, which serialises only as
@@ -549,13 +577,16 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   read, each a `GET`, the directory reads `Groups`, `Group`, `Users` and `User` among them),
   `HoldId` (opaque, 1 to 128 characters, no white space, control or
   invisible character, `/ \ ? # % { }`, no leading `-`, never `.` or
-  `..`, nothing trimmed), `LegalHold` among the reads,
+  `..`, nothing trimmed), `ReviewSetId` (the same rules), `LegalHold`,
+  `ReviewSets`, `ReviewSet` and `ReviewSetQueries` among the reads,
   `WriteRoute` with `WriteRoute::ALL`, `Query` and
   `build_url`, which encodes each path segment on its own and refuses
   `.`, `..` and empty segments.
 - `src/graph.rs` is `GraphClient`, the only Graph transport: `get`,
   `get_page`, `list` (paging, with paging links to the collection's own
-  path only) and `list_partial` (the pages read before one failed or
+  path only, `routes::same_list_path`: a hold or review set id that is
+  not a GUID compared exactly, every other segment, GUIDs included,
+  ignoring ASCII case) and `list_partial` (the pages read before one failed or
   whose paging link was refused, with the failure, for reconciliation
   and for reads that report how far a list was read), the origin and base-path check on every
   request and paging link, the retry loop of `docs/SPEC.md` section 4.3
@@ -655,7 +686,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   preflight's named shape through `estimate`; `tests/closes.rs` runs `case close` the same way (flow
   8); `tests/holds.rs` runs `hold list` and `hold get` (the lookup and id
   pinning, the scope, the source check, `effective`, and the wrapping in
-  both and in `search get`); `tests/records.rs` runs `case record` with a data directory holding
+  both and in `search get`); `tests/review_sets.rs` runs `review-set list`
+  and `review-set get` the same way (the lookup and id pinning, the saved
+  queries, and the wrapping); `tests/records.rs` runs `case record` with a data directory holding
   a hand-written `manifest.json` and an estimate zip built in the test; `tests/actions.rs` runs `estimate` and `operation get
   --check` against the mock Graph and a mock download origin (flows 3, 4
   and 5); `tests/reports.rs` runs `report` the same way, and
@@ -793,7 +826,8 @@ check whether the other repository needs the same fix.
   estimate's Settings file; otherwise the key is absent from an estimate's
   record), and the three source lists that `search get` adds under Graph's
   navigation property names, replacing any list Graph sent inline, when
-  the list reached its last page; otherwise the key is removed. `hold get`
+  the list reached its last page; otherwise the key is removed.
+  `review-set get` adds `queries` by the same rule. `hold get`
   adds `userSources` and `siteSources` by the same rule, and `scope` (with
   `scopeReason` when it is `null`), `sourceCheck` (when the description
   holds a hold list; `null` when it holds a malformed one) and

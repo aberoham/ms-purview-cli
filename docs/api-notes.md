@@ -1152,3 +1152,59 @@ In field use of v0.9.0, on one consenting mailbox:
 - How `holdStatus` and the policy's `status` change over the 24 hours Microsoft allows is
   still being observed, as are the `DELETE` and the search-source read in the same case.
   (Not checked)
+
+### PR 10.0 (partial): a review set, adds and their operations
+
+In field use of v0.9.0, in a case made for the check (each point Observed unless labelled
+otherwise):
+
+- `POST …/{case}/reviewSets` answered `201 Created` with the review set's record. The id
+  had the hyphenated GUID form (8-4-4-4-12). `createdBy.user` carried an object id, a
+  display name and a user principal name, and `createdBy.application` the app
+  registration. The `201` body held no `size`.
+- The create's `Location` header named a host outside Graph's origin, in OData key form,
+  as a hold's create did (PR 8.0a).
+- `POST …/reviewSets/{set}/addToReviewSet` answered `202 Accepted` with an empty body and a
+  `Location` on Graph's origin, path
+  `/v1.0/security/cases/ediscoverycases('<case>')/operations('<op>')`: the case segment in
+  lower case, in OData key form.
+- The add's operation read `running` at once and `succeeded` within minutes. Its record
+  had `action` `addToReviewSet`, `additionalDataOptions`, `itemsToInclude`,
+  `cloudAttachmentVersion` and `documentVersion` (both `latest`), `createdBy` (a user with
+  an object id; `application` `null`), and `reportFileMetadata` naming a file on a host
+  that matches the download host pattern of `docs/SPEC.md` section 4.7.
+- While the operation ran, `reviewSet` and `search` read `null`; the finished record had
+  neither key. Every way tried to read them was refused with `400`: `$expand=reviewSet,search`
+  and `$select` of either (no such property on `caseOperation`), a type-cast path segment
+  with or without `$expand`, and the relationship as a path segment after the cast
+  ("Specified HTTP method is not allowed"). So an add's review set and search cannot be
+  read back from its operation through Graph v1.0 as tried. (Derived)
+- Graph accepts an add to a review set while another add to it is still running; each was
+  answered `202`.
+- An add with `itemsToInclude` `searchHits,partiallyIndexed` succeeded with one report
+  file.
+- An add with `additionalDataOptions` `linkedFiles,messageConversationExpansion`, on a
+  search limited to email, was accepted with `202` and finished `failed` with `resultInfo`
+  `null` and no report file. The cause is not known.
+- An estimate of a search over one named mailbox, whose query was a `sent>=` and `sent<=`
+  range `AND kind:email`, finished `failed` at 0% with `resultInfo` `null` and no files.
+  The same range without `kind:email` succeeded with its collection complete. The cause is
+  not known.
+- `POST …/reviewSets/{set}/export` answered `202 Accepted` with an empty body and a
+  `Location` on Graph's origin with the path
+  `/v1.0/security/cases/ediscoverycases('<case>')/operations('<op>')`, not under the
+  `/v1.0/compliance/ediscovery/` path of Microsoft's documented example.
+- Not yet observed: the export operation's completion and fields (`outputName`,
+  `exportFileMetadata`, `reviewSet`), the files and their layout, and a list of the review
+  set's saved queries.
+
+### PR 10.1: review-set reads
+
+In field use, before release:
+
+- In a case that is not an eDiscovery (Premium) case, `GET …/{case}/reviewSets` answered
+  `400 BadRequest` with the message "Cannot support review set operations in the content
+  search case". (Observed) `review-set list` on other cases answered normally. (Observed)
+  `review-set list` and `review-set get` therefore turn that answer into a fixed message
+  saying the case does not support review sets, keeping Graph's code and status and
+  printing none of Graph's text. (Derived)

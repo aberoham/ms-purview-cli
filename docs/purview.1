@@ -65,6 +65,13 @@
 .Ar CASE
 .Ar HOLD | Fl -hold-id Ar ID
 .Nm
+.Cm review-set list
+.Ar CASE
+.Nm
+.Cm review-set get
+.Ar CASE
+.Ar REVIEW_SET | Fl -review-set-id Ar ID
+.Nm
 .Cm search create
 .Fl -name Ar NAME
 .Op Fl -term Ar TEXT
@@ -342,7 +349,7 @@ and account metadata
 .It Em read
 Sends HTTP GET requests to Microsoft Graph or the Purview download host, plus
 token refreshes when needed
-.Pq Cm auth status , case list , case get , case record , search list , search get , hold list , hold get , operation list , operation get , download .
+.Pq Cm auth status , case list , case get , case record , search list , search get , hold list , hold get , review-set list , review-set get , operation list , operation get , download .
 .It Em write
 Runs read-only preflight checks, builds a plan, requires approval, and sends
 one HTTP POST to Microsoft Graph
@@ -352,8 +359,8 @@ one HTTP POST to Microsoft Graph
 .Pp
 .Nm
 never places, changes, or releases a legal hold, never adds custodians or
-non-custodial data sources, never deletes or reopens a case, and never prints
-authentication tokens.
+non-custodial data sources, never creates, adds to, or exports a review set,
+never deletes or reopens a case, and never prints authentication tokens.
 .Pp
 Command operands use three key forms:
 .Bl -tag -width Ds -compact
@@ -813,6 +820,59 @@ source reads
 .Li effective
 is the policy's own report, not what each workload has done; a hold can take
 up to 24 hours to apply (Docs).
+.It Cm review-set list Ar CASE
+List the review sets in
+.Ar CASE ,
+read to the last page.
+Table columns:
+.Li ID , NAME , CREATED , MARKED .
+.Li MARKED
+says whether the description holds
+.Li naming.marker ,
+for information only.
+JSON results are Graph's records as they came.
+A list that stops before its last page exits 4 with the entries read
+.Pq Li ListIncomplete .
+A case that does not support review sets, such as a content search case, fails
+with Graph's code and status and a fixed message saying so.
+Read-only: no command creates, adds to, or exports a review set.
+.It Cm review-set get Ar CASE Ar REVIEW_SET | Fl -review-set-id Ar ID
+Show one review set with its saved queries, read to the last page.
+.Fl -review-set-id
+matches a review set's id only, never a name;
+.Ar REVIEW_SET
+matches one review set's id or one review set's exact display name.
+Either way the review set is found in the case's full review-set list first:
+an entry that is not an object or whose id is not a non-empty string, a
+matched id that cannot be used in a request path, or, for
+.Ar REVIEW_SET ,
+a display name that cannot be read, or a list whose later page fails or that
+stops early, fails with
+.Li ReviewSetPrecheckFailed ;
+a first page that fails is Graph's error;
+no match fails with
+.Li ReviewSetNotFound ,
+and several with
+.Li AmbiguousReviewSet .
+Errors from these reads give Graph's code and HTTP status, never its message.
+A case that does not support review sets fails with Graph's code and status
+and a fixed message saying so.
+The review set is then read by its id, and an answer with another id is
+refused before anything more is read.
+Its saved queries are read next.
+A case or review set matched by name prints a notice with the id only after
+those reads.
+.Pp
+The JSON record gains
+.Li queries ,
+the saved queries as Graph gave them.
+A queries list that cannot be read to its last page is a warning, which gives
+the error's code and HTTP status or how many entries were read: the table
+shows its count as unknown or as
+.Dq N or more
+and lists no query, and the JSON leaves
+.Li queries
+out.
 .It Cm search create Ar CASE
 Create a search over every tenant mailbox
 .Pq Li dataSourceScopes: allTenantMailboxes
@@ -2434,6 +2494,8 @@ every format:
 .Cm case list ,
 .Cm search list ,
 .Cm operation list ,
+.Cm hold list ,
+.Cm review-set list ,
 .Cm download ,
 .Cm parse locations ,
 .Cm parse failures ,
@@ -3524,6 +3586,10 @@ an operation could not be read
 the hold list could not be read to its last page
 .Pq Li ListIncomplete .
 .It
+.Cm review-set list :
+the review-set list could not be read to its last page
+.Pq Li ListIncomplete .
+.It
 .Cm case record :
 a list could not be read to its last page
 .Pq Li ListIncomplete ,
@@ -3824,6 +3890,12 @@ More than one hold policy in the case matches
 .Pq several names, or one policy's id and another's name ;
 pass one id from the error message with
 .Fl -hold-id .
+.It Li AmbiguousReviewSet
+More than one review set in the case matches
+.Ar REVIEW_SET
+.Pq several names, or one set's id and another's name ;
+pass one id from the error message with
+.Fl -review-set-id .
 .It Li AmbiguousSearch
 More than one search in the case matches the display name; pass the search GUID
 from the error message or
@@ -4063,6 +4135,22 @@ without
 .Fl -resolve ;
 add
 .Fl -resolve .
+.It Li ReviewSetNotFound
+No review set in the case has that id
+.Pq or, for Ar REVIEW_SET , No that exact display name ;
+.Fl -review-set-id
+never matches a name.
+Check
+.Cm review-set list .
+.It Li ReviewSetPrecheckFailed
+.Cm review-set get
+could not find the review set with certainty: the case's review-set list
+stopped before its last page, or holds an entry that is not an object, has no
+usable id, or
+.Pq for Ar REVIEW_SET
+has a display name that cannot be read.
+Retry once reads succeed, or pass
+.Fl -review-set-id .
 .It Li ScopeNotAllowed
 An action's search has a
 .Li dataSourceScopes
@@ -4323,12 +4411,14 @@ including ordinary words in other languages.
 .It
 National clouds, the tenant-wide SharePoint and OneDrive scope
 .Pq Li allTenantSites ; No individual OneDrives and SharePoint sites are supported via named searches ,
-review sets, placing, changing or releasing legal holds, and deleting or
-reopening cases are not supported;
-.Cm hold list
+creating, adding to or exporting review sets, placing, changing or releasing
+legal holds, and deleting or reopening cases are not supported;
+.Cm hold list ,
+.Cm hold get ,
+.Cm review-set list
 and
-.Cm hold get
-only read them.
+.Cm review-set get
+only read holds and review sets.
 .El
 .Sh BUGS
 Report issues at

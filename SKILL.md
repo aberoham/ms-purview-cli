@@ -176,6 +176,21 @@ read the hold again before you rely on it. Pass
 `--wrap-untrusted`: hold errors, source addresses and URLs, and identity
 sets are wrapped.
 
+## Read review sets, never change them
+
+The tool has no command to create a review set, add to one or export one.
+Do not try another way: a review set cannot be deleted from its case and
+items cannot be removed from it (Docs).
+
+You may read review sets: `purview review-set list <case>` lists a case's
+review sets, and `purview review-set get <case> --review-set-id <id>` shows
+one with its saved queries under `queries`. `--review-set-id` matches ids
+only; a positional `<review-set>` also matches an exact name. A warning
+about the queries list means it is left out: read the review set again
+before you rely on it. Pass `--wrap-untrusted`: review set names and
+descriptions, saved queries' names and queries, and identity sets are
+wrapped.
+
 ## Name cases from the templates, and close them
 
 - Let the `naming` templates in `config.json` make case names, report and

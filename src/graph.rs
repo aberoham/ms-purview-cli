@@ -227,9 +227,9 @@ impl GraphClient {
     }
 
     /// Every page of a collection, following `@odata.nextLink` on the Graph
-    /// origin whose path is the collection's own, compared ignoring ASCII
-    /// case. It
-    /// stops at a repeated link and after `MAX_PAGES` pages, and says so in
+    /// origin whose path is the collection's own (`routes::same_list_path`:
+    /// a hold or review set id that is not a GUID exactly, every other
+    /// segment, GUIDs included, ignoring ASCII case). It stops at a repeated link and after `MAX_PAGES` pages, and says so in
     /// `Listing::stopped`.
     pub async fn list(
         &self,
@@ -267,7 +267,7 @@ impl GraphClient {
         let mut items = Vec::new();
         let mut url = self.url(route, query)?;
         let mut seen = std::collections::HashSet::new();
-        let own_path = url.path().to_ascii_lowercase();
+        let own = url.clone();
         for page_number in 0..MAX_PAGES {
             seen.insert(url.as_str().to_owned());
             let (value, next_link) = match self
@@ -312,7 +312,7 @@ impl GraphClient {
                         None,
                     ))
                 }
-                Some(next) if next.path().to_ascii_lowercase() != own_path => {
+                Some(next) if !crate::routes::same_list_path(route, &own, &next) => {
                     return Ok((
                         Listing {
                             items,

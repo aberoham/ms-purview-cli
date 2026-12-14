@@ -17,7 +17,7 @@ use crate::config::{self, AccountRecord, ClientConfig, Config};
 use crate::env::{Env, LoginWrite};
 use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, GraphSettings, DEFAULT_TIMEOUT, MAX_TIMEOUT_SECONDS};
-use crate::model::valid::{self, CaseKey, HoldKey, SearchKey};
+use crate::model::valid::{self, CaseKey, HoldKey, ReviewSetKey, SearchKey};
 use crate::output::{
     error_value, sanitize, sanitize_multiline, write_rows, OutputFormat, OutputOptions,
 };
@@ -212,6 +212,20 @@ Examples:
   purview hold get <case> <hold> --json"
     )]
     Hold(HoldArgs),
+    #[command(
+        name = "review-set",
+        about = "List and show the review sets in a case, read-only",
+        long_about = "\
+List and show the review sets in a case and their saved queries. Both \
+commands only read: nothing here creates a review set, adds to one or exports \
+one.",
+        after_help = "\
+Examples:
+  purview review-set list <case>
+  purview review-set get <case> --review-set-id <id>
+  purview review-set get <case> <review-set> --json"
+    )]
+    ReviewSet(ReviewSetArgs),
     #[command(
         about = "List and show a case's operations: estimates, item reports and exports",
         after_help = "\
@@ -1280,6 +1294,66 @@ Examples:
             help = "The hold's id; matches ids only, never a name"
         )]
         hold_id: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+struct ReviewSetArgs {
+    #[command(subcommand)]
+    command: ReviewSetCommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+enum ReviewSetCommand {
+    #[command(
+        about = "List the review sets in a case",
+        long_about = "\
+List every review set in a case, read to the last page: its id, name, \
+created date and whether its description holds naming.marker (for \
+information only). A list that stops before its last page exits 4 with the \
+entries read.",
+        after_help = "\
+Examples:
+  purview review-set list <case>
+  purview review-set list <case> --json"
+    )]
+    List {
+        #[arg(value_name = "CASE", help = CASE_HELP)]
+        case: String,
+    },
+    #[command(
+        about = "Show one review set, with its saved queries",
+        long_about = "\
+Show one review set: the set, read by its id, and its saved queries, read to \
+the last page. --review-set-id matches a review set's id only, never a name; \
+<review-set> matches one review set's id or one review set's exact display \
+name. Either way the review set is found in the case's full review-set list \
+first.
+
+--json prints Graph's record with the saved queries added as queries; a \
+queries list that cannot be read to its last page is a warning and is left \
+out.",
+        after_help = "\
+Examples:
+  purview review-set get <case> --review-set-id <id>
+  purview review-set get <case> <review-set> --json"
+    )]
+    Get {
+        #[arg(value_name = "CASE", help = CASE_HELP)]
+        case: String,
+        #[arg(
+            value_name = "REVIEW_SET",
+            help = "A review set id, or the review set's exact display name within the case",
+            required_unless_present = "review_set_id",
+            conflicts_with = "review_set_id"
+        )]
+        review_set: Option<String>,
+        #[arg(
+            long = "review-set-id",
+            value_name = "ID",
+            help = "The review set's id; matches ids only, never a name"
+        )]
+        review_set_id: Option<String>,
     },
 }
 
@@ -2967,6 +3041,9 @@ async fn run(
         Command::Hold(hold) => {
             read_command(env, output, globals, ReadCommand::hold(hold.command)?).await
         }
+        Command::ReviewSet(set) => {
+            read_command(env, output, globals, ReadCommand::review_set(set.command)?).await
+        }
         Command::Operation(operation) => {
             read_command(
                 env,
@@ -3732,6 +3809,8 @@ enum ReadCommand {
     SearchGet(CaseKey, SearchKey),
     HoldList(CaseKey),
     HoldGet(CaseKey, HoldKey),
+    ReviewSetList(CaseKey),
+    ReviewSetGet(CaseKey, ReviewSetKey),
     OperationList(CaseKey, commands::operation::ListFilters),
     OperationGet(
         CaseKey,
@@ -3749,12 +3828,14 @@ impl ReadCommand {
             Self::CaseList(_) => Some(commands::case::LIST_COLUMNS),
             Self::SearchList(_) => Some(commands::search::LIST_COLUMNS),
             Self::HoldList(_) => Some(commands::hold::LIST_COLUMNS),
+            Self::ReviewSetList(_) => Some(commands::review_set::LIST_COLUMNS),
             Self::OperationList(..) => Some(commands::operation::LIST_COLUMNS),
             Self::Download(_) => Some(commands::download::COLUMNS),
             Self::CaseGet(_)
             | Self::CaseRecord(..)
             | Self::SearchGet(..)
             | Self::HoldGet(..)
+            | Self::ReviewSetGet(..)
             | Self::OperationGet(..) => None,
         }
     }
@@ -3819,6 +3900,29 @@ impl ReadCommand {
                     }
                 };
                 Self::HoldGet(case, key)
+            }
+        })
+    }
+
+    fn review_set(command: ReviewSetCommand) -> Result<Self> {
+        Ok(match command {
+            ReviewSetCommand::List { case } => Self::ReviewSetList(CaseKey::parse(&case)?),
+            ReviewSetCommand::Get {
+                case,
+                review_set,
+                review_set_id,
+            } => {
+                let case = CaseKey::parse(&case)?;
+                let key = match (review_set, review_set_id) {
+                    (_, Some(id)) => ReviewSetKey::id(&id)?,
+                    (Some(set), None) => ReviewSetKey::id_or_name(&set)?,
+                    (None, None) => {
+                        return Err(PurviewError::message(
+                            "review-set get needs <review-set> or --review-set-id",
+                        ))
+                    }
+                };
+                Self::ReviewSetGet(case, key)
             }
         })
     }
@@ -3925,10 +4029,13 @@ async fn read_command(
         ReadCommand::CaseRecord(_, markdown) => Some(record_options(env, output, *markdown)?),
         _ => None,
     };
-    // `naming.marker`, shown by the hold commands for information, is read
-    // before sign-in as the write commands read it.
+    // `naming.marker`, shown by the hold and review-set commands for
+    // information, is read before sign-in as the write commands read it.
     let marker = match &command {
-        ReadCommand::HoldList(_) | ReadCommand::HoldGet(..) => {
+        ReadCommand::HoldList(_)
+        | ReadCommand::HoldGet(..)
+        | ReadCommand::ReviewSetList(_)
+        | ReadCommand::ReviewSetGet(..) => {
             let dir = configuration_dir(env)?;
             let stored = load_config(env, &dir)?;
             crate::naming::Naming::marker_from_config(&stored.extra)?
@@ -3964,6 +4071,12 @@ async fn read_command(
         ReadCommand::HoldList(case) => commands::hold::list(&mut session, case, &marker).await,
         ReadCommand::HoldGet(case, key) => {
             commands::hold::get(&mut session, case, key, &marker).await
+        }
+        ReadCommand::ReviewSetList(case) => {
+            commands::review_set::list(&mut session, case, &marker).await
+        }
+        ReadCommand::ReviewSetGet(case, key) => {
+            commands::review_set::get(&mut session, case, key, &marker).await
         }
         ReadCommand::OperationList(case, filters) => {
             commands::operation::list(&mut session, case, filters).await

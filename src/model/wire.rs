@@ -172,6 +172,31 @@ impl HoldRecord {
     }
 }
 
+/// A review set in a case (`ediscoveryReviewSet`, Docs).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ReviewSetRecord {
+    pub id: Option<String>,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub created_date_time: Option<DateTime<Utc>>,
+    pub created_by: Option<Value>,
+    pub raw: Value,
+}
+
+impl ReviewSetRecord {
+    pub fn from_value(value: Value) -> Option<Self> {
+        let object = value.as_object()?;
+        Some(Self {
+            id: text(object, "id"),
+            display_name: text(object, "displayName"),
+            description: text(object, "description"),
+            created_date_time: graph_time(field(object, "createdDateTime")),
+            created_by: field(object, "createdBy").cloned(),
+            raw: value,
+        })
+    }
+}
+
 /// A search in a case.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SearchRecord {

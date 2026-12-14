@@ -101,20 +101,6 @@ impl HoldId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-}
-
-impl ReviewSetId {
-    /// The longest id accepted, as for `HoldId`.
-    pub const MAX_LEN: usize = 128;
-
-    /// Accepts what `HoldId::parse` accepts, by the same rules.
-    pub fn parse(text: &str) -> Option<Self> {
-        is_opaque_segment(text, Self::MAX_LEN).then(|| Self(text.to_owned()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
 
     /// Whether the id is a hyphenated GUID (8-4-4-4-12 hexadecimal digits),
     /// the form a hold's id took in PR 8.0a (Observed). Only a create's
@@ -131,6 +117,20 @@ impl ReviewSetId {
     /// and the path template of a hold's source requests.
     pub fn nil() -> Self {
         Self(Uuid::nil().hyphenated().to_string())
+    }
+}
+
+impl ReviewSetId {
+    /// The longest id accepted, as for `HoldId`.
+    pub const MAX_LEN: usize = 128;
+
+    /// Accepts what `HoldId::parse` accepts, by the same rules.
+    pub fn parse(text: &str) -> Option<Self> {
+        is_opaque_segment(text, Self::MAX_LEN).then(|| Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 

@@ -3735,7 +3735,10 @@ design:
   items in the `.pst` whose key was read and is that key (`null` when not joined, and on
   `.msg` records); an item whose key could not be read is not counted, and
   the reason that reports it (`ItemsTooLarge` or `JoinKeyMissing` in `export index`,
-  `ItemsFailed` or `JoinKeyMissing` in `export read`) says the count may be short. It
+  `ItemsFailed` or `JoinKeyMissing` in `export read`) says the count may be short. The
+  pre-scan reads every item of the `.pst` whatever `--item` or `--immutable-id` selects, so
+  when a key it could not read belongs to an item the selection skips, `export read` warns
+  with the number of such items, naming no item, so a short `keyCopies` is never silent. It
   is a per-`.pst` number from the join, distinct from `--thread-dedup`'s `copies`, which
   counts repeats across the whole run. If PR 9.0 shows that a row's `Target path` gives
   the item's folder, rows and items are paired by folder first.
@@ -6403,7 +6406,8 @@ needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's choice af
   `docs/safety.md`, the Clap help, the manual page, `SKILL.md`) and the stderr advice.
 - Tests: rows of one key differing only in `immutableId` give `immutableId` `null`, and
   `--immutable-id` with either ID, or both together, selects their items with no
-  `SelectionUnmatched`; byte-identical output for `--jobs 1` and `--jobs 8`, with and without
+  `SelectionUnmatched`; a copy whose key the pre-scan cannot read, skipped by `--item`,
+  raises the short-count warning beside its selected sibling's `keyCopies`; byte-identical output for `--jobs 1` and `--jobs 8`, with and without
   `--thread-dedup`, including duplicate keys in distant folders; the record keys are the
   same for `.msg` and PST items; the stderr list of items with an error shows no `.pst`
   entry name, and its advice names no `export attachment` command for a PST item; a

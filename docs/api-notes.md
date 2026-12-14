@@ -1124,14 +1124,14 @@ In field use of a build of v0.8.0 before its release:
 
 ### PR 8.0a (partial): a hold policy and one user source
 
-In field use of v0.9.0, on one consenting mailbox, in a case made for the check, with each
-request approved as a dry-run plan:
+In field use of v0.9.0, on one consenting mailbox:
 
 - `POST …/legalHolds` with no `contentQuery` answered `201 Created`. The answer's `status`
   was `pending` in lower case, `isEnabled` was `true`, `errors` was an empty array, and
   `contentQuery` was an empty string. The id had the form of a GUID. (Observed)
 - A create with a `contentQuery` echoed it byte for byte in the answer. (Observed) Whether
-  a later read echoes it the same way is Not checked.
+  a later read echoes it the same way, and the rest of the query-hold check of PR 8.0a
+  (its status over 24 hours, and the mailbox under two holds at once), are Not checked.
 - `createdBy.user.id` held the creator's display name, not an object id, and
   `createdBy.user.displayName` was `null`. (Observed) So a hold's `createdBy` cannot
   identify the account that made it, and reconciliation of a hold matches by name.
@@ -1150,5 +1150,5 @@ request approved as a dry-run plan:
 - A description holding `naming.marker` and a one-entry hold list came back byte for byte.
   (Observed) A description of a few thousand characters was not tried. (Not checked)
 - How `holdStatus` and the policy's `status` change over the 24 hours Microsoft allows is
-  still being observed, as are the `DELETE`, the search-source read in the same case, and
-  the query hold beside the first. (Not checked)
+  still being observed, as are the `DELETE` and the search-source read in the same case.
+  (Not checked)

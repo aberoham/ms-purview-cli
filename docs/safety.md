@@ -583,7 +583,8 @@ The hold is then read by its id, and an answer with another id is refused.
   the team's channel files are in its SharePoint site; the tool does not check that the
   site is the team's, and the plan says so.
 - Without query flags the hold keeps all content in its sources. With them (the query
-  flags of `search create`, without `--allow-generic` or `--agreed-term`), it keeps what
+  flags of `search create`, without `--allow-generic`, `--agreed-term`,
+  `--exclude-copilot` or `--only-copilot`), it keeps what
   the query matches, and also, by Microsoft's hold guidance, partially indexed items and
   everything in a location where more than five holds apply. `hold source add` takes its
   wording from the hold's own query, as read and checked against the recorded digest. The query is checked by the parser, but the guard's
@@ -595,8 +596,8 @@ The hold is then read by its id, and an answer with another id is refused.
   that a query-based hold needs a higher licence tier; and, when the query holds any word,
   phrase or `subject:` (excluded ones included) rather than only dates, addresses or item
   types, that keyword conditions do not apply reliably to encrypted or partially indexed
-  items. `itemclass:`, and so `--exclude-copilot` and `--only-copilot`, is refused in a
-  hold's query until a search has shown what it does. A hold with a site or OneDrive
+  items. `itemclass:` is refused in a hold's query, and the two flags that write it are
+  not offered, until a search has shown what it does. A hold with a site or OneDrive
   source (and so any hold with a `--team`) takes only `--term` and `--kql`: the other
   query flags build mail properties, which do not select files, and the plan warns which
   restrictions in a `--kql` query do not apply to files. The query's digest is recorded
@@ -697,7 +698,8 @@ the size check against its latest estimate, and the duplicate check (unless
 `--allow-concurrent`), and approval needs the
 review set's name typed at a terminal, or `--yes`; with partially indexed items included,
 the size compared covers them too, or the command refuses, and the size limit is
-overridden only with `--allow-large` and a reason. `review-set export` always needs an active
+overridden only with `--allow-large` and a reason, as the guard's refusal of a generic
+query is only with `--allow-generic` and a reason. `review-set export` always needs an active
 case, and refuses while an export is already running unless `--allow-concurrent` is
 given (which overrides only that refusal). It also refuses while an add to that review
 set, or one whose review set cannot be read, has not finished, since the set's content is

@@ -2222,8 +2222,8 @@ Places one hold policy and adds every named source to it under one approval.
   locations, leave contentQuery blank"). With them, it sends the query they build as
   `contentQuery` and holds what matches, with the exceptions below (Docs: "KQL query that specifies content to be
   held in the specified locations"). The flags are `search create`'s query flags (`--term`,
-  `--participant`, `--since`, `--until`, `--kind`, `--exclude-from`, `--exclude-copilot`,
-  `--only-copilot` and `--kql`), built by `kql::build` and parsed by `kql::parser` as for a
+  `--participant`, `--since`, `--until`, `--kind`, `--exclude-from` and `--kql`; its
+  `--exclude-copilot` and `--only-copilot` are not flags of `hold create`, below), built by `kql::build` and parsed by `kql::parser` as for a
   search, before sign-in, so a query the parser cannot read (`KqlNotUnderstood`) or that
   holds a web address is refused as it is for a search. The generic-query refusal of
   section 6.3 does not apply: it exists to stop a search from collecting too much, and for
@@ -2242,8 +2242,9 @@ Places one hold policy and adds every named source to it under one approval.
   is cleared as much as an including one does (Derived). Only `participants:`, `from:`,
   `to:`, `cc:`, `bcc:`, `sent`, `date` and `kind:` count as the reliable conditions
   (section 6.10).
-  - `itemclass:` is refused in a hold's query, whether from `--exclude-copilot`,
-    `--only-copilot` or `--kql`, before sign-in (`HoldQueryRefused`, naming the flag and the construct),
+  - `itemclass:` is refused in a hold's query, in `--kql`, before sign-in
+    (`HoldQueryRefused`, naming the flag and the construct), and `--exclude-copilot` and
+    `--only-copilot`, which only write it, are not flags of `hold create`,
     until #34 observes what the restriction does in a search: a hold that clears what it
     was meant to keep cannot be undone, and a search can be rerun (settled in this
     design's review; `docs/api-notes.md`, #34).
@@ -2251,13 +2252,18 @@ Places one hold policy and adds every named source to it under one approval.
     `--team`, takes only `--term` and `--kql` as query flags; `--participant`,
     `--exclude-from`, `--kind`, `--since` and `--until` are refused before sign-in
     (`HoldQueryRefused`, naming the flag), because they build `participants:`, `from:`,
-    `kind:` and `sent` restrictions, which are properties of mail and do not apply to
-    documents (Docs, Purview's keyword query reference lists them as email properties).
-    The plan of such a hold warns that `sent`, `participants:`, `from:`, `to:`, `cc:`,
-    `bcc:` and `kind:` in a `--kql` query do not select files, and that a date range over
-    both mail and files is written `--kql 'date>=…'` (Docs: the Date condition covers a
-    message's sent or received date and a document's last-modified date). How a hold
-    applies a query to a site is Not checked until PR 8.0b, which places one.
+    `kind:` and `sent` restrictions. Purview lists those, with `to:`, `cc:`, `bcc:` and
+    `itemclass:`, under "Searchable email properties", and a site's dates under
+    "Searchable site properties" as `Created` and `LastModifiedTime`, which the guard does
+    not parse (Docs, "Keyword queries and search conditions for eDiscovery"); so they do
+    not select documents (Derived). The plan of such a hold warns that `sent`,
+    `participants:`, `from:`, `to:`, `cc:`, `bcc:` and `kind:` in a `--kql` query do not
+    select files, and that no date restriction the tool accepts is known to select files:
+    the page documents `date` only as a condition of the portal's condition builder,
+    covering a message's creation date and a document's last-modified date, not as a
+    keyword property (Docs), so whether `date>=` in `--kql` narrows a site is an
+    Assumption that PR 8.0b checks. How a hold applies a query to a site is Not checked
+    until PR 8.0b, which places one.
 
   The query's SHA-256 is recorded in the hold's intended list (below), so that `hold source
   add` can tell that the hold still holds what its plan showed. The create's answer must
@@ -2374,6 +2380,11 @@ its own approval, as `search source add` does for a search (section 3.5).
   conflicting, or a
   directory entry that no longer gives the listed id and address refuses with
   `HoldChanged`.
+- The request's `Location` header is never read or followed (it named another host in PR
+  8.0a, Observed). After a `201` the source lists are read, and the source's
+  `holdStatus` in the result comes from that read, never from the request's answer, which
+  read `applied` in PR 8.0a a minute before a read gave `notApplied` (Observed). The
+  result fails closed as `hold create`'s does.
 - After an unclear outcome it reads both source lists once and reports the source
   `present`, `conflicting`, `absent` or `unread`, then exits 1 with `WriteOutcomeUnknown`. It never sends
   the request again; a later run sends it only if a complete read shows it absent.
@@ -2709,7 +2720,7 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   `WritePlan::with_own_text`. Effects: "Collects a copy of the items the review set holds when the export runs,
   with their content, into export packages."
 - **Recheck.** After approval and before the request, the case (still active) and the
-  review set (same id and name) are read again, and the duplicate check and the check for
+  review set (same id and name, else `ReviewSetChanged`) are read again, and the duplicate check and the check for
   unfinished adds are made again; a change refuses and nothing is sent.
 - **The operation.** The header must pass section 4.4's rule; anything else is
   `UnexpectedLocation`: exit 1, nothing fetched, and the error gives the `purview
@@ -6552,7 +6563,8 @@ Results go into `docs/api-notes.md` with counts and timings only.
   of `site` is accepted, and whether a read site source carries `site.webUrl` without
   `$expand=site`. Then, in a second case, one query hold on the site alone with a `--kql`
   date range (`date>=`) and one term, recording whether Graph accepts it, echoes the query,
-  and reaches `Success`. Without the first two, `--with-onedrive` and `--site` are left out
+  and reaches `Success`, and, from an estimate of a search with the same query over the
+  same site, whether `date>=` narrows a site's documents at all. Without the first two, `--with-onedrive` and `--site` are left out
   of phase 8; without the last, a hold with a site or OneDrive source takes no query
   flags.
 - **PR 8.0c: a team's group mailbox (gates `--team`, with PR 8.0b, since a `--team` needs
@@ -6620,15 +6632,17 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. Phase 6, PR 
   `Success`, and 0 for `Pending` with sources `applying` and `notApplied`; a query hold whose
   plan shows the query and its warnings, a keyword query given the stronger warning and a
   date-and-participant query not, a term under `NOT` and a `subject:` restriction given
-  it too, `to:`, `cc:` and `bcc:` not; `itemclass:` refused before sign-in, from
-  `--exclude-copilot`, `--only-copilot` and `--kql` alike; `--participant`,
+  it too, `to:`, `cc:` and `bcc:` not; `itemclass:` in `--kql` refused before sign-in with
+  `HoldQueryRefused`, and `--exclude-copilot` and `--only-copilot` unknown to `hold
+  create`; `--participant`,
   `--exclude-from`, `--kind`, `--since` and `--until` refused with a `--site`,
   `--with-onedrive` or `--team`, and `--term` and `--kql` accepted with the file warning; a
   query the guard would call generic accepted, an echo
   that differs exiting 4 with `QueryChanged`, and an empty-string echo of no query
   accepted; `{hold}` bound from the create's body with a `Location` header on another host
   never requested; a source answer reading `applied` and the read after it `notApplied`
-  reported from the read; `--team` without `--site` refused before
+  reported from the read, by `hold create` and `hold source add` alike; `--team` without
+  `--site` refused before
   sign-in; a `--site`
   holding `%2F` or `%5C` in any case refused by `hold create` and `hold source add`; `hold source add` refusing a disabled hold, a hold whose
   query is not the one its list records (a query added, removed or changed), a
@@ -6887,11 +6901,18 @@ only.
   canary text in the review set's and search's names and the query in the plan under
   `--wrap-untrusted`; the Teams context flags
   required; `parse` and `case record` never reading an add's file as a search's report.
-- Ships only after PR 10.0.
+- Ships only after PR 10.0, and only if PR 10.0 shows an add operation's `reviewSet` and
+  `search` readable with the ids sent (with or without `$expand`): the operation check
+  treats an unreadable relationship as `UnexpectedLocation`, so without them every add
+  would exit 1 after its `POST`. `$expand=search` on an estimate's or export's operation
+  record is refused (Observed, section 3.5, `case record`), which is why this is a gate and not a formality. If PR 10.0
+  finds them unreadable, the check is redesigned first (section 12.6, question 8).
 
 **PR 10.3: `review-set export`.**
 - Scope: `WriteRoute::ExportReviewSet`, the export body, the active-case and duplicate
-  checks, the recheck, section 4.4's `Location` rule (and the compliance form only if PR
+  checks, the unfinished-add check (`ReviewSetFilling`), the recheck (`ReviewSetChanged`
+  for a renamed set), the flags (`--no-wait`, the timing flags, `--no-download`, `--out`,
+  `--expect-digest`), section 4.4's `Location` rule (and the compliance form only if PR
   10.0 observed it), the operation check (`contentExport`, export detail, `outputName`,
   `reviewSet`), the evidence rule for its summary and load files, report-only downloads
   until a count can gate the content, `AGENTS.md`'s write allow list and the allow-list
@@ -6906,7 +6927,8 @@ only.
   `UnexpectedLocation` and nothing downloaded; an unclear outcome giving candidates;
   canary text in another export's `outputName` in the plan under `--wrap-untrusted`;
   content parts never fetched as evidence.
-- Ships only after PR 10.0.
+- Ships only after PR 10.0, and only if PR 10.0 shows an export operation's `reviewSet`
+  readable with the set's id, for the reason PR 10.2 gives (section 12.6, question 8).
 
 **PR 10.4: saved queries and tags (optional, later).**
 - Scope: `WriteRoute::CreateReviewSetQuery` and `ApplyTags`, `review-set query create`
@@ -7226,6 +7248,11 @@ that needs it.
 6. Any review set in an active case may be added to or exported, whoever made it, as for
    holds (section 3.5, "Whose hold"). Keep that?
 7. Should PR 10.4 (saved queries and tags) be built at all, and when?
+8. If PR 10.0 finds that an add's `reviewSet` or `search`, or an export's `reviewSet`,
+   cannot be read, should the operation check fall back to weaker evidence (the action,
+   `outputName` and a creation time after the `POST`, with the files left undownloaded),
+   or should the command stop being built? The design today stops with
+   `UnexpectedLocation`, which would end every run with exit 1.
 
 ### 12.7 Deferred past v1.0
 

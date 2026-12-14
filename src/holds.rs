@@ -448,7 +448,7 @@ pub fn subject(hold: &Value, users: ReadList<'_>, sites: ReadList<'_>) -> Result
     }))
 }
 
-/// The sources of `before`, a hold's `subject`, that a later read of the
+/// The sources of `before`, a hold's `scope` (or `subject`), that a later read of the
 /// hold's two source lists no longer shows as they were: each named by its
 /// kind and position in `before`. A source changed in any scope field, or
 /// gone, counts. Empty when the later lists cannot establish a scope, which
@@ -566,6 +566,13 @@ pub fn placement_problems(
     const FAILED: &str = "HoldNotApplied";
     let mut problems = Vec::new();
     let mut pending = false;
+    let status_name = match hold.get("status") {
+        Some(Value::String(status)) if status.eq_ignore_ascii_case("success") => "Success",
+        Some(Value::String(status)) if status.eq_ignore_ascii_case("error") => "Error",
+        Some(Value::String(_)) => "not one Graph documents",
+        None | Some(Value::Null) => "not returned",
+        Some(_) => "not a string",
+    };
     match hold.get("status") {
         Some(Value::String(status)) if status.eq_ignore_ascii_case("success") => {}
         Some(Value::String(status)) if status.eq_ignore_ascii_case("pending") => pending = true,
@@ -612,7 +619,8 @@ pub fn placement_problems(
                 Some("notApplied") => problems.push((
                     FAILED,
                     format!(
-                        "{at} reads holdStatus notApplied under a hold whose status is Success"
+                        "{at} reads holdStatus notApplied under a hold whose status is \
+                         {status_name}"
                     ),
                 )),
                 Some(status) => problems.push((FAILED, format!("{at} reads holdStatus {status}"))),
@@ -1405,5 +1413,31 @@ mod tests {
             1
         );
         assert!(removed_since(&before, None, Some(&[])).is_empty());
+    }
+
+    #[test]
+    fn a_not_applied_source_names_the_status_the_hold_reads() {
+        let source = json!({"email": "alex@contoso.example", "includedSources": "mailbox",
+                            "holdStatus": "notApplied"});
+        for (status, named) in [
+            (json!("Error"), "Error"),
+            (json!("paused"), "not one Graph"),
+            (Value::Null, "not returned"),
+            (json!("success"), "Success"),
+        ] {
+            let hold = json!({"status": status, "isEnabled": true, "errors": []});
+            let problems =
+                placement_problems(&hold, Some(std::slice::from_ref(&source)), Some(&[]));
+            let text: Vec<&String> = problems
+                .iter()
+                .filter(|(_, message)| message.contains("notApplied"))
+                .map(|(_, message)| message)
+                .collect();
+            assert_eq!(text.len(), 1, "{status}");
+            assert!(text[0].contains(named), "{status}: {}", text[0]);
+            if named != "Success" {
+                assert!(!text[0].contains("Success"), "{status}");
+            }
+        }
     }
 }

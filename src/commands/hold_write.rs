@@ -746,6 +746,15 @@ impl WriteCommand for HoldCreate {
                     planned.case
                 ),
             })),
+            Err(Unbound::NotGuid(id)) => reasons.push(json!({
+                "code": "SourcesIncomplete",
+                "message": format!(
+                    "Graph's answer to the create gave the hold id {id}, which is not a \
+                     hyphenated GUID, the form observed (PR 8.0a), so no source was sent; a hold \
+                     it made holds nothing. 'purview hold list {}' lists the case's holds",
+                    planned.case
+                ),
+            })),
             Err(Unbound::QueryChanged(id)) => reasons.push(json!({
                 "code": "QueryChanged",
                 "message": format!(
@@ -909,9 +918,11 @@ struct PlannedAdd {
     hold: HoldId,
     list: HoldList,
     index: usize,
-    /// The subject of the hold as the plan read it, whose sources the
-    /// read after the request must all still show.
+    /// The subject of the hold as the plan read it.
     subject: Value,
+    /// The sources as the plan read them, in Graph's order, which the read
+    /// after the request must all still show.
+    scope: Value,
 }
 
 impl HoldSourceAdd {
@@ -1002,6 +1013,8 @@ struct HoldNow {
     record: HoldRecord,
     list: HoldList,
     subject: Value,
+    /// The sources' scope in Graph's order.
+    scope: Value,
     users: Vec<Value>,
     sites: Vec<Value>,
 }
@@ -1046,6 +1059,19 @@ async fn hold_now(
             )));
         }
     }
+    // The restriction `hold create` applies holds here too (`docs/SPEC.md`
+    // section 6.10): a source is never added under an `itemclass:` query,
+    // nor under one the guard's parser cannot read.
+    if let QueryRead::Text(query) = holds::query_of(record.raw.get("contentQuery")) {
+        let refused = crate::kql::parser::parse(query)
+            .map_or(true, |node| crate::kql::parser::has_item_class(&node));
+        if refused {
+            return Err(PurviewError::HoldQueryRefused(format!(
+                "the query of hold {id} holds an itemclass: restriction, or cannot be parsed, so \
+                 no source is added under it; nothing was sent"
+            )));
+        }
+    }
     let (users, sites) = source_lists(preflight.graph, case, &id, preflight.log).await?;
     let subject =
         holds::subject(&record.raw, users.as_deref(), sites.as_deref()).map_err(|reason| {
@@ -1053,12 +1079,15 @@ async fn hold_now(
                 "the scope of hold {id} cannot be established: {reason}; nothing was sent"
             ))
         })?;
+    // In Graph's order, so that diagnostics number sources as the plan does.
+    let scope = holds::scope(users.as_deref(), sites.as_deref()).unwrap_or(Value::Null);
     Ok((
         id,
         HoldNow {
             record,
             list,
             subject,
+            scope,
             users: users.unwrap_or_default(),
             sites: sites.unwrap_or_default(),
         },
@@ -1081,6 +1110,19 @@ impl HoldNow {
             .flatten()
             .map(|entry| entry["state"].as_str().unwrap_or("unread").to_owned())
             .collect()
+    }
+}
+
+/// A failed read after approval as `HoldChanged` (through `changed`),
+/// except a broken sign-in, through any context, which stays the error.
+fn changed_unless_token(
+    error: PurviewError,
+    changed: impl FnOnce(PurviewError) -> PurviewError,
+) -> PurviewError {
+    if error.is_token_unavailable() {
+        error
+    } else {
+        changed(error)
     }
 }
 
@@ -1201,6 +1243,7 @@ impl WriteCommand for HoldSourceAdd {
             case: case.id,
             hold,
             subject: now.subject.clone(),
+            scope: now.scope.clone(),
             list: now.list,
             index,
         });
@@ -1225,10 +1268,7 @@ impl WriteCommand for HoldSourceAdd {
         };
         let (_, now) = hold_now(preflight, planned.case, &HoldKey::Id(hold.clone()))
             .await
-            .map_err(|error| match error {
-                PurviewError::TokenUnavailable(_) => error,
-                other => changed(&other.to_string()),
-            })?;
+            .map_err(|error| changed_unless_token(error, |error| changed(&error.to_string())))?;
         if now.subject != planned.subject {
             return Err(changed(
                 "its name, description, query, enabled state or sources",
@@ -1241,7 +1281,16 @@ impl WriteCommand for HoldSourceAdd {
                 planned.list.label(planned.index)
             )));
         }
-        let (person, mail) = self.person(preflight).await?;
+        // A person no longer found, or found as another user, is a change
+        // since the plan, not a new refusal.
+        let (person, mail) = self.person(preflight).await.map_err(|error| {
+            changed_unless_token(error, |_| {
+                changed(&format!(
+                    "the directory no longer gives {} as the hold list holds it",
+                    planned.list.label(planned.index)
+                ))
+            })
+        })?;
         let same = matches!(&planned.list.sources()[planned.index],
             Intended::Mailbox { id, mail: listed } if *id == person && listed.eq_ignore_ascii_case(&mail));
         if !same {
@@ -1287,7 +1336,16 @@ impl WriteCommand for HoldSourceAdd {
         let entry = listed.get(planned.index).cloned().unwrap_or(Value::Null);
         let read_back = entry["state"].as_str().unwrap_or("unread").to_owned();
         let label = planned.list.label(planned.index);
-        if read_back != "present" {
+        if read_back == "unread" {
+            reasons.push(json!({
+                "code": "SourcesIncomplete",
+                "message": format!(
+                    "Graph accepted {label} (HTTP {}), but the hold's sources could not be read \
+                     in full afterwards, so it is not shown present",
+                    response.status
+                ),
+            }));
+        } else if read_back != "present" {
             reasons.push(json!({
                 "code": "SourcesIncomplete",
                 "message": format!(
@@ -1297,11 +1355,9 @@ impl WriteCommand for HoldSourceAdd {
                 ),
             }));
         }
-        for removed in holds::removed_since(
-            &planned.subject,
-            read.users.as_deref(),
-            read.sites.as_deref(),
-        ) {
+        for removed in
+            holds::removed_since(&planned.scope, read.users.as_deref(), read.sites.as_deref())
+        {
             reasons.push(json!({"code": "SourcesIncomplete", "message": removed}));
         }
         if let Value::Object(object) = &mut result {
@@ -1364,5 +1420,23 @@ impl WriteCommand for HoldSourceAdd {
             candidates: Vec::new(),
             notes: vec![note],
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_sign_in_stays_the_error_through_any_context() {
+        let changed = |_| PurviewError::HoldChanged("changed".into());
+        let token = || PurviewError::TokenUnavailable(Box::new(PurviewError::message("x")));
+        let wrapped = token().context("reading the hold");
+        assert!(changed_unless_token(token(), changed).is_token_unavailable());
+        assert!(changed_unless_token(wrapped, changed).is_token_unavailable());
+        assert!(matches!(
+            changed_unless_token(PurviewError::message("gone"), changed),
+            PurviewError::HoldChanged(_)
+        ));
     }
 }

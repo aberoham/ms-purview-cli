@@ -116,6 +116,17 @@ impl ReviewSetId {
         &self.0
     }
 
+    /// Whether the id is a hyphenated GUID (8-4-4-4-12 hexadecimal digits),
+    /// the form a hold's id took in PR 8.0a (Observed). Only a create's
+    /// answer is held to it; an id given or read stays opaque.
+    pub fn is_hyphenated_guid(&self) -> bool {
+        let groups: Vec<&str> = self.0.split('-').collect();
+        groups.len() == 5
+            && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, len)| {
+                group.len() == len && group.chars().all(|c| c.is_ascii_hexdigit())
+            })
+    }
+
     /// The nil GUID, used only to spell the routes in `WriteRoute::all()`
     /// and the path template of a hold's source requests.
     pub fn nil() -> Self {
@@ -1035,6 +1046,25 @@ mod tests {
             "%zz".to_owned(),
         ] {
             assert_eq!(operation_in_path(&path, case), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn only_a_hyphenated_guid_is_one() {
+        for good in [
+            "00000000-0000-4000-8000-000000000041",
+            "ABCDEF01-0000-4000-8000-00000000004a",
+        ] {
+            assert!(HoldId::parse(good).unwrap().is_hyphenated_guid(), "{good}");
+        }
+        for bad in [
+            "junk-id",
+            "00000000000040008000000000000041",
+            "00000000-0000-4000-8000-0000000000411",
+            "0000000g-0000-4000-8000-000000000041",
+            "00000000-0000-4000-8000-000000000041-",
+        ] {
+            assert!(!HoldId::parse(bad).unwrap().is_hyphenated_guid(), "{bad}");
         }
     }
 }

@@ -1404,3 +1404,164 @@ async fn add_with(
     let run = at_a_terminal(&harness, &line, answers).await;
     (harness, run)
 }
+
+#[tokio::test]
+async fn a_create_answering_an_id_that_is_not_a_guid_sends_no_source() {
+    let harness = signed_in().await;
+    let mut answer = policy("", "pending");
+    answer["id"] = json!("junk-id");
+    ready(&harness, json_response(201, answer)).await;
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    assert_eq!(writes(&harness).await.len(), 1);
+    let document = run.json();
+    let reasons = document["outcome"]["reasons"].to_string();
+    assert!(reasons.contains("not a hyphenated GUID"), "{reasons}");
+    assert!(reasons.contains("junk-id"), "{reasons}");
+    assert_eq!(
+        document["results"]["result"]["sourceOutcomes"][0]["sent"],
+        "not sent"
+    );
+    assert!(graph_requests(&harness)
+        .await
+        .iter()
+        .all(|request| !request.url.path().contains("junk-id")));
+}
+
+#[tokio::test]
+async fn hold_source_add_refuses_a_hold_whose_query_holds_itemclass() {
+    let harness = signed_in().await;
+    let query = "itemclass:IPM.SkypeTeams.Message.Copilot*";
+    ready_to_add(&harness, two_person_hold(Some(query))).await;
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![user_source(ALEX, "applied")]),
+    )
+    .await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "HoldQueryRefused");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_removed_source_is_numbered_as_the_plan_read_it() {
+    let harness = signed_in().await;
+    ready_to_add(&harness, two_person_hold(None)).await;
+    // Graph lists Kim first; sorted by id she would be second.
+    let mut kim = user_source("kim@contoso.example", "applied");
+    kim["id"] = json!("source-z");
+    Mock::given(method("GET"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(
+            200,
+            page(vec![kim, user_source(ALEX, "applied")]),
+        ))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![
+            user_source(ALEX, "applied"),
+            user_source(SAM, "applying"),
+        ]),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(201, user_source(SAM, "applied")))
+        .mount(&harness.graph)
+        .await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(reasons.contains("user source #1 of the read"), "{reasons}");
+    assert!(!reasons.contains("user source #2 of the read"), "{reasons}");
+}
+
+#[tokio::test]
+async fn a_person_gone_from_the_directory_after_approval_is_a_change() {
+    let harness = signed_in().await;
+    ready_to_add(&harness, two_person_hold(None)).await;
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![user_source(ALEX, "applied")]),
+    )
+    .await;
+    // `ready_to_add` finds Sam once; afterwards the directory has no Sam.
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .and(query_param("$filter", format!("mail eq '{SAM}'")))
+        .respond_with(json_response(
+            200,
+            page(vec![json!({"id": SAM_ID, "mail": SAM})]),
+        ))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .and(query_param("$filter", format!("mail eq '{SAM}'")))
+        .respond_with(json_response(200, page(Vec::new())))
+        .with_priority(2)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1.0/users/{SAM}")))
+        .respond_with(json_response(
+            404,
+            json!({"error": {"code": "Request_ResourceNotFound", "message": "x"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "HoldChanged");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_source_read_that_fails_after_the_add_is_not_called_complete() {
+    let harness = signed_in().await;
+    ready_to_add(&harness, two_person_hold(None)).await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(200, page(vec![user_source(ALEX, "applied")])))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(
+            403,
+            json!({"error": {"code": "Forbidden", "message": "x"}}),
+        ))
+        .with_priority(2)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(201, user_source(SAM, "applied")))
+        .mount(&harness.graph)
+        .await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(reasons.contains("could not be read in full"), "{reasons}");
+    assert!(!reasons.contains("complete read"), "{reasons}");
+}

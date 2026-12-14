@@ -110,6 +110,10 @@ pub enum Unbound {
     /// sent (`docs/SPEC.md` section 3.5, "Sending"): the hold exists, with
     /// this id, and no source was placed under it.
     QueryChanged(HoldId),
+    /// A hold's create answered with an id that is path-safe but not a
+    /// hyphenated GUID, the form observed in PR 8.0a: no source is sent
+    /// under it.
+    NotGuid(HoldId),
 }
 
 /// Why a plan may be shown but not sent. A dry run prints the plan; any
@@ -722,6 +726,9 @@ impl PendingSources {
         let id = response.body.as_ref().and_then(|body| body["id"].as_str());
         let bound = if self.hold {
             let hold = id.and_then(HoldId::parse).ok_or(Unbound::NoId)?;
+            if !hold.is_hyphenated_guid() {
+                return Err(Unbound::NotGuid(hold));
+            }
             let body = response.body.as_ref();
             let echoed = body.and_then(|body| body.get("contentQuery"));
             if !crate::holds::query_is(echoed, self.sent_query.as_deref()) {

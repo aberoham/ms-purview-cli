@@ -687,8 +687,9 @@ the size check against its latest estimate, and the duplicate check (unless
 `--allow-concurrent`), and approval needs the
 review set's name typed at a terminal, or `--yes`; with partially indexed items included,
 the size compared covers them too, or the command refuses, and the size limit is
-overridden only with `--allow-large` and a reason. `review-set export` needs an active
-case and no export already running, unless `--allow-concurrent` is given, reads the review set again after approval, and
+overridden only with `--allow-large` and a reason. `review-set export` always needs an active
+case, and refuses while an export is already running unless `--allow-concurrent` is
+given (which overrides only that refusal); it reads the review set again after approval, and
 downloads nothing unless the operation Graph names is a review-set export of that set with
 the planned name; it then downloads the summary and load files only, until a live check
 shows the layout. A `Location` header the tool does not accept stops either command, with

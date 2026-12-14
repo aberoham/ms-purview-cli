@@ -2581,7 +2581,7 @@ description. The plan's effects say: "Creates an empty review set in the case. P
 says a review set cannot be deleted from its case (Docs)." An unclear outcome lists the
 review sets with the planned name as candidates and exits 1 with `WriteOutcomeUnknown`.
 
-##### `purview review-set add <case> --review-set-id ID <search> (--teams-context | --no-teams-context) [--include-partially-indexed] [--allow-large --reason TEXT] [--after-running [--wait-timeout DUR] | --allow-concurrent]` (write: action)
+##### `purview review-set add <case> --review-set-id ID <search> (--teams-context | --no-teams-context) [--include-partially-indexed] [--allow-large --reason TEXT] [--after-running | --allow-concurrent] [--wait-timeout DUR]` (write: action)
 
 `POST …/reviewSets/{set}/addToReviewSet` with `{"search": {"id": <search id>},
 "itemsToInclude": "searchHits"}` (with `,partiallyIndexed` under
@@ -2635,7 +2635,7 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   (`started_since`) over `addToReviewSet` operations, each read for its review set, then
   exit 1 with `WriteOutcomeUnknown`. Candidates are only shown, never used.
 
-##### `purview review-set export <case> --review-set-id ID --name OUTPUT [--description TEXT] [--format msg|pst] [--after-running [--wait-timeout DUR] | --allow-concurrent]` (write: action)
+##### `purview review-set export <case> --review-set-id ID --name OUTPUT [--description TEXT] [--format msg|pst] [--after-running | --allow-concurrent] [--wait-timeout DUR]` (write: action)
 
 `POST …/reviewSets/{set}/export` with `outputName`, `description` (holding
 `naming.marker`), `exportOptions: "originalFiles"` and `exportStructure` from `--format`
@@ -6980,7 +6980,8 @@ answers.
    Settled (maintainer, 14 December 2026): build query and date holds in PR 8.2. `hold
    create` takes `search create`'s query flags; the query is built and parsed by `src/kql`,
    but the generic-query refusal does not apply, since broad is the safe direction for a
-   hold; the plan says that content outside the query is not kept, and warns more strongly
+   hold; the plan says that content outside the query is not kept (except partially
+   indexed items, and locations where more than five holds apply), and warns more strongly
    when the query relies on keywords; `hold source add` compares the hold's query with the
    digest its list records (section 3.5). PR 8.0a adds one query hold.
 3. `--team` on a hold holds the group mailbox only. The team's SharePoint site, which holds

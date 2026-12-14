@@ -2374,7 +2374,12 @@ Places one hold policy and adds every named source to it under one approval.
   `isEnabled` not `true`, `errors` missing, not an array or not empty, a `holdStatus` of
   `partial` or `removing`, missing, not a string or unknown, and a `notApplied` source
   under `status` `Success`, since Graph defines `notApplied` as not held (Docs), and a
-  `contentQuery` on the final read that is not the one sent (`QueryChanged`). The pending
+  `contentQuery` on the final read that is not the one sent (`QueryChanged`), and a
+  description on the final read that does not hold exactly the hold list written
+  (`SourcesUnverified`; Graph's limit on a description's length is not documented, and the
+  tool sets none). With that reason the result does not advise `hold source add`, which
+  works only from the list, and says to add a missing mailbox in the Purview portal. A
+  create answer whose id is not a hyphenated GUID is reported without the id. The pending
   states are allowed because the hold may take up to 24 hours (Docs); the result says so,
   and gives `purview hold get <case-id> --hold-id=<hold-id>` to check it later. Exit 0
   therefore means nothing reads as failed, not that the hold is effective.

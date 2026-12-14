@@ -265,6 +265,9 @@ auth status --verbose` logs the request on standard error.
   and the read after them gives reasons: `SourcesIncomplete` (a mailbox is
   missing; `purview hold source add` adds one the hold's list holds),
   `QueryChanged`, `HoldNotRead`, `HoldScopeUnverified` or `HoldNotApplied`.
+  From `hold create`, `SourcesUnverified` means the description read back
+  does not hold the hold list written, so `hold source add` cannot add to the
+  hold: add any missing mailbox in the Purview portal.
   A source reads `notApplied` while the hold is pending, which is not a
   reason; a hold may take up to 24 hours to apply. Read it again later with
   the result's `resume` command.

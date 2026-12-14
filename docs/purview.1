@@ -951,6 +951,11 @@ the hold could not be read
 .Pq Li HoldNotRead ,
 its scope cannot be established
 .Pq Li HoldScopeUnverified ,
+its description does not hold the hold list written
+.Pq Li SourcesUnverified ,
+in which case a missing mailbox is added in the Purview portal, since
+.Cm hold source add
+works only from that list,
 or the hold or a source reads as failed
 .Pq Li HoldNotApplied :
 a status other than
@@ -4524,6 +4529,9 @@ For
 .Cm hold source add ,
 the hold has no hold list or a malformed one, or the source cannot be shown
 absent.
+For
+.Cm hold create ,
+an exit-4 reason: the hold read back does not hold the hold list written.
 .It Li TargetAppeared
 Another process created the destination file while a download ran
 .Pq existing file kept ;

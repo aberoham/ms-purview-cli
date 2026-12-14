@@ -35,9 +35,10 @@ pub struct OperationId(String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HoldId(String);
 
-/// A review set id, as Graph returns it. Its form has not been observed
-/// (`docs/SPEC.md` section 3.5, PR 10.0), so it is opaque text under
-/// `HoldId`'s rules: one path segment, never read as an option.
+/// A review set id, as Graph returns it. The one observed had the
+/// hyphenated GUID form (Observed, `docs/api-notes.md`, "PR 10.0
+/// (partial)"); the type still accepts any opaque text under `HoldId`'s
+/// rules: one path segment, never read as an option.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ReviewSetId(String);
 
@@ -806,15 +807,18 @@ mod tests {
             let next = build_url(&base(), &upper, &Query::new()).unwrap();
             assert!(!same_list_path(&route, &own, &next), "{id}");
         }
-        // A case GUID keeps comparing ignoring case.
-        let route = ReadRoute::ReviewSets(case);
+        // A case GUID keeps comparing ignoring case. The GUID has letters,
+        // so that its upper-case form differs.
+        let lettered = "00000000-0000-4000-8000-0000000000ab";
+        let route = ReadRoute::ReviewSets(CaseId::parse(lettered).unwrap());
         let own = build_url(&base(), &route.segments(), &Query::new()).unwrap();
+        let upper = lettered.to_uppercase();
+        assert_ne!(upper, lettered);
         assert!(same_list_path(
             &route,
             &own,
             &link(&format!(
-                "/v1.0/security/cases/ediscoveryCases/{}/reviewSets",
-                CASE.to_uppercase()
+                "/v1.0/security/cases/ediscoveryCases/{upper}/reviewSets"
             ))
         ));
         for route in [

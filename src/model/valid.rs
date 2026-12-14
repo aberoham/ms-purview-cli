@@ -95,8 +95,9 @@ pub enum ReviewSetKey {
     /// `--review-set-id`: matches a review set's `id` only, never a name.
     Id(ReviewSetId),
     /// `<review-set>`: one review set's `id` or one review set's exact
-    /// `displayName`, compared whole. The id's form is not known (PR
-    /// 10.0), so the text is kept as given.
+    /// `displayName`, compared whole. The id observed was a hyphenated
+    /// GUID (Observed, `docs/api-notes.md`, "PR 10.0 (partial)"), but any
+    /// opaque id is accepted, so the text is kept as given.
     IdOrName(String),
 }
 

@@ -6988,8 +6988,9 @@ only.
   operation's fields and its report file's host); and the add operation's `reviewSet` and
   `search`, which read `null` while it runs, are absent once it finishes, and were refused
   with `400` with `$expand`, `$select` and a type-cast path. The `search` body shape is not
-  recorded there. Not yet covered: the exports, their files and layout, the list of
-  queries, and the export operation's `reviewSet`. PR 10.0 is not done.
+  recorded there. It also records an export's `202` and its `Location` (Graph's origin,
+  under `/v1.0/security/cases/`). Not yet covered: the exports' files and layout, the
+  list of queries, and the export operation's `reviewSet`. PR 10.0 is not done.
 
 **PR 10.1: `review-set list` and `review-set get`.** Read-only. Built.
 - Scope: `ReadRoute::ReviewSets`, `ReviewSet` and `ReviewSetQueries`; `ReviewSetId`; the

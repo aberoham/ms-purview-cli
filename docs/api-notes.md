@@ -1179,15 +1179,23 @@ otherwise):
   with or without `$expand`, and the relationship as a path segment after the cast
   ("Specified HTTP method is not allowed"). So an add's review set and search cannot be
   read back from its operation through Graph v1.0 as tried. (Derived)
-- Graph accepted further adds to the same review set while the first add's operation was
-  still running, each answered `202`. `itemsToInclude` `searchHits,partiallyIndexed` and
-  `additionalDataOptions` `linkedFiles,messageConversationExpansion` were both accepted.
+- Graph accepts an add to a review set while another add to it is still running; each was
+  answered `202`.
+- An add with `itemsToInclude` `searchHits,partiallyIndexed` succeeded with one report
+  file.
+- An add with `additionalDataOptions` `linkedFiles,messageConversationExpansion`, on a
+  search limited to email, was accepted with `202` and finished `failed` with `resultInfo`
+  `null` and no report file. The cause is not known.
 - An estimate of a search over one named mailbox, whose query was a `sent>=` and `sent<=`
-  range `AND kind:email`, finished `failed` at 0% with `resultInfo` `null` and no files, on
-  repeated runs. The same range without `kind:email` succeeded with its collection
-  complete. The cause is unknown. (Not checked)
-- Not yet observed: an export of a review set, its files and layout, and a list of the
-  review set's saved queries.
+  range `AND kind:email`, finished `failed` at 0% with `resultInfo` `null` and no files.
+  The same range without `kind:email` succeeded with its collection complete. The cause is
+  not known.
+- `POST …/reviewSets/{set}/export` answered `202 Accepted` with an empty body and a
+  `Location` on Graph's origin under
+  `/v1.0/security/cases/ediscoverycases('<case>')/operations('<op>')`, not under the
+  `/v1.0/compliance/ediscovery/` path of Microsoft's documented example.
+- Not yet observed: the export's files and their layout, and a list of the review set's
+  saved queries.
 
 ### PR 10.1: review-set reads
 

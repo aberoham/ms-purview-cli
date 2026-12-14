@@ -384,6 +384,30 @@ pub fn sent_text(flag: &str, value: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
+/// A query sent as text, as `sent_text` checks it but with tabs, line
+/// feeds and carriage returns allowed, since the guard's parser reads them
+/// as separators between tokens. Only those characters and spaces are
+/// trimmed: any other white space stays for the parser to refuse, so that
+/// nothing the parser would refuse is dropped. The message names `flag`,
+/// never the value.
+pub fn sent_query_text(flag: &str, value: &str) -> Result<String> {
+    if value.chars().any(|character| {
+        crate::kql::lexer::is_hidden(character) || matches!(character, '\u{2028}' | '\u{2029}')
+    }) {
+        return Err(PurviewError::message(format!(
+            "{flag} contains a control or invisible character other than a tab or a line break, \
+             such as a zero-width space; type it again without one"
+        )));
+    }
+    let value = value.trim_matches(|character| matches!(character, ' ' | '\t' | '\n' | '\r'));
+    if value.is_empty() {
+        return Err(PurviewError::message(format!(
+            "{flag} was given an empty value; pass a query or leave the flag out"
+        )));
+    }
+    Ok(value.to_owned())
+}
+
 /// The entries of a list whose `displayName` is exactly `name`, and how
 /// many entries have a name that cannot be read: not a JSON object, or a
 /// `displayName` that is missing or not a string. A `null` `displayName`

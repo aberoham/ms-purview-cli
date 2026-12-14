@@ -1424,53 +1424,85 @@ itemclass: is refused"
 
 impl HoldQueryArgs {
     /// The query the flags build, or `None` when none is given: a hold of
-    /// all content. `--kql` is trimmed and checked as text sent (no control
-    /// or invisible character) under its own name; a query built from the
-    /// other flags is checked the same way, naming those flags. Neither
-    /// message repeats the value.
+    /// all content. `--kql` is checked strictly (`KqlText::Strict`).
     fn built(self) -> Result<Option<String>> {
-        // Each raw value is checked before building, which trims, so that
-        // a control or invisible character at either end is refused, not
-        // dropped. The message names the flag and position, never the value.
-        for (flag, values) in [
-            ("--term", &self.terms),
-            ("--participant", &self.participants),
-            ("--exclude-from", &self.exclude_from),
-        ] {
-            for (index, value) in values.iter().enumerate() {
-                commands::check_sent_text(&format!("{flag} #{}", index + 1), value)?;
-            }
-        }
-        let raw = self.kql.is_some();
-        let kql = self
-            .kql
-            .map(|kql| commands::sent_text("--kql", &kql))
-            .transpose()?;
-        let flags = crate::kql::build::QueryFlags {
-            terms: self.terms,
-            participants: self.participants,
-            since: self.since,
-            until: self.until,
-            kind: self.kind.map(|kind| match kind {
-                KindArg::Email => crate::kql::build::Kind::Email,
-                KindArg::Teams => crate::kql::build::Kind::Teams,
-            }),
-            exclude_from: self.exclude_from,
-            copilot: None,
-            kql,
-        };
+        let flags = checked_query_flags(
+            crate::kql::build::QueryFlags {
+                terms: self.terms,
+                participants: self.participants,
+                since: self.since,
+                until: self.until,
+                kind: self.kind.map(|kind| match kind {
+                    KindArg::Email => crate::kql::build::Kind::Email,
+                    KindArg::Teams => crate::kql::build::Kind::Teams,
+                }),
+                exclude_from: self.exclude_from,
+                copilot: None,
+                kql: self.kql,
+            },
+            KqlText::Strict,
+        )?;
         if flags.kql.is_none() && flags.is_empty() {
             return Ok(None);
         }
-        let query = crate::kql::build::build(&flags)?;
-        if !raw {
-            commands::check_sent_text(
-                "the query built from --term, --participant and the other query flags",
-                &query,
-            )?;
-        }
-        Ok(Some(query))
+        built_query(&flags).map(Some)
     }
+}
+
+/// How a write command checks `--kql` as text sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KqlText {
+    /// No control or invisible character, a tab or line break included:
+    /// `hold create`, whose create's answer must echo the query byte for
+    /// byte (`docs/SPEC.md` section 6.10).
+    Strict,
+    /// Tabs and line breaks allowed, since the guard's parser reads them as
+    /// separators between tokens: `search create`, which sends a query of
+    /// several lines as given (`docs/SPEC.md` section 3.5).
+    Separators,
+}
+
+/// The query flags of a write command, checked as text sent before
+/// `kql::build` trims them: each raw `--term`, `--participant` and
+/// `--exclude-from` value is refused when it holds a control or invisible
+/// character, naming the flag and position, so that one at either end is
+/// refused rather than dropped. `--kql` is checked as `kql_text` says and
+/// trimmed. No message repeats a value.
+fn checked_query_flags(
+    mut flags: crate::kql::build::QueryFlags,
+    kql_text: KqlText,
+) -> Result<crate::kql::build::QueryFlags> {
+    for (flag, values) in [
+        ("--term", &flags.terms),
+        ("--participant", &flags.participants),
+        ("--exclude-from", &flags.exclude_from),
+    ] {
+        for (index, value) in values.iter().enumerate() {
+            commands::check_sent_text(&format!("{flag} #{}", index + 1), value)?;
+        }
+    }
+    flags.kql = flags
+        .kql
+        .map(|kql| match kql_text {
+            KqlText::Strict => commands::sent_text("--kql", &kql),
+            KqlText::Separators => commands::sent_query_text("--kql", &kql),
+        })
+        .transpose()?;
+    Ok(flags)
+}
+
+/// The query of flags that `checked_query_flags` passed. A query built
+/// from the flags other than `--kql` is checked as text sent too, naming
+/// those flags.
+fn built_query(flags: &crate::kql::build::QueryFlags) -> Result<String> {
+    let query = crate::kql::build::build(flags)?;
+    if flags.kql.is_none() {
+        commands::check_sent_text(
+            "the query built from --term, --participant and the other query flags",
+            &query,
+        )?;
+    }
+    Ok(query)
 }
 
 #[derive(Debug, Clone, Args)]
@@ -3218,7 +3250,10 @@ async fn run(
             let case = CaseKey::parse(&args.case)?;
             let agreed_terms = args.query.agreed.checked()?;
             let terms = args.query.terms.clone();
-            let kql = crate::kql::build::build(&args.query.flags())?;
+            let kql = built_query(&checked_query_flags(
+                args.query.flags(),
+                KqlText::Separators,
+            )?)?;
             let mut command = commands::search::SearchCreate::new(
                 commands::search::SearchCreateFlags {
                     case,

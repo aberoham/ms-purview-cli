@@ -1976,7 +1976,7 @@ async fn an_answer_other_than_202_stops_before_polling() {
 }
 
 #[tokio::test]
-async fn a_signed_url_in_a_failure_reason_is_redacted() {
+async fn a_failure_reason_points_to_operation_get_and_its_signed_url_is_redacted() {
     let setup = Setup::new().await;
     setup
         .preflight(
@@ -1989,23 +1989,52 @@ async fn a_signed_url_in_a_failure_reason_is_redacted() {
     let mut failed = operation("failed", json!([]));
     failed["resultInfo"] = json!({"code": 1, "message": format!("see {signed}")});
     setup.operation(0, failed).await;
-    for args in [
-        &["--json", "--yes", "--no-download"][..],
-        &["--yes", "--no-download"],
-    ] {
-        let run = setup.run(args).await;
-        assert_eq!(run.outcome.exit_code, 4, "{args:?}: {}", run.stdout());
-        assert!(
-            !run.stdout().contains("canary-sig-0077"),
-            "{}",
-            run.stdout()
-        );
-        assert!(
-            !run.stderr().contains("canary-sig-0077"),
-            "{}",
-            run.stderr()
-        );
-    }
+    let pointer = format!(
+        "the operation finished with status failed; code 1; see purview operation get {CASE} \
+         {OP} for Graph's message"
+    );
+    let run = setup.run(&["--json", "--yes", "--no-download"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    assert_eq!(
+        run.json()["outcome"]["reasons"],
+        json!([{"code": "OperationFailed", "message": pointer}])
+    );
+    assert!(!run.stdout().contains("canary"), "{}", run.stdout());
+    assert!(!run.stderr().contains("canary"), "{}", run.stderr());
+    let human = setup.run(&["--yes", "--no-download"]).await;
+    assert_eq!(human.outcome.exit_code, 4, "{}", human.stderr());
+    assert!(human.stderr().contains(&pointer), "{}", human.stderr());
+    assert!(!human.stdout().contains("canary"), "{}", human.stdout());
+    assert!(!human.stderr().contains("canary"), "{}", human.stderr());
+
+    // `operation get` still prints Graph's message, with the URL's query
+    // redacted, in the record and in the human `Result:` line.
+    let get = setup
+        .harness
+        .run(&["--json", "operation", "get", CASE, OP])
+        .await;
+    assert_eq!(get.outcome.exit_code, 4, "{}", get.stderr());
+    let message = get.json()["results"]["resultInfo"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(message.contains("files.contoso.example/r"), "{message}");
+    assert!(!get.stdout().contains("canary"), "{}", get.stdout());
+    let shown = setup.harness.run(&["operation", "get", CASE, OP]).await;
+    assert_eq!(shown.outcome.exit_code, 4, "{}", shown.stderr());
+    let result = shown
+        .stdout()
+        .lines()
+        .find(|line| line.starts_with("Result:"))
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        result.contains("files.contoso.example/r"),
+        "{}",
+        shown.stdout()
+    );
+    assert!(!shown.stdout().contains("canary"), "{}", shown.stdout());
+    assert!(!shown.stderr().contains("canary"), "{}", shown.stderr());
 }
 
 #[tokio::test]

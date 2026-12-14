@@ -1714,6 +1714,44 @@ async fn a_read_that_ends_after_the_deadline_does_not_count() {
 }
 
 #[tokio::test]
+async fn an_unknown_status_at_the_deadline_is_not_repeated_on_stderr() {
+    let harness = signed_in().await;
+    let mut body = fixture_value(&harness, "operation-estimate-running.json");
+    body["status"] = json!("canary-status");
+    Mock::given(method("GET"))
+        .and(path(operation_path(ESTIMATE)))
+        .respond_with(SlowAnswer {
+            body,
+            clock: harness.clock.clone(),
+        })
+        .mount(&harness.graph)
+        .await;
+    let args = [
+        "operation",
+        "get",
+        CASE,
+        ESTIMATE,
+        "--wait",
+        "--wait-timeout",
+        "1s",
+    ];
+    let human = harness.run(&args).await;
+    assert_eq!(human.outcome.exit_code, 5, "{}", human.stderr());
+    assert!(!human.stderr().contains("canary"), "{}", human.stderr());
+    assert!(
+        human.stderr().contains(&format!(
+            "Operation {ESTIMATE} was in a status this tool does not know."
+        )),
+        "{}",
+        human.stderr()
+    );
+    // The JSON document keeps Graph's status.
+    let json = harness.run(&[&["--json"][..], &args[..]].concat()).await;
+    assert_eq!(json.outcome.exit_code, 5, "{}", json.stderr());
+    assert_eq!(json.json()["status"], "canary-status");
+}
+
+#[tokio::test]
 async fn a_read_for_another_operation_or_without_an_id_ends_the_wait() {
     for change in [
         json!({"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0009"}),

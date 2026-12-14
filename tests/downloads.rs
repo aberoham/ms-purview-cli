@@ -266,6 +266,49 @@ async fn an_estimate_report_is_downloaded_with_the_download_token_and_recorded()
 }
 
 #[tokio::test]
+async fn a_failed_operation_s_reason_points_to_operation_get_not_graph_s_message() {
+    let setup = Setup::new().await;
+    let mut record = estimate("failed", json!([]));
+    record["resultInfo"] = json!({"code": 2, "subcode": 17, "message": "canary-result-0005"});
+    Mock::given(method("GET"))
+        .and(path(format!("{CASES}/{CASE}/operations/{OP}")))
+        .respond_with(json_response(200, record))
+        .mount(&setup.harness.graph)
+        .await;
+    let pointer = format!(
+        "the operation finished with status failed; code 2; subcode 17; see purview operation \
+         get {CASE} {OP} for Graph's message"
+    );
+    for wrap in [false, true] {
+        let mut args = vec!["--json"];
+        if wrap {
+            args.push("--wrap-untrusted");
+        }
+        args.extend(["download", CASE, OP]);
+        let run = setup.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 4, "{wrap}: {}", run.stderr());
+        let reasons = run.json()["outcome"]["reasons"].clone();
+        assert!(
+            reasons
+                .as_array()
+                .unwrap()
+                .contains(&json!({"code": "OperationFailed", "message": pointer})),
+            "{reasons}"
+        );
+        assert!(!run.stdout().contains("canary-result"), "{}", run.stdout());
+        assert!(!run.stderr().contains("canary-result"), "{}", run.stderr());
+    }
+    let human = setup.run(&["download", CASE, OP]).await;
+    assert_eq!(human.outcome.exit_code, 4, "{}", human.stderr());
+    assert!(human.stderr().contains(&pointer), "{}", human.stderr());
+    assert!(
+        !human.stderr().contains("canary-result"),
+        "{}",
+        human.stderr()
+    );
+}
+
+#[tokio::test]
 async fn a_verified_download_is_not_fetched_again_and_needs_no_token() {
     let setup = Setup::new().await;
     let body = zip_bytes("x\n");

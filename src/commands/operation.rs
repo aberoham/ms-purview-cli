@@ -682,14 +682,28 @@ fn short_id(operation: &OperationId) -> String {
     format!("{}…", &text[..8.min(text.len())])
 }
 
+/// Where a reader finds Graph's `resultInfo` message, which an exit-4
+/// reason never repeats.
+pub(crate) enum MessageAt<'a> {
+    /// In the record that the same document prints (`operation get`).
+    Record,
+    /// Only by reading the operation, because the document does not
+    /// print its record (`download`, `estimate`, `report`, `export
+    /// create`).
+    OperationGet {
+        case: CaseId,
+        operation: &'a OperationId,
+    },
+}
+
 /// The exit-4 reason for a finished operation that did not succeed, or
 /// `None` when it succeeded. The reason is fixed text with the status and
-/// `resultInfo`'s numeric code and subcode: it is added to the document
-/// after `--wrap-untrusted` has run, so it never holds Graph's message,
-/// which can quote tenant text (Observed in a 409 that repeated a hold's
-/// name), nor an unknown status, which is Graph's own text. Both stay in
-/// the record, where `resultInfo` is wrapped.
-pub(crate) fn incomplete_reason(record: &OperationRecord) -> Option<Value> {
+/// `resultInfo`'s numeric code and subcode, and says where Graph's
+/// message is: it is added to the document after `--wrap-untrusted` has
+/// run, so it never holds that message, which can quote tenant text
+/// (Observed in a 409 that repeated a hold's name), nor an unknown
+/// status, which is Graph's own text.
+pub(crate) fn incomplete_reason(record: &OperationRecord, at: MessageAt<'_>) -> Option<Value> {
     let code = match &record.status {
         OperationStatus::Succeeded => return None,
         OperationStatus::PartiallySucceeded => "OperationPartiallySucceeded",
@@ -712,7 +726,14 @@ pub(crate) fn incomplete_reason(record: &OperationRecord) -> Option<Value> {
             message.push_str(&format!("; subcode {subcode}"));
         }
         if info.message.as_deref().is_some_and(|text| !text.is_empty()) {
-            message.push_str("; Graph's message is in the record's resultInfo");
+            match at {
+                MessageAt::Record => {
+                    message.push_str("; Graph's message is in the record's resultInfo")
+                }
+                MessageAt::OperationGet { case, operation } => message.push_str(&format!(
+                    "; see purview operation get {case} {operation} for Graph's message"
+                )),
+            }
         }
     }
     Some(json!({"code": code, "message": message}))
@@ -736,7 +757,7 @@ fn show(
         Action::Estimate | Action::ExportReport | Action::ExportResult
     );
     // The reason is fixed text, but redaction is kept as a second guard.
-    let reason = incomplete_reason(record).map(|mut reason| {
+    let reason = incomplete_reason(record, MessageAt::Record).map(|mut reason| {
         let message = shown(session, reason["message"].as_str().unwrap_or_default());
         reason["message"] = json!(message);
         reason
@@ -950,10 +971,15 @@ pub(crate) fn stopped(
             })),
         });
     }
-    let status = status
-        .as_deref()
-        .map(sanitize)
-        .unwrap_or_else(|| "not read yet".to_owned());
+    // The human line never repeats an unknown status, which is Graph's
+    // text; the JSON document keeps it.
+    let status = match last.as_ref().map(|record| &record.status) {
+        None => "not read yet".to_owned(),
+        Some(OperationStatus::Other(_) | OperationStatus::Missing) => {
+            "in a status this tool does not know".to_owned()
+        }
+        Some(_) => status.as_deref().map(sanitize).unwrap_or_default(),
+    };
     match resume.as_slice() {
         [wait, download] => {
             let _ = writeln!(

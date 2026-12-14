@@ -206,7 +206,13 @@ pub async fn fetch(
         }
     }
     let mut reasons: Vec<Value> = Vec::new();
-    if let Some(reason) = super::operation::incomplete_reason(record) {
+    if let Some(reason) = super::operation::incomplete_reason(
+        record,
+        super::operation::MessageAt::OperationGet {
+            case,
+            operation: &request.operation,
+        },
+    ) {
         let message = shown(session, reason["message"].as_str().unwrap_or_default());
         reasons.push(json!({"code": reason["code"], "message": message}));
     }

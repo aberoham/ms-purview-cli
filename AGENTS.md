@@ -221,13 +221,18 @@ run with `python3`.
   `recheck` reads the case, its hold names (`name_free`, shared with
   `plan`) and each person again (`HoldNameInUse` for a name taken since,
   else `HoldChanged`; a broken sign-in kept); `cli`'s `HoldQueryArgs::built`
-  trims and checks `--kql` as `sent_text`, and a query built from the other
-  flags with `check_sent_text` under those flags' names;
+  trims and checks `--kql` as `sent_text`, checks each raw `--term`,
+  `--participant` and `--exclude-from` with `check_sent_text` by flag and
+  position before building, and the built query under those flags' names;
   `refusal` turns a 409 `Conflict` into `HoldNameInUse` with status 409 and
   a fixed message; `applied` reads the hold and both source lists once
   (`read_back`) and gives `sourceOutcomes`, `effective`, `resume` and the
   exit-4 reasons `SourcesIncomplete`, `QueryChanged`, `HoldNotRead`,
-  `HoldScopeUnverified` and `HoldNotApplied` (`holds::placement_problems`);
+  `HoldScopeUnverified`, `HoldNotApplied` (`holds::placement_problems`) and
+  `SourcesUnverified` (the description read back does not hold the list
+  written, `holds_list`); `hold source add` is advised only when
+  `add_advisable` holds and a listed mailbox reads absent, and every release
+  or removal advice, in a plan or a reason, is `RELEASE_ADVICE`;
   `reconcile` lists holds with the planned name. `HoldSourceAdd`
   (`--hold-id` and `--person`): the hold must hold one hold list
   (`SourcesUnverified`), be enabled with the query its list records
@@ -235,7 +240,7 @@ run with `python3`.
   the person must be listed with the same id and address and absent;
   `recheck` reads the case (still active), then compares `holds::subject`,
   the source's state and the directory (`HoldChanged`); `applied` reads the hold again and fails closed as
-  `hold create` does.
+  `hold create` does, `SourcesUnverified` included.
 - `src/commands/review_set.rs` is `review-set list` and `review-set get`,
   read-only (`docs/SPEC.md` section 3.5, phase 10, PR 10.1), modelled on
   `hold.rs`. `review-set list` reads `ReadRoute::ReviewSets` through

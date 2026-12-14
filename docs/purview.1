@@ -907,8 +907,13 @@ A description, requester or template that holds a list marker is refused
 .Pq Li SourceRefused .
 .Fl -kql
 is trimmed, and one with a control or invisible character, a line break
-included, is refused; a query built from the other query flags is checked the
-same way.
+included, is refused; each
+.Fl -term ,
+.Fl -participant
+and
+.Fl -exclude-from
+value is checked the same way before the query is built, naming the flag and
+its position, and so is the query built.
 After approval the case, its hold list and each person are read again before
 the create is sent: a hold in the case that has the name by then is
 .Li HoldNameInUse ;
@@ -977,6 +982,30 @@ while the hold is pending.
 A hold may take up to 24 hours to apply;
 .Cm hold get
 reads it again.
+.Pp
+Every release or removal advice, in a plan or a result, is one rule: never
+release or remove a hold before a replacement is verified.
+The replacement must read
+.Li effective
+true in
+.Cm hold get
+.Pq Li Success , No enabled, no errors, every source applied ,
+with a
+.Li sourceCheck
+that shows every listed source present, no source its list does not hold and a
+query that does not read
+.Li changed ;
+its sources must cover every location the old hold should keep, and its query
+must keep at least what the old one kept, which the operator compares.
+A create that stopped part way does not qualify.
+Only a hold that
+.Cm hold get
+shows holding no source may be removed in the Purview portal without a
+replacement.
+The result advises
+.Cm hold source add
+only when a complete read shows a listed mailbox absent from an enabled hold
+that still holds its list and query.
 This is a write command; see
 .Sx WRITE SAFETY .
 Approval at a terminal needs the case's display name typed.

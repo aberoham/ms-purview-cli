@@ -181,11 +181,22 @@ query or remove a source; a mistaken hold is replaced in the Purview portal.
 - Exit 4 lists reasons: `SourcesIncomplete` (a mailbox missing: `purview hold
   source add <case> --hold-id <id> --person ADDRESS` adds one the hold's list
   holds, when the result says so; when the hold could not be read in full it
-  says to run its `hold get` command first), `QueryChanged` (never release
-  that hold first unless the result says a complete read shows it holds no
-  source: create the correct hold, check it with `hold get` until it reads
-  effective with every listed source present, then release the old one in the
-  portal), `HoldNotRead`, `HoldScopeUnverified` or `HoldNotApplied`. A source's `holdStatus` reads `notApplied` while the hold
+  says to run its `hold get` command first), `QueryChanged`, `HoldNotRead`,
+  `HoldScopeUnverified`, `HoldNotApplied` or `SourcesUnverified` (the
+  description read back no longer holds the hold list, so `hold source add`
+  cannot add to it; add a missing mailbox in the portal, unless `QueryChanged`
+  is also given).
+- The release rule, which every hold result repeats: never release or
+  remove a hold before a replacement is verified. The replacement must read
+  `effective: true` in `purview hold get` (`Success`, enabled, no errors,
+  every source applied), with a `sourceCheck` that shows every listed source
+  present, no source its list does not hold and a query that does not read
+  `changed`; its sources must cover every location the old hold should keep,
+  and its query must keep at least what the old one kept, which you compare
+  yourself. A create that stopped part way does not qualify. Only a hold that
+  `purview hold get` shows holding no source may be removed in the Purview
+  portal without a replacement.
+- A source's `holdStatus` reads `notApplied` while the hold
   is pending; a hold may take up to 24 hours to apply. Read it again later
   with the `resume` command. When the create's answer gave no usable hold
   id, the result has no `resume` and nothing was read back: find the hold

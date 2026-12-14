@@ -253,14 +253,22 @@ auth status --verbose` logs the request on standard error.
   a hyphenated GUID. No source request was sent and the hold was not read
   back. A hold may exist that holds nothing: `purview hold list <case>`
   lists the case's holds; check any with the planned name with
-  `purview hold get <case> --hold-id=<id>`, and release one that holds
-  nothing in the Purview portal before creating the hold again.
+  `purview hold get <case> --hold-id=<id>`, and follow the release rule
+  below.
 - **`QueryChanged` from `hold create` with no source sent**: Graph's answer
   to the create gave its hold id but a query other than the one sent. No
   source request was sent. The hold was read back by that id, and the
   result's `resume` gives the `purview hold get` command that reads it
-  again. The hold holds nothing: release it in the Purview portal before
-  creating the hold again.
+  again. Follow the release rule below.
+- **The release rule** for every hold the tool reports on: never release or remove a hold before a replacement is verified. The
+  replacement must read `effective: true` in `purview hold get` (`Success`,
+  enabled, no errors, every source applied), with a `sourceCheck` that shows
+  every listed source present, no source its list does not hold and a query
+  that does not read `changed`; its sources must cover every location the old
+  hold should keep, and its query must keep at least what the old one kept,
+  which you compare yourself. A create that stopped part way does not
+  qualify. Only a hold that `purview hold get` shows holding no source may be
+  removed in the Purview portal without a replacement.
 - **Exit 4 from `hold create` or `hold source add`**: the requests were sent,
   and the read after them gives reasons: `SourcesIncomplete` (a mailbox is
   missing; the result advises `purview hold source add` only when a complete
@@ -272,13 +280,7 @@ auth status --verbose` logs the request on standard error.
   `SourcesUnverified` means the description read back does not hold the hold
   list written or planned against, so `hold source add` cannot add to the
   hold: add any missing mailbox in the Purview portal, unless the result also
-  gives `QueryChanged`.
-  With `QueryChanged`, follow the reason's own advice. Never release a hold
-  that may hold something first: create the correct hold, check it with
-  `purview hold get` until it reads `effective: true` with every listed source
-  present, and only then release the old one in the Purview portal. Removing
-  the hold straight away is advised only when a complete read shows it holds
-  no source, as after a `hold create` whose answer changed the query.
+  gives `QueryChanged`. With `QueryChanged`, follow the release rule above.
   A source reads `notApplied` while the hold is pending, which is not a
   reason; a hold may take up to 24 hours to apply. Read it again later with
   the result's `resume` command.

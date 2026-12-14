@@ -310,6 +310,7 @@ impl CaseCreate {
             query: None,
             action: None,
             now: Some(self.now),
+            case_short: None,
         };
         let name = match &self.name {
             Some(name) => name.clone(),
@@ -536,7 +537,7 @@ pub const CLOSE_WAIT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// `case close` (`docs/SPEC.md` section 3.5): closes a case the tool made,
 /// after showing that it has no custodians, data sources or holds. Every
 /// preflight read must succeed and every list reach its last page; the
-/// tool never changes a hold and never reopens a case.
+/// tool never releases a hold and never reopens a case.
 pub struct CaseClose {
     key: CaseKey,
     any_case: bool,
@@ -730,13 +731,16 @@ fn refuse_holds(case: CaseId, counts: &[(&'static str, usize)]) -> Result<()> {
         return Ok(());
     }
     Err(PurviewError::CaseHasHolds(format!(
-        "case {case} has {}; nothing was sent. This tool never changes holds, custodians or \
-         data sources; remove them in the Purview portal first if the case should be closed",
+        "case {case} has {}; nothing was sent. This tool closes only a case that has \
+         none of them, and never releases a hold or removes a custodian or data source. \
+         Whether to release a hold, or to remove a custodian or data source and so its hold, is \
+         the case owner's decision; for a hold, {}",
         counts
             .iter()
             .map(|(name, count)| format!("{count} {name}"))
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        crate::commands::hold_write::RELEASE_ADVICE,
     )))
 }
 

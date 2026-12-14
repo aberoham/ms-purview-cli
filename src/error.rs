@@ -279,6 +279,35 @@ pub enum PurviewError {
     #[error("{0}")]
     SearchNameInUse(String),
 
+    /// `hold create` found a hold with the name it would use: in the case's
+    /// own hold list (status 0), or Graph refused the create with HTTP 409
+    /// `Conflict` because a hold in another case has it (Observed, PR
+    /// 8.0d). Nothing was created. The message never repeats the name.
+    #[error("{message}")]
+    HoldNameInUse { message: String, status: u16 },
+
+    /// A query that a hold may not take, refused before sign-in: an
+    /// `itemclass:` restriction (#34). The message names the flag and the
+    /// construct, never the query's text.
+    #[error("{0}")]
+    HoldQueryRefused(String),
+
+    /// The effective scope of a hold (`docs/SPEC.md` section 3.5) could not
+    /// be established from its source lists, so `hold source add` sends
+    /// nothing.
+    #[error("{0}")]
+    HoldScopeUnverified(String),
+
+    /// `hold source add` found the hold disabled, or its query no longer
+    /// the one its hold list records.
+    #[error("{0}")]
+    HoldNotAddable(String),
+
+    /// A hold, its sources or the directory entry of the source to add
+    /// changed between the plan and the send.
+    #[error("{0}")]
+    HoldChanged(String),
+
     /// A write that needs an active case found it in another status.
     #[error("{0}")]
     CaseNotActive(String),
@@ -567,6 +596,11 @@ impl PurviewError {
             Self::GenericQuery(_) => ("GenericQuery", 0),
             Self::CaseNameInUse(_) => ("CaseNameInUse", 0),
             Self::SearchNameInUse(_) => ("SearchNameInUse", 0),
+            Self::HoldNameInUse { status, .. } => ("HoldNameInUse", *status),
+            Self::HoldQueryRefused(_) => ("HoldQueryRefused", 0),
+            Self::HoldScopeUnverified(_) => ("HoldScopeUnverified", 0),
+            Self::HoldNotAddable(_) => ("HoldNotAddable", 0),
+            Self::HoldChanged(_) => ("HoldChanged", 0),
             Self::CaseNotActive(_) => ("CaseNotActive", 0),
             Self::ClosePrecheckFailed(_) => ("ClosePrecheckFailed", 0),
             Self::CaseHasHolds(_) => ("CaseHasHolds", 0),

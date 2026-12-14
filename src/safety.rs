@@ -10,11 +10,14 @@
 //! request method that sends a POST, `GraphClient::send_write`, can only
 //! send a plan that was approved, exactly as it was shown.
 //!
-//! A search with sources is one plan holding an ordered series (`docs/SPEC.md`
-//! section 6.2): the create, then one `AddSource` per source, whose path
-//! holds `{search}` until the create answers. One approval covers the
-//! series; `ApprovedWrite::split_series` yields the create, and
-//! `PendingSources::bind_sources` the source requests, each sent once.
+//! A search with sources, and a hold, is one plan holding an ordered series
+//! (`docs/SPEC.md` section 6.2): the create, then one source request per
+//! source, whose path holds `{search}` or `{hold}` until the create
+//! answers. One approval covers the series; `ApprovedWrite::split_series`
+//! yields the create, and `PendingSources::bind_sources` the source
+//! requests, each sent once. A hold plan is built only by
+//! `WritePlan::create_hold` or `WritePlan::add_hold_source`, never by
+//! `WritePlan::new`, so a hold route is never paired with another body.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -28,10 +31,11 @@ use crate::env::Input;
 use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, WriteResponse};
 use crate::kql::GuardConfig;
+use crate::model::requests::{CreateHold, HoldSource};
 use crate::naming::Naming;
 use crate::output::{sanitize, sanitize_multiline};
 use crate::redact::Redactor;
-use crate::routes::{CaseId, SearchId, WriteRoute};
+use crate::routes::{CaseId, HoldId, SearchId, WriteRoute};
 
 /// One write, as preflight planned it.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,9 +55,9 @@ pub struct WritePlan {
     /// `y`: the case name for `case close`.
     typed: Option<String>,
     own_text: bool,
-    /// The bodies of the `AddSource` requests that follow a search create,
-    /// in send order; empty for a single request.
-    sources: Vec<Vec<u8>>,
+    /// The source requests that follow a create, in send order; empty for
+    /// a single request.
+    sources: Vec<SeriesEntry>,
     /// Whether the plan for a person says how a later run is held to this
     /// request: `--name` with the body's `displayName`, and
     /// `--expect-digest`.
@@ -70,12 +74,46 @@ pub enum ReuseName {
     Given,
 }
 
-/// The path of a source request before the create answers: the case's
-/// search path with the literal `{search}` in the search-id segment.
-fn source_template(case: CaseId) -> String {
-    WriteRoute::AddSource(case, SearchId::NIL)
-        .template()
-        .replace("{case}", &case.to_string())
+/// One source request of a series before the create answers: its route,
+/// one of the source routes with a placeholder id, and its body. A
+/// constructor per kind of series fixes the route, so a search's
+/// `AddSource` and a hold's source route are never mixed in one plan.
+#[derive(Debug, Clone, PartialEq)]
+struct SeriesEntry {
+    route: WriteRoute,
+    body: Vec<u8>,
+}
+
+impl SeriesEntry {
+    /// The path before the create answers: the source route's template
+    /// with the case filled in and the literal `{search}` or `{hold}` left
+    /// in the created object's segment.
+    fn template(&self, case: CaseId) -> String {
+        self.route.template().replace("{case}", &case.to_string())
+    }
+}
+
+/// The object a series' create made, as its own answer names it. Only
+/// the kind its plan names is bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bound {
+    Search(SearchId),
+    Hold(HoldId),
+}
+
+/// Why a series' source requests were not bound, so none was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unbound {
+    /// The create's answer named no id of the kind the plan names.
+    NoId,
+    /// A hold's create answered with a `contentQuery` other than the one
+    /// sent (`docs/SPEC.md` section 3.5, "Sending"): the hold exists, with
+    /// this id, and no source was placed under it.
+    QueryChanged(HoldId),
+    /// A hold's create answered with an id that is path-safe but not a
+    /// hyphenated GUID, the form observed in PR 8.0a: no source is sent
+    /// under it.
+    NotGuid(HoldId),
 }
 
 /// Why a plan may be shown but not sent. A dry run prints the plan; any
@@ -123,11 +161,50 @@ pub struct PlanInput {
     pub blocked: Option<Blocked>,
 }
 
+/// What a hold plan gives besides its typed request: the command, the
+/// signed-in account and the plan's sentences.
+#[derive(Debug, Clone)]
+pub struct PlanText {
+    pub command: &'static str,
+    pub account: String,
+    pub tenant: String,
+    pub effects: Vec<String>,
+    pub warnings: Vec<String>,
+    pub preflight: Vec<Value>,
+}
+
+impl PlanText {
+    fn input(self, route: WriteRoute, body: Value) -> PlanInput {
+        PlanInput {
+            command: self.command,
+            account: self.account,
+            tenant: self.tenant,
+            route,
+            body,
+            effects: self.effects,
+            warnings: self.warnings,
+            preflight: self.preflight,
+            blocked: None,
+        }
+    }
+}
+
 impl WritePlan {
     /// The plan, with the body serialised once: these bytes are the ones
     /// shown, digested and sent. A route that takes no body
-    /// (`WriteRoute::takes_body`) is given `null` and sends no bytes.
+    /// (`WriteRoute::takes_body`) is given `null` and sends no bytes. A
+    /// hold route is refused: only `create_hold` and `add_hold_source`
+    /// build one, from a typed request.
     pub fn new(input: PlanInput) -> Result<Self> {
+        if input.route.is_hold() {
+            return Err(PurviewError::message(
+                "a hold write is planned only from its typed request",
+            ));
+        }
+        Self::build(input)
+    }
+
+    fn build(input: PlanInput) -> Result<Self> {
         let body = if input.route.takes_body() {
             if !input.body.is_object() {
                 return Err(PurviewError::message("a write body must be a JSON object"));
@@ -177,22 +254,79 @@ impl WritePlan {
         }
         self.sources = bodies
             .iter()
-            .map(serde_json::to_vec)
-            .collect::<std::result::Result<_, _>>()?;
+            .map(|body| {
+                Ok(SeriesEntry {
+                    route: WriteRoute::AddSource(case, SearchId::NIL),
+                    body: serde_json::to_vec(body)?,
+                })
+            })
+            .collect::<Result<_>>()?;
         self.digest = series_digest(&self.requests_raw(case));
         Ok(self)
+    }
+
+    /// The plan of a hold (`docs/SPEC.md` sections 4.3 and 6.2): the create
+    /// `POST …/legalHolds`, then one `AddHoldUserSource` per source, in
+    /// that order, under one approval, with `{hold}` in each source path
+    /// until the create answers. At least one source is needed: a hold has
+    /// no tenant-wide scope (Docs).
+    pub fn create_hold(
+        text: PlanText,
+        case: CaseId,
+        hold: &CreateHold<'_>,
+        sources: &[HoldSource<'_>],
+    ) -> Result<Self> {
+        if sources.is_empty() {
+            return Err(PurviewError::message("a hold needs at least one source"));
+        }
+        let mut plan =
+            Self::build(text.input(WriteRoute::CreateHold(case), serde_json::to_value(hold)?))?;
+        plan.sources = sources
+            .iter()
+            .map(|source| {
+                Ok(SeriesEntry {
+                    route: hold_source_route(case, HoldId::nil(), source),
+                    body: serde_json::to_vec(source)?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        plan.digest = series_digest(&plan.requests_raw(case));
+        Ok(plan)
+    }
+
+    /// The plan of one source added to an existing hold (`hold source
+    /// add`): a single request whose route follows from the source's type.
+    pub fn add_hold_source(
+        text: PlanText,
+        case: CaseId,
+        hold: HoldId,
+        source: &HoldSource<'_>,
+    ) -> Result<Self> {
+        Self::build(text.input(
+            hold_source_route(case, hold, source),
+            serde_json::to_value(source)?,
+        ))
     }
 
     /// Every request in send order, as (method, path, body).
     fn requests_raw(&self, case: CaseId) -> Vec<(&'static str, String, &[u8])> {
         let mut requests = vec![(self.method(), self.path.clone(), self.body.as_slice())];
-        let template = source_template(case);
-        requests.extend(
-            self.sources
-                .iter()
-                .map(|body| ("POST", template.clone(), body.as_slice())),
-        );
+        requests.extend(self.sources.iter().map(|entry| {
+            (
+                entry.route.method(),
+                entry.template(case),
+                entry.body.as_slice(),
+            )
+        }));
         requests
+    }
+
+    /// The case a series' create writes to.
+    fn series_case(&self) -> Option<CaseId> {
+        match self.route {
+            WriteRoute::CreateSearch(case) | WriteRoute::CreateHold(case) => Some(case),
+            _ => None,
+        }
     }
 
     /// The number of source requests after the first.
@@ -239,8 +373,8 @@ impl WritePlan {
         self.command
     }
 
-    pub fn route(&self) -> WriteRoute {
-        self.route
+    pub fn route(&self) -> &WriteRoute {
+        &self.route
     }
 
     pub fn account(&self) -> &str {
@@ -296,7 +430,7 @@ impl WritePlan {
             "warnings": self.warnings,
             "preflight": self.preflight,
         });
-        if let (WriteRoute::CreateSearch(case), false) = (self.route, self.sources.is_empty()) {
+        if let (Some(case), false) = (self.series_case(), self.sources.is_empty()) {
             let requests: Vec<Value> = self
                 .requests_raw(case)
                 .into_iter()
@@ -486,8 +620,8 @@ impl ApprovedWrite {
         &self.plan
     }
 
-    pub fn route(&self) -> WriteRoute {
-        self.plan.route
+    pub fn route(&self) -> &WriteRoute {
+        &self.plan.route
     }
 
     pub fn method(&self) -> &'static str {
@@ -510,10 +644,23 @@ impl ApprovedWrite {
     /// The first request, carrying the whole plan, and for a series the
     /// source requests still to be bound to the search the create makes.
     pub fn split_series(mut self) -> (ApprovedWrite, Option<PendingSources>) {
-        let pending = match (self.plan.route, self.plan.sources.is_empty(), self.split) {
-            (WriteRoute::CreateSearch(case), false, false) => Some(PendingSources {
+        let pending = match (
+            self.plan.series_case(),
+            self.plan.sources.is_empty(),
+            self.split,
+        ) {
+            (Some(case), false, false) => Some(PendingSources {
                 case,
-                bodies: self.plan.sources.clone(),
+                hold: matches!(self.plan.route, WriteRoute::CreateHold(_)),
+                sent_query: serde_json::from_slice::<Value>(&self.plan.body)
+                    .ok()
+                    .and_then(
+                        |body| match crate::holds::query_of(body.get("contentQuery")) {
+                            crate::holds::QueryRead::Text(query) => Some(query.to_owned()),
+                            _ => None,
+                        },
+                    ),
+                entries: self.plan.sources.clone(),
                 command: self.plan.command,
                 account: self.plan.account.clone(),
                 tenant: self.plan.tenant.clone(),
@@ -526,13 +673,26 @@ impl ApprovedWrite {
     }
 }
 
+/// The source route that adds `source` to the hold `hold`. Only a mailbox
+/// exists until PR 8.0b observes a site source on a hold.
+fn hold_source_route(case: CaseId, hold: HoldId, source: &HoldSource<'_>) -> WriteRoute {
+    match source {
+        HoldSource::Mailbox { .. } => WriteRoute::AddHoldUserSource(case, hold),
+    }
+}
+
 /// The source requests of an approved series, before the create has
 /// answered. Only `ApprovedWrite::split_series` makes one, and it is not
 /// `Clone`, so each request can be bound and sent once.
 #[derive(Debug, PartialEq)]
 pub struct PendingSources {
     case: CaseId,
-    bodies: Vec<Vec<u8>>,
+    /// Whether the create makes a hold, whose id and query its answer
+    /// must give; otherwise a search.
+    hold: bool,
+    /// The `contentQuery` the hold's create sent, `None` for no query.
+    sent_query: Option<String>,
+    entries: Vec<SeriesEntry>,
     command: &'static str,
     account: String,
     tenant: String,
@@ -542,55 +702,84 @@ pub struct PendingSources {
 impl PendingSources {
     /// How many source requests there are.
     pub fn len(&self) -> usize {
-        self.bodies.len()
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.bodies.is_empty()
+        self.entries.is_empty()
     }
 
-    /// The source requests with `{search}` bound to the search the
-    /// create made, each an `ApprovedWrite` under the series' approval, in
-    /// send order, with that search's id. The id comes only from the
-    /// create's own answer, `response`, and must parse as a `SearchId`;
-    /// `None` when it does not, and then nothing can be sent.
+    /// The source requests with `{search}` or `{hold}` bound to the object
+    /// the create made, each an `ApprovedWrite` under the series'
+    /// approval, in send order, with that object's id. The id comes only
+    /// from the create's own answer, `response`, and must parse as the
+    /// kind the plan names: a `SearchId` for a search, a `HoldId` for a
+    /// hold. A hold's answer must also give the `contentQuery` sent (no
+    /// query, by the rule of `holds::query_of`, when none was), so that no
+    /// source is placed under a policy other than the one approved. The
+    /// `Location` header is never read. When nothing is bound, nothing can
+    /// be sent.
     pub(crate) fn bind_sources(
         self,
         response: &WriteResponse,
-    ) -> Option<(SearchId, Vec<ApprovedWrite>)> {
-        let search = response
-            .body
-            .as_ref()
-            .and_then(|body| body["id"].as_str())
-            .and_then(SearchId::parse)?;
-        let route = WriteRoute::AddSource(self.case, search);
-        let path = format!("/{}", route.segments().join("/"));
+    ) -> std::result::Result<(Bound, Vec<ApprovedWrite>), Unbound> {
+        let id = response.body.as_ref().and_then(|body| body["id"].as_str());
+        let bound = if self.hold {
+            let hold = id.and_then(HoldId::parse).ok_or(Unbound::NoId)?;
+            if !hold.is_hyphenated_guid() {
+                return Err(Unbound::NotGuid(hold));
+            }
+            let body = response.body.as_ref();
+            let echoed = body.and_then(|body| body.get("contentQuery"));
+            if !crate::holds::query_is(echoed, self.sent_query.as_deref()) {
+                return Err(Unbound::QueryChanged(hold));
+            }
+            Bound::Hold(hold)
+        } else {
+            Bound::Search(id.and_then(SearchId::parse).ok_or(Unbound::NoId)?)
+        };
         let requests = self
-            .bodies
+            .entries
             .into_iter()
-            .map(|body| ApprovedWrite {
-                plan: WritePlan {
-                    command: self.command,
-                    account: self.account.clone(),
-                    tenant: self.tenant.clone(),
-                    route,
-                    digest: digest(route.method(), &path, &body),
-                    path: path.clone(),
-                    body,
-                    effects: Vec::new(),
-                    warnings: Vec::new(),
-                    preflight: Vec::new(),
-                    blocked: None,
-                    reuse_hint: None,
-                    typed: None,
-                    own_text: false,
-                    sources: Vec::new(),
-                },
-                approval: self.approval,
-                split: true,
+            .map(|entry| {
+                let route = match (&entry.route, &bound) {
+                    (WriteRoute::AddSource(case, _), Bound::Search(search)) => {
+                        WriteRoute::AddSource(*case, *search)
+                    }
+                    (WriteRoute::AddHoldUserSource(case, _), Bound::Hold(hold)) => {
+                        WriteRoute::AddHoldUserSource(*case, hold.clone())
+                    }
+                    // A constructor per kind fixes every entry's route.
+                    (route, _) => route.clone(),
+                };
+                (route, entry.body)
+            })
+            .map(|(route, body)| {
+                let path = format!("/{}", route.segments().join("/"));
+                ApprovedWrite {
+                    plan: WritePlan {
+                        command: self.command,
+                        account: self.account.clone(),
+                        tenant: self.tenant.clone(),
+                        digest: digest(route.method(), &path, &body),
+                        route,
+                        path,
+                        body,
+                        effects: Vec::new(),
+                        warnings: Vec::new(),
+                        preflight: Vec::new(),
+                        blocked: None,
+                        reuse_hint: None,
+                        typed: None,
+                        own_text: false,
+                        sources: Vec::new(),
+                    },
+                    approval: self.approval,
+                    split: true,
+                }
             })
             .collect();
-        Some((search, requests))
+        Ok((bound, requests))
     }
 }
 
@@ -645,8 +834,8 @@ impl NotApplied {
                 "the write was not sent: the plan's digest is not the one given with \
                  --expect-digest, so this is not the request that was approved. Compare the \
                  plan with the approved one. A name rendered from a naming template with a \
-                 date or time changes with it; for report and export create, whose default \
-                 name holds the time, give the approved plan's displayName with --name"
+                 date or time changes with it; for report, export create and hold create, whose \
+                 default name holds the time, give the approved plan's displayName with --name"
             }
         }
     }
@@ -828,10 +1017,30 @@ pub struct After<'a> {
 /// section 6.2), in send order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesOutcome {
-    /// The search the create made, when its answer named one. Without it
-    /// no source request was sent.
-    pub search: Option<SearchId>,
+    /// The object the create made, when its answer named one of the
+    /// plan's kind, or why none was bound. Without it no source request
+    /// was sent.
+    pub created: std::result::Result<Bound, Unbound>,
     pub sends: Vec<SourceSend>,
+}
+
+impl SeriesOutcome {
+    /// The search the create made, when one was bound.
+    pub fn search(&self) -> Option<SearchId> {
+        match &self.created {
+            Ok(Bound::Search(search)) => Some(*search),
+            _ => None,
+        }
+    }
+
+    /// The hold the create made, when its answer gave a usable id: bound,
+    /// or not bound because its query differs.
+    pub fn hold(&self) -> Option<&HoldId> {
+        match &self.created {
+            Ok(Bound::Hold(hold)) | Err(Unbound::QueryChanged(hold)) => Some(hold),
+            _ => None,
+        }
+    }
 }
 
 /// One source request of a series.
@@ -930,6 +1139,14 @@ pub trait WriteCommand: Send {
     /// commands that use them.
     fn profiles(&self) -> bool {
         false
+    }
+
+    /// The error of a first request that Graph refused with a client error
+    /// (`PurviewError::Graph`), for a command that tells one refusal apart,
+    /// such as a hold name already used in another case. It runs before
+    /// Graph's text is removed from the error. Nothing was created.
+    fn refusal(&self, error: PurviewError) -> PurviewError {
+        error
     }
 
     /// The digest given with `--expect-digest`, which the plan's must
@@ -1148,15 +1365,242 @@ mod tests {
         let (bound, sources) = pending
             .bind_sources(&answer(Some(json!({"id": search.to_string()}))))
             .unwrap();
-        assert_eq!(bound, search);
+        assert_eq!(bound, Bound::Search(search));
         assert_eq!(sources.len(), 2);
         for source in &sources {
-            assert!(matches!(source.route(), WriteRoute::AddSource(_, s) if s == search));
+            assert!(matches!(source.route(), WriteRoute::AddSource(_, s) if *s == search));
             assert!(source.by_flag());
         }
         assert_eq!(
             serde_json::from_slice::<Value>(sources[0].body()).unwrap()["email"],
             "a"
+        );
+    }
+
+    const HOLD_CASE: &str = "00000000-0000-4000-8000-000000000031";
+
+    fn hold_text() -> PlanText {
+        PlanText {
+            command: "hold create",
+            account: "alex@contoso.example".into(),
+            tenant: "00000000-0000-4000-8000-000000000002".into(),
+            effects: vec!["e".into()],
+            warnings: Vec::new(),
+            preflight: Vec::new(),
+        }
+    }
+
+    fn hold_series(query: Option<&str>) -> WritePlan {
+        WritePlan::create_hold(
+            hold_text(),
+            CaseId::parse(HOLD_CASE).unwrap(),
+            &CreateHold {
+                display_name: "h",
+                description: "d",
+                content_query: query,
+            },
+            &[
+                HoldSource::Mailbox {
+                    email: "alex@contoso.example",
+                },
+                HoldSource::Mailbox {
+                    email: "sam@contoso.example",
+                },
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_hold_is_planned_only_from_its_typed_request() {
+        let case = CaseId::parse(HOLD_CASE).unwrap();
+        for route in [
+            WriteRoute::CreateHold(case),
+            WriteRoute::AddHoldUserSource(case, HoldId::nil()),
+        ] {
+            let refused = WritePlan::new(PlanInput {
+                command: "hold create",
+                account: String::new(),
+                tenant: String::new(),
+                route,
+                body: json!({"displayName": "h"}),
+                effects: Vec::new(),
+                warnings: Vec::new(),
+                preflight: Vec::new(),
+                blocked: None,
+            });
+            assert!(refused.is_err());
+        }
+        let plan = hold_series(None);
+        let value = plan.to_value();
+        assert_eq!(
+            value["path"],
+            format!("/security/cases/ediscoveryCases/{HOLD_CASE}/legalHolds")
+        );
+        assert_eq!(
+            value["body"],
+            json!({"displayName": "h", "description": "d"})
+        );
+        let requests = value["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests[1]["path"],
+            format!("/security/cases/ediscoveryCases/{HOLD_CASE}/legalHolds/{{hold}}/userSources")
+        );
+        assert_eq!(
+            requests[2]["body"],
+            json!({"email": "sam@contoso.example", "includedSources": "mailbox"})
+        );
+        // The digest covers every request, and the query.
+        assert_ne!(
+            plan.digest(),
+            hold_series(Some("sent>=2025-01-01")).digest()
+        );
+        // A change to a source alone, with the create's body the same,
+        // changes the digest.
+        let other_source = WritePlan::create_hold(
+            hold_text(),
+            case,
+            &CreateHold {
+                display_name: "h",
+                description: "d",
+                content_query: None,
+            },
+            &[
+                HoldSource::Mailbox {
+                    email: "alex@contoso.example",
+                },
+                HoldSource::Mailbox {
+                    email: "kim@contoso.example",
+                },
+            ],
+        )
+        .unwrap();
+        assert_ne!(plan.digest(), other_source.digest());
+        assert_eq!(plan.digest(), hold_series(None).digest());
+        assert!(WritePlan::create_hold(
+            hold_text(),
+            case,
+            &CreateHold {
+                display_name: "h",
+                description: "d",
+                content_query: None
+            },
+            &[]
+        )
+        .is_err());
+        // A search create cannot be given hold sources, nor the reverse.
+        assert!(hold_series(None).with_sources(vec![json!({})]).is_err());
+        let single = WritePlan::add_hold_source(
+            hold_text(),
+            case,
+            HoldId::parse("00000000-0000-4000-8000-000000000041").unwrap(),
+            &HoldSource::Mailbox {
+                email: "alex@contoso.example",
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            single.path(),
+            format!(
+                "/security/cases/ediscoveryCases/{HOLD_CASE}/legalHolds/\
+                 00000000-0000-4000-8000-000000000041/userSources"
+            )
+        );
+        assert!(single.to_value().get("requests").is_none());
+    }
+
+    async fn approved(plan: WritePlan) -> ApprovedWrite {
+        let decision = decide(
+            plan,
+            ApprovalSettings {
+                yes: true,
+                ..Default::default()
+            },
+            &ScriptedInput::new(&[]),
+            &mut Vec::new(),
+            &Redactor::new(),
+        )
+        .await
+        .unwrap();
+        let Decision::Approved(write) = decision else {
+            panic!("{decision:?}")
+        };
+        write
+    }
+
+    #[tokio::test]
+    async fn a_hold_series_binds_only_a_hold_id_whose_answer_echoes_the_query() {
+        let answer = |body: Value| WriteResponse {
+            status: 201,
+            location: Some("https://other.example/x".into()),
+            body: Some(body),
+        };
+        let hold = "00000000-0000-4000-8000-000000000041";
+        // No query sent: an empty string, null or a missing key echo it.
+        for echo in [json!(""), Value::Null, json!("  ")] {
+            let (_, pending) = approved(hold_series(None)).await.split_series();
+            let (bound, sources) = pending
+                .unwrap()
+                .bind_sources(&answer(json!({"id": hold, "contentQuery": echo})))
+                .unwrap();
+            assert_eq!(bound, Bound::Hold(HoldId::parse(hold).unwrap()));
+            assert_eq!(sources.len(), 2);
+            assert!(sources[0]
+                .plan()
+                .path()
+                .ends_with(&format!("/legalHolds/{hold}/userSources")));
+        }
+        let (_, pending) = approved(hold_series(None)).await.split_series();
+        assert!(pending
+            .unwrap()
+            .bind_sources(&answer(json!({"id": hold})))
+            .is_ok());
+        // A query that differs, or one where none was sent, binds nothing.
+        for (sent, echo) in [
+            (Some("sent>=2025-01-01"), json!("sent>=2025-01-02")),
+            (Some("sent>=2025-01-01"), json!("sent>=2025-01-01 ")),
+            (Some("sent>=2025-01-01"), json!("")),
+            (Some("sent>=2025-01-01"), json!(1)),
+            (None, json!("x")),
+        ] {
+            let (_, pending) = approved(hold_series(sent)).await.split_series();
+            assert_eq!(
+                pending
+                    .unwrap()
+                    .bind_sources(&answer(json!({"id": hold, "contentQuery": echo})))
+                    .map(|(bound, _)| bound),
+                Err(Unbound::QueryChanged(HoldId::parse(hold).unwrap()))
+            );
+        }
+        let (_, pending) = approved(hold_series(Some("sent>=2025-01-01")))
+            .await
+            .split_series();
+        assert!(pending
+            .unwrap()
+            .bind_sources(&answer(
+                json!({"id": hold, "contentQuery": "sent>=2025-01-01"})
+            ))
+            .is_ok());
+        // An id that is no hold id, or none, binds nothing.
+        for body in [json!({"id": "a/b"}), json!({"id": 7}), json!({})] {
+            let (_, pending) = approved(hold_series(None)).await.split_series();
+            assert_eq!(
+                pending
+                    .unwrap()
+                    .bind_sources(&answer(body))
+                    .map(|(bound, _)| bound),
+                Err(Unbound::NoId)
+            );
+        }
+        // A search series binds a search id only.
+        let (_, pending) = approved(series()).await.split_series();
+        assert_eq!(
+            pending
+                .unwrap()
+                .bind_sources(&answer(json!({"id": "not-a-guid"})))
+                .map(|(bound, _)| bound),
+            Err(Unbound::NoId)
         );
     }
 

@@ -217,10 +217,10 @@ auth status --verbose` logs the request on standard error.
   a `<hold>` matched several hold policies, by name or by one policy's id and
   another's name, or none; `--hold-id` matches ids only, never a name. The
   message lists ids, statuses and creation dates. Pass one id with
-  `--hold-id`; `purview hold list <case>` lists them. `HoldPrecheckFailed`
-  means a later page of the case's hold list failed, the list stopped
-  early, or it holds an entry with no usable id (or, for `<hold>`, no
-  readable name); retry once reads succeed. A first page that fails gives
+  `--hold-id`; `purview hold list <case>` lists them. `HoldPrecheckFailed`,
+  which `hold create` and `hold source add` also give, means a later page of the case's hold list failed, the list stopped
+  early, or it holds an entry with no usable id (or, for `<hold>` and for
+  `hold create`'s name check, no readable name); retry once reads succeed. A first page that fails gives
   Graph's own error code instead.
 - **`AmbiguousReviewSet`, `ReviewSetNotFound` and `ReviewSetPrecheckFailed`**
   (`review-set get`): a `<review-set>` matched several review sets, by name or
@@ -231,6 +231,68 @@ auth status --verbose` logs the request on standard error.
   failed, the list stopped early, or it holds an entry with no usable id (or,
   for `<review-set>`, no readable name); retry once reads succeed. A first
   page that fails gives Graph's own error code instead.
+- **`HoldNameInUse`** (`hold create`): a hold in the case has the name, or
+  Graph refused it with HTTP 409 because a hold in another case has it. Hold
+  names are unique across the tenant, and the plan can check only the case's
+  own holds. Nothing was created and no source was sent; pass another
+  `--name`, or keep the default name, which holds the case and the time.
+- **`HoldQueryRefused`**: on `hold create`, the query holds `itemclass:`,
+  which a hold's query may not hold; remove it, or place the hold without a
+  query. On `hold source add`, the existing hold's query holds `itemclass:` or
+  cannot be parsed, so no source is added under it. Nothing was sent.
+- **`HoldChanged`** (`hold create`): after approval the case was no longer
+  active, its hold list could not be read in full, or the directory no longer
+  gave a `--person` as planned. Nothing was sent; run the command again.
+- **`HoldNotAddable`, `HoldChanged` and `HoldScopeUnverified`** (`hold source
+  add`): the hold reads disabled (or its `isEnabled` cannot be read), which
+  does not show that it no longer preserves content, or its query is not the
+  one its hold list records; the case is no longer active, or the hold, its sources or the person's directory record changed
+  between the plan and approval (run the command again); or a source of the
+  hold has a shape the tool cannot read. Nothing was sent.
+- **Exit 4 from `hold create` with no source sent, and no `resume`**:
+  Graph's answer to the create gave no usable hold id, or an id that is not
+  a hyphenated GUID. No source request was sent and the hold was not read
+  back, so whether a hold was created, and what it holds, is not known.
+  `purview --account=<you> hold list <case>` lists the case's holds; check
+  any with the planned name with `purview hold get <case> --hold-id=<id>`,
+  and follow the release rule below.
+- **`QueryChanged` from `hold create` with no source sent**: Graph's answer
+  to the create gave its hold id but a query other than the one sent. No
+  source request was sent. The hold was read back by that id, and the
+  result's `resume` gives the `purview hold get` command that reads it
+  again. Follow the release rule below.
+- **The release rule** for every hold the tool reports on: never release or
+  remove a hold before a replacement is verified. The replacement is made with
+  `purview hold create`, so that its hold list can be checked; one made any
+  other way cannot be verified by this tool, and releasing the old hold then
+  is the case owner's decision on their own checks. The replacement must read
+  `effective: true` in `purview hold get` (`Success`, enabled, no errors,
+  every source applied), with a `sourceCheck` that is not null, shows every
+  listed source present and no source its list does not hold, and whose
+  `query` reads `matches` (`null` only for a hold with no query; `changed` or
+  `unreadable` fail); its sources must cover every location the old hold
+  should keep, and its query must keep at least what the old one kept, which
+  you compare yourself. A create that stopped part way does not qualify. Only
+  a hold that `purview hold get` shows holding no source may be removed in the
+  Purview portal without a replacement.
+- **Exit 4 from `hold create` or `hold source add`**: the requests were sent,
+  and the read after them gives reasons: `SourcesIncomplete` (a mailbox is
+  missing; the result advises `purview hold source add` only when a complete
+  read shows a listed mailbox absent from an enabled hold that still holds its
+  list and query, and when the hold could not be read in full it gives the
+  `hold get` command to check first),
+  `QueryChanged`, `HoldNotRead`, `HoldScopeUnverified` or `HoldNotApplied`.
+  From `hold create`, or from `hold source add` after its POST,
+  `SourcesUnverified` means the description read back does not hold the hold
+  list written or planned against, so `hold source add` cannot add to the
+  hold. When the hold read back has `isEnabled` true and the result gives no
+  `QueryChanged`, the result advises adding any missing mailbox in the
+  Purview portal; it gives no such advice for a hold that reads disabled or
+  whose `isEnabled` cannot be read. With `QueryChanged`, follow the release
+  rule above.
+  A source reads `notApplied` while the hold is pending, which is not a
+  reason; a hold may take up to 24 hours to apply. Read it again later with
+  the result's `resume` command.
 - **`ResolveRequired`**: `purview operation list` was given `--action report`
   or `--action export` without `--resolve`. The operation list shows both
   item reports and exports as `exportResult` (Observed), so `purview` needs
@@ -428,11 +490,13 @@ create`):
     prompt (standard input or standard error is not a terminal, or
     `--no-input` is set). Review a `--dry-run` plan and pass `--yes`, or run
     at a terminal without `--no-input`.
-  - `Declined`: the interactive prompt (`Apply? [y/N]` or the typed case name
-    for `case close`) was declined. Re-run and confirm when ready.
+  - `Declined`: the interactive prompt (`Apply? [y/N]`, or the typed case
+    name for `case close`, `hold create` and `hold source add`) was
+    declined. Re-run and confirm when ready.
   - `DigestMismatch`: with `--expect-digest` on any write command, the
     plan's digest differed from the approved one. Compare the two plans. On
-    `report` and `export create` the default name (`naming.export_name`)
+    `report` and `export create` the default name (`naming.export_name`),
+    and on `hold create` the default hold name (`naming.hold_name`),
     includes the time, so running again a minute after a dry run produces
     another request; pass the exact `--name` and `--expect-digest` printed on
     the dry run's plan. A `case create` default name holds the month, and any
@@ -459,9 +523,12 @@ create`):
   create`.
 - **`CaseHasHolds` and `ClosePrecheckFailed`**:
   - `CaseHasHolds`: `case close` found custodians, non-custodial data sources
-    or legal holds on the case. `purview` never changes holds, custodians or
-    data sources; remove them in the Microsoft Purview portal first if the
-    case should be closed.
+    or legal holds on the case, and closes only a case with none of them.
+    `purview` never releases a hold or removes a custodian or data source.
+    Whether to release a hold, or to remove a custodian or data source and so
+    its hold, is the case owner's decision, and a hold is released only under
+    the release rule above (a verified replacement, or a hold that `purview
+    hold get` shows holding no source).
   - `ClosePrecheckFailed`: `case close` could not confirm that the case may
     be closed: it is not `active`, it lacks `naming.marker` and was not
     created by the signed-in account (pass `--any-case` to close a case made

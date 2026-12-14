@@ -445,6 +445,7 @@ impl SearchCreate {
                     query: Some(&self.kql),
                     action: None,
                     now: Some(self.now),
+                    case_short: None,
                 },
             )?,
         };
@@ -525,6 +526,7 @@ impl SearchCreate {
                 PersonReads {
                     onedrive: self.with_onedrive,
                     names: true,
+                    hold: false,
                 },
                 preflight.log,
             )
@@ -702,7 +704,7 @@ fn sources_outcome(
 ) -> Applied {
     let mut entries = Vec::new();
     let mut reasons = Vec::new();
-    if series.search.is_none() {
+    if series.search().is_none() {
         reasons.push(json!({
             "code": "SourcesIncomplete",
             "message": "Graph's answer to the create named no valid search id, so no source was \
@@ -737,7 +739,7 @@ fn sources_outcome(
         // A request that did not succeed is a reason even when the read
         // shows the source: the series stopped there.
         let sent = matches!(send, SourceSend::Sent { .. });
-        if series.search.is_some() && (!sent || read_back != "present") {
+        if series.search().is_some() && (!sent || read_back != "present") {
             reasons.push(json!({
                 "code": "SourcesIncomplete",
                 "message": format!("{label}: {}{detail}; read back: {read_back}", send.label()),
@@ -753,7 +755,7 @@ fn sources_outcome(
             }
         }
     }
-    if !reasons.is_empty() && series.search.is_some() {
+    if !reasons.is_empty() && series.search().is_some() {
         reasons.push(json!({
             "code": "SourcesIncomplete",
             "message": "until the search's sources equal its intended list, estimate, report and \
@@ -1113,7 +1115,7 @@ impl WriteCommand for SearchCreate {
             return Ok(Applied::result(body));
         };
         // The sources as a complete read shows them, for each intended one.
-        let read = match series.search {
+        let read = match series.search() {
             Some(search) => Some(
                 after
                     .session
@@ -1226,6 +1228,7 @@ impl SourceAdd {
                     PersonReads {
                         onedrive: *onedrive,
                         names: false,
+                        hold: false,
                     },
                     preflight.log,
                 )

@@ -2,12 +2,14 @@
 //! (`docs/SPEC.md` section 4.3). Requests are built only from `ReadRoute`
 //! and `WriteRoute`; no other code names a Graph path.
 //!
-//! Every read route is a `GET`. `WriteRoute` lists the seven `POST`s the tool
-//! can send, in `WriteRoute::ALL`. No other method exists in the crate, and
+//! Every read route is a `GET`. `WriteRoute` lists the nine `POST`s the tool
+//! can send, in `WriteRoute::all()`. No other method exists in the crate, and
 //! `tests/write_allow_list.rs` scans the source tree to keep it so. Adding a
 //! write needs a reviewed design, a change to that test and an update to
-//! `docs/safety.md`. No route adds custodians, non-custodial data sources or
-//! holds; `AddSource` adds a search's additional sources only.
+//! `docs/safety.md`. No route adds custodians or non-custodial data sources;
+//! `AddSource` adds a search's additional sources only, and `CreateHold`
+//! with `AddHoldUserSource` places a hold on mailboxes (`docs/SPEC.md`
+//! section 6.10). No route changes or releases a hold.
 
 use std::fmt;
 
@@ -58,7 +60,7 @@ fn is_opaque_segment(text: &str, max: usize) -> bool {
 }
 
 impl CaseId {
-    /// The nil GUID, used only to spell the routes in `WriteRoute::ALL`.
+    /// The nil GUID, used only to spell the routes in `WriteRoute::all()`.
     pub const NIL: Self = Self(Uuid::nil());
 
     pub fn parse(text: &str) -> Option<Self> {
@@ -67,7 +69,7 @@ impl CaseId {
 }
 
 impl SearchId {
-    /// The nil GUID, used only to spell the routes in `WriteRoute::ALL`.
+    /// The nil GUID, used only to spell the routes in `WriteRoute::all()`.
     pub const NIL: Self = Self(Uuid::nil());
 
     pub fn parse(text: &str) -> Option<Self> {
@@ -98,6 +100,23 @@ impl HoldId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Whether the id is a hyphenated GUID (8-4-4-4-12 hexadecimal digits),
+    /// the form a hold's id took in PR 8.0a (Observed). Only a create's
+    /// answer is held to it; an id given or read stays opaque.
+    pub fn is_hyphenated_guid(&self) -> bool {
+        let groups: Vec<&str> = self.0.split('-').collect();
+        groups.len() == 5
+            && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, len)| {
+                group.len() == len && group.chars().all(|c| c.is_ascii_hexdigit())
+            })
+    }
+
+    /// The nil GUID, used only to spell the routes in `WriteRoute::all()`
+    /// and the path template of a hold's source requests.
+    pub fn nil() -> Self {
+        Self(Uuid::nil().hyphenated().to_string())
     }
 }
 
@@ -330,9 +349,10 @@ impl ReadRoute {
 }
 
 /// Every Purview write the tool can send. Each is a `POST`, and
-/// `WriteRoute::ALL` lists one of each. The transport that sends them,
-/// `GraphClient::send_write`, arrives with the first write command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `WriteRoute::all()` lists one of each. `GraphClient::send_write` sends
+/// them. A hold route holds a `HoldId`, a `String`, so routes are cloned,
+/// never copied.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteRoute {
     /// `POST /security/cases/ediscoveryCases`
     CreateCase,
@@ -350,27 +370,48 @@ pub enum WriteRoute {
     /// site added to a search (Observed, PR 7.0: HTTP 200, the created
     /// source in the answer). It places no hold.
     AddSource(CaseId, SearchId),
+    /// `POST …/{case}/legalHolds`: a hold policy (Observed, PR 8.0a: HTTP
+    /// 201 and the policy). Built only by `WritePlan::create_hold`.
+    CreateHold(CaseId),
+    /// `POST …/{case}/legalHolds/{hold}/userSources`: one mailbox added to
+    /// a hold (Observed, PR 8.0a: HTTP 201 and the source). Built only by
+    /// `WritePlan::create_hold` and `WritePlan::add_hold_source`.
+    AddHoldUserSource(CaseId, HoldId),
 }
 
 impl WriteRoute {
     /// One of each variant, in the order of `docs/SPEC.md` section 4.3.
-    pub const ALL: [WriteRoute; 7] = [
-        Self::CreateCase,
-        Self::CloseCase(CaseId::NIL),
-        Self::CreateSearch(CaseId::NIL),
-        Self::EstimateStatistics(CaseId::NIL, SearchId::NIL),
-        Self::ExportReport(CaseId::NIL, SearchId::NIL),
-        Self::ExportResult(CaseId::NIL, SearchId::NIL),
-        Self::AddSource(CaseId::NIL, SearchId::NIL),
-    ];
+    pub fn all() -> Vec<WriteRoute> {
+        vec![
+            Self::CreateCase,
+            Self::CloseCase(CaseId::NIL),
+            Self::CreateSearch(CaseId::NIL),
+            Self::EstimateStatistics(CaseId::NIL, SearchId::NIL),
+            Self::ExportReport(CaseId::NIL, SearchId::NIL),
+            Self::ExportResult(CaseId::NIL, SearchId::NIL),
+            Self::AddSource(CaseId::NIL, SearchId::NIL),
+            Self::CreateHold(CaseId::NIL),
+            Self::AddHoldUserSource(CaseId::NIL, HoldId::nil()),
+        ]
+    }
 
     /// Whether Graph answers with the created object (Docs): a create
     /// or an added source does, an action or a close does not.
     pub fn answers_with_object(&self) -> bool {
         matches!(
             self,
-            Self::CreateCase | Self::CreateSearch(_) | Self::AddSource(..)
+            Self::CreateCase
+                | Self::CreateSearch(_)
+                | Self::AddSource(..)
+                | Self::CreateHold(_)
+                | Self::AddHoldUserSource(..)
         )
+    }
+
+    /// Whether the route places or extends a hold, which only the typed
+    /// constructors of `WritePlan` may build a plan for.
+    pub fn is_hold(&self) -> bool {
+        matches!(self, Self::CreateHold(_) | Self::AddHoldUserSource(..))
     }
 
     /// Whether the request carries a body. Closing a case takes none
@@ -403,18 +444,25 @@ impl WriteRoute {
             Self::AddSource(..) => {
                 "/security/cases/ediscoveryCases/{case}/searches/{search}/additionalSources"
             }
+            Self::CreateHold(_) => "/security/cases/ediscoveryCases/{case}/legalHolds",
+            Self::AddHoldUserSource(..) => {
+                "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}/userSources"
+            }
         }
     }
 
     /// The path segments below the Graph base.
     pub fn segments(&self) -> Vec<String> {
-        let (case, search) = match self {
-            Self::CreateCase => (None, None),
-            Self::CloseCase(case) | Self::CreateSearch(case) => (Some(case), None),
+        let (case, search, hold) = match self {
+            Self::CreateCase => (None, None, None),
+            Self::CloseCase(case) | Self::CreateSearch(case) | Self::CreateHold(case) => {
+                (Some(case), None, None)
+            }
             Self::EstimateStatistics(case, search)
             | Self::ExportReport(case, search)
             | Self::ExportResult(case, search)
-            | Self::AddSource(case, search) => (Some(case), Some(search)),
+            | Self::AddSource(case, search) => (Some(case), Some(search), None),
+            Self::AddHoldUserSource(case, hold) => (Some(case), None, Some(hold)),
         };
         self.template()
             .trim_start_matches('/')
@@ -422,6 +470,7 @@ impl WriteRoute {
             .map(|part| match part {
                 "{case}" => case.map(ToString::to_string).unwrap_or_default(),
                 "{search}" => search.map(ToString::to_string).unwrap_or_default(),
+                "{hold}" => hold.map(ToString::to_string).unwrap_or_default(),
                 literal => literal.to_owned(),
             })
             .collect()
@@ -602,8 +651,8 @@ mod tests {
     }
 
     #[test]
-    fn the_write_routes_are_exactly_the_seven_posts() {
-        let table: Vec<(&str, &str)> = WriteRoute::ALL
+    fn the_write_routes_are_exactly_the_nine_posts() {
+        let table: Vec<(&str, &str)> = WriteRoute::all()
             .iter()
             .map(|route| (route.method(), route.template()))
             .collect();
@@ -629,13 +678,23 @@ mod tests {
                     "POST",
                     "/security/cases/ediscoveryCases/{case}/searches/{search}/additionalSources"
                 ),
+                ("POST", "/security/cases/ediscoveryCases/{case}/legalHolds"),
+                (
+                    "POST",
+                    "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}/userSources"
+                ),
             ]
+        );
+        let holds: Vec<bool> = WriteRoute::all().iter().map(WriteRoute::is_hold).collect();
+        assert_eq!(
+            holds,
+            [false, false, false, false, false, false, false, true, true]
         );
     }
 
-    /// Every variant appears in `ALL` exactly once. The match is
+    /// Every variant appears in `all()` exactly once. The match is
     /// exhaustive, so a new variant fails to compile here until it is
-    /// given an index, and then fails this test until `ALL` lists it.
+    /// given an index, and then fails this test until `all()` lists it.
     #[test]
     fn all_lists_every_variant_once() {
         fn index(route: &WriteRoute) -> usize {
@@ -647,10 +706,13 @@ mod tests {
                 WriteRoute::ExportReport(..) => 4,
                 WriteRoute::ExportResult(..) => 5,
                 WriteRoute::AddSource(..) => 6,
+                WriteRoute::CreateHold(_) => 7,
+                WriteRoute::AddHoldUserSource(..) => 8,
             }
         }
-        let indices: Vec<usize> = WriteRoute::ALL.iter().map(index).collect();
-        assert_eq!(indices, (0..WriteRoute::ALL.len()).collect::<Vec<_>>());
+        let all = WriteRoute::all();
+        let indices: Vec<usize> = all.iter().map(index).collect();
+        assert_eq!(indices, (0..all.len()).collect::<Vec<_>>());
     }
 
     #[test]
@@ -669,6 +731,29 @@ mod tests {
                 "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/{CASE}/searches/\
                  {SEARCH}/estimateStatistics"
             )
+        );
+    }
+
+    #[test]
+    fn hold_write_segments_fill_in_the_hold() {
+        let case = CaseId::parse(CASE).unwrap();
+        let hold = HoldId::parse("00000000-0000-4000-8000-000000000041").unwrap();
+        let url = build_url(
+            &base(),
+            &WriteRoute::AddHoldUserSource(case, hold).segments(),
+            &Query::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            format!(
+                "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/{CASE}/legalHolds/\
+                 00000000-0000-4000-8000-000000000041/userSources"
+            )
+        );
+        assert_eq!(
+            HoldId::nil().as_str(),
+            "00000000-0000-0000-0000-000000000000"
         );
     }
 
@@ -961,6 +1046,25 @@ mod tests {
             "%zz".to_owned(),
         ] {
             assert_eq!(operation_in_path(&path, case), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn only_a_hyphenated_guid_is_one() {
+        for good in [
+            "00000000-0000-4000-8000-000000000041",
+            "00000000-0000-4000-8000-000000000042",
+        ] {
+            assert!(HoldId::parse(good).unwrap().is_hyphenated_guid(), "{good}");
+        }
+        for bad in [
+            "junk-id",
+            "00000000000040008000000000000041",
+            "00000000-0000-4000-8000-0000000000411",
+            "0000000g-0000-4000-8000-000000000041",
+            "00000000-0000-4000-8000-000000000041-",
+        ] {
+            assert!(!HoldId::parse(bad).unwrap().is_hyphenated_guid(), "{bad}");
         }
     }
 }

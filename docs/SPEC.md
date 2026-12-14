@@ -57,18 +57,21 @@ the notes and follows the same rule.
 - lists a case's review sets and shows one with its saved queries, read-only (`review-set
   list`, `review-set get`).
 
-The tool never places a hold. Phase 8 (section 11) designs commands that place, extend and
-release holds; until they are built, this sentence and the non-goal below describe the
-tool. The design is in sections 3.5 (`hold`), 4.3, 5.5, 6.2, 6.10, 7.5, 11 and 12.5, each
-marked "designed, not built", apart from the read-only `hold list` and `hold get`, built in
-PR 8.1.
+The tool places a hold only on named people's mailboxes, through `hold create` and `hold
+source add` (PR 8.2, mailbox part), and never releases one. Phase 8 (section 11) designs
+commands that place, extend and release holds. The design is in sections 3.5 (`hold`),
+4.3, 5.5, 6.2, 6.10, 7.5, 11 and 12.5. The read-only `hold list` and `hold get` are built
+(PR 8.1), and so are `hold create` and `hold source add` for mailboxes, with or without a
+query (PR 8.2). Sites, OneDrives, teams (PR 8.0b and 8.0c) and `hold release` (PR 8.3)
+are designed, not built.
 
 ### Non-goals
 
 - **Placing or releasing holds.** There is no command that adds custodians, non-custodial
-  data sources or legal holds. `case close` reads holds, read-only, from phase 2, and
-  `hold list` and `hold get` read them from PR 8.1. Releasing holds is out of scope. Phase 8, designed
-  and not built, replaces this non-goal: once it ships, the tool places hold policies on
+  data sources or legal holds, apart from the hold policies of `hold create` (PR 8.2, on
+  named people's mailboxes). `case close` reads holds, read-only, from phase 2, and
+  `hold list` and `hold get` read them from PR 8.1. Releasing holds is out of scope. Phase 8, built
+  only in part, replaces this non-goal: once it ships, the tool places hold policies on
   named people, teams and sites, adds listed sources to them, and releases a whole hold
   policy in an active case (section 6.10). It still never adds custodians or non-custodial data
   sources, never changes a hold's query or description, and never removes one source from
@@ -160,7 +163,7 @@ offered: `entra` keeps it only for compatibility, and `purview` has none to keep
 | **local** | none, no sign-in | nothing outside the local filesystem |
 | **auth** | the Microsoft identity platform only: the device-code, authorization (browser, through the system browser and a loopback listener) and token endpoints | local credentials and account metadata |
 | **read** | Graph `GET`, download `GET`, and token-endpoint refreshes | nothing in the tenant; downloads write local files |
-| **write** | Graph `GET` for preflight, token-endpoint refreshes, then exactly one Graph `POST` after approval (a search with sources sends an approved series, section 6.2) | Purview state: see section 6.1 |
+| **write** | Graph `GET` for preflight, token-endpoint refreshes, then exactly one Graph `POST` after approval (a search with sources, and `hold create`, send an approved series, section 6.2) | Purview state: see section 6.1 |
 
 Designed, not built (phase 8): `hold release` sends one Graph `DELETE` after approval in
 place of the `POST`, the only `DELETE` the tool would send (sections 4.3 and 6.10). The
@@ -1935,8 +1938,11 @@ that cut locally, before anyone relies on it.
 
 `hold list` and `hold get` are built (PR 8.1), read-only, as their subsections below
 describe; `--hold-id`, the `<hold>` resolution, the tightened `HoldId::parse`, the
-effective scope and the hold list's parser are built with them. `hold create`, `hold
-source add`, `hold release` and every write rule here are designed, not built. This is
+effective scope and the hold list's parser are built with them. `hold create` and `hold
+source add` are built for mailboxes, with or without a query (PR 8.2, mailbox part): their
+`--team`, `--site`, `--with-onedrive` and `--onedrive` flags, and the rules here that only
+those flags reach, are designed, not built, and do not exist in the binary until PR 8.0b
+and 8.0c. `hold release` is designed, not built (PR 8.3). This is
 the design for phase 8 (section 11), which replaces the non-goal of section 1. The safety rules are in section 6.10, the routes in
 section 4.3, the bodies in section 7.5 and the templates in section 5.5. Every Graph fact
 here comes from Microsoft Learn (Docs) unless it is labelled otherwise. The pages read on
@@ -2046,8 +2052,15 @@ command uses the id alone: every later read, the recheck and the write.
 `HoldId::parse` is tightened in PR 8.1: non-empty, not `.` or `..` (refused today, and
 still refused), at most 128 characters, and no white
 space, control or invisible character, `/`, `\`, `?`, `#`, `%`, `{` or `}`, and no leading
-`-`, so that an id can never read as an option; after PR 8.0a,
-if every id observed is a GUID or 32 hexadecimal digits, it accepts only those forms. A
+`-`, so that an id can never read as an option. Settled after PR 8.0a (maintainer, 14
+December 2026): the hold id bound from a create's `201` answer must be a hyphenated GUID,
+the form observed (Observed, PR 8.0a; `HoldId::is_hyphenated_guid`). Any other id is
+treated like an unreadable answer: no source is sent, nothing is read back, the command
+exits 4 with `SourcesIncomplete`, and the id is never shown. The reason says that whether
+a hold was created, and what it holds, is not known, and gives `hold list` (with the
+signed-in account) and then `hold get` to check under the release rule.
+`HoldId::parse` itself stays opaque for reads (`hold list`, `hold get`, `--hold-id`), so
+that existing holds of any safe form stay readable. A
 hold id printed in a command goes through `shell_word` (`commands/operation.rs`), as other
 printed values do, and is attached with `=` (`--hold-id=<id>`), as `--account=` is printed
 today (section 3.3).
@@ -2314,17 +2327,28 @@ Places one hold policy and adds every named source to it under one approval.
   `null` (as `search create` refuses unreadable names); look up
   every person and team in the directory. Graph's rule that a hold name is unique across the
   organisation cannot be checked from one case's list (Docs; Derived), so the default
-  template holds the case's id and the time (section 5.5). A create that Graph refuses for
-  its name with a definitive refusal (a 4xx other than 408 and 429, section 4.3) created
-  nothing; a 408, 429 or other unclear answer is `WriteOutcomeUnknown` with candidates, as
-  below.
+  template holds the case's id and the time (section 5.5). A name a hold in another case
+  has is refused by Graph with 409, code `Conflict`, and a message that repeats the name
+  (Observed, PR 8.0d); `hold create` turns that answer into `HoldNameInUse` (exit 1, HTTP
+  status 409) with a fixed message that drops Graph's, and sends no source. The plan warns
+  that it cannot check other cases. Any other definitive refusal (a 4xx other than 408 and
+  429, section 4.3) created nothing; a 408, 429 or other unclear answer is
+  `WriteOutcomeUnknown` with candidates, as below.
 - **Plan.** The account, the case id, the name, the description, and every request: the
   create `POST` and one source `POST` per source, each with its kind, position and address
   or URL (section 6.2's series, with `{hold}` in place of the policy id). Effects and
   warnings are those of section 6.10. Approval needs the case's display name typed at a
   terminal, or `--yes`. The default `naming.hold_name` holds the time, so, as for `report`,
   the human plan of a run without `--name` prints the `--name` and `--expect-digest` to give
-  a later run (section 6.2).
+  a later run (section 6.2). `--kql` is trimmed and checked as the other text sent (no
+  control or invisible character, a line break included), since the create's answer must
+  echo the query byte for byte.
+- **Recheck.** After approval and before the create, the case is read again by id and must
+  still be active, the case's hold list is read again to its last page and must still hold
+  no hold with the planned name (`HoldNameInUse` if one appeared), and each `--person` is
+  looked up again and must give the plan's hold list exactly. Any other difference, or a
+  read that fails, is `HoldChanged` and nothing is sent; a broken sign-in stays its own
+  error.
 - **Sending.** The create, then each source in order, from the
   runner's one `send_write` call. `{hold}` is bound to the `id` of the create's answer
   body, checked as a `HoldId`; a create without a usable id stops the series and exits 4.
@@ -2335,8 +2359,10 @@ Places one hold policy and adds every named source to it under one approval.
   `{hold}` is bound, the answer's `contentQuery` is compared with the one sent (no query,
   by the rule above, when none was sent); a mismatch stops the series there, with no source request
   sent, and exits 4 with `QueryChanged` and the hold's id, so that no source is placed
-  under a policy other than the one approved. The hold then exists with no sources; it
-  holds nothing, and `hold release` removes it.
+  under a policy other than the one approved. The hold then exists with no source sent;
+  the result gives the release rule (`RELEASE_ADVICE`, "Replacing a hold" below), under
+  which a hold is removed without a replacement only once `hold get` shows it holding no
+  source.
 - **Result.** The policy as read once after the series, with `sourceOutcomes` as for
   `search create`: `{"source": "mailbox #1", "sent", "status"?, "code"?, "readBack",
   "holdStatus"}`, and `effective`. `holdStatus` and every state below come from that read,
@@ -2352,7 +2378,17 @@ Places one hold policy and adds every named source to it under one approval.
   `isEnabled` not `true`, `errors` missing, not an array or not empty, a `holdStatus` of
   `partial` or `removing`, missing, not a string or unknown, and a `notApplied` source
   under `status` `Success`, since Graph defines `notApplied` as not held (Docs), and a
-  `contentQuery` on the final read that is not the one sent (`QueryChanged`). The pending
+  `contentQuery` on the final read that is not the one sent (`QueryChanged`), and a
+  description on the final read that does not hold exactly the hold list written
+  (`SourcesUnverified`; Graph's limit on a description's length is not documented, and the
+  tool sets none). With that reason the result does not advise `hold source add`, which
+  works only from the list. It says to add a missing mailbox in the Purview portal only
+  when the policy read back has `isEnabled` `true` and the query is the one sent; when the
+  query differs (`QueryChanged`) it gives only the release rule (`RELEASE_ADVICE`,
+  "Replacing a hold" below), and for a hold that reads disabled, or whose `isEnabled`
+  cannot be read, it gives neither. A create answer whose id is not a hyphenated GUID is
+  reported without the id, and the hold is not said to hold anything or nothing, since it
+  was not read back. The pending
   states are allowed because the hold may take up to 24 hours (Docs); the result says so,
   and gives `purview hold get <case-id> --hold-id=<hold-id>` to check it later. Exit 0
   therefore means nothing reads as failed, not that the hold is effective.
@@ -2373,7 +2409,10 @@ its own approval, as `search source add` does for a search (section 3.5).
   records: no query (`hold create`'s rule) when the list records none, or a string whose SHA-256 is the
   list's `query` digest. Otherwise the command refuses (`HoldNotAddable`), because the hold
   no longer holds what its plan said (its query was changed in the portal, or a query
-  was added or removed), or is not holding at all.
+  was added or removed), or reads disabled. A disabled hold is not said to hold nothing:
+  a release can be asynchronous or partial (Docs), so the message says only that it reads
+  disabled (or that `isEnabled` cannot be read) and that whether it still preserves
+  content is not confirmed.
 - It refuses a source not in the list, one already present, one whose `sourceCheck` reads
   `conflicting` (a user source with the listed address but other `includedSources`, or a
   listed OneDrive given as a user source's `siteWebUrl`; Graph
@@ -2383,9 +2422,9 @@ its own approval, as `search source add` does for a search (section 3.5).
   established (`SourceRefused`, `HoldScopeUnverified`). `--site` gets the local URL check
   only, the site-root rule of `hold create` included.
 - Approval needs the case's display name typed at a terminal, or `--yes`.
-- After approval the hold, both source lists and, for a person, team or OneDrive, the
-  directory entry are read again, as `search source add` rereads them
-  (`commands/search.rs`): a subject other than the plan's (above), the source now present or
+- After approval the case, the hold, both source lists and, for a person, team or
+  OneDrive, the directory entry are read again, as `search source add` rereads them
+  (`commands/search.rs`): a case no longer active, a subject other than the plan's (above), the source now present or
   conflicting, or a
   directory entry that no longer gives the listed id and address refuses with
   `HoldChanged`.
@@ -2395,7 +2434,9 @@ its own approval, as `search source add` does for a search (section 3.5).
   answer, which read `applied` in PR 8.0a a minute before a read gave `notApplied`
   (Observed). It fails closed as `hold create`'s does: the policy's `status`, `isEnabled`,
   `errors` and `contentQuery` (against the list's digest, `QueryChanged`), the scope, and
-  every source's `holdStatus`, each failure an exit-4 reason. A policy that changed between
+  every source's `holdStatus`, each failure an exit-4 reason, and a description that no
+  longer holds the hold list planned against (`SourcesUnverified`, with `hold create`'s
+  advice rules). A policy that changed between
   approval and that read (disabled, its query changed, or a source removed) is reported
   so, never as success.
 - After an unclear outcome it reads both source lists once and reports the source
@@ -2434,11 +2475,8 @@ Deletes one hold policy, which releases every mailbox and site in it (Docs).
   information) and, when the hold carries a hold list, whether the scope equals it. When the
   case's hold list, already read to find `--hold-id`, shows any other hold, the plan always
   warns, whatever that hold's status reads (a hold whose series stopped part way reads
-  `Success` and enabled with only its first sources): "If another hold in this case replaces
-  this one, release this one only once `hold get` shows the other hold effective, with no
-  query or a query you have compared with this one's, and its source check shows every
-  listed source present and no other, and its list covers every location this hold should
-  keep." It counts the other holds that do not read
+  `Success` and enabled with only its first sources) and gives the release rule,
+  `RELEASE_ADVICE` ("Replacing a hold" below). It counts the other holds that do not read
   `Success` and enabled, by id. The warning is advisory, as "Replacing a hold" below says.
   The warnings of section 6.10 follow.
 - **Untrusted text in the plan.** Every string in the plan's `preflight` that comes from the
@@ -2513,10 +2551,13 @@ Deletes one hold policy, which releases every mailbox and site in it (Docs).
 
 `case close` keeps refusing a case with any hold, custodian or non-custodial source
 (`CaseHasHolds`), because closing a case turns its holds off (Docs), which would release
-them without this command's checks. Once phase 8 ships, its message names `purview hold
-release <case-id> --hold-id=<id>` for each hold, at most ten, with the count of the rest,
-each id through `shell_word`, and the Purview portal for custodians and non-custodial
-sources. `case::hold_counts` keeps the ids of the holds it reads for this and runs each
+them without this command's checks. Built (PR 8.2): its message gives the counts, says the
+tool closes only a case with none of them, and that releasing a hold, or removing a
+custodian or data source and so its hold, is the case owner's decision, under the release
+rule (`RELEASE_ADVICE`, "Replacing a hold" below); it instructs no removal. Designed for
+PR 8.3: the message also names `purview hold release <case-id> --hold-id=<id>` for each
+hold, as the command that rule governs, at most ten, with the count of the rest, each id
+through `shell_word`. `case::hold_counts` keeps the ids of the holds it reads for this and runs each
 through `HoldId::parse` before it is printed; an id that is missing, not a string or
 refused by the parse is counted, never echoed, and the message then points to `purview
 hold list <case-id>` for it.
@@ -2525,15 +2566,22 @@ hold list <case-id>` for it.
 (`DELETE …/userSources/{id}` and `…/siteSources/{id}`, Docs), but each would add another
 `DELETE` to the allow list, the hold list would no longer match the sources and could not be
 corrected (a description update is a `PATCH`), and a mistaken removal starts the same delay
-hold as a release. A hold that names a wrong source is replaced: create the correct hold,
-check it with `hold get`, and release the old one only once the new one shows
-`effective: true` (`Success`, enabled, no errors, every source `applied`), a query that
-keeps at least what the old one kept (a hold with no query, by `hold create`'s rule, keeps everything;
-the tool does not compare two queries, so a query on either hold is the operator's
-comparison), a `sourceCheck` with every listed source `present` and no source
-the list does not hold, and a list that covers every location the old hold should have
-kept, compared by the operator from the two `hold get` documents. A create that stopped
-part way, with one source applied, does not qualify, however `effective` reads. The tool
+hold as a release. A hold that names a wrong source is replaced, under one rule that every
+plan, result and reason of the hold writes gives (`RELEASE_ADVICE` in
+`commands/hold_write.rs`, and `CaseHasHolds` from `case close`): never release or remove a
+hold before a replacement is verified. The replacement is made with `hold create`, so that
+its hold list can be checked; one made any other way cannot be verified by this tool, and
+releasing the old hold then is the case owner's decision on their own checks. The
+replacement must read `effective: true` in `hold get` (`Success`, enabled, no errors, every
+source `applied`), with a `sourceCheck` that is not `null`, shows every listed source
+`present` and no source the list does not hold, and whose `query` reads `matches` (`null`
+only for a hold with no query; `changed` or `unreadable` fail); its list must cover every
+location the old hold should have kept, and its query keep at least what the old one kept
+(a hold with no query keeps everything; the tool does not compare two queries, so this is
+the operator's comparison from the two `hold get` documents). A create that stopped part
+way, with one source applied, does not qualify, however `effective` reads. Only a hold
+that `hold get` shows holding no source may be removed in the Purview portal without a
+replacement. The tool
 does not enforce this order; the release plan always warns when the case holds another
 hold (above).
 `effective` is the policy's own report: the tool cannot show that every item stayed
@@ -2915,7 +2963,7 @@ tests/
 
 | Area | `entra` | `purview` |
 |---|---|---|
-| Write path | none; `--no-write` is nominal | seven Purview writes, each through a plan and approval checked at the transport (section 6.2) |
+| Write path | none; `--no-write` is nominal | nine Purview writes, each through a plan and approval checked at the transport (section 6.2) |
 | Resources | Graph | Graph plus the Purview eDiscovery app, from one refresh token |
 | Token use | the client holds an access token string | `TokenProvider`, refreshed lazily during long waits (section 4.5) |
 | Account identity | `/me` (`User.Read`) | id-token claims; no `User.Read` grant, which the observed consent did not include |
@@ -2955,8 +3003,10 @@ directory reads lie below `/v1.0/users`, outside the case routes: `ReadRoute::Us
 object id; `DirectoryKey` is a full address or a GUID, one path segment). They need the
 delegated permission `User.Read.All` (Docs; Observed). `ReadRoute::Groups` and
 `ReadRoute::Group` read the groups collection by mail and a single group by id with
-`GroupMember.Read.All` (Docs). No custodian, non-custodial or hold
-route exists, and no `PATCH`, `PUT` or `DELETE`.
+`GroupMember.Read.All` (Docs). No custodian or non-custodial route exists, and
+no `PATCH`, `PUT` or `DELETE`. The hold routes are `CreateHold` and
+`AddHoldUserSource` (PR 8.2, below) and the reads `LegalHolds`, `LegalHold`
+and `LegalHoldSources`.
 
 `ReadRoute`: list and get cases, searches and operations; the search's `custodianSources`,
 `noncustodialSources` and `additionalSources` (Docs, section 6.4); the search's
@@ -2966,14 +3016,16 @@ route exists, and no `PATCH`, `PUT` or `DELETE`.
 
 `GraphClient` has two request methods: `get(ReadRoute)` (from PR 1.3) and
 `send_write(ApprovedWrite)` (from PR 2.1, together with its argument type). A unit test
-asserts that `WriteRoute::ALL` equals the table above. No `PATCH`, `PUT` or
+asserts that `WriteRoute::all()` equals the table above, with the hold routes built so far. No `PATCH`, `PUT` or
 `DELETE` exists anywhere in the crate; a test scans the source tree for those method names.
 Adding a write needs a reviewed design, a change to that test and an update to
 `docs/safety.md`.
 
-**Hold routes (designed, not built; phase 8).** Phase 8 adds four write routes and one read
-route, so `WriteRoute::all()` (below) gains four variants: eleven if phase 8 ships
-before phase 10.
+**Hold routes (phase 8; `CreateHold` and `AddHoldUserSource` built in PR 8.2).** Phase 8
+adds four write routes and one read route, so `WriteRoute::all()` (below) gains four
+variants: eleven if phase 8 ships before phase 10. PR 8.2's mailbox part adds the first two,
+so `WriteRoute::all()` lists nine; `AddHoldSiteSource` comes with the site flags after PR
+8.0b, and `ReleaseHold` with PR 8.3.
 
 | Variant | Method and path | Graph answers (Docs) |
 |---|---|---|
@@ -2998,7 +3050,7 @@ release plan never lacks its subject. A standalone `hold source add` is built by
 `WritePlan::add_hold_source(case, HoldId, HoldSource)`, which picks `AddHoldUserSource` or
 `AddHoldSiteSource` from the source's own type. The generic constructor, `WritePlan::new`,
 refuses every hold route, so these three are the only ways to build one. The seven
-existing routes keep today's constructor; the typed guarantee covers the phase 8 routes
+routes before phase 8 keep today's constructor; the typed guarantee covers the phase 8 routes
 only.
 
 **Review-set routes (phase 10; the reads built in PR 10.1).** Phase 10 adds three write
@@ -4666,7 +4718,7 @@ leaves a space on both sides, one is dropped; other spaces are kept.
 `export_name` uses UTC because the service builds the zip file name from the display name.
 In the prototype the caller's local time ended up in that file name (Observed).
 
-**Hold templates (designed, not built; phase 8).** Two keys join `naming`:
+**Hold templates (built in PR 8.2).** Two keys join `naming`:
 
 ```json
 "hold_name": "Hold {case_short} {utc_date} {utc_hhmm}Z",
@@ -4677,7 +4729,8 @@ In the prototype the caller's local time ended up in that file name (Observed).
   be unique in the organisation (Docs, "Create holds in eDiscovery"), and the tool can list
   only one case's holds, so the default name carries the case and the time (Derived). A
   name made from `--name` or another template may collide with a hold in another case;
-  Graph's answer to that is Not checked. A definitive refusal (a 4xx other than 408 and
+  Graph answers that with 409 `Conflict` (Observed, PR 8.0d), which `hold create` reports
+  as `HoldNameInUse`. A definitive refusal (a 4xx other than 408 and
   429) creates nothing; a 408 or 429 is an unclear outcome (section 4.3).
 - `{requester}` and `{user}` take the values they take for a case, from `--requester`.
   `{topic}`, `{query_summary}` and `{action}` have no value for a hold, so `check` refuses a
@@ -4704,9 +4757,10 @@ In the prototype the caller's local time ended up in that file name (Observed).
 | `case close` | state | Moves the case to `closing`, then `closed` |
 | `contrib/create-purview-app.sh --apply` | tenant directory | Creates or updates directory objects, assignments and consent grants (section 5.2) |
 
-Designed, not built (phase 8, section 6.10): `hold create` (create) places a hold policy and
-adds its sources; `hold source add` (create) adds one listed source to it; `hold release`
-(state) deletes the policy, which releases every source in it.
+Built in PR 8.2 for mailboxes (section 6.10): `hold create` (create) places a hold policy
+and adds its sources; `hold source add` (create) adds one listed source to it. Designed,
+not built (PR 8.3): `hold release` (state) deletes the policy, which releases every source
+in it.
 
 Designed, not built (phase 10, section 3.5): `review-set create` (create) adds an empty
 review set, which cannot be deleted (Docs); `review-set add` (action) copies a search's
@@ -4766,8 +4820,9 @@ audit log, not to a log inside the case (Docs).
   - Interactive (stdin and stderr are terminals), no `--yes` and no `--no-input`: print the
     plan on stderr, then `Apply? [y/N]`; only `y` or `yes`, in any case, approves, and
     anything else, end of input included, is `Declined` (exit 3). This holds under `--json`
-    too: the prompt is on stderr and the document on stdout. For `case close`, the prompt
-    asks for the case name instead (PR 2.7).
+    too: the prompt is on stderr and the document on stdout. For `case close` (PR 2.7),
+    `hold create` and `hold source add` (PR 8.2), the prompt asks for the case name
+    instead.
   - `--yes`: approve.
   - Non-interactive or `--no-input` without `--yes`: exit 3.
   - `--expect-digest <sha256>` on every write command (#82; `report` and `export create`
@@ -4778,7 +4833,7 @@ audit log, not to a log inside the case (Docs).
     plan, with a warning that a run would send nothing, and exits 0. The preflight reads
     still run. On a run that is not a dry run, a blocked plan is refused first, with its
     own error. For `report` and `export create`, whose default `naming.export_name` holds the
-    time, the human plan of a run without the flag prints, on the line after its digest, the
+    time, and for `hold create`, whose default `naming.hold_name` does, the human plan of a run without the flag prints, on the line after its digest, the
     `--name` and `--expect-digest` to give a later run (the name only when it is letters,
     digits, spaces and `.`, `_`, `:` or `-`; a run given `--name` is shown the digest
     option alone); the JSON plan has no key for it.
@@ -4807,8 +4862,10 @@ JSON for a write follows section 3.3. `plan` is `{"command", "account", "tenant"
 `{"applied", "plan", "result"}` in the `results` envelope; exit 3 uses the unwrapped error
 shape.
 
-**One approval for an ordered series** (phase 7, PR 7.1). A search with sources is the
-one plan that holds several requests, decided with the design on 30 November 2026.
+**One approval for an ordered series** (phase 7, PR 7.1). A search with sources was the
+first plan that holds several requests, decided with the design on 30 November 2026;
+`hold create` (PR 8.2) is the second, the create and then one `AddHoldUserSource` per
+mailbox (`WritePlan::create_hold`).
 
 - **Plan.** `WritePlan::with_sources` turns a search create into an ordered list: the
   create POST, then one `AddSource` POST per source in order of people's mailboxes, team
@@ -4849,7 +4906,7 @@ one plan that holds several requests, decided with the design on 30 November 202
   source yet it still searches every mailbox. The action preflight refuses it either way
   (section 6.4).
 
-Designed, not built (phase 8): `hold create` is the second plan with a series: the create
+Built in PR 8.2 (mailboxes only): `hold create` is the second plan with a series: the create
 `POST …/legalHolds`, then one `AddHoldUserSource` or `AddHoldSiteSource` per source, in the
 same order, with the literal `{hold}` in the policy-id segment of each source path. The
 digest, the single call site and the stopping rules are the ones above, with one
@@ -4864,7 +4921,7 @@ written for searches, becomes typed by entry:
 - the bound id is typed, `Bound::Search(SearchId)` or `Bound::Hold(HoldId)`, and
   `bind_sources` accepts only the kind its plan names, taken only from the create's own
   answer;
-- the outcomes are route-specific: `SeriesOutcome` (today `search` and `sends`) names the
+- the outcomes are route-specific: `SeriesOutcome` (`created`, a `Bound` or an `Unbound` reason, and `sends`) names the
   created object by kind, and a hold's read-back uses the hold source lists and the
   effective-scope fields of section 3.5, not `additionalSources`;
 - the runner's suppression of Graph's error text, which can echo an address
@@ -5202,7 +5259,7 @@ v1.0 documentation lists and adds additional sources but removes only custodian 
 non-custodial ones (Docs), and the tool sends no `DELETE`, so its recovery from a wrong
 source is a new search.
 
-Designed, not built (phase 8): section 6.10 replaces the second bullet's rule for holds.
+Built in PR 8.2: section 6.10 replaces the second bullet's rule for holds.
 Create plans other than `hold create` and `hold source add` keep "Places no hold".
 
 ### 6.6 Teams context and the row-count warning
@@ -5420,10 +5477,12 @@ from Graph, or a token that cannot be refreshed, is the command's error, which n
 overrides. `report` reads only `volume.max_export_size` and
 `volume.size_factor_teams_context`, so a bad estimate-only key does not stop it.
 
-### 6.10 Holds (designed, not built; phase 8)
+### 6.10 Holds (phase 8; mailbox holds built in PR 8.2)
 
-Nothing here exists yet. When phase 8 ships, this section replaces section 6.5's rule that
-no write route touches holds, and section 1's non-goal. The commands, the effective scope,
+`hold create` and `hold source add` for mailboxes, with or without a query, are built (PR
+8.2). The rules for sites, OneDrives and teams wait for PR 8.0b and 8.0c, and those for
+`hold release` for PR 8.3. This section replaces section 6.5's rule that no write route
+touches holds, and section 1's non-goal. The commands, the effective scope,
 and the replacement procedure are in section 3.5.
 
 **What a hold does (Docs).** A hold keeps the content of its mailboxes and sites, including
@@ -5480,8 +5539,10 @@ eDiscovery").
   source add` alike, or `--yes`. `--dry-run`, `--expect-digest`, `--no-write` and the
   read-only refusal apply as to every write.
 - A series that stops part way leaves a hold with some of its sources: it holds those, and
-  the result says which are missing. `hold source add` adds them from the hold list; `hold
-  release` removes the whole hold.
+  the result says which are missing. `hold source add` adds them from the hold list. `hold
+  release` removes the whole hold, and only under the release rule ("Replacing a hold"
+  below): not before a replacement made with `hold create` is verified, unless `hold get`
+  shows the hold holding no source.
 
 **Rules for releasing a hold** (`hold release`).
 
@@ -5530,16 +5591,15 @@ eDiscovery").
 - The action preflight (section 6.4) still refuses a search source whose `holdStatus` is
   anything but not applied, and `sources::IntendedList` still requires a mailbox. A hold
   placed by `hold create` is a separate policy with its own list type, and does not change
-  a search's sources (Assumption, checked in PR 8.0a: whether a location held by the case's
-  hold shows `applied` on a search's `additionalSources` read). If PR 8.0a shows it does,
-  the preflight accepts `applied` on a search source that a hold in the same case holds,
-  read from that case's hold lists, so that a hold and named searches can share one case
-  (settled 14 December 2026, section 12.5, question 12).
+  a search's sources: a search source's `holdStatus` read `0` while the case's hold had
+  that mailbox applied, and an estimate over it succeeded (Observed, PR 8.0a). So holds and
+  named searches share one case with no change to the preflight (section 12.5, question
+  12).
 - No custodian or non-custodial route is added. A hold's query and description are never
   changed (that would be a `PATCH`). No single source is removed from a hold.
-- `retryPolicy` is not a route in phase 8. If PR 8.0a shows that sources added through Graph
-  stay `notApplied` until a retry, a `hold retry` command (one body-less `POST`) needs its
-  own reviewed addition before PR 8.2 ships.
+- `retryPolicy` is not a route in phase 8. In PR 8.0a a source added through Graph read
+  `applied` within ten minutes, under a policy that read `success`, with no retry sent by
+  this tool (Observed), so no `hold retry` command is needed (section 12.5, question 4).
 
 **Operator policy stays outside the tool.** When a hold is appropriate (a legal matter, a
 regulator's request, an employment dispute) is the operator's decision, written in the
@@ -5799,7 +5859,7 @@ serialises as exactly one of
 "mailbox"}` or `{"@odata.type": "microsoft.graph.security.siteSource", "site": {"webUrl":
 …}}`; no other source type exists in the crate.
 
-Designed, not built (phase 8):
+Built in PR 8.2 (`HoldSource::Mailbox` only; `Site` comes after PR 8.0b):
 
 ```rust
 /// Phase 8. Without a query the hold holds all content in its sources, and contentQuery is
@@ -5989,7 +6049,7 @@ tests/fixtures/exchanges/          estimate-flow, report-flow, export-flow, toke
   - the Redactor replaces live secrets and JSON Web Tokens.
 - **`Location`:** key form and path form, mixed case, a wrong case id, a foreign host and a
   malformed operation id each give the expected result or error.
-- **Routes:** `WriteRoute::ALL` equals the seven pairs; the source scan finds no
+- **Routes:** `WriteRoute::all()` equals the nine pairs; the source scan finds no
   `PATCH`/`PUT`/`DELETE`.
 - **Model:**
   - placeholder date and seven-digit fractions;
@@ -6603,12 +6663,13 @@ approved on 30 November 2026 after the live check of PR 7.0. PR 7.1 built it; se
 - Tests: generated exports holding documents, a `.zip` document among them, next to
   `.msg` items.
 
-### Phase 8: holds (designed; PR 8.1 built)
+### Phase 8: holds (designed; PR 8.1 and PR 8.2's mailbox part built)
 
 Issue #61. The maintainer approved writing this design, which was written on 13 December
 2026 for review: commands that place a hold on named people, teams and sites, add listed
 sources to it, and release a hold in an active case. It is a design for review; only PR
-8.1, the read-only `hold list` and `hold get`, is built. Sections 3.5 (`hold`),
+8.1, the read-only `hold list` and `hold get`, and PR 8.2's mailbox part, `hold create`
+and `hold source add` for mailboxes, are built. Sections 3.5 (`hold`),
 4.3, 5.5, 6.2, 6.10, 7.5 and 12.5 describe it. Phase 8 and phase 9 are independent, and
 either may ship first.
 
@@ -6620,7 +6681,7 @@ Results go into `docs/api-notes.md` with counts and timings only.
 - **PR 8.0a: one mailbox (required for PR 8.2 and PR 8.3).** One consenting person's
   mailbox, nothing else. Before the first hold, the mailbox's existing holds are noted (it
   may already be held by another case); the check's holds and their release do not touch
-  them. Partly done in field use of v0.9.0; `docs/api-notes.md`, "PR 8.0a (partial)", has
+  them. Done in field use of v0.9.0; `docs/api-notes.md`, "PR 8.0a and 8.0d", has
   what was observed, and the items below say which remain.
   - Create a hold policy with no `contentQuery`; record the status code, the answer's
     `status` casing, `isEnabled`, the id's form and whether `createdBy` carries an object
@@ -6707,7 +6768,15 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. Phase 6, PR 
   `lastModifiedBy.user.id` under `--wrap-untrusted`, in `hold list`, `hold get` and `search
   get`, with a source's own `id` left unwrapped.
 
-**PR 8.2: `hold create` and `hold source add`.**
+**PR 8.2: `hold create` and `hold source add`.** Built for mailboxes, with or without a
+query (PR 8.2, mailbox part): `CreateHold`, `AddHoldUserSource`, `--person`, the query
+flags, `hold source add --hold-id --person`, and the tests below that do not need a site,
+OneDrive or team. Not built, until PR 8.0b and 8.0c: `AddHoldSiteSource`, `--site`,
+`--with-onedrive`, `--team`, `hold source add --onedrive|--team|--site`, the site-root
+rule, the `%2F`/`%5C` refusal, the rule that `--team` needs a `--site`, the mail-only
+query flags refused with a site, and their tests. `decide`'s typed prompt text stays as it
+is: it already asks for the case name, so making it a parameter is left to PR 8.3 or
+10.2.
 - Scope: `WriteRoute::CreateHold`, `AddHoldUserSource` and `AddHoldSiteSource`, with
   `WriteRoute` losing `Copy` and `ALL` becoming `all()` if PR 10.2 has not done it; the `CreateHold` and `HoldSource`
   bodies and `WritePlan::create_hold`; the hold templates' variable check in `check`; the
@@ -6761,8 +6830,9 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. Phase 6, PR 
   holding `%2F` or `%5C` in any case refused by `hold create` and `hold source add`; `hold source add` refusing a disabled hold, a hold whose
   query is not the one its list records (a query added, removed or changed), a
   `conflicting` source, and a directory entry changed after approval; the route count in `src/routes.rs`'s
-  unit tests (`the_write_routes_are_exactly_the_seven_posts`, `all_lists_every_variant_once`)
-  and in the doc comment of `tests/write_allow_list.rs` updated for three more routes, all
+  unit tests (`the_write_routes_are_exactly_the_nine_posts`, `all_lists_every_variant_once`)
+  and in the doc comment of `tests/write_allow_list.rs` updated for two more routes (three
+  once the site route ships), all
   `POST`, with `DELETE` still refused everywhere.
 - Ships only after PR 8.0a; `--with-onedrive` and `--site` only after PR 8.0b, and
   `--team` only after both PR 8.0b and PR 8.0c, since a `--team` needs a `--site`. Query
@@ -7177,7 +7247,7 @@ that does not depend on whether the claim is true. The table says which:
     shows for a held mailbox, and the `DELETE`'s answer, its need for `Content-Length` and the time
     until the policy reads 404 (PR 8.0a); which `site` form a hold accepts (PR 8.0b);
     whether a group mailbox is accepted (PR 8.0c); whether a duplicate name in another case
-    is refused (PR 8.0d); whether a query hold's `contentQuery` is echoed unchanged on a
+    is refused (PR 8.0d, now Observed: 409 `Conflict`); whether a query hold's `contentQuery` is echoed unchanged on a
     later read (PR 8.0a), and how a hold applies a query to a site (PR 8.0b). All are Docs
     or Assumption today, apart from what PR 8.0a observed in field use of v0.9.0: the
     create's answer (`201`, `status` `pending`, `isEnabled` `true`, an empty `errors`, a
@@ -7185,8 +7255,10 @@ that does not depend on whether the claim is true. The table says which:
     for byte, a `createdBy` that names no account, and a `Location` header on another
     host); a user source's `201` answer reading `applied` before a read showing
     `notApplied`; a user source's own `id`, which is not the user's object id; and a short
-    description with a hold list echoed byte for byte (`docs/api-notes.md`, "PR 8.0a
-    (partial)").
+    description with a hold list echoed byte for byte; a source's `holdStatus` read
+    `applied` within ten minutes with no retry; a search source over a held mailbox reading
+    `0`; and a name used by a hold in another case refused with 409 `Conflict`
+    (`docs/api-notes.md`, "PR 8.0a and 8.0d").
 19. A PST export made by the tool (phase 9, PR 9.0): whether Graph accepts the tool's body
     with `pst`, the parts it lists, how many `.pst` files a mailbox's mail fills with the
     tool's body (no `splitSource`), and whether report rows still count exported items.
@@ -7298,7 +7370,8 @@ answers.
    If it is needed, is a `hold retry` command acceptable as another body-less `POST`?
    Settled (maintainer, 14 December 2026): decide after PR 8.0a. If sources stay unapplied
    without a retry, a `hold retry` command, one body-less `POST`, is acceptable as its own
-   reviewed addition.
+   reviewed addition. PR 8.0a: a source read `applied` within ten minutes with no retry sent
+   by this tool (Observed), so no `hold retry` is built.
 5. Removing one source from a hold is out of scope; a wrong hold is replaced by creating
    the correct one, then releasing the old. Is that acceptable for the requesters, given
    that a mistaken source then stays held until the release?
@@ -7336,7 +7409,9 @@ answers.
     separate cases?
     Settled (maintainer, 14 December 2026): if PR 8.0a observes `applied`, accept it on a
     search source that a hold in the same case holds, so that one investigation keeps its
-    hold and its searches in one case (section 6.10).
+    hold and its searches in one case (section 6.10). PR 8.0a observed `0`, not `applied`,
+    on a search source over a mailbox the case's hold had applied, and an estimate over it
+    succeeded (Observed), so the preflight needs no change and refuses nothing new.
 13. Reading PST parts (section 4.12, issue #165): build it at all, and with which reader?
     The design recommends a read-only reader of our own (`src/pst/`), with `outlook-pst` as
     a development-only check, because `outlook-pst` 1.2.0 can deadlock, overflow its stack

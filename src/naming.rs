@@ -1,7 +1,7 @@
 //! The naming templates of `config.json` (`docs/SPEC.md` section 5.5):
 //! `naming.case_name`, `naming.case_description`,
-//! `naming.search_description` and `naming.export_name`, with
-//! `naming.marker` as plain text. A template is text with `{variable}`
+//! `naming.search_description`, `naming.export_name`, `naming.hold_name`
+//! and `naming.hold_description`, with `naming.marker` as plain text. A template is text with `{variable}`
 //! places; an unknown variable, or a `{` or `}` that is not part of one, is
 //! an error when the configuration is read, before sign-in.
 
@@ -23,7 +23,13 @@ pub const VARIABLES: &[&str] = &[
     "utc_hhmm",
     "action",
     "marker",
+    "case_short",
 ];
+
+/// The variables that have no value for a hold, so that `hold create`
+/// refuses a hold template using one before sign-in (`docs/SPEC.md`
+/// section 5.5).
+pub const NOT_FOR_HOLDS: &[&str] = &["topic", "query_summary", "action"];
 
 /// The characters of the query that `{query_summary}` keeps at most.
 pub const QUERY_SUMMARY_CHARS: usize = 200;
@@ -65,6 +71,12 @@ pub const DEFAULT_CASE_DESCRIPTION: &str =
 pub const DEFAULT_SEARCH_DESCRIPTION: &str = "{query_summary} {marker}";
 pub const DEFAULT_EXPORT_NAME: &str = "{action} {utc_date} {utc_hhmm}Z";
 pub const DEFAULT_MARKER: &str = "[created-by:purview-cli]";
+/// A hold name must be unique in the organisation (Docs; Observed, PR
+/// 8.0d), and the tool lists one case's holds only, so the default holds
+/// the case and the time.
+pub const DEFAULT_HOLD_NAME: &str = "Hold {case_short} {utc_date} {utc_hhmm}Z";
+pub const DEFAULT_HOLD_DESCRIPTION: &str =
+    "Preservation hold placed by purview-cli. Requested by {requester}. {marker}";
 
 /// The naming settings, each checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +85,8 @@ pub struct Naming {
     pub case_description: Template,
     pub search_description: Template,
     pub export_name: Template,
+    pub hold_name: Template,
+    pub hold_description: Template,
     pub marker: String,
 }
 
@@ -81,6 +95,31 @@ pub struct Naming {
 pub struct Template {
     setting: &'static str,
     parts: Vec<Part>,
+}
+
+impl Template {
+    /// Whether the template uses `{name}`.
+    pub fn uses(&self, name: &str) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, Part::Variable(known) if *known == name))
+    }
+
+    /// The template's literal text, outside its variables.
+    pub fn literal_text(&self) -> String {
+        self.parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Text(text) => Some(text.as_str()),
+                Part::Variable(_) => None,
+            })
+            .collect()
+    }
+
+    /// The setting it came from, such as `hold_name`.
+    pub fn setting(&self) -> &'static str {
+        self.setting
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +142,8 @@ pub struct Values<'a> {
     /// `estimate`, `report` or `export`.
     pub action: Option<&'a str>,
     pub now: Option<DateTime<Utc>>,
+    /// The first eight hexadecimal digits of the case id, for a hold.
+    pub case_short: Option<&'a str>,
 }
 
 impl Naming {
@@ -120,6 +161,8 @@ impl Naming {
             case_description: template("case_description", DEFAULT_CASE_DESCRIPTION)?,
             search_description: template("search_description", DEFAULT_SEARCH_DESCRIPTION)?,
             export_name: template("export_name", DEFAULT_EXPORT_NAME)?,
+            hold_name: template("hold_name", DEFAULT_HOLD_NAME)?,
+            hold_description: template("hold_description", DEFAULT_HOLD_DESCRIPTION)?,
             marker,
         })
     }
@@ -134,6 +177,22 @@ impl Naming {
     /// `template` with `values` and this marker.
     pub fn render(&self, template: &Template, values: &Values<'_>) -> Result<String> {
         template.render(values, &self.marker)
+    }
+
+    /// Refuses a hold template that uses a variable a hold has no value
+    /// for, naming the setting and the variable, before sign-in.
+    pub fn check_hold_templates(&self) -> Result<()> {
+        for template in [&self.hold_name, &self.hold_description] {
+            if let Some(name) = NOT_FOR_HOLDS.iter().find(|name| template.uses(name)) {
+                return Err(PurviewError::message(format!(
+                    "config.json: naming.{} uses {{{name}}}, which a hold has no value for; a \
+                     hold template may use {{requester}}, {{user}}, {{yyyy_mm}}, {{utc_date}}, \
+                     {{utc_hhmm}}, {{case_short}} and {{marker}}",
+                    template.setting()
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -277,6 +336,7 @@ fn value_of(name: &str, values: &Values<'_>, marker: &str) -> Option<String> {
         "utc_hhmm" => date("%H%M"),
         "action" => values.action.map(str::to_owned),
         "marker" => Some(marker.to_owned()),
+        "case_short" => values.case_short.map(str::to_owned),
         _ => None,
     }
 }
@@ -304,6 +364,7 @@ mod tests {
             query: Some("\"orders-api\""),
             action: Some("estimate"),
             now: Some(now()),
+            case_short: Some("0000aaaa"),
         }
     }
 
@@ -328,6 +389,33 @@ mod tests {
             naming.render(&naming.export_name, &values).unwrap(),
             "estimate 2026-03-14 0930Z"
         );
+        assert_eq!(
+            naming.render(&naming.hold_name, &values).unwrap(),
+            "Hold 0000aaaa 2026-03-14 0930Z"
+        );
+        assert_eq!(
+            naming.render(&naming.hold_description, &values).unwrap(),
+            "Preservation hold placed by purview-cli. Requested by alex@contoso.example. \
+             [created-by:purview-cli]"
+        );
+        assert!(naming.check_hold_templates().is_ok());
+    }
+
+    #[test]
+    fn a_hold_template_with_a_variable_holds_lack_is_refused() {
+        for (key, text) in [
+            ("hold_name", "{topic} hold"),
+            ("hold_description", "{query_summary}"),
+            ("hold_name", "{action}"),
+        ] {
+            let naming = naming(json!({"naming": {key: text}})).unwrap();
+            let error = naming.check_hold_templates().unwrap_err().to_string();
+            assert!(error.contains(&format!("naming.{key}")), "{error}");
+        }
+        let naming = naming(json!({"naming": {"hold_name": "{requester} {case_short}"}})).unwrap();
+        assert!(naming.check_hold_templates().is_ok());
+        assert!(naming.hold_name.uses("case_short"));
+        assert_eq!(naming.hold_name.literal_text(), " ");
     }
 
     #[test]
@@ -346,6 +434,7 @@ mod tests {
             ("{utc_hhmm}", "0930"),
             ("{action}", "estimate"),
             ("{marker}", "m"),
+            ("{case_short}", "0000aaaa"),
         ];
         assert_eq!(cases.len(), VARIABLES.len());
         for (text, expected) in cases {

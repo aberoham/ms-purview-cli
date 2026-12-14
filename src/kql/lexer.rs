@@ -59,9 +59,13 @@ pub enum Restriction {
         comparison: Comparison,
         date: NaiveDate,
     },
-    /// `date>=` or `date<=`, which the Purview portal writes. It is its
-    /// own restriction, never rewritten as `sent`: `date` also applies to
-    /// files (Docs).
+    /// `date>=` or `date<=`, which the Purview portal writes for its Date
+    /// condition, described as a message's creation date and a document's
+    /// last-modified date (Docs, "Keyword queries and search conditions for
+    /// eDiscovery"). That page does not document `date` as a keyword
+    /// property, so whether `date>=` in a query narrows files is Not
+    /// checked (PR 8.0b). It is its own restriction, never rewritten as
+    /// `sent`.
     Date {
         comparison: Comparison,
         date: NaiveDate,

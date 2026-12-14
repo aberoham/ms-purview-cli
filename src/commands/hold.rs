@@ -332,15 +332,24 @@ fn matching(case: CaseId, items: Vec<Value>, key: &HoldKey) -> Result<(Vec<HoldR
     Ok((matched, by_name))
 }
 
+/// `hold get` has no signed-in account in hand when it looks the hold up,
+/// so its hint names no account; `hold source add` gives its own command
+/// through `not_found_listing`.
 fn not_found(case: CaseId, key: &HoldKey) -> PurviewError {
+    not_found_listing(case, key, &format!("purview hold list {case}"))
+}
+
+/// `HoldNotFound` for `key` in `case`, naming `list_command` as the
+/// command that lists the case's holds.
+pub fn not_found_listing(case: CaseId, key: &HoldKey, list_command: &str) -> PurviewError {
     PurviewError::HoldNotFound(match key {
         HoldKey::Id(_) => format!(
             "no hold in case {case} has that id; --hold-id matches ids only, never a name; \
-             'purview hold list {case}' lists them"
+             '{list_command}' lists them"
         ),
         HoldKey::IdOrName(_) => format!(
             "no hold in case {case} has that id or display name, which must match exactly; \
-             'purview hold list {case}' lists them"
+             '{list_command}' lists them"
         ),
     })
 }
@@ -411,7 +420,12 @@ pub async fn get(
             HoldFound::One(list) => {
                 object.insert(
                     "sourceCheck".into(),
-                    holds::source_check(&list, users_items, sites_items),
+                    holds::source_check(
+                        &list,
+                        hold.raw.get("contentQuery"),
+                        users_items,
+                        sites_items,
+                    ),
                 );
             }
             HoldFound::Malformed => {
@@ -589,12 +603,18 @@ fn human(
         .as_array()
         .map(|reasons| reasons.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    let query_differs = matches!(
+        record.pointer("/sourceCheck/query").and_then(Value::as_str),
+        Some("changed" | "unreadable")
+    );
     fields.push((
         "Effective",
-        if reasons.is_empty() {
-            "yes (the policy's own report)".to_owned()
-        } else {
-            format!("no: {}", reasons.join("; "))
+        match (reasons.is_empty(), query_differs) {
+            (true, false) => "yes (the policy's own report)".to_owned(),
+            (true, true) => "yes (the policy's own report), but its query is not the one its \
+                             hold list records"
+                .to_owned(),
+            (false, _) => format!("no: {}", reasons.join("; ")),
         },
     ));
     let fields = shown_fields(session, fields);
@@ -625,6 +645,21 @@ fn check_lines(check: Option<&Value>) -> Vec<(&'static str, String)> {
         Some(check) => {
             let text = |value: &Value| value.as_str().unwrap_or("?").to_owned();
             let mut lines = Vec::new();
+            match check["query"].as_str() {
+                Some("matches") => lines.push((
+                    "Query check",
+                    "the query is the one its hold list records".into(),
+                )),
+                Some("changed") => lines.push((
+                    "Query check",
+                    "changed: the query is not the one its hold list records".into(),
+                )),
+                Some("unreadable") => lines.push((
+                    "Query check",
+                    "unreadable: the query cannot be compared with its hold list".into(),
+                )),
+                _ => {}
+            }
             for entry in check["listed"].as_array().into_iter().flatten() {
                 lines.push((
                     "Listed",

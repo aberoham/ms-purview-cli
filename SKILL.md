@@ -1,6 +1,6 @@
 ---
 name: purview-cli
-description: Search mail, Microsoft Teams chats and channel posts, OneDrives and SharePoint sites in a Microsoft 365 tenant with the `purview` command-line interface (CLI), either across every mailbox or over named people, teams and sites, through Microsoft Purview eDiscovery (Premium) and Microsoft Graph. Use when a question needs other people's mail, Teams messages or documents, or for read-only questions about existing eDiscovery cases. Not for placing, changing or releasing holds, which the tool cannot do.
+description: Search mail, Microsoft Teams chats and channel posts, OneDrives and SharePoint sites in a Microsoft 365 tenant with the `purview` command-line interface (CLI), either across every mailbox or over named people, teams and sites, through Microsoft Purview eDiscovery (Premium) and Microsoft Graph. Use when a question needs other people's mail, Teams messages or documents, for read-only questions about existing eDiscovery cases, or to place a hold on named people's mailboxes when a person has asked for one. Not for releasing a hold, changing its query or description, or removing a source, which the tool cannot do.
 ---
 
 # purview-cli
@@ -159,10 +159,57 @@ When the requester names the people, search only them:
   rerun `contrib/create-purview-app.sh` with the registration's `CLIENT_ID`,
   `TENANT_ID`, assignment and `--apply`, then sign in again.
 
-## Never place holds
+## Holds
 
-The tool has no command to place, change or release a hold. Do not try
-another way. A requester who needs a hold must ask a person to place it.
+Place a hold only for preservation a requester has asked for in writing,
+never for research, and show them the dry-run plan first. Release one only
+after the person who asked for it agrees in writing. A hold keeps content,
+including items users delete, until it is released, and the tool cannot
+release it, change its query or remove a source; a mistaken hold is replaced
+under the release rule below, with `purview hold create`.
+
+- `purview hold create <case> --person ADDRESS... --dry-run` plans a hold on
+  those people's mailboxes; add `search create`'s query flags (`--term`,
+  `--participant`, `--since`, `--until`, `--kind`, `--exclude-from`, `--kql`)
+  to keep only what matches. Microsoft clears content that does not match a
+  query every seven to fourteen days, so prefer no query, or dates and
+  participants, to keywords. Sites, OneDrives and teams cannot be held with
+  this tool yet.
+- Approval at a terminal needs the case's display name typed; `--yes` approves
+  without it. Show the plan and wait for an explicit yes before `--yes`.
+- `HoldNameInUse` means a hold in this or another case has the name: hold
+  names are unique across the tenant. Nothing was created; choose another
+  `--name`.
+- Exit 4 lists reasons: `SourcesIncomplete` (a mailbox missing: `purview hold
+  source add <case> --hold-id <id> --person ADDRESS` adds one the hold's list
+  holds, when the result says so; when the hold could not be read in full it
+  says to run its `hold get` command first), `QueryChanged`, `HoldNotRead`,
+  `HoldScopeUnverified`, `HoldNotApplied` or `SourcesUnverified` (the
+  description read back no longer holds the hold list, so `hold source add`
+  cannot add to it; add a missing mailbox in the portal only when the hold
+  reads `isEnabled: true` and no `QueryChanged` is given).
+- The release rule, which every hold result repeats: never release or remove a
+  hold before a replacement is verified. The replacement is made with `purview
+  hold create`, so that its hold list can be checked; one made any other way
+  cannot be verified by this tool, and releasing the old hold then is the case
+  owner's decision on their own checks. The replacement must read `effective:
+  true` in `purview hold get` (`Success`, enabled, no errors, every source
+  applied), with a `sourceCheck` that is not null, shows every listed source
+  present and no source its list does not hold, and whose `query` reads
+  `matches` (`null` only for a hold with no query; `changed` or `unreadable`
+  fail); its sources must cover every location the old hold should keep, and
+  its query must keep at least what the old one kept, which you compare
+  yourself. A create that stopped part way does not qualify. Only a hold that
+  `purview hold get` shows holding no source may be removed in the Purview
+  portal without a replacement.
+- A source's `holdStatus` reads `notApplied` while the hold
+  is pending; a hold may take up to 24 hours to apply. Read it again later
+  with the `resume` command. When the create's answer gave no usable hold
+  id, the result has no `resume` and nothing was read back, so whether a
+  hold was created, and what it holds, is not known: list the case's holds
+  with `purview --account=<you> hold list <case>`, check any with the
+  planned name with `purview hold get`, and follow the release rule above
+  (`docs/troubleshooting.md`).
 
 You may read holds: `purview hold list <case>` lists a case's hold
 policies, and `purview hold get <case> --hold-id <id>` shows one with its
@@ -234,8 +281,8 @@ which on stderr and in `outcome`, and is not complete.
 ## Plan, show, then approve
 
 Every write (`case create`, `case close`, `search create`,
-`search source add`, `estimate`, `report`, `export create`) runs the same
-way:
+`search source add`, `hold create`, `hold source add`, `estimate`, `report`,
+`export create`) runs the same way:
 
 1. Run it with `--dry-run`. It runs the read-only checks, prints the plan
    and sends nothing.
@@ -249,7 +296,7 @@ way:
    changed, such as the default case name's month, needs a fresh approval.
    For `estimate`, `report` and `export create` the digest does not cover
    the search's query, so also check that the plan's query is the one
-   approved. For `report` and `export create`,
+   approved. For `report`, `export create` and `hold create`,
    also add `--name` with the plan's `body.displayName` unless the dry run
    already had `--name`, since their default name holds the time. Under `--wrap-untrusted`, give the
    name without the `[UNTRUSTED:…]` markers around it. A dry run with a

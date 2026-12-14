@@ -201,15 +201,20 @@ Examples:
     )]
     Search(SearchArgs),
     #[command(
-        about = "List and show the hold policies in a case, read-only",
+        about = "List and show the hold policies in a case, and place a hold on mailboxes",
         long_about = "\
-List and show the hold policies in a case. Both commands only read: nothing \
-here places, changes or releases a hold.",
+List and show the hold policies in a case, and place a preservation hold on \
+named people's mailboxes. hold list and hold get only read. hold create and \
+hold source add change Purview: each shows a plan and sends it only when \
+approved. No command here releases a hold, changes its query or removes a \
+source.",
         after_help = "\
 Examples:
   purview hold list <case>
   purview hold get <case> --hold-id <id>
-  purview hold get <case> <hold> --json"
+  purview hold get <case> <hold> --json
+  purview hold create <case> --person alex@contoso.example --dry-run
+  purview hold source add <case> --hold-id <id> --person alex@contoso.example --dry-run"
     )]
     Hold(HoldArgs),
     #[command(
@@ -1094,7 +1099,7 @@ Close an active case. The case must carry naming.marker in its description \
 or have been created by the signed-in account, unless --any-case is given. \
 Its custodians, non-custodial data sources and legal holds are each read to \
 the last page, and any entry refuses the close (CaseHasHolds); a read that \
-fails refuses it too (ClosePrecheckFailed). This tool never changes a hold \
+fails refuses it too (ClosePrecheckFailed). This tool never releases a hold \
 and never reopens a case: reopening is done by hand in the Purview portal.
 
 This command changes Purview: it shows a plan and sends it only when \
@@ -1295,6 +1300,225 @@ Examples:
         )]
         hold_id: Option<String>,
     },
+    #[command(
+        about = "Place a preservation hold on named people's mailboxes",
+        long_about = "\
+Place one hold policy in an active case, then add each --person's mailbox to \
+it, one request each, under one approval. Each address is looked up in the \
+directory (User.Read.All). Without query flags the hold keeps all content in \
+the mailboxes, including items users delete, until it is released. With them \
+it keeps what the query matches; Microsoft clears content that does not match \
+every seven to fourteen days, except where more than five holds apply, and \
+always keeps partially indexed items. The query is parsed as for a search; \
+the guard's generic-query refusal does not apply, and itemclass: is refused.
+
+The case's holds are listed first, and a name one of them has is refused \
+(HoldNameInUse); a name a hold in another case has is refused by Graph (HTTP \
+409), also as HoldNameInUse, and nothing is created. The name comes from \
+naming.hold_name unless --name is given; the description from \
+naming.hold_description unless --description is given, with naming.marker \
+and the hold's intended list (and its query's SHA-256) added. Approval needs \
+the case's display name typed at a terminal, or --yes. A hold may take up to \
+24 hours to apply: the result reads it once, and exits 0 only when nothing \
+reads as failed. Sites, OneDrives and teams are not yet offered.",
+        after_help = "\
+Examples:
+  purview hold create <case> --person alex@contoso.example --dry-run
+  purview hold create <case> --person alex@contoso.example --person sam@contoso.example \\
+    --name \"Hold orders dispute\" --requester legal@contoso.example --yes
+  purview hold create <case> --person alex@contoso.example --since 2025-01-01 \\
+    --participant kim@fabrikam.example --dry-run"
+    )]
+    Create(HoldCreateArgs),
+    #[command(about = "Add a missing mailbox to a hold this tool placed")]
+    Source(HoldSourceArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+struct HoldCreateArgs {
+    #[arg(value_name = "CASE", help = CASE_HELP)]
+    case: String,
+    #[arg(
+        long = "person",
+        value_name = "ADDRESS",
+        required = true,
+        help = "Hold this person's mailbox (repeatable); looked up in the directory by mail, then \
+by sign-in name; a person whose account was deleted is not found, and a hold on their inactive \
+mailbox is placed in the Purview portal"
+    )]
+    persons: Vec<String>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "The hold's display name, instead of naming.hold_name; unique across the tenant"
+    )]
+    name: Option<String>,
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help = "The hold's description, instead of naming.hold_description; naming.marker and \
+the hold list are added to it"
+    )]
+    description: Option<String>,
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help = "Who asked for the hold, for {requester} in naming.hold_description"
+    )]
+    requester: Option<String>,
+    #[command(flatten)]
+    query: HoldQueryArgs,
+    #[command(flatten)]
+    digest: DigestArgs,
+}
+
+/// The query flags of `hold create`: those of `search create` without
+/// `--exclude-copilot`, `--only-copilot`, `--allow-generic` and
+/// `--agreed-term` (`docs/SPEC.md` section 3.5).
+#[derive(Debug, Clone, Args)]
+struct HoldQueryArgs {
+    #[arg(
+        long = "term",
+        value_name = "TEXT",
+        help = "Hold only items with this word or phrase; repeat for more, all ORed; the group is \
+ANDed with the other flags"
+    )]
+    terms: Vec<String>,
+    #[arg(
+        long = "participant",
+        value_name = "ADDR",
+        help = "Hold only items this full address sent or received; repeat for more, all ORed"
+    )]
+    participants: Vec<String>,
+    #[arg(
+        long,
+        value_name = "YYYY-MM-DD",
+        value_parser = query_date,
+        help = "Hold only items sent on or after this date"
+    )]
+    since: Option<chrono::NaiveDate>,
+    #[arg(
+        long,
+        value_name = "YYYY-MM-DD",
+        value_parser = query_date,
+        help = "Hold only items sent on or before this date"
+    )]
+    until: Option<chrono::NaiveDate>,
+    #[arg(long, value_enum, help = "Hold only email, or only Teams messages")]
+    kind: Option<KindArg>,
+    #[arg(
+        long = "exclude-from",
+        value_name = "ADDR",
+        help = "Leave out items from this full address; repeat for more"
+    )]
+    exclude_from: Vec<String>,
+    #[arg(
+        long,
+        value_name = "KQL",
+        conflicts_with_all = ["terms", "participants", "since", "until", "kind", "exclude_from"],
+        help = "A raw query in the guard's subset of KQL, instead of the flags above; \
+itemclass: is refused"
+    )]
+    kql: Option<String>,
+}
+
+impl HoldQueryArgs {
+    /// The query the flags build, or `None` when none is given: a hold of
+    /// all content. `--kql` is trimmed and checked as text sent (no control
+    /// or invisible character) under its own name; a query built from the
+    /// other flags is checked the same way, naming those flags. Neither
+    /// message repeats the value.
+    fn built(self) -> Result<Option<String>> {
+        // Each raw value is checked before building, which trims, so that
+        // a control or invisible character at either end is refused, not
+        // dropped. The message names the flag and position, never the value.
+        for (flag, values) in [
+            ("--term", &self.terms),
+            ("--participant", &self.participants),
+            ("--exclude-from", &self.exclude_from),
+        ] {
+            for (index, value) in values.iter().enumerate() {
+                commands::check_sent_text(&format!("{flag} #{}", index + 1), value)?;
+            }
+        }
+        let raw = self.kql.is_some();
+        let kql = self
+            .kql
+            .map(|kql| commands::sent_text("--kql", &kql))
+            .transpose()?;
+        let flags = crate::kql::build::QueryFlags {
+            terms: self.terms,
+            participants: self.participants,
+            since: self.since,
+            until: self.until,
+            kind: self.kind.map(|kind| match kind {
+                KindArg::Email => crate::kql::build::Kind::Email,
+                KindArg::Teams => crate::kql::build::Kind::Teams,
+            }),
+            exclude_from: self.exclude_from,
+            copilot: None,
+            kql,
+        };
+        if flags.kql.is_none() && flags.is_empty() {
+            return Ok(None);
+        }
+        let query = crate::kql::build::build(&flags)?;
+        if !raw {
+            commands::check_sent_text(
+                "the query built from --term, --participant and the other query flags",
+                &query,
+            )?;
+        }
+        Ok(Some(query))
+    }
+}
+
+#[derive(Debug, Clone, Args)]
+struct HoldSourceArgs {
+    #[command(subcommand)]
+    command: HoldSourceCommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+enum HoldSourceCommand {
+    #[command(
+        about = "Add one missing mailbox of a hold's intended list",
+        long_about = "\
+Add one person's mailbox to a hold that 'hold create' placed, when a complete \
+read of the hold's sources shows it absent. The mailbox must be in the hold \
+list in the hold's description; the hold must be enabled, and its query must \
+still be the one its list records. The hold is named by --hold-id only, which \
+never matches a name. The case, the hold, its sources and the person are read \
+again after approval: a case no longer active, or any change, refuses \
+(HoldChanged). This command changes \
+Purview: approval needs the case's display name typed at a terminal, or \
+--yes; --dry-run shows the plan and sends nothing.",
+        after_help = "\
+Examples:
+  purview hold source add <case> --hold-id <id> --person alex@contoso.example --dry-run
+  purview hold source add <case> --hold-id <id> --person alex@contoso.example --yes"
+    )]
+    Add(HoldSourceAddArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+struct HoldSourceAddArgs {
+    #[arg(value_name = "CASE", help = CASE_HELP)]
+    case: String,
+    #[arg(
+        long = "hold-id",
+        value_name = "ID",
+        help = "The hold's id; matches ids only, never a name"
+    )]
+    hold_id: String,
+    #[arg(
+        long,
+        value_name = "ADDRESS",
+        help = "The person whose mailbox to add, as the hold list holds it"
+    )]
+    person: String,
+    #[command(flatten)]
+    digest: DigestArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -3038,6 +3262,37 @@ async fn run(
         Command::Search(search) => {
             read_command(env, output, globals, ReadCommand::search(search.command)?).await
         }
+        Command::Hold(HoldArgs {
+            command: HoldCommand::Create(args),
+        }) => {
+            let mut command = commands::hold_write::HoldCreate::new(
+                commands::hold_write::HoldCreateFlags {
+                    case: CaseKey::parse(&args.case)?,
+                    name: args.name,
+                    description: args.description,
+                    requester: args.requester,
+                    kql: args.query.built()?,
+                    persons: args.persons,
+                },
+                env.clock.now(),
+            )?
+            .expecting(args.digest.checked()?);
+            write_command(env, output, globals, &mut command).await
+        }
+        Command::Hold(HoldArgs {
+            command:
+                HoldCommand::Source(HoldSourceArgs {
+                    command: HoldSourceCommand::Add(args),
+                }),
+        }) => {
+            let mut command = commands::hold_write::HoldSourceAdd::new(
+                CaseKey::parse(&args.case)?,
+                HoldKey::id(&args.hold_id)?,
+                &args.person,
+            )?
+            .expecting(args.digest.checked()?);
+            write_command(env, output, globals, &mut command).await
+        }
         Command::Hold(hold) => {
             read_command(env, output, globals, ReadCommand::hold(hold.command)?).await
         }
@@ -3901,6 +4156,11 @@ impl ReadCommand {
                 };
                 Self::HoldGet(case, key)
             }
+            HoldCommand::Create(_) | HoldCommand::Source(_) => {
+                return Err(PurviewError::message(
+                    "hold create and hold source add are writes",
+                ))
+            }
         })
     }
 
@@ -4465,14 +4725,18 @@ async fn run_write(
                 })
                 .await?;
             // A series sends its create, then each source request bound to
-            // the search the create made, once each, from this one call
-            // site; the first source that does not succeed stops it.
-            let source_request = matches!(write.route(), crate::routes::WriteRoute::AddSource(..));
+            // the search or hold the create made, once each, from this one
+            // call site; the first source that does not succeed stops it.
+            let source_request = matches!(
+                write.route(),
+                crate::routes::WriteRoute::AddSource(..)
+                    | crate::routes::WriteRoute::AddHoldUserSource(..)
+            );
             let (first, mut pending) = write.split_series();
             let mut queue = std::collections::VecDeque::from([first]);
             let mut created: Option<(safety::WritePlan, crate::graph::WriteResponse)> = None;
             let mut series = pending.as_ref().map(|pending| safety::SeriesOutcome {
-                search: None,
+                created: Err(safety::Unbound::NoId),
                 sends: vec![safety::SourceSend::NotSent; pending.len()],
             });
             let mut next_source = 0;
@@ -4482,6 +4746,12 @@ async fn run_write(
                     created = Some(match sent {
                         Ok(sent) => sent,
                         Err(error) => {
+                            // A command may tell one refusal apart, such as
+                            // a hold name used in another case (409).
+                            let error = match error {
+                                error @ PurviewError::Graph(_) => command.refusal(error),
+                                other => other,
+                            };
                             // A named create can echo the list in its description.
                             let error = if source_request || pending.is_some() {
                                 without_graph_text(error)
@@ -4495,12 +4765,16 @@ async fn run_write(
                         }
                     });
                     let bound = match (pending.take(), &created) {
-                        (Some(pending), Some((_, response))) => pending.bind_sources(response),
+                        (Some(pending), Some((_, response))) => {
+                            Some(pending.bind_sources(response))
+                        }
                         _ => None,
                     };
-                    if let (Some((search, requests)), Some(series)) = (bound, series.as_mut()) {
-                        series.search = Some(search);
-                        queue.extend(requests);
+                    if let (Some(bound), Some(series)) = (bound, series.as_mut()) {
+                        series.created = bound.map(|(made, requests)| {
+                            queue.extend(requests);
+                            made
+                        });
                     }
                     continue;
                 }

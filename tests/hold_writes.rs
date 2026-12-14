@@ -2118,7 +2118,9 @@ async fn hold_source_add_advises_no_add_when_the_list_is_gone_after_the_post() {
         reasons.contains("mailbox #3 of the hold list is absent"),
         "{reasons}"
     );
-    assert!(!reasons.contains("hold source add"), "{reasons}");
+    assert!(!reasons.contains("hold source add' adds"), "{reasons}");
+    assert!(reasons.contains("SourcesUnverified"), "{reasons}");
+    assert!(reasons.contains("add any missing mailbox"), "{reasons}");
 }
 
 #[tokio::test]

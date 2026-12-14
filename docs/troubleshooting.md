@@ -267,9 +267,11 @@ auth status --verbose` logs the request on standard error.
   hold's list holds, and when the hold could not be read in full it gives the
   `hold get` command to check first),
   `QueryChanged`, `HoldNotRead`, `HoldScopeUnverified` or `HoldNotApplied`.
-  From `hold create`, `SourcesUnverified` means the description read back
-  does not hold the hold list written, so `hold source add` cannot add to the
-  hold: add any missing mailbox in the Purview portal.
+  From `hold create`, or from `hold source add` after its POST,
+  `SourcesUnverified` means the description read back does not hold the hold
+  list written or planned against, so `hold source add` cannot add to the
+  hold: add any missing mailbox in the Purview portal, unless the result also
+  gives `QueryChanged`, in which case remove the hold and create it again.
   A source reads `notApplied` while the hold is pending, which is not a
   reason; a hold may take up to 24 hours to apply. Read it again later with
   the result's `resume` command.

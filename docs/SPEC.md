@@ -2422,7 +2422,9 @@ its own approval, as `search source add` does for a search (section 3.5).
   answer, which read `applied` in PR 8.0a a minute before a read gave `notApplied`
   (Observed). It fails closed as `hold create`'s does: the policy's `status`, `isEnabled`,
   `errors` and `contentQuery` (against the list's digest, `QueryChanged`), the scope, and
-  every source's `holdStatus`, each failure an exit-4 reason. A policy that changed between
+  every source's `holdStatus`, each failure an exit-4 reason, and a description that no
+  longer holds the hold list planned against (`SourcesUnverified`, with `hold create`'s
+  advice rules). A policy that changed between
   approval and that read (disabled, its query changed, or a source removed) is reported
   so, never as success.
 - After an unclear outcome it reads both source lists once and reports the source

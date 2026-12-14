@@ -1047,6 +1047,8 @@ and each source's
 are not compared, since they change while a hold is applied.
 After the POST the hold is read again, with the same exit-4 reasons as
 .Cm hold create ,
+.Li SourcesUnverified
+among them when the description no longer holds the hold list planned against,
 and
 .Li SourcesIncomplete
 for any source of the hold list, the added one or another, that the read does
@@ -4530,8 +4532,11 @@ For
 the hold has no hold list or a malformed one, or the source cannot be shown
 absent.
 For
-.Cm hold create ,
-an exit-4 reason: the hold read back does not hold the hold list written.
+.Cm hold create
+and, after its POST,
+.Cm hold source add ,
+an exit-4 reason: the hold read back does not hold the hold list written or
+planned against; add any missing mailbox in the Purview portal.
 .It Li TargetAppeared
 Another process created the destination file while a download ran
 .Pq existing file kept ;

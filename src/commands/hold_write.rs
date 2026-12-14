@@ -1506,10 +1506,30 @@ impl WriteCommand for HoldSourceAdd {
         // `hold source add` is advised only for a hold that still holds the
         // list, with the query the list records: what it checks before it
         // sends anything.
-        let advisable = holds_list(read.record.as_ref(), &planned.list)
-            && !reasons
-                .iter()
-                .any(|reason| reason["code"] == "QueryChanged");
+        let query_kept = !reasons
+            .iter()
+            .any(|reason| reason["code"] == "QueryChanged");
+        let list_kept = holds_list(read.record.as_ref(), &planned.list);
+        let advisable = list_kept && query_kept;
+        // As for `hold create`: a hold read back without the list planned
+        // against is a reason of its own, with the portal advice only while
+        // its query is the one the list records.
+        if read.record.is_some() && !list_kept {
+            let advice = if query_kept {
+                "; add any missing mailbox in the Purview portal"
+            } else {
+                ""
+            };
+            reasons.push(json!({
+                "code": "SourcesUnverified",
+                "message": format!(
+                    "hold {} reads a description that no longer holds the hold list this \
+                     command planned against, so 'purview hold source add' cannot add to \
+                     it{advice}",
+                    planned.hold
+                ),
+            }));
+        }
         // The hold holds only what it reads: every other source of its list
         // must read present too (`docs/safety.md`, "Placing a hold").
         for (at, other) in listed.iter().enumerate() {

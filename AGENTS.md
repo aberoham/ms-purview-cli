@@ -33,13 +33,14 @@ get` only read), never deletes or reopens a case, and sends a Purview write only
 (`docs/SPEC.md` section 6). Keep it that way unless a change introduces a
 reviewed design.
 
-`docs/SPEC.md` phases 8 (holds: place, add listed sources, release) and 9
-(`export create --format pst`) are such designs, written for review. PR 8.1
-(`hold list` and `hold get`, read-only) and PR 9.1 (`export create --format`,
-in report-only mode) are built; the writes of PR 8.2 and 8.3, and PR 9.0
-(the live check of a PST export made by the tool, which would lift the
-report-only rule), are not. Until a pull request implements one, the rules
-in this file describe the tool. The phase 8 write pull requests change this
+`docs/SPEC.md` phases 8 (holds: place, with or without a query, add listed
+sources, release), 9 (`export create --format pst`) and 10 (review sets:
+list, create, add a search, export) are such designs, written for review.
+PR 8.1 (`hold list` and `hold get`, read-only) and PR 9.1 (`export create
+--format`, in report-only mode) are built; the writes of PR 8.2 and 8.3, PR
+9.0 (the live check of a PST export made by the tool, which would lift the
+report-only rule) and all of phase 10 are not. Until a pull request
+implements one, the rules in this file describe the tool. The phase 8 write pull requests change this
 paragraph, the write allow list below and `SKILL.md`'s "Never place holds".
 
 ## Public repository data rules
@@ -855,13 +856,17 @@ and `search source add` send add source. No
 comments, and `tests/write_allow_list.rs` scans the source tree for them
 and for calls that would choose a method at run time. Adding a write needs a
 reviewed design, a change to that test and an update to `docs/safety.md`.
-Designed, not built (`docs/SPEC.md` sections 4.3 and 6.10): phase 8 adds
-create hold, add a user source to a hold, add a site source to a hold and
-release hold, eleven routes in all. Release is a `DELETE`, the only one; the
-rule above then reads "no `PATCH` or `PUT`; one `DELETE`, the release of a
-hold policy", and the test allows the word in `src/routes.rs` and one
-`.delete(` call in `GraphClient::send_write` only. Until then the rule above
-stands.
+Designed, not built (`docs/SPEC.md` sections 4.3, 6.10 and 3.5): phase 8
+adds create hold, add a user source to a hold and add a site source to a
+hold (`POST`s, PR 8.2) and release hold (PR 8.3). Release is a `DELETE`, the
+only one; once PR 8.3 lands the rule above reads "no `PATCH` or `PUT`; one
+`DELETE`, the release of a hold policy", and the test allows the word in
+`src/routes.rs` and one `.delete(` call in `GraphClient::send_write` only.
+Until PR 8.3 lands, no `DELETE` may exist. Phase 10 adds three `POST`s
+(create review set, add to review set, export review set), and two later
+(create a saved query, apply tags). Phases 8 and 10 may land in either
+order, so each write pull request adds its routes to the count it finds
+and updates this paragraph. Until then the rule above stands.
 No route may add custodians, non-custodial data sources or holds;
 `AddSource` adds a search's additional sources (a mailbox or a site) only.
 A search with sources is the one plan that holds several requests: the

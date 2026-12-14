@@ -1121,3 +1121,34 @@ In field use of a build of v0.8.0 before its release:
   exportable in eDiscovery while the hold or case that keeps it remains active (Docs).
   How the portal reaches it, and whether that route is one Graph v1.0 offers, were not
   tried here. (Not checked)
+
+### PR 8.0a (partial): a hold policy and one user source
+
+In field use of v0.9.0, on one consenting mailbox:
+
+- `POST …/legalHolds` with no `contentQuery` answered `201 Created`. The answer's `status`
+  was `pending` in lower case, `isEnabled` was `true`, `errors` was an empty array, and
+  `contentQuery` was an empty string. The id had the form of a GUID. (Observed)
+- A create with a `contentQuery` echoed it byte for byte in the answer. (Observed) Whether
+  a later read echoes it the same way, and the rest of the query-hold check of PR 8.0a
+  (its status over 24 hours, and the mailbox under two holds at once), are Not checked.
+- `createdBy.user.id` held the creator's display name, not an object id, and
+  `createdBy.user.displayName` was `null`. (Observed) So a hold's `createdBy` cannot
+  identify the account that made it, and reconciliation of a hold matches by name.
+  (Derived)
+- The create's `Location` header, and that of the user-source add, named a host other
+  than Graph's origin, in OData key form with `ediscoverycases` in lower case. (Observed)
+  The tool's `Location` rule (`docs/SPEC.md` section 4.4) would refuse it, so the hold
+  commands take the id from the answer's body and never follow the header. (Derived)
+  Whether a review set's action answers the same way is for PR 10.0. (Assumption)
+- `POST …/legalHolds/{id}/userSources` with the documented body answered `201 Created`
+  with `holdStatus` `applied`. A `hold get` about a minute later read the same source as
+  `notApplied`, under a policy whose `status` was still pending. (Observed) So a source
+  request's answer is not evidence that the hold applies; only later reads are. (Derived)
+- The read user source's own `id` was not the user's directory object id. (Observed)
+  Sources are matched by address. (Derived)
+- A description holding `naming.marker` and a one-entry hold list came back byte for byte.
+  (Observed) A description of a few thousand characters was not tried. (Not checked)
+- How `holdStatus` and the policy's `status` change over the 24 hours Microsoft allows is
+  still being observed, as are the `DELETE` and the search-source read in the same case.
+  (Not checked)

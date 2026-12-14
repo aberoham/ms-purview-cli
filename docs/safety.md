@@ -90,7 +90,7 @@ build if `PATCH`, `PUT` or `DELETE` appears anywhere in the crate, or if an
 HTTP POST is built anywhere outside `GraphClient::send_write` and the identity
 platform's token and device-code client (`src/auth.rs`).
 The hold commands designed for phase 8 would change this rule; see "Designed,
-not built: holds" below.
+not built: holds and review sets" below.
 
 Under JavaScript Object Notation (JSON) output (`--json`), exit 0 prints
 `{"results": {"applied", "plan", "result"}, "count": 1}`, with `applied` false
@@ -547,11 +547,11 @@ candidate: check it with `purview case get` or `purview search get` before
 running the command again. Purview may not list a new case, search or
 operation at once.
 
-## Designed, not built: holds
+## Designed, not built: holds and review sets
 
 This section describes rules for commands that do not exist yet, apart from the
 read-only `hold list` and `hold get`. They are designed in `docs/SPEC.md` section 6.10 and
-planned as phase 8. Until they ship, everything above still holds: the tool places, changes
+planned as phase 8, and the review-set commands of phase 10. Until they ship, everything above still holds: the tool places, changes
 and releases no hold. Phase 9's `export create --format` is built in report-only mode and
 described above; the live check that would let it download a PST export's other parts
 (PR 9.0) has not been done.
@@ -579,11 +579,40 @@ The hold is then read by its id, and an answer with another id is refused.
   only, and must name a site's root, not a subsite, because Microsoft places a hold on a
   subsite on its parent site instead; an encoded path separator (`%2F` or `%5C`) in it is
   refused. A refusal names the flag and its position, never the
-  address or URL.
-- The hold has no query, so it keeps all content in its sources. The query flags are
-  refused.
-- The plan lists every request and every source. It says that the content, including items
-  users delete, is kept until the hold is released; that the hold is listed in the case, on
+  address or URL. A hold that names a `--team` must name at least one `--site` too, since
+  the team's channel files are in its SharePoint site; the tool does not check that the
+  site is the team's, and the plan says so.
+- Without query flags the hold keeps all content in its sources. With them (the query
+  flags of `search create`, without `--allow-generic`, `--agreed-term`,
+  `--exclude-copilot` or `--only-copilot`), it keeps what
+  the query matches, and also, by Microsoft's hold guidance, partially indexed items and
+  everything in a location where more than five holds apply. `hold source add` takes its
+  wording from the hold's own query, as read and checked against the recorded digest. The query is checked by the parser, but the guard's
+  generic-query refusal does not apply: a broad hold keeps more, which is the safe
+  direction. For a query-based hold the plan says that matching content, including items
+  users delete, is kept until the hold is released; that content that does not match is
+  cleared every seven to fourteen days, except where more than five holds apply to a
+  location, and that partially indexed items are always kept (Microsoft's hold guidance);
+  that a query-based hold needs a higher licence tier; and, when the query holds any word,
+  phrase or `subject:` (excluded ones included) rather than only dates, addresses or item
+  types, that keyword conditions do not apply reliably to encrypted or partially indexed
+  items. `itemclass:` is refused in a hold's query, and the two flags that write it are
+  not offered, until a search has shown what it does. A hold with a site or OneDrive
+  source (and so any hold with a `--team`) takes only `--term` and `--kql`: the other
+  query flags build mail properties, which do not select files, and the plan warns which
+  restrictions in a `--kql` query do not apply to files. `date>=` and `date<=` are each
+  refused in such a query unless a live check over known documents on both sides of a
+  cutoff has shown that operator keeping and excluding the right ones. The query's digest is recorded
+  in the hold's list of intended sources. If the create's answer does not echo the query
+  unchanged, no source is added and the command exits 4; the final read is checked the
+  same way.
+- The hold's id is taken from the create's answer. The `Location` header of a hold
+  request is never followed: one live check found it naming a host other than Graph's.
+  The result reports each source's state from a read after the requests, never from a
+  request's answer, which in one live check said `applied` a minute before a read said
+  `notApplied`.
+- The plan lists every request and every source. For a hold without a query it says that
+  all content, including items users delete, is kept until the hold is released; that the hold is listed in the case, on
   each held mailbox and in the tenant's hold reporting; and that it may take up to 24 hours
   to take effect. It warns that each held user needs a licence with eDiscovery hold rights,
   and that a team's group mailbox does not hold the team's files, which are in its
@@ -604,7 +633,8 @@ The hold is then read by its id, and an answer with another id is refused.
 - The hold's own list of intended sources is written into its description, in a form a
   search's list cannot be mistaken for. `hold source add` adds only a source that list holds
   and a complete read shows missing, never one that is present with other included
-  sources (a OneDrive held through its owner's mailbox source included), only to a hold that is enabled and has no query, and
+  sources (a OneDrive held through its owner's mailbox source included), only to a hold that is enabled and whose query is still the
+  one its list records, and
   reads the hold and the directory again after approval; a `--site` URL is checked for its
   form only. The tool never adds a source a
   plan did not show, never changes a hold's query or description, and never removes one
@@ -617,10 +647,16 @@ The hold is then read by its id, and an answer with another id is refused.
   establishes everything the hold covers: each mailbox's address and included sources (with
   the OneDrive address when it includes one) and each site's URL. If that cannot be
   established, nothing is sent.
+- The hold's current query is compared with the one its list of intended sources records.
+  A query that differs, or a list that cannot be read, does not stop the release, which is
+  the remedy for such a hold, but the plan warns; a hold with no list (one placed in the
+  portal) is said to have no recorded intent. The comparison is made again after approval,
+  and a different result stops the command with `HoldChanged`.
 - The plan shows all of it, with the hold's names, query, errors, addresses and URLs placed
   where `--wrap-untrusted` wraps them. Whenever the case holds another hold, whatever its
   status, the plan warns, in case that hold is meant to replace this one: release the old
-  hold only once the new one shows effective, has no query, shows every listed source
+  hold only once the new one shows effective, has no query or one you have compared with
+  the old hold's, shows every listed source
   present with no other, and lists every location the old hold should keep. The warning is
   advice; the tool does not enforce the order.
 - The plan warns that once no hold keeps it, content in these locations may be permanently
@@ -644,14 +680,56 @@ The hold is then read by its id, and an answer with another id is refused.
   no hold, custodian or non-custodial source left does a notice suggest `case close`, which
   still makes its own checks.
 
-**The allow list.** The write allow list grows to eleven routes: three more `POST`s (create
+**The allow list.** The write allow list gains four routes: three more `POST`s (create
 a hold, add a user source to it, add a site source to it) and one `DELETE` (release a
-hold). `tests/write_allow_list.rs` will allow the word `DELETE` only in `src/routes.rs`,
+hold), whatever phase 10 has added by then. No `DELETE` exists before the release lands. `tests/write_allow_list.rs` will allow the word `DELETE` only in `src/routes.rs`,
 and one `.delete(` HTTP call only in `GraphClient::send_write`. `PATCH` and `PUT` stay
 forbidden everywhere.
 
 **`case close`.** It still refuses a case with any hold, because closing a case turns its
 holds off without these checks. Its message will name `purview hold release`.
+
+### Review sets (phase 10)
+
+Designed in `docs/SPEC.md` section 3.5 ("Review-set commands") and phase 10; nothing is
+built. `review-set list` and `review-set get` only read. `review-set create` adds an empty
+review set, which Microsoft says cannot be deleted from its case. `review-set add` copies a
+search's results into a review set, which cannot be undone: the search goes through the
+same preflight as an export (its scope, its sources and the guard on its current query),
+the size check against its latest estimate, and the duplicate check (unless
+`--allow-concurrent`), and approval needs the
+review set's name typed at a terminal, or `--yes`; with partially indexed items included,
+the size compared covers them too, or the command refuses, and the size limit is
+overridden only with `--allow-large` and a reason, as the guard's refusal of a generic
+query is only with `--allow-generic` and a reason. `review-set export` always needs an active
+case, and refuses while an export is already running unless `--allow-concurrent` is
+given (which overrides only that refusal). It also refuses while an add to that review
+set, or one whose review set cannot be read, has not finished, since the set's content is
+still changing; `--after-running` waits for it, and `--allow-concurrent` does not override
+it. It reads the review set again after approval, makes both checks again, and
+downloads nothing unless the operation Graph names is a review-set export of that set with
+the planned name; it then downloads the summary and load files only, until a live check
+shows the layout. A `Location` header the tool does not accept, or an operation that is
+not the one sent, stops either command with exit 1, nothing downloaded, and the
+`operation list` command to run. For an add that is another action or review set or
+search, or one whose review set or search cannot be read; for an export, another action,
+review set or output name, or one whose review set cannot be read (an export has no
+search). Only an unclear outcome lists candidate operations, shown by operation id,
+status and date only, never used. Graph's message is dropped when a create or export
+request fails or its outcome is unclear, since it could repeat the review set's or the
+export's name or description; a refusal (4xx) keeps its code and HTTP status, and an unclear outcome is
+`WriteOutcomeUnknown` with a fixed reason. A run stopped while `--after-running` waits has
+sent nothing. One stopped after the request and before the operation finished
+(`--no-wait`, the deadline or Ctrl-C) says the operation was submitted and not verified,
+and `operation get --wait --check` shows its review set, and the search for an add or
+the output name for an export, to compare. One stopped during the download says the
+operation was verified, that some files may already be downloaded, and gives
+`operation get --check`, which downloads into the default data directory, not into an
+`--out` directory the first run was given. `review-set add` reads the search's latest estimate again
+after approval and repeats the size check. Review-set names and export names are tenant
+text, wrapped by `--wrap-untrusted`. The allow list grows by three `POST`s, and two more if saved queries and tags are
+built; no route updates or deletes a review set or a query, and the tool never sends
+`purgeData`.
 
 ## The guard against generic tenant-wide searches
 
@@ -808,8 +886,10 @@ class      = "IPM.SkypeTeams.Message.Copilot*"
 - The forms the Purview portal writes are read: `date>=` and `date<=`,
   `kind:im`, and a full address in quotes, such as
   `participants:"alex@contoso.example"`, which reads as the unquoted
-  address. `date` is kept as written and is not turned into `sent`: `date`
-  also applies to files (Docs). A `*` inside a phrase, such as
+  address. `date` is kept as written and is not turned into `sent`: the
+  portal writes it for its Date condition, which Microsoft describes as
+  covering a document's last-modified date too (Docs); whether `date>=` in
+  a query narrows files has not been checked. A `*` inside a phrase, such as
   `"orders api*"`, is refused: write `orders AND api*`. What Purview matches
   for a wildcard inside a phrase has not been checked.
 

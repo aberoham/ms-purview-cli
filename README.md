@@ -78,7 +78,9 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each release and what is un
 
 **Planned roadmap (not yet built, no dates):**
 
-- **Next:** read-only inventory of old cases.
+- **Holds:** place a hold on named people, teams and sites, with or without a query, add listed sources and release it (designed, phase 8).
+- **Review sets:** list review sets, add a search's results and export them (designed, phase 10).
+- **PST exports:** download and read the mail of an export made with `--format pst`, once a live check has shown its layout (phase 9).
 
 ## Safety
 

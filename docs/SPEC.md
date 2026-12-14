@@ -3066,10 +3066,12 @@ The test's own samples gain a `.delete(` outside `send_write`, a second one insi
 - No 429 has been observed (Observed). The retry path is tested with mocks only.
 
 **Paging.** The tool follows `@odata.nextLink` only on the Graph origin, and only to the
-collection's own path (compared ignoring ASCII case, apart from an opaque hold or review
-set id, which must match exactly once percent-decoded since Graph may treat it as
-case-sensitive (Assumption); that a link keeps the path's form, not an OData key form, is
-an Assumption). It stops on a
+collection's own path (compared ignoring ASCII case, apart from a hold or review set id
+that is not a GUID, which must match exactly once percent-decoded since Graph may treat it
+as case-sensitive (Assumption). Hold and review set ids seen in field use were GUIDs
+(Observed, PR 8.0a and PR 10.0), and a GUID id is compared ignoring case, as a case id is,
+since whether Graph keeps a GUID's letter case in a paging link is not known (Assumption).
+That a link keeps the path's form, not an OData key form, is an Assumption). It stops on a
 repeated link and after 200 pages. Paging has not been observed on cases or operations; it
 is handled anyway. A list read by `case close` preflight, the hold list read to find a hold
 (`hold get`'s lookup), or the review-set list read to find a review set (`review-set

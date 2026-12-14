@@ -228,8 +228,8 @@ impl GraphClient {
 
     /// Every page of a collection, following `@odata.nextLink` on the Graph
     /// origin whose path is the collection's own (`routes::same_list_path`:
-    /// an opaque hold or review set id exactly, every other segment ignoring
-    /// ASCII case). It stops at a repeated link and after `MAX_PAGES` pages, and says so in
+    /// a hold or review set id that is not a GUID exactly, every other
+    /// segment, GUIDs included, ignoring ASCII case). It stops at a repeated link and after `MAX_PAGES` pages, and says so in
     /// `Listing::stopped`.
     pub async fn list(
         &self,

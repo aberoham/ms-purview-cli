@@ -256,8 +256,9 @@ pub enum ReadRoute {
 impl ReadRoute {
     /// The positions in `segments` of opaque ids (`HoldId`, `ReviewSetId`),
     /// which Graph may treat as case-sensitive (Assumption) and so are
-    /// compared exactly; every other segment is a route name, a GUID or a
-    /// hexadecimal id, compared ignoring ASCII case.
+    /// compared exactly unless both are GUIDs (`same_opaque_id`); every
+    /// other segment is a route name, a GUID or a hexadecimal id, compared
+    /// ignoring ASCII case.
     pub fn opaque_positions(&self) -> &'static [usize] {
         match self {
             Self::LegalHold(..)
@@ -505,10 +506,27 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Whether two encoded segments name the same opaque id: equal exactly
+/// once percent-decoded, or, when both are GUIDs, equal ignoring ASCII
+/// case, as case GUIDs are. Hold and review set ids seen in field use were
+/// GUIDs (Observed, PR 8.0a and PR 10.0); whether Graph's paging links keep
+/// a GUID's letter case is not known (Assumption).
+fn same_opaque_id(mine: &str, theirs: &str) -> bool {
+    match (percent_decode(mine), percent_decode(theirs)) {
+        (Some(mine), Some(theirs)) => {
+            mine == theirs
+                || (Uuid::parse_str(&mine).is_ok()
+                    && Uuid::parse_str(&theirs).is_ok()
+                    && mine.eq_ignore_ascii_case(&theirs))
+        }
+        _ => false,
+    }
+}
+
 /// Whether `next`, a paging link, has the path of `own`, the URL `route`
 /// was read from: the same number of segments, each opaque id of `route`
-/// equal exactly once percent-decoded, and every other segment equal
-/// ignoring ASCII case.
+/// the same by `same_opaque_id`, and every other segment equal ignoring
+/// ASCII case.
 pub fn same_list_path(route: &ReadRoute, own: &Url, next: &Url) -> bool {
     let (Some(own), Some(next)) = (own.path_segments(), next.path_segments()) else {
         return false;
@@ -524,10 +542,7 @@ pub fn same_list_path(route: &ReadRoute, own: &Url, next: &Url) -> bool {
         .enumerate()
         .all(|(index, (mine, theirs))| {
             if index >= offset && exact.contains(&(index - offset)) {
-                matches!(
-                    (percent_decode(mine), percent_decode(theirs)),
-                    (Some(mine), Some(theirs)) if mine == theirs
-                )
+                same_opaque_id(mine, theirs)
             } else {
                 mine.eq_ignore_ascii_case(theirs)
             }
@@ -750,7 +765,23 @@ mod tests {
             &own,
             &link(&format!("/v1.0/{tail}/holda/userSources"))
         ));
-        // A GUID keeps comparing ignoring case.
+        // An opaque id that is a GUID compares ignoring case, as a case
+        // GUID does; a GUID and a non-GUID never match.
+        let guid = "00000000-0000-4000-8000-0000000000ab";
+        for route in [
+            ReadRoute::ReviewSetQueries(case, ReviewSetId::parse(guid).unwrap()),
+            ReadRoute::LegalHoldSources(case, HoldId::parse(guid).unwrap(), HoldSources::Site),
+        ] {
+            let own = build_url(&base(), &route.segments(), &Query::new()).unwrap();
+            let mut upper = route.segments();
+            upper[5] = guid.to_uppercase();
+            let next = build_url(&base(), &upper, &Query::new()).unwrap();
+            assert!(same_list_path(&route, &own, &next), "{route:?}");
+            upper[5] = format!("{guid}x");
+            let next = build_url(&base(), &upper, &Query::new()).unwrap();
+            assert!(!same_list_path(&route, &own, &next), "{route:?}");
+        }
+        // A case GUID keeps comparing ignoring case.
         let route = ReadRoute::ReviewSets(case);
         let own = build_url(&base(), &route.segments(), &Query::new()).unwrap();
         assert!(same_list_path(

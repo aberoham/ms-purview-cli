@@ -941,3 +941,35 @@ async fn a_content_search_case_gets_a_fixed_message_with_graph_s_code() {
         .contains("does not support review sets"));
     assert_no_graph_canary(&run, "other 400");
 }
+
+#[tokio::test]
+async fn a_queries_paging_link_with_a_guid_id_in_other_letter_case_is_followed() {
+    let harness = signed_in().await;
+    let id = "00000000-0000-4000-8000-0000000000bc";
+    let upper = set_path(&id.to_uppercase(), "/queries");
+    mount_set(
+        &harness,
+        vec![review_set(id, "Orders")],
+        review_set(id, "Orders"),
+        json!({
+            "value": [saved_query("q1", "Invoices", "subject:invoice")],
+            "@odata.nextLink": format!("{}{upper}", harness.graph.uri()),
+        }),
+    )
+    .await;
+    mount(
+        &harness,
+        &upper,
+        200,
+        page(vec![saved_query("q2", "Refunds", "subject:refund")]),
+    )
+    .await;
+    let run = harness
+        .run(&["--json", "review-set", "get", CASE, "--review-set-id", id])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let queries = &run.json()["results"]["queries"];
+    assert_eq!(queries[0]["id"], "q1", "{queries}");
+    assert_eq!(queries[1]["id"], "q2", "{queries}");
+    assert_eq!(run.stderr(), "");
+}

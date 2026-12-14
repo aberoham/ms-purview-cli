@@ -233,6 +233,38 @@ enum QueryWanted<'a> {
     Listed,
 }
 
+/// Whether `hold source add` may be advised for a hold read back: what
+/// it checks before it sends anything, verified here. The policy was read,
+/// is enabled, still holds `list` in its description with the query it
+/// records (`query_kept`), and both source lists were read to their last
+/// pages with a scope that can be established. Whether a listed source is
+/// absent is the caller's question.
+fn add_advisable(read: &ReadBack, list: &HoldList, query_kept: bool) -> bool {
+    let Some(record) = read.record.as_ref() else {
+        return false;
+    };
+    query_kept
+        && record.get("isEnabled") == Some(&Value::Bool(true))
+        && holds_list(Some(record), list)
+        && holds::scope(read.users.as_deref(), read.sites.as_deref()).is_ok()
+}
+
+/// The advice for a hold whose query is not the one approved. Removing it
+/// is advised only when a complete read shows it holds no source; a hold
+/// that may hold something is replaced first (`docs/SPEC.md`, "Replacing a
+/// hold"), never released first.
+fn query_changed_advice(read: &ReadBack) -> &'static str {
+    let empty = |list: &Option<Vec<Value>>| list.as_ref().is_some_and(Vec::is_empty);
+    if empty(&read.users) && empty(&read.sites) {
+        "; a complete read shows it holds no source, so remove it in the Purview portal and \
+         create the hold again"
+    } else {
+        "; do not release it first: create the correct hold, check it with 'purview hold get' \
+         until it reads effective true with every listed source present, and only then release \
+         this one in the Purview portal"
+    }
+}
+
 /// Whether a hold read back still holds `list`, exactly, in its
 /// description: the one fact `hold source add` works from.
 fn holds_list(record: Option<&Value>, list: &HoldList) -> bool {
@@ -299,7 +331,8 @@ fn state_reasons(
                     "QueryChanged",
                     format!(
                         "hold {hold} reads a contentQuery other than the one approved, so it may \
-                         not hold what was approved"
+                         not hold what was approved{}",
+                        query_changed_advice(read)
                     ),
                 ));
             }
@@ -966,7 +999,19 @@ impl WriteCommand for HoldCreate {
             let complete = read
                 .as_ref()
                 .is_some_and(|read| read.users.is_some() && read.sites.is_some());
-            if list_kept && complete {
+            // A listed mailbox that a complete read shows absent, on a hold
+            // `hold source add` would accept.
+            let absent = check.as_ref().is_some_and(|check| {
+                check["listed"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|entry| entry["state"] == "absent")
+            });
+            let advisable = read
+                .as_ref()
+                .is_some_and(|read| add_advisable(read, &planned.list, query_kept));
+            if advisable && absent {
                 reasons.push(json!({
                     "code": "SourcesIncomplete",
                     "message": "the hold holds only the sources it reads; 'purview hold source \
@@ -1510,7 +1555,7 @@ impl WriteCommand for HoldSourceAdd {
             .iter()
             .any(|reason| reason["code"] == "QueryChanged");
         let list_kept = holds_list(read.record.as_ref(), &planned.list);
-        let advisable = list_kept && query_kept;
+        let advisable = add_advisable(&read, &planned.list, query_kept);
         // As for `hold create`: a hold read back without the list planned
         // against is a reason of its own, with the portal advice only while
         // its query is the one the list records.

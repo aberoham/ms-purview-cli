@@ -263,15 +263,22 @@ auth status --verbose` logs the request on standard error.
   creating the hold again.
 - **Exit 4 from `hold create` or `hold source add`**: the requests were sent,
   and the read after them gives reasons: `SourcesIncomplete` (a mailbox is
-  missing; when the result advises it, `purview hold source add` adds one the
-  hold's list holds, and when the hold could not be read in full it gives the
+  missing; the result advises `purview hold source add` only when a complete
+  read shows a listed mailbox absent from an enabled hold that still holds its
+  list and query, and when the hold could not be read in full it gives the
   `hold get` command to check first),
   `QueryChanged`, `HoldNotRead`, `HoldScopeUnverified` or `HoldNotApplied`.
   From `hold create`, or from `hold source add` after its POST,
   `SourcesUnverified` means the description read back does not hold the hold
   list written or planned against, so `hold source add` cannot add to the
   hold: add any missing mailbox in the Purview portal, unless the result also
-  gives `QueryChanged`, in which case remove the hold and create it again.
+  gives `QueryChanged`.
+  With `QueryChanged`, follow the reason's own advice. Never release a hold
+  that may hold something first: create the correct hold, check it with
+  `purview hold get` until it reads `effective: true` with every listed source
+  present, and only then release the old one in the Purview portal. Removing
+  the hold straight away is advised only when a complete read shows it holds
+  no source, as after a `hold create` whose answer changed the query.
   A source reads `notApplied` while the hold is pending, which is not a
   reason; a hold may take up to 24 hours to apply. Read it again later with
   the result's `resume` command.

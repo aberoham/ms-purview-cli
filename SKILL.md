@@ -181,8 +181,11 @@ query or remove a source; a mistaken hold is replaced in the Purview portal.
 - Exit 4 lists reasons: `SourcesIncomplete` (a mailbox missing: `purview hold
   source add <case> --hold-id <id> --person ADDRESS` adds one the hold's list
   holds, when the result says so; when the hold could not be read in full it
-  says to run its `hold get` command first), `QueryChanged`, `HoldNotRead`, `HoldScopeUnverified` or
-  `HoldNotApplied`. A source's `holdStatus` reads `notApplied` while the hold
+  says to run its `hold get` command first), `QueryChanged` (never release
+  that hold first unless the result says a complete read shows it holds no
+  source: create the correct hold, check it with `hold get` until it reads
+  effective with every listed source present, then release the old one in the
+  portal), `HoldNotRead`, `HoldScopeUnverified` or `HoldNotApplied`. A source's `holdStatus` reads `notApplied` while the hold
   is pending; a hold may take up to 24 hours to apply. Read it again later
   with the `resume` command. When the create's answer gave no usable hold
   id, the result has no `resume` and nothing was read back: find the hold

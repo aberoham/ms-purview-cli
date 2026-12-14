@@ -89,7 +89,8 @@ creating an export (`POST …/{case}/searches/{search}/exportResult`), creating
 a hold policy (`POST …/{case}/legalHolds`) and adding a mailbox to it
 (`POST …/{case}/legalHolds/{hold}/userSources`). No `PATCH`, `PUT` or
 `DELETE` exists anywhere in the crate, no route touches custodians or
-non-custodial data sources, and no route changes or releases a hold. The only Graph method that can
+non-custodial data sources, and no route changes a hold's query or description,
+removes a hold source or releases a hold. The only Graph method that can
 send a POST (`GraphClient::send_write`) takes an approved plan, and only the
 approval step can make one. A test (`tests/write_allow_list.rs`) fails the
 build if `PATCH`, `PUT` or `DELETE` appears anywhere in the crate, or if an

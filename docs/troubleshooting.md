@@ -217,8 +217,8 @@ auth status --verbose` logs the request on standard error.
   a `<hold>` matched several hold policies, by name or by one policy's id and
   another's name, or none; `--hold-id` matches ids only, never a name. The
   message lists ids, statuses and creation dates. Pass one id with
-  `--hold-id`; `purview hold list <case>` lists them. `HoldPrecheckFailed`
-  means a later page of the case's hold list failed, the list stopped
+  `--hold-id`; `purview hold list <case>` lists them. `HoldPrecheckFailed`,
+  which `hold create` and `hold source add` also give, means a later page of the case's hold list failed, the list stopped
   early, or it holds an entry with no usable id (or, for `<hold>`, no
   readable name); retry once reads succeed. A first page that fails gives
   Graph's own error code instead.
@@ -236,8 +236,10 @@ auth status --verbose` logs the request on standard error.
   names are unique across the tenant, and the plan can check only the case's
   own holds. Nothing was created and no source was sent; pass another
   `--name`, or keep the default name, which holds the case and the time.
-- **`HoldQueryRefused`** (`hold create`): the query holds `itemclass:`, which
-  a hold's query may not hold. Remove it, or place the hold without a query.
+- **`HoldQueryRefused`**: on `hold create`, the query holds `itemclass:`,
+  which a hold's query may not hold; remove it, or place the hold without a
+  query. On `hold source add`, the existing hold's query holds `itemclass:` or
+  cannot be parsed, so no source is added under it. Nothing was sent.
 - **`HoldNotAddable`, `HoldChanged` and `HoldScopeUnverified`** (`hold source
   add`): the hold is disabled, or its query is not the one its hold list
   records; the hold, its sources or the person's directory record changed

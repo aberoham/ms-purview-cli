@@ -4786,8 +4786,9 @@ audit log, not to a log inside the case (Docs).
   - Interactive (stdin and stderr are terminals), no `--yes` and no `--no-input`: print the
     plan on stderr, then `Apply? [y/N]`; only `y` or `yes`, in any case, approves, and
     anything else, end of input included, is `Declined` (exit 3). This holds under `--json`
-    too: the prompt is on stderr and the document on stdout. For `case close`, the prompt
-    asks for the case name instead (PR 2.7).
+    too: the prompt is on stderr and the document on stdout. For `case close` (PR 2.7),
+    `hold create` and `hold source add` (PR 8.2), the prompt asks for the case name
+    instead.
   - `--yes`: approve.
   - Non-interactive or `--no-input` without `--yes`: exit 3.
   - `--expect-digest <sha256>` on every write command (#82; `report` and `export create`
@@ -4827,8 +4828,10 @@ JSON for a write follows section 3.3. `plan` is `{"command", "account", "tenant"
 `{"applied", "plan", "result"}` in the `results` envelope; exit 3 uses the unwrapped error
 shape.
 
-**One approval for an ordered series** (phase 7, PR 7.1). A search with sources is the
-one plan that holds several requests, decided with the design on 30 November 2026.
+**One approval for an ordered series** (phase 7, PR 7.1). A search with sources was the
+first plan that holds several requests, decided with the design on 30 November 2026;
+`hold create` (PR 8.2) is the second, the create and then one `AddHoldUserSource` per
+mailbox (`WritePlan::create_hold`).
 
 - **Plan.** `WritePlan::with_sources` turns a search create into an ordered list: the
   create POST, then one `AddSource` POST per source in order of people's mailboxes, team
@@ -4884,7 +4887,7 @@ written for searches, becomes typed by entry:
 - the bound id is typed, `Bound::Search(SearchId)` or `Bound::Hold(HoldId)`, and
   `bind_sources` accepts only the kind its plan names, taken only from the create's own
   answer;
-- the outcomes are route-specific: `SeriesOutcome` (today `search` and `sends`) names the
+- the outcomes are route-specific: `SeriesOutcome` (`created`, a `Bound` or an `Unbound` reason, and `sends`) names the
   created object by kind, and a hold's read-back uses the hold source lists and the
   effective-scope fields of section 3.5, not `additionalSources`;
 - the runner's suppression of Graph's error text, which can echo an address
@@ -6791,7 +6794,7 @@ is: it already asks for the case name, so making it a parameter is left to PR 8.
   holding `%2F` or `%5C` in any case refused by `hold create` and `hold source add`; `hold source add` refusing a disabled hold, a hold whose
   query is not the one its list records (a query added, removed or changed), a
   `conflicting` source, and a directory entry changed after approval; the route count in `src/routes.rs`'s
-  unit tests (`the_write_routes_are_exactly_the_seven_posts`, `all_lists_every_variant_once`)
+  unit tests (`the_write_routes_are_exactly_the_nine_posts`, `all_lists_every_variant_once`)
   and in the doc comment of `tests/write_allow_list.rs` updated for two more routes (three
   once the site route ships), all
   `POST`, with `DELETE` still refused everywhere.

@@ -1,6 +1,6 @@
 ---
 name: purview-cli
-description: Search mail, Microsoft Teams chats and channel posts, OneDrives and SharePoint sites in a Microsoft 365 tenant with the `purview` command-line interface (CLI), either across every mailbox or over named people, teams and sites, through Microsoft Purview eDiscovery (Premium) and Microsoft Graph. Use when a question needs other people's mail, Teams messages or documents, for read-only questions about existing eDiscovery cases, or to place a hold on named people's mailboxes when a person has asked for one. Not for releasing or changing holds, which the tool cannot do.
+description: Search mail, Microsoft Teams chats and channel posts, OneDrives and SharePoint sites in a Microsoft 365 tenant with the `purview` command-line interface (CLI), either across every mailbox or over named people, teams and sites, through Microsoft Purview eDiscovery (Premium) and Microsoft Graph. Use when a question needs other people's mail, Teams messages or documents, for read-only questions about existing eDiscovery cases, or to place a hold on named people's mailboxes when a person has asked for one. Not for releasing a hold, changing its query or description, or removing a source, which the tool cannot do.
 ---
 
 # purview-cli
@@ -183,7 +183,9 @@ query or remove a source; a mistaken hold is replaced in the Purview portal.
   holds), `QueryChanged`, `HoldNotRead`, `HoldScopeUnverified` or
   `HoldNotApplied`. A source's `holdStatus` reads `notApplied` while the hold
   is pending; a hold may take up to 24 hours to apply. Read it again later
-  with the `resume` command.
+  with the `resume` command. When the create's answer gave no usable hold
+  id, the result has no `resume` and nothing was read back: find the hold
+  with `purview hold list <case>` (`docs/troubleshooting.md`).
 
 You may read holds: `purview hold list <case>` lists a case's hold
 policies, and `purview hold get <case> --hold-id <id>` shows one with its

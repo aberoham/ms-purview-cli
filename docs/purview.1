@@ -911,7 +911,13 @@ The hold id is taken from the create's answer, never from its
 header, and the answer must echo the query sent; otherwise no source is sent
 and the command exits 4
 .Pq Li SourcesIncomplete No or Li QueryChanged .
-After the requests the hold and both source lists are read once.
+When the answer gives no usable id, or an id that is not a hyphenated GUID,
+nothing is read back and the result has no
+.Li resume :
+.Cm hold list
+finds the hold
+.Pq see Pa docs/troubleshooting.md .
+Otherwise, after the requests the hold and both source lists are read once.
 The result is that record, or only the hold's id when the record cannot be
 read, with
 .Li userSources ,
@@ -1004,9 +1010,26 @@ whether its description holds
 .Li naming.marker ,
 and each source with its
 .Li holdStatus .
-After approval the hold, its sources and the person are read again, and any
-change refuses
-.Pq Li HoldChanged .
+After approval the hold, its sources and the person are read again.
+The command refuses
+.Pq Li HoldChanged
+when the hold's
+.Li id ,
+.Li displayName ,
+.Li description ,
+.Li contentQuery
+or
+.Li isEnabled
+changed, when any source's kind, id or scope fields
+.Pq address, included sources, site address
+changed or a source was added or removed, when the person's source no longer
+reads absent, or when the directory no longer gives the listed id and address.
+The hold's
+.Li status ,
+.Li errors
+and each source's
+.Li holdStatus
+are not compared, since they change while a hold is applied.
 After the POST the hold is read again, with the same exit-4 reasons as
 .Cm hold create ,
 and
@@ -4218,7 +4241,7 @@ The download service redirected to a different origin and was refused without
 contacting it; check for proxy interference or retry later.
 .It Li Declined
 Exit 3: the operator declined the interactive prompt
-.Pq or did not type the case name for Cm case close ;
+.Pq or did not type the case name for Cm case close , hold create No or Cm hold source add ;
 nothing was sent.
 .It Li DigestMismatch
 Exit 3: the plan's SHA-256 digest differed from
@@ -4312,13 +4335,20 @@ certainty: the case's hold list stopped before
 its last page, or holds an entry that is not an object, has no usable id, or
 .Pq for Ar HOLD
 has a display name that cannot be read.
-Retry once reads succeed, or pass
-.Fl -hold-id .
+Retry once reads succeed; with
+.Cm hold get ,
+pass
+.Fl -hold-id
+instead.
 .It Li HoldQueryRefused
 .Cm hold create :
 the query holds
 .Li itemclass:\& ,
 which a hold's query may not hold.
+.Cm hold source add :
+the hold's query holds
+.Li itemclass:\&
+or cannot be parsed, so no source is added under it.
 .It Li HoldScopeUnverified
 .Cm hold source add :
 a source of the hold has a shape that is missing, unknown or typed as another

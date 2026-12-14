@@ -834,8 +834,8 @@ impl NotApplied {
                 "the write was not sent: the plan's digest is not the one given with \
                  --expect-digest, so this is not the request that was approved. Compare the \
                  plan with the approved one. A name rendered from a naming template with a \
-                 date or time changes with it; for report and export create, whose default \
-                 name holds the time, give the approved plan's displayName with --name"
+                 date or time changes with it; for report, export create and hold create, whose \
+                 default name holds the time, give the approved plan's displayName with --name"
             }
         }
     }

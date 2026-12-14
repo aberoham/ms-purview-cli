@@ -1565,3 +1565,183 @@ async fn a_source_read_that_fails_after_the_add_is_not_called_complete() {
     assert!(reasons.contains("could not be read in full"), "{reasons}");
     assert!(!reasons.contains("complete read"), "{reasons}");
 }
+
+#[tokio::test]
+async fn the_plans_say_how_to_check_a_replacement_before_releasing() {
+    let harness = signed_in().await;
+    ready(&harness, json_response(201, policy("", "pending"))).await;
+    let run = harness.run(&create(&["--json", "--dry-run"])).await;
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    for part in [
+        "effective true",
+        "every listed source present",
+        "stopped part way",
+    ] {
+        assert!(warnings.contains(part), "{part}: {warnings}");
+    }
+}
+
+#[tokio::test]
+async fn hold_get_shows_a_changed_query_in_its_human_view() {
+    let harness = signed_in().await;
+    let mut record = two_person_hold(Some("sent>=2025-01-01"));
+    record["contentQuery"] = json!("sent>=2024-01-01");
+    get(&harness, &holds_path(), page(vec![record.clone()])).await;
+    get(&harness, &hold_path(""), record).await;
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![
+            user_source(ALEX, "applied"),
+            user_source(SAM, "applied"),
+        ]),
+    )
+    .await;
+    get(&harness, &hold_path("/siteSources"), page(Vec::new())).await;
+    let run = harness.run(&["hold", "get", CASE, "--hold-id", HOLD]).await;
+    let out = run.stdout();
+    assert!(
+        out.contains("changed: the query is not the one its hold list records"),
+        "{out}"
+    );
+    assert!(
+        out.contains("but its query is not the one its hold list records"),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn an_unclear_source_add_with_the_sites_unread_says_so() {
+    let harness = signed_in().await;
+    case(&harness).await;
+    let record = two_person_hold(None);
+    get(&harness, &holds_path(), page(vec![record.clone()])).await;
+    get(&harness, &hold_path(""), record).await;
+    person(&harness, SAM, SAM_ID).await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("/siteSources")))
+        .respond_with(json_response(200, page(Vec::new())))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("/siteSources")))
+        .respond_with(json_response(
+            403,
+            json!({"error": {"code": "Forbidden", "message": "x"}}),
+        ))
+        .with_priority(2)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(200, page(vec![user_source(ALEX, "applied")])))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![
+            user_source(ALEX, "applied"),
+            user_source(SAM, "applying"),
+        ]),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(
+            503,
+            json!({"error": {"code": "ServiceUnavailable", "message": "x"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    assert_eq!(
+        run.json()["error"]["code"],
+        "WriteOutcomeUnknown",
+        "{}",
+        run.stdout()
+    );
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("mailbox #2 present"), "{message}");
+    assert!(
+        message.contains("site sources could not be read in full"),
+        "{message}"
+    );
+    assert!(!message.contains("A complete read"), "{message}");
+    assert_eq!(writes(&harness).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_directory_read_failing_after_approval_keeps_its_code_and_status() {
+    let harness = signed_in().await;
+    ready_to_add(&harness, two_person_hold(None)).await;
+    get(
+        &harness,
+        &hold_path("/userSources"),
+        page(vec![user_source(ALEX, "applied")]),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .and(query_param("$filter", format!("mail eq '{SAM}'")))
+        .respond_with(json_response(
+            200,
+            page(vec![json!({"id": SAM_ID, "mail": SAM})]),
+        ))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .and(query_param("$filter", format!("mail eq '{SAM}'")))
+        .respond_with(json_response(
+            403,
+            json!({"error": {"code": "Authorization_RequestDenied", "message": "x"}}),
+        ))
+        .with_priority(2)
+        .mount(&harness.graph)
+        .await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    assert_eq!(
+        run.json()["error"]["code"],
+        "HoldChanged",
+        "{}",
+        run.stdout()
+    );
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("Authorization_RequestDenied"), "{message}");
+    assert!(message.contains("HTTP 403"), "{message}");
+    assert!(!message.contains(SAM), "{message}");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_digest_mismatch_names_hold_create_among_the_time_named_writes() {
+    let harness = signed_in().await;
+    ready(&harness, json_response(201, policy("", "pending"))).await;
+    let run = harness
+        .run(&create(&[
+            "--expect-digest",
+            &"0".repeat(64),
+            "--json",
+            "--yes",
+        ]))
+        .await;
+    assert_eq!(
+        run.json()["error"]["code"],
+        "DigestMismatch",
+        "{}",
+        run.stdout()
+    );
+    let message = run.json()["error"]["message"].to_string();
+    assert!(message.contains("hold create"), "{message}");
+}

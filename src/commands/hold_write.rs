@@ -77,13 +77,21 @@ fn hold_effects(count: usize, query: bool) -> Vec<String> {
     effects
 }
 
+/// How a hold is narrowed (`docs/SPEC.md` section 3.5, "Replacing a
+/// hold"): the replacement is checked before the original is released.
+const REPLACEMENT_WARNING: &str = "this tool cannot narrow a hold later: it removes no source \
+     and changes no query. To hold less, create the correct hold and check it with 'purview hold \
+     get'. Release this one in the Purview portal only once the new one reads effective true \
+     (Success, enabled, no errors, every source applied), its sourceCheck shows every listed \
+     source present and no source its list does not hold, its sources cover every location this \
+     one should keep, and its query keeps at least what this one keeps, which you compare \
+     yourself. A create that stopped part way does not qualify";
+
 /// The warnings every hold plan carries, and those of a query.
 fn hold_warnings(query: Option<&str>) -> Vec<String> {
     let mut warnings = vec![
         "each held user needs a licence with eDiscovery hold rights (Docs)".to_owned(),
-        "this tool cannot narrow a hold later: it removes no source and changes no query. To \
-         hold less, create another hold, then release this one in the Purview portal"
-            .to_owned(),
+        REPLACEMENT_WARNING.to_owned(),
     ];
     if let Some(query) = query {
         warnings.push(
@@ -1284,9 +1292,11 @@ impl WriteCommand for HoldSourceAdd {
         // A person no longer found, or found as another user, is a change
         // since the plan, not a new refusal.
         let (person, mail) = self.person(preflight).await.map_err(|error| {
-            changed_unless_token(error, |_| {
+            // The lookup's own message keeps a read failure's code, status
+            // and hint; it names the flag, never the address.
+            changed_unless_token(error, |error| {
                 changed(&format!(
-                    "the directory no longer gives {} as the hold list holds it",
+                    "the directory lookup of {} after approval did not succeed: {error}",
                     planned.list.label(planned.index)
                 ))
             })
@@ -1394,19 +1404,32 @@ impl WriteCommand for HoldSourceAdd {
             .unwrap_or("unread")
             .to_owned();
         let label = planned.list.label(planned.index);
+        // A user source is seen only in the user sources, so their read
+        // alone can show the mailbox present; absence needs both lists.
+        let complete = users.is_some() && sites.is_some();
+        let read = if complete {
+            "A complete read"
+        } else {
+            "A read of the user sources (the site sources could not be read in full)"
+        };
         let note = match state.as_str() {
-            "present" => format!(
-                "A complete read shows {label} present on hold {}.",
+            "present" => format!("{read} shows {label} present on hold {}.", planned.hold),
+            "conflicting" => format!(
+                "{read} shows a user source with the address of {label} on hold {}, but with \
+                 other included sources.",
                 planned.hold
+            ),
+            _ if users.is_some() && !complete => format!(
+                "The user sources of hold {} were read in full and do not show {label}, but the \
+                 site sources could not be read, so it is not shown absent; check with 'purview \
+                 hold get {} --hold-id={}'.",
+                planned.hold,
+                planned.case,
+                super::operation::shell_word(planned.hold.as_str())
             ),
             "absent" => format!(
                 "A complete read shows {label} absent from hold {}; 'purview hold source add' \
                  sends it only after a complete read shows it absent again.",
-                planned.hold
-            ),
-            "conflicting" => format!(
-                "A complete read shows a user source with the address of {label} on hold {}, but \
-                 with other included sources.",
                 planned.hold
             ),
             _ => format!(

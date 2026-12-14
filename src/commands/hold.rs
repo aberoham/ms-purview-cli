@@ -594,12 +594,18 @@ fn human(
         .as_array()
         .map(|reasons| reasons.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    let query_differs = matches!(
+        record.pointer("/sourceCheck/query").and_then(Value::as_str),
+        Some("changed" | "unreadable")
+    );
     fields.push((
         "Effective",
-        if reasons.is_empty() {
-            "yes (the policy's own report)".to_owned()
-        } else {
-            format!("no: {}", reasons.join("; "))
+        match (reasons.is_empty(), query_differs) {
+            (true, false) => "yes (the policy's own report)".to_owned(),
+            (true, true) => "yes (the policy's own report), but its query is not the one its \
+                             hold list records"
+                .to_owned(),
+            (false, _) => format!("no: {}", reasons.join("; ")),
         },
     ));
     let fields = shown_fields(session, fields);
@@ -630,6 +636,21 @@ fn check_lines(check: Option<&Value>) -> Vec<(&'static str, String)> {
         Some(check) => {
             let text = |value: &Value| value.as_str().unwrap_or("?").to_owned();
             let mut lines = Vec::new();
+            match check["query"].as_str() {
+                Some("matches") => lines.push((
+                    "Query check",
+                    "the query is the one its hold list records".into(),
+                )),
+                Some("changed") => lines.push((
+                    "Query check",
+                    "changed: the query is not the one its hold list records".into(),
+                )),
+                Some("unreadable") => lines.push((
+                    "Query check",
+                    "unreadable: the query cannot be compared with its hold list".into(),
+                )),
+                _ => {}
+            }
             for entry in check["listed"].as_array().into_iter().flatten() {
                 lines.push((
                     "Listed",

@@ -430,7 +430,11 @@ more than the estimate (see above). An item report has one row per copy of
 an item in each mailbox, so raw rows overcount. Count unique items:
 
 - `purview parse profile <zip>` counts unique items by class, sender,
-  domain, Teams conversation and date. Pass repeatable `--also <zip>` on
+  domain, Teams conversation name and date. The conversation name is the
+  report's `Conversation name`, which is not a stable conversation key:
+  two chats or channels can share one, and Teams items without one are
+  counted together as `(unnamed)` (`unnamed` in the JSON), outside the
+  distinct names. Pass repeatable `--also <zip>` on
   `parse profile` or `parse items` to read and deduplicate several item
   reports of a case as one set. Both also take an unzipped report folder
   or `<case-id> <operation-id>`.

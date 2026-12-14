@@ -2262,8 +2262,9 @@ Places one hold policy and adds every named source to it under one approval.
     the page documents `date` only as a condition of the portal's condition builder,
     covering a message's creation date and a document's last-modified date, not as a
     keyword property (Docs), so whether `date>=` in `--kql` narrows a site is an
-    Assumption that PR 8.0b checks. Unless PR 8.0b's comparison shows `date>=` narrowing
-    a site's documents, `date` in the query of such a hold is refused
+    Assumption that PR 8.0b checks. Each of `date>=` and `date<=` in the query of such a
+    hold is refused unless PR 8.0b's comparison passes that operator over known documents
+    on both sides of a cutoff
     (`HoldQueryRefused`), because a file the restriction cannot match is not held. How a
     hold applies a query to a site is Not checked until PR 8.0b, which places one.
 
@@ -2291,7 +2292,8 @@ Places one hold policy and adds every named source to it under one approval.
   `contentQuery` sent; a list without it records a hold with no query. PR 8.1's parser
   reads such a list as malformed; no hold made by this tool exists before PR 8.2, which
   teaches `HoldList` the entry and gives `hold get`'s `sourceCheck` a `query` field
-  (`matches`, `changed`, or `null` when the list records none and the hold has none). The checks
+  (`matches`, `changed`, `unreadable` for a `contentQuery` that is neither absent, `null`
+  nor a string, or `null` when the list records none and the hold has none). The checks
   come in two steps, because `check` runs before sign-in and before the case is resolved.
   In `check`: the hold templates are checked against the variables a hold has
   (`{requester}`, `{user}`, `{yyyy_mm}`, `{utc_date}`, `{utc_hhmm}`, `{case_short}`,
@@ -2712,17 +2714,26 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   minutes before the end of the recheck) over `addToReviewSet` operations, each read and
   marked by whether its `reviewSet` and `search` are the ones sent, and listed by operation
   id, status and creation date only, then exit 1. Candidates are only shown, never used.
-- **Not waited for.** Under `--no-wait`, at the `--wait-timeout` deadline (exit 5) and on
-  Ctrl-C (exit 130), `after_send` has checked only the header, so the result says the
-  operation is `submitted` and not verified: the operation id, and what was sent (the
-  review set id and the search id), with nothing downloaded. It gives `purview operation
-  get <case> <op> --wait --check` to resume. `operation get --check` on an
-  `addToReviewSet` operation reads its `reviewSet` and `search` and shows their ids in its
-  result, and downloads the evidence files only after the action and detail agree; the
-  operator compares those ids with the submitted result. The same holds for `review-set
-  export`, whose submitted result adds the `outputName` sent (under its untrusted key) and
-  whose `--check` shows the operation's `reviewSet` id and `outputName`. Whether an operation's `createdBy` identifies the account is for
-  PR 10.0 to observe: a hold's did not (Observed, PR 8.0a).
+  Whether an operation's `createdBy` identifies the account is for PR 10.0 to observe: a
+  hold's did not (Observed, PR 8.0a).
+- **Stopped early.** Three stages, as `ActionRun` and `wait_for_active` tell them apart
+  today (`commands/action.rs`):
+  - While `--after-running` waits, before the plan: nothing was sent. The deadline exits 5
+    and Ctrl-C 130, and the command is run again.
+  - After the `POST`, before the operation finished (`--no-wait`, the `--wait-timeout`
+    deadline with exit 5, Ctrl-C with exit 130): only the header was checked, so the
+    result says the operation is `submitted` and not verified, with the operation id and
+    what was sent (the review set id and the search id), and nothing downloaded. It gives
+    `purview operation get <case> <op> --wait --check` to resume.
+  - During the download, after the operation was verified (Ctrl-C, exit 130): the result
+    says it was verified, and some evidence files may already be in the data directory.
+    It gives `purview operation get <case> <op> --check`, which downloads the rest.
+  `operation get --check` on an `addToReviewSet` operation reads its `reviewSet` and
+  `search` and shows their ids in its result, and downloads the evidence files only after
+  the action and detail agree; after the second stage the operator compares those ids with
+  the submitted result. The same holds for `review-set export`, whose submitted result adds
+  the `outputName` sent (under its untrusted key) and whose `--check` shows the
+  operation's `reviewSet` id and `outputName`.
 
 ##### `purview review-set export <case> --review-set-id ID --name OUTPUT [--description TEXT] [--format msg|pst] [--after-running | --allow-concurrent] [--no-wait | [--wait-timeout DUR] [--poll-interval DUR]] [--no-download] [--out DIR] [--expect-digest HEX]` (write: action)
 
@@ -2773,8 +2784,15 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   Each candidate is listed by operation id, status and creation date only; the error
   repeats neither `outputName` nor any other tenant text. Then exit 1. Candidates are
   only shown, never used; the operator checks one with `operation get`.
-- **Not waited for.** Under `--no-wait`, at the deadline and on Ctrl-C, as `review-set
-  add`'s "Not waited for" says: `submitted`, not verified, with the `outputName` sent.
+- **Stopped early.** The three stages of `review-set add`'s "Stopped early": nothing sent
+  while `--after-running` waits; `submitted` and not verified, with the `outputName` sent,
+  after the `POST` and before the operation finished; verified, with some files possibly
+  downloaded, during the download.
+- **Graph's message.** A `WriteOutcomeUnknown` from the export `POST` (no answer, a
+  timeout, 429, a 5xx or an unreadable 2xx) and a 4xx refusal drop Graph's message and keep
+  its code and HTTP status only, as the hold routes do (PR 8.2), because the message
+  can echo the `outputName` or description sent. `review-set create` does the same, since
+  its message can echo the review set's name.
 - **Evidence and download.** `evidence_files` gains a second rule: for action
   `contentExport` with export detail, the summary and load files of `exportFileMetadata`,
   named by a pattern PR 10.0 records, and never a content part; for other pairs, nothing.
@@ -5409,7 +5427,8 @@ eDiscovery").
   refused in a hold's query until #34 is observed. A hold with a site or OneDrive source
   takes only `--term` and `--kql`, since the mail properties the other flags build do not
   select files, and its plan says which restrictions in `--kql` do not apply to files;
-  `date` in its query is refused unless PR 8.0b shows it narrowing files. The guard's generic-query refusal does not apply to a hold. `hold source
+  `date>=` and `date<=` in its query are each refused unless PR 8.0b's comparison over
+  known documents passes that operator. The guard's generic-query refusal does not apply to a hold. `hold source
   add` refuses a hold that is disabled or whose query is not the one its list records,
   since it would no longer do what its plan said.
 - The plan lists every request and every source, and, for a hold without a query (by its
@@ -6602,18 +6621,27 @@ Results go into `docs/api-notes.md` with counts and timings only.
   `$expand=site`. Then, in a second case, one query hold on the site alone with a `--kql`
   date range (`date>=`) and one term, recording whether Graph accepts it, echoes the query
   byte for byte on its answer and on a later read, and reaches `Success`.
-  - Whether `date>=` narrows a site's documents is a separate, controlled comparison: two
-    searches made by the tool, each over the consenting person's mailbox and the same site
-    (`search create` refuses a search with sites alone, and a site source does not narrow
-    the mailboxes, PR 7.0), with the same term, one with the `date>=` restriction and one
-    without, and an estimate of each. The site's row in each Locations file isolates its
-    documents; the restriction narrows files only if the site's count falls with it and the
-    mailbox's count behaves as the same restriction does on mail.
+  - Whether `date>=` and `date<=` narrow a site's documents is a separate, controlled
+    comparison over known documents. The site's owner places a few documents holding one
+    term chosen for the check, some last modified before a cutoff date and some after it, and the
+    numbers on each side are written down first. Three searches made by the tool, each
+    over the consenting person's mailbox and that site (`search create` refuses a search
+    with sites alone, and a site source does not narrow the mailboxes, PR 7.0), take the
+    same term: one with no date restriction, one with `date>=` the cutoff and one with
+    `date<=` the day before it. Each gets an estimate, and an item report where the site's
+    rows show which documents matched. The site's row in each Locations file isolates its
+    documents. An operator passes only when the search without a restriction finds every
+    known document, its search finds exactly the known documents on its own side of the
+    cutoff, and none of the three estimates fails for the site. A count that merely falls
+    is not a pass, since it could mean every document was excluded.
+  - Each operator is decided on its own: one that passes is accepted in the query of a
+    hold with a site or OneDrive source, and one that does not, or is not tested, stays
+    refused.
   - Without the source checks, `--with-onedrive` and `--site` are left out of phase 8.
     Without the query hold being accepted, echoed and reaching `Success`, a hold with a site
-    or OneDrive source takes no query flags. If the comparison shows `date>=` narrowing the
-    site's documents, the plan says so and drops its date warning; if it does not, or is
-    not run, `date` restrictions are refused in the query of a hold with a site or OneDrive
+    or OneDrive source takes no query flags. For each of `date>=` and `date<=` that the
+    comparison passes, the plan says so and drops its date warning; each that does not
+    pass, or is not tested, is refused in the query of a hold with a site or OneDrive
     source (`HoldQueryRefused`), because a file that a restriction cannot match is not
     held.
 - **PR 8.0c: a team's group mailbox (gates `--team`, with PR 8.0b, since a `--team` needs
@@ -6706,8 +6734,9 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. Phase 6, PR 
 - Ships only after PR 8.0a; `--with-onedrive` and `--site` only after PR 8.0b, and
   `--team` only after both PR 8.0b and PR 8.0c, since a `--team` needs a `--site`. Query
   flags on a hold with a site or OneDrive source ship only if PR 8.0b's query hold on a
-  site is accepted, echoes its query and reaches `Success`; `date` in such a query is
-  accepted only if PR 8.0b's comparison shows it narrowing files, and refused otherwise.
+  site is accepted, echoes its query and reaches `Success`; in such a query, `date>=` and
+  `date<=` are each accepted only if PR 8.0b's comparison passes that operator over known
+  documents on both sides of the cutoff, and refused otherwise.
 
 **PR 8.3: `hold release`.**
 - Scope: `WriteRoute::ReleaseHold` and `WriteMethod`; the one `.delete(` in `send_write`;
@@ -6950,7 +6979,9 @@ only.
   without it (`Override::Named`, section 6.4); a size check that blocks at the recheck
   refusing with `TooLarge` or `VolumeUnchecked` before `SearchChanged`, and a newer estimate
   within the limit refusing with `SearchChanged`; `--no-wait` and the deadline giving a
-  `submitted`, unverified result with the resume command, and `operation get --check` on an
+  `submitted`, unverified result with `operation get --wait --check`, Ctrl-C during
+  `--after-running` reporting nothing sent, Ctrl-C during the download reporting a verified
+  operation with `operation get --check`, and `operation get --check` on an
   add showing its `reviewSet` and `search` ids; a duplicate
   operation blocking the plan; an unusable `Location`, one on another host included,
   exiting 1 with `UnexpectedLocation`, the `operation list` command and nothing fetched or
@@ -6974,7 +7005,8 @@ only.
 
 **PR 10.3: `review-set export`.**
 - Scope: `WriteRoute::ExportReviewSet`, the export body, the active-case and duplicate
-  checks, the unfinished-add check (`ReviewSetFilling`), the recheck (`ReviewSetChanged`
+  checks, the unfinished-add check (`ReviewSetFilling`), Graph's message dropped from the
+  export request's errors, the three stages of "Stopped early", the recheck (`ReviewSetChanged`
   for a renamed set), the flags (`--no-wait`, the timing flags, `--no-download`, `--out`,
   `--expect-digest`), section 4.4's `Location` rule (and the compliance form only if PR
   10.0 observed it), the operation check (`contentExport`, export detail, `outputName`,
@@ -6991,7 +7023,10 @@ only.
   `UnexpectedLocation` and nothing downloaded; an unclear outcome giving candidates from
   the recheck's window, marked by review set and `outputName`, listed by id, status and
   date only, with `outputName` never in the error; `--no-wait` giving a `submitted`,
-  unverified result with the `outputName` sent under its untrusted key, and `operation get
+  unverified result with the `outputName` sent under its untrusted key; a `5xx` answer to
+  the export `POST` whose message holds a canary `outputName` giving `WriteOutcomeUnknown`
+  with the code and status only and no canary anywhere in stdout or stderr, and a 4xx
+  refusal the same; and `operation get
   --check` on an export showing its `reviewSet` id and `outputName`; canary text in
   another export's `outputName` in the plan under `--wrap-untrusted`;
   content parts never fetched as evidence.

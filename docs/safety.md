@@ -600,8 +600,9 @@ The hold is then read by its id, and an answer with another id is refused.
   not offered, until a search has shown what it does. A hold with a site or OneDrive
   source (and so any hold with a `--team`) takes only `--term` and `--kql`: the other
   query flags build mail properties, which do not select files, and the plan warns which
-  restrictions in a `--kql` query do not apply to files. `date` is refused in such a
-  query unless a live check has shown it narrowing a site's files. The query's digest is recorded
+  restrictions in a `--kql` query do not apply to files. `date>=` and `date<=` are each
+  refused in such a query unless a live check over known documents on both sides of a
+  cutoff has shown that operator keeping and excluding the right ones. The query's digest is recorded
   in the hold's list of intended sources. If the create's answer does not echo the query
   unchanged, no source is added and the command exits 4; the final read is checked the
   same way.
@@ -709,12 +710,19 @@ it. It reads the review set again after approval, makes both checks again, and
 downloads nothing unless the operation Graph names is a review-set export of that set with
 the planned name; it then downloads the summary and load files only, until a live check
 shows the layout. A `Location` header the tool does not accept, or an operation that is
-not the one sent (another action, review set, search or output name, or one whose review
-set or search cannot be read), stops either command with exit 1, nothing downloaded, and the
-`operation list` command to run; only an unclear outcome lists candidate operations, and
-they are shown by operation id, status and date only, never used. Under `--no-wait`, at
-the deadline or on Ctrl-C, the result says the operation was submitted and not verified,
-and `operation get --check` shows its review set, search or output name to compare. `review-set add` reads the search's latest estimate again
+not the one sent, stops either command with exit 1, nothing downloaded, and the
+`operation list` command to run. For an add that is another action or review set or
+search, or one whose review set or search cannot be read; for an export, another action,
+review set or output name, or one whose review set cannot be read (an export has no
+search). Only an unclear outcome lists candidate operations, shown by operation id,
+status and date only, never used; Graph's message on a failed export request is dropped,
+since it could repeat the export's name. A run stopped while `--after-running` waits has
+sent nothing. One stopped after the request and before the operation finished
+(`--no-wait`, the deadline or Ctrl-C) says the operation was submitted and not verified,
+and `operation get --wait --check` shows its review set, and the search for an add or
+the output name for an export, to compare. One stopped during the download says the
+operation was verified, that some files may already be downloaded, and gives
+`operation get --check`. `review-set add` reads the search's latest estimate again
 after approval and repeats the size check. Review-set names and export names are tenant
 text, wrapped by `--wrap-untrusted`. The allow list grows by three `POST`s, and two more if saved queries and tags are
 built; no route updates or deletes a review set or a query, and the tool never sends

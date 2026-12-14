@@ -37,10 +37,10 @@ Every write runs the same steps, in this order:
    - `--yes` (or `PURVIEW_YES=true`) approves.
    - Otherwise, when standard input and standard error are both terminals
      and `--no-input` is not given, the plan is shown on standard error
-     followed by `Apply? [y/N]`. Only `y` or `yes` approves. `case close`
-     asks for the case's name instead, and only that name, typed as Graph
-     gives it or as shown, approves; a name that shows as nothing is
-     confirmed by the case id.
+     followed by `Apply? [y/N]`. Only `y` or `yes` approves. `case close`,
+     `hold create` and `hold source add` ask for the case's name instead,
+     and only that name, typed as Graph gives it or as shown, approves; a
+     name that shows as nothing is confirmed by the case id.
    - Otherwise nothing is sent, and the command exits 3 with
      `ConfirmationRequired`; a declined prompt exits 3 with `Declined`.
    - Every write command takes `--expect-digest <sha256>`, the
@@ -557,9 +557,11 @@ or a hold create:
 
 The command then fails with `WriteOutcomeUnknown`, naming each candidate by
 id. Entries on pages read before a page failed are still shown, with a note
-that the list stopped early. Names are not unique, so a match is only a
-candidate: check it with `purview case get`, `purview search get` or `purview
-hold get` before
+that the list stopped early. Case and search names are not unique, so a
+match is only a candidate. Hold names are unique across the tenant (Observed,
+`docs/api-notes.md`, PR 8.0d), so a hold match is the one hold with that
+name, though someone else may have made it. Check each candidate with
+`purview case get`, `purview search get` or `purview hold get` before
 running the command again. Purview may not list a new case, search or
 operation at once.
 

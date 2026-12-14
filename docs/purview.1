@@ -384,8 +384,9 @@ one HTTP POST to Microsoft Graph
 .Pp
 .Nm
 places a hold only through
-.Cm hold create
-and adds a hold source only through
+.Cm hold create ,
+which adds each requested mailbox under the one approved plan, and adds a
+mailbox to an existing hold only through
 .Cm hold source add ;
 it never releases a hold, changes a hold's query or description, or removes
 a hold source, never adds custodians or
@@ -3153,8 +3154,9 @@ and
 .Cm export create .
 .Nm
 places a hold only through
-.Cm hold create
-and adds a mailbox to a hold only through
+.Cm hold create ,
+which adds each requested mailbox under the one approved plan, and adds a
+mailbox to an existing hold only through
 .Cm hold source add ;
 it never releases a hold, changes a hold's query or description, or removes
 a hold source, never adds custodians or non-custodial data sources, and never
@@ -4690,8 +4692,13 @@ including ordinary words in other languages.
 .It
 National clouds, the tenant-wide SharePoint and OneDrive scope
 .Pq Li allTenantSites ; No individual OneDrives and SharePoint sites are supported via named searches ,
-creating, adding to or exporting review sets, placing, changing or releasing
-legal holds, and deleting or reopening cases are not supported;
+creating, adding to or exporting review sets, holds on sites, OneDrives or
+teams, releasing a hold, changing a hold's query or description, removing a
+hold source, and deleting or reopening cases are not supported;
+.Cm hold create
+and
+.Cm hold source add
+place holds on named people's mailboxes only, and
 .Cm hold list ,
 .Cm hold get ,
 .Cm review-set list

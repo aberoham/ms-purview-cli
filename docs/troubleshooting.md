@@ -460,8 +460,9 @@ create`):
     prompt (standard input or standard error is not a terminal, or
     `--no-input` is set). Review a `--dry-run` plan and pass `--yes`, or run
     at a terminal without `--no-input`.
-  - `Declined`: the interactive prompt (`Apply? [y/N]` or the typed case name
-    for `case close`) was declined. Re-run and confirm when ready.
+  - `Declined`: the interactive prompt (`Apply? [y/N]`, or the typed case
+    name for `case close`, `hold create` and `hold source add`) was
+    declined. Re-run and confirm when ready.
   - `DigestMismatch`: with `--expect-digest` on any write command, the
     plan's digest differed from the approved one. Compare the two plans. On
     `report` and `export create` the default name (`naming.export_name`),

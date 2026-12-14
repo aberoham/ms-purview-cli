@@ -35,6 +35,27 @@ pub struct OperationId(String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HoldId(String);
 
+/// A review set id, as Graph returns it. Its form has not been observed
+/// (`docs/SPEC.md` section 3.5, PR 10.0), so it is opaque text under
+/// `HoldId`'s rules: one path segment, never read as an option.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ReviewSetId(String);
+
+/// Whether `text` can stand as one opaque path segment: 1 to `max`
+/// characters with no white space, control or invisible character, none of
+/// `/ \ ? # % { }`, no leading `-`, and neither `.` nor `..`, which a path
+/// reads as navigation. Nothing is trimmed.
+fn is_opaque_segment(text: &str, max: usize) -> bool {
+    let refused = |c: char| {
+        c.is_whitespace()
+            || c.is_control()
+            || crate::kql::lexer::is_hidden(c)
+            || matches!(c, '/' | '\\' | '?' | '#' | '%' | '{' | '}')
+    };
+    let fits = !text.is_empty() && text.chars().count() <= max;
+    fits && !text.starts_with('-') && !text.chars().any(refused) && !matches!(text, "." | "..")
+}
+
 impl CaseId {
     /// The nil GUID, used only to spell the routes in `WriteRoute::ALL`.
     pub const NIL: Self = Self(Uuid::nil());
@@ -71,18 +92,21 @@ impl HoldId {
     /// given. `.` and `..` are refused, since a path reads them as
     /// navigation.
     pub fn parse(text: &str) -> Option<Self> {
-        let refused = |c: char| {
-            c.is_whitespace()
-                || c.is_control()
-                || crate::kql::lexer::is_hidden(c)
-                || matches!(c, '/' | '\\' | '?' | '#' | '%' | '{' | '}')
-        };
-        let fits = !text.is_empty() && text.chars().count() <= Self::MAX_LEN;
-        (fits
-            && !text.starts_with('-')
-            && !text.chars().any(refused)
-            && !matches!(text, "." | ".."))
-        .then(|| Self(text.to_owned()))
+        is_opaque_segment(text, Self::MAX_LEN).then(|| Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl ReviewSetId {
+    /// The longest id accepted, as for `HoldId`.
+    pub const MAX_LEN: usize = 128;
+
+    /// Accepts what `HoldId::parse` accepts, by the same rules.
+    pub fn parse(text: &str) -> Option<Self> {
+        is_opaque_segment(text, Self::MAX_LEN).then(|| Self(text.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -109,6 +133,12 @@ impl fmt::Display for OperationId {
 }
 
 impl fmt::Display for HoldId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl fmt::Display for ReviewSetId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
     }
@@ -206,6 +236,12 @@ pub enum ReadRoute {
     LegalHold(CaseId, HoldId),
     /// `…/{case}/legalHolds/{hold}/userSources` or `siteSources`
     LegalHoldSources(CaseId, HoldId, HoldSources),
+    /// `…/{case}/reviewSets` (Docs)
+    ReviewSets(CaseId),
+    /// `…/{case}/reviewSets/{set}`: one review set (Docs).
+    ReviewSet(CaseId, ReviewSetId),
+    /// `…/{case}/reviewSets/{set}/queries`: its saved queries (Docs).
+    ReviewSetQueries(CaseId, ReviewSetId),
     /// `/users`, filtered by `mail` (Observed, PR 7.0); needs
     /// `User.Read.All`.
     Users,
@@ -266,6 +302,11 @@ impl ReadRoute {
                 &hold.to_string(),
                 sources.segment(),
             ]),
+            Self::ReviewSets(case) => push(&[&case.to_string(), "reviewSets"]),
+            Self::ReviewSet(case, set) => push(&[&case.to_string(), "reviewSets", set.as_str()]),
+            Self::ReviewSetQueries(case, set) => {
+                push(&[&case.to_string(), "reviewSets", set.as_str(), "queries"])
+            }
             Self::Users | Self::User(_) | Self::Groups | Self::Group(_) => {}
         }
         segments
@@ -566,6 +607,7 @@ mod tests {
         let search = SearchId::parse(SEARCH).unwrap();
         let operation = OperationId::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAA0001").unwrap();
         let hold = HoldId::parse("hold:1+2").unwrap();
+        let set = ReviewSetId::parse("set:1+2").unwrap();
         let prefix = "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases";
         for (route, tail) in [
             (ReadRoute::Cases, String::new()),
@@ -613,6 +655,15 @@ mod tests {
             (
                 ReadRoute::LegalHoldSources(case, hold, HoldSources::Site),
                 format!("/{CASE}/legalHolds/hold:1+2/siteSources"),
+            ),
+            (ReadRoute::ReviewSets(case), format!("/{CASE}/reviewSets")),
+            (
+                ReadRoute::ReviewSet(case, set.clone()),
+                format!("/{CASE}/reviewSets/set:1+2"),
+            ),
+            (
+                ReadRoute::ReviewSetQueries(case, set),
+                format!("/{CASE}/reviewSets/set:1+2/queries"),
             ),
         ] {
             let url = build_url(&base(), &route.segments(), &Query::new()).unwrap();
@@ -707,12 +758,16 @@ mod tests {
             "--hold-id",
         ] {
             assert!(HoldId::parse(bad).is_none(), "{bad:?}");
+            assert!(ReviewSetId::parse(bad).is_none(), "{bad:?}");
         }
         let longest = "a".repeat(HoldId::MAX_LEN);
         assert!(HoldId::parse(&longest).is_some());
         assert!(HoldId::parse(&format!("{longest}a")).is_none());
+        assert!(ReviewSetId::parse(&longest).is_some());
+        assert!(ReviewSetId::parse(&format!("{longest}a")).is_none());
         for good in [CASE, "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001", "a-b", "A.b"] {
             assert_eq!(HoldId::parse(good).unwrap().as_str(), good);
+            assert_eq!(ReviewSetId::parse(good).unwrap().as_str(), good);
         }
     }
 

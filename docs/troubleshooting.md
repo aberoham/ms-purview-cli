@@ -222,6 +222,15 @@ auth status --verbose` logs the request on standard error.
   early, or it holds an entry with no usable id (or, for `<hold>`, no
   readable name); retry once reads succeed. A first page that fails gives
   Graph's own error code instead.
+- **`AmbiguousReviewSet`, `ReviewSetNotFound` and `ReviewSetPrecheckFailed`**
+  (`review-set get`): a `<review-set>` matched several review sets, by name or
+  by one set's id and another's name, or none; `--review-set-id` matches ids
+  only, never a name. The message lists ids and creation dates. Pass one id
+  with `--review-set-id`; `purview review-set list <case>` lists them.
+  `ReviewSetPrecheckFailed` means a later page of the case's review-set list
+  failed, the list stopped early, or it holds an entry with no usable id (or,
+  for `<review-set>`, no readable name); retry once reads succeed. A first
+  page that fails gives Graph's own error code instead.
 - **`ResolveRequired`**: `purview operation list` was given `--action report`
   or `--action export` without `--resolve`. The operation list shows both
   item reports and exports as `exportResult` (Observed), so `purview` needs

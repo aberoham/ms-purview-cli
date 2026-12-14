@@ -550,9 +550,9 @@ operation at once.
 ## Designed, not built: holds and review sets
 
 This section describes rules for commands that do not exist yet, apart from the
-read-only `hold list` and `hold get`. They are designed in `docs/SPEC.md` section 6.10 and
+read-only `hold list`, `hold get`, `review-set list` and `review-set get`. They are designed in `docs/SPEC.md` section 6.10 and
 planned as phase 8, and the review-set commands of phase 10. Until they ship, everything above still holds: the tool places, changes
-and releases no hold. Phase 9's `export create --format` is built in report-only mode and
+and releases no hold, and creates, adds to and exports no review set. Phase 9's `export create --format` is built in report-only mode and
 described above; the live check that would let it download a PST export's other parts
 (PR 9.0) has not been done.
 
@@ -691,8 +691,8 @@ holds off without these checks. Its message will name `purview hold release`.
 
 ### Review sets (phase 10)
 
-Designed in `docs/SPEC.md` section 3.5 ("Review-set commands") and phase 10; nothing is
-built. `review-set list` and `review-set get` only read. `review-set create` adds an empty
+Designed in `docs/SPEC.md` section 3.5 ("Review-set commands") and phase 10; only the
+read-only `review-set list` and `review-set get` (PR 10.1) are built, and they only read. `review-set create` adds an empty
 review set, which Microsoft says cannot be deleted from its case. `review-set add` copies a
 search's results into a review set, which cannot be undone: the search goes through the
 same preflight as an export (its scope, its sources and the guard on its current query),

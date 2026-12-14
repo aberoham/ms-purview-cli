@@ -53,7 +53,9 @@ the notes and follows the same rule.
 - joins an item export to its report and reads message headers and body text, streamed from
   the zip, so a records question can be answered from the terminal;
 - lists cases and each case's hold policies with their sources, read-only (`case list`,
-  `hold list`, `hold get`), so a clean-up of old cases can be planned.
+  `hold list`, `hold get`), so a clean-up of old cases can be planned;
+- lists a case's review sets and shows one with its saved queries, read-only (`review-set
+  list`, `review-set get`).
 
 The tool never places a hold. Phase 8 (section 11) designs commands that place, extend and
 release holds; until they are built, this sentence and the non-goal below describe the
@@ -77,9 +79,9 @@ PR 8.1.
 - **Analytics, and the tenant-wide SharePoint and OneDrive scope** (`allTenantSites`).
   Since phase 7 a search may name people (their mailboxes and OneDrives) and
   SharePoint sites as additional sources (section 3.5). `allTenantSites` stays out. Review
-  sets and their tags were a non-goal until 14 December 2026; phase 10, designed and not
-  built, adds them (section 3.5, "Review-set commands"). Until it ships, the tool has no
-  review-set command.
+  sets and their tags were a non-goal until 14 December 2026; phase 10 adds them (section
+  3.5, "Review-set commands"). PR 10.1 built `review-set list` and `review-set get`, which
+  only read; the review-set writes are designed, not built.
 - **Purging data.** Graph's `purgeData` is `POST …/searches/{search}/purgeData`, to
   "Delete Exchange mailbox items or Microsoft Teams messages contained in an eDiscovery
   search", at most 100 items per location (Docs, "ediscoverySearch: purgeData";
@@ -358,7 +360,8 @@ Markdown views.
   the case is left out of the error, which keeps Graph's code, status and support
   identifiers: the message can quote tenant text. A read of the case answered with
   another case fails with a fixed message that names neither id.
-- Every list (searches, source lists, operations, hold lists) is read through paging
+- Every list (searches, source lists, operations, hold lists, review sets and their saved
+  queries) is read through paging
   links to that list alone: a link to any other path, or one that is malformed or off
   the Graph origin or base path, stops the list there, keeps the pages already read
   (the page that carried the link included), and is `ListIncomplete`. A case or search
@@ -2537,9 +2540,13 @@ hold (above).
 `effective` is the policy's own report: the tool cannot show that every item stayed
 preserved between the two holds, and promises no unbroken protection.
 
-#### Review-set commands (phase 10; designed, not built)
+#### Review-set commands (phase 10; `review-set list` and `review-set get` built in PR 10.1)
 
-Nothing here is built. This is the design for phase 10 (section 11), which replaces section
+`review-set list` and `review-set get` are built (PR 10.1), read-only, as their subsections
+below describe; `--review-set-id`, the `<review-set>` resolution, `ReviewSetId` and the
+three read routes are built with them. `review-set create`, `review-set add`, `review-set
+export`, saved queries and tags, and every write rule here are designed, not built. This
+is the design for phase 10 (section 11), which replaces section
 1's non-goal for review sets (issue #62); analytics stay a non-goal. In field use of
 v0.9.0, operations that add a search's results to a review set appeared in roughly half of
 the cases a tenant listed, more cases than held an estimate, and review-set exports in
@@ -2603,20 +2610,27 @@ resource type".
 **Keys.** `--review-set-id ID` matches a review set's `id` only, as `--hold-id` does for a
 hold, and every command the tool prints uses it. `<review-set>`, on `review-set get` only,
 is an id or an exact `displayName`, resolved through the case's review-set list read to its
-last page, with `ReviewSetNotFound` and `AmbiguousReviewSet` as for holds. `ReviewSetId`
-is an opaque path segment with `HoldId`'s rules, tightened after PR 10.0 to the forms
-observed.
+last page, with `ReviewSetNotFound` and `AmbiguousReviewSet` as for holds, and
+`ReviewSetPrecheckFailed` where `hold get` gives `HoldPrecheckFailed`: a later page that
+fails, a list that stops early, an entry with no usable id, a matched id that
+`ReviewSetId::parse` refuses or, for `<review-set>`, a name that cannot be read. A first
+page that fails is Graph's error. `ReviewSetId` is an opaque path segment with `HoldId`'s
+rules, tightened after PR 10.0 to the forms observed.
 
-##### `purview review-set list <case>` (read)
+##### `purview review-set list <case>` (read; built in PR 10.1)
 
 `GET …/{case}/reviewSets` through `list_partial`: a list that stops early is exit 4 with
 `ListIncomplete`, as `hold list` does. Columns `ID`, `NAME`, `CREATED`, `MARKED` (the
 description holds `naming.marker`, for information).
 
-##### `purview review-set get <case> (<review-set> | --review-set-id ID)` (read)
+##### `purview review-set get <case> (<review-set> | --review-set-id ID)` (read; built in PR 10.1)
 
-The review set read by id, with `queries` read to its last page and put on the record
-under that name, and, when PR 10.0 shows that an operation's relationships can be read,
+The review set read by id (an answer with another id refuses, and nothing more is read),
+with `queries` read to its last page and put on the record under that name; a queries
+list that fails or stops early is a warning by code and status and is left out of the
+JSON, replacing any list Graph sent inline, as `hold get` does with a source list. As
+built, `operations` is not added: PR 10.0 has not shown that an operation's relationships
+can be read. When PR 10.0 shows that an operation's relationships can be read,
 the case's `addToReviewSet` and `contentExport` operations for this set as `operations`:
 an add with its search's id (`ediscoveryAddToReviewSetOperation` has a `search`
 relationship, Docs), an export with its `reviewSetQuery` when it has one
@@ -2847,7 +2861,8 @@ src/
                  resolution (mod.rs); cli.rs checks arguments, signs in and dispatches;
                  directory.rs is the directory lookup behind --person (phase 7);
                  hold.rs is hold list and hold get (PR 8.1)
-                 review_set.rs is the review-set commands (phase 10, designed)
+                 review_set.rs is review-set list and review-set get (PR 10.1); the
+                 review-set writes (phase 10) are designed
   sources.rs     a search's named sources: SiteUrl, the intended list in a description,
                  and its comparison with additionalSources (phase 7)
   holds.rs       a hold's intended list (HoldList), effective scope, source check and
@@ -2987,9 +3002,9 @@ refuses every hold route, so these three are the only ways to build one. The sev
 existing routes keep today's constructor; the typed guarantee covers the phase 8 routes
 only.
 
-**Review-set routes (designed, not built; phase 10).** Phase 10 adds three write routes,
-then two more in PR 10.4, all `POST`, and the reads `ReviewSets(case)`, `ReviewSet(case,
-set)` and `ReviewSetQueries(case, set)`. Each PR adds its routes to whatever
+**Review-set routes (phase 10; the reads built in PR 10.1).** Phase 10 adds three write
+routes, then two more in PR 10.4, all `POST`, none built; and the reads `ReviewSets(case)`,
+`ReviewSet(case, set)` and `ReviewSetQueries(case, set)`, built in PR 10.1. Each PR adds its routes to whatever
 `WriteRoute::all()` holds when it lands: with phase 8, fourteen variants, sixteen after
 PR 10.4. Until PR 8.3 lands no `DELETE` exists, and afterwards `ReleaseHold` stays the
 only one.
@@ -3055,9 +3070,11 @@ The test's own samples gain a `.delete(` outside `send_write`, a second one insi
 collection's own path (compared ignoring ASCII case; that a link keeps the path's form,
 not an OData key form, is an Assumption). It stops on a
 repeated link and after 200 pages. Paging has not been observed on cases or operations; it
-is handled anyway. A list read by `case close` preflight, or the hold list read to find a hold
-(`hold get`'s lookup), must reach its final page, or the command fails; `hold get`'s own
-source lists warn and are left out when incomplete (section 3.5).
+is handled anyway. A list read by `case close` preflight, the hold list read to find a hold
+(`hold get`'s lookup), or the review-set list read to find a review set (`review-set
+get`'s lookup), must reach its final page, or the command fails; `hold get`'s own source
+lists and `review-set get`'s saved queries warn and are left out when incomplete (section
+3.5).
 
 **Envelope.** `Page { value: Vec<serde_json::Value>, next_link: Option<String> }`. Each
 element is parsed into a wire record separately, so one bad element cannot fail the list
@@ -6932,7 +6949,7 @@ settled).
 - Scope: `tests/scripts/pst-crosscheck.py` (development only), a CI job that runs it on
   generated PSTs, and the release smoke test reading a generated PST export.
 
-### Phase 10: review sets (designed, not built)
+### Phase 10: review sets (designed; PR 10.1 built)
 
 Issue #62. The maintainer decided on 14 December 2026 that review sets are in scope, since
 the tenant's cases already hold review-set operations (Observed, from `operation list`;
@@ -6963,13 +6980,19 @@ only.
 - List the review set's queries, and read the export operation's `reviewSet` with and
   without `$expand`.
 
-**PR 10.1: `review-set list` and `review-set get`.** Read-only.
+**PR 10.1: `review-set list` and `review-set get`.** Read-only. Built.
 - Scope: `ReadRoute::ReviewSets`, `ReviewSet` and `ReviewSetQueries`; `ReviewSetId`; the
   `<review-set>` resolution (`outputName` is already in `output::UNTRUSTED_KEYS`); the manual
   page, `SKILL.md`.
 - Tests: a list that stops early; two review sets where one's id is the other's name; a
   GET by id answering another id; canary text in names, descriptions, saved queries and an
   export's `outputName` under `--wrap-untrusted`.
+- As built: `review-set get` adds no `operations`, since `docs/api-notes.md` records no
+  PR 10.0 observation that an operation's `reviewSet` or `search` can be read. So
+  `tests/review_sets.rs` has no `outputName` canary; the key is wrapped wherever it
+  appears, and `tests/reads.rs` covers it on export operations in `operation get` and
+  `operation list`. No PR is assigned yet to add `operations` to `review-set get` and its
+  canary after PR 10.0.
 
 **PR 10.2: `review-set create` and `review-set add`.**
 - Scope: `WriteRoute::CreateReviewSet` and `AddToReviewSet`, their typed plans,
@@ -7358,7 +7381,7 @@ answers.
     Settled (maintainer, 14 December 2026): a separate issue, raised only if PR 9.0 shows
     that transcripts matter.
 
-### 12.6 Open questions for phase 10 (review sets; designed, not built)
+### 12.6 Open questions for phase 10 (review sets; the writes designed, not built)
 
 Each is a decision the design makes provisionally; the maintainer settles it before the PR
 that needs it.

@@ -118,6 +118,24 @@ pub enum PurviewError {
     #[error("{0}")]
     HoldPrecheckFailed(String),
 
+    /// No review set in the case has the id (or, for `review-set get
+    /// <review-set>`, the exact display name) given.
+    #[error("{0}")]
+    ReviewSetNotFound(String),
+
+    /// A `<review-set>` that matches more than one review set: several
+    /// names, or one set's id and another's name. The message lists ids and
+    /// creation dates, never a name.
+    #[error("{0}")]
+    AmbiguousReviewSet(String),
+
+    /// The case's review-set list, needed to find a review set, could not
+    /// be read cleanly: a later page failed or the list stopped early, an
+    /// entry is not an object or its id is missing, empty or not a string,
+    /// or the matched entry's id is not usable in a path.
+    #[error("{0}")]
+    ReviewSetPrecheckFailed(String),
+
     /// A filter that needs each operation read on its own (`--resolve`),
     /// because the operation list cannot tell the actions apart.
     #[error("{0}")]
@@ -530,6 +548,9 @@ impl PurviewError {
             Self::HoldNotFound(_) => ("HoldNotFound", 0),
             Self::AmbiguousHold(_) => ("AmbiguousHold", 0),
             Self::HoldPrecheckFailed(_) => ("HoldPrecheckFailed", 0),
+            Self::ReviewSetNotFound(_) => ("ReviewSetNotFound", 0),
+            Self::AmbiguousReviewSet(_) => ("AmbiguousReviewSet", 0),
+            Self::ReviewSetPrecheckFailed(_) => ("ReviewSetPrecheckFailed", 0),
             Self::ResolveRequired(_) => ("ResolveRequired", 0),
             Self::DownloadRefused { status } => ("DownloadRefused", *status),
             Self::DownloadBadRequest { rerun: Some(_) } => ("DownloadLinkExpired", 400),

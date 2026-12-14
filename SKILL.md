@@ -270,7 +270,7 @@ Every write (`case create`, `case close`, `search create`,
    changed, such as the default case name's month, needs a fresh approval.
    For `estimate`, `report` and `export create` the digest does not cover
    the search's query, so also check that the plan's query is the one
-   approved. For `report` and `export create`,
+   approved. For `report`, `export create` and `hold create`,
    also add `--name` with the plan's `body.displayName` unless the dry run
    already had `--name`, since their default name holds the time. Under `--wrap-untrusted`, give the
    name without the `[UNTRUSTED:…]` markers around it. A dry run with a

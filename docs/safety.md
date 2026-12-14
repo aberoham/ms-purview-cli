@@ -600,7 +600,8 @@ The hold is then read by its id, and an answer with another id is refused.
   not offered, until a search has shown what it does. A hold with a site or OneDrive
   source (and so any hold with a `--team`) takes only `--term` and `--kql`: the other
   query flags build mail properties, which do not select files, and the plan warns which
-  restrictions in a `--kql` query do not apply to files. The query's digest is recorded
+  restrictions in a `--kql` query do not apply to files. `date` is refused in such a
+  query unless a live check has shown it narrowing a site's files. The query's digest is recorded
   in the hold's list of intended sources. If the create's answer does not echo the query
   unchanged, no source is added and the command exits 4; the final read is checked the
   same way.
@@ -709,9 +710,11 @@ downloads nothing unless the operation Graph names is a review-set export of tha
 the planned name; it then downloads the summary and load files only, until a live check
 shows the layout. A `Location` header the tool does not accept, or an operation that is
 not the one sent (another action, review set, search or output name, or one whose review
-set cannot be read), stops either command with exit 1, nothing downloaded, and the
+set or search cannot be read), stops either command with exit 1, nothing downloaded, and the
 `operation list` command to run; only an unclear outcome lists candidate operations, and
-they are shown, never used. `review-set add` reads the search's latest estimate again
+they are shown by operation id, status and date only, never used. Under `--no-wait`, at
+the deadline or on Ctrl-C, the result says the operation was submitted and not verified,
+and `operation get --check` shows its review set, search or output name to compare. `review-set add` reads the search's latest estimate again
 after approval and repeats the size check. Review-set names and export names are tenant
 text, wrapped by `--wrap-untrusted`. The allow list grows by three `POST`s, and two more if saved queries and tags are
 built; no route updates or deletes a review set or a query, and the tool never sends
@@ -872,8 +875,10 @@ class      = "IPM.SkypeTeams.Message.Copilot*"
 - The forms the Purview portal writes are read: `date>=` and `date<=`,
   `kind:im`, and a full address in quotes, such as
   `participants:"alex@contoso.example"`, which reads as the unquoted
-  address. `date` is kept as written and is not turned into `sent`: `date`
-  also applies to files (Docs). A `*` inside a phrase, such as
+  address. `date` is kept as written and is not turned into `sent`: the
+  portal writes it for its Date condition, which Microsoft describes as
+  covering a document's last-modified date too (Docs); whether `date>=` in
+  a query narrows files has not been checked. A `*` inside a phrase, such as
   `"orders api*"`, is refused: write `orders AND api*`. What Purview matches
   for a wildcard inside a phrase has not been checked.
 

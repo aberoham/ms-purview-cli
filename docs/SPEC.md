@@ -80,9 +80,10 @@ PR 8.1.
   sets and their tags were a non-goal until 14 December 2026; phase 10, designed and not
   built, adds them (section 3.5, "Review-set commands"). Until it ships, the tool has no
   review-set command.
-- **Purging data.** Graph's `purgeData` case action deletes items from their locations
-  (Docs, "caseOperation resource type" lists the action; "ediscoverySearch: purgeData"
-  describes it). Operations of that action appear in field use of v0.9.0 (Observed, from
+- **Purging data.** Graph's `purgeData` is `POST …/searches/{search}/purgeData`, to
+  "Delete Exchange mailbox items or Microsoft Teams messages contained in an eDiscovery
+  search", at most 100 items per location (Docs, "ediscoverySearch: purgeData";
+  "caseOperation resource type" lists the action). Operations of that action appear in field use of v0.9.0 (Observed, from
   `operation list`), and the tool never sends it.
 - **National clouds** (US Government Community Cloud High, Department of Defense, China).
 - **Rendering attachments, or extracting them in bulk.** `export read` reports each
@@ -2219,7 +2220,7 @@ Places one hold policy and adds every named source to it under one approval.
 - **Query (optional).** Without query flags, `hold create` sends no `contentQuery`, so the
   policy holds all content in its sources (Docs: "To hold all content in the specified
   locations, leave contentQuery blank"). With them, it sends the query they build as
-  `contentQuery` and holds only what matches (Docs: "KQL query that specifies content to be
+  `contentQuery` and holds what matches, with the exceptions below (Docs: "KQL query that specifies content to be
   held in the specified locations"). The flags are `search create`'s query flags (`--term`,
   `--participant`, `--since`, `--until`, `--kind`, `--exclude-from`, `--exclude-copilot`,
   `--only-copilot` and `--kql`), built by `kql::build` and parsed by `kql::parser` as for a
@@ -2234,7 +2235,8 @@ Places one hold policy and adds every named source to it under one approval.
   unless more than five holds apply to the location; it always holds partially indexed
   items; and conditions other than date, participant and type do not apply reliably to
   encrypted or partially indexed items. The plan therefore shows the query, says that
-  content outside it is not kept, and warns more strongly when the query relies on
+  content outside it is not kept except in a location where more than five holds apply
+  and except partially indexed items, which are always kept, and warns more strongly when the query relies on
   keywords: a word or phrase outside a `NOT`, or any restriction other than
   `participants:`, `from:`, `sent`, `date`, `kind:` and `itemclass:` (section 6.10). The
   query's SHA-256 is recorded in the hold's intended list (below), so that `hold source
@@ -2579,7 +2581,7 @@ description. The plan's effects say: "Creates an empty review set in the case. P
 says a review set cannot be deleted from its case (Docs)." An unclear outcome lists the
 review sets with the planned name as candidates and exits 1 with `WriteOutcomeUnknown`.
 
-##### `purview review-set add <case> --review-set-id ID <search> (--teams-context | --no-teams-context) [--include-partially-indexed] [--allow-large --reason TEXT] [--after-running DUR | --allow-concurrent]` (write: action)
+##### `purview review-set add <case> --review-set-id ID <search> (--teams-context | --no-teams-context) [--include-partially-indexed] [--allow-large --reason TEXT] [--after-running [--wait-timeout DUR] | --allow-concurrent]` (write: action)
 
 `POST …/reviewSets/{set}/addToReviewSet` with `{"search": {"id": <search id>},
 "itemsToInclude": "searchHits"}` (with `,partiallyIndexed` under
@@ -2633,7 +2635,7 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   (`started_since`) over `addToReviewSet` operations, each read for its review set, then
   exit 1 with `WriteOutcomeUnknown`. Candidates are only shown, never used.
 
-##### `purview review-set export <case> --review-set-id ID --name OUTPUT [--description TEXT] [--format msg|pst] [--after-running DUR | --allow-concurrent]` (write: action)
+##### `purview review-set export <case> --review-set-id ID --name OUTPUT [--description TEXT] [--format msg|pst] [--after-running [--wait-timeout DUR] | --allow-concurrent]` (write: action)
 
 `POST …/reviewSets/{set}/export` with `outputName`, `description` (holding
 `naming.marker`), `exportOptions: "originalFiles"` and `exportStructure` from `--format`
@@ -2664,9 +2666,10 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   `OperationId` accepts; polling then uses the canonical `/v1.0/security/cases/` route
   built from those ids (Assumption that the same id serves both, for PR 10.0 to observe).
   The operation read must have action `contentExport` and export detail
-  (`ediscoveryExportOperation`) with `outputName` equal to the one sent and, once PR 10.0
-  shows the relationship readable, `reviewSet` equal to the set; otherwise nothing is
-  downloaded and the command exits 4.
+  (`ediscoveryExportOperation`), `outputName` equal to the one sent, and a `reviewSet`
+  whose id is the set's. A `reviewSet` that cannot be read (absent, or not readable
+  without an expansion PR 10.0 has not shown) counts as not matching: nothing is downloaded
+  and the command exits 4, as it does for any other mismatch.
 - **Evidence and download.** `evidence_files` gains a second rule: for action
   `contentExport` with export detail, the summary and load files of `exportFileMetadata`,
   named by a pattern PR 10.0 records, and never a content part; for other pairs, nothing.
@@ -5283,7 +5286,10 @@ eDiscovery").
   membership, a search, or a pattern. A refusal names the flag and its position, never the
   value (section 3.5, phase 7).
 - No query flags: a hold holds all content in its sources, and the effects below say so.
-  With them, it holds what the query matches, and the effects say instead: "Places a
+  With them, it holds what the query matches, and the effects say instead (for `hold
+  source add`, which takes no query flags, the choice follows the hold's own
+  `contentQuery`, as read and checked against its list's digest: blank or absent gives the
+  all-content wording, any other the query-based wording and its warnings): "Places a
   query-based preservation hold on N sources. Content that matches the query, including
   items users delete, is kept until the hold is released. Content that does not match is
   cleared every seven to fourteen days, except in a location where more than five holds
@@ -5294,7 +5300,8 @@ eDiscovery").
   ones (Docs). The guard's generic-query refusal does not apply to a hold. `hold source
   add` refuses a hold that is disabled or whose query is not the one its list records,
   since it would no longer do what its plan said.
-- The plan lists every request and every source, and, for a hold without a query, its
+- The plan lists every request and every source, and, for a hold without a query (by its
+  flags for `hold create`, by its verified `contentQuery` for `hold source add`), its
   effects say: "Places a preservation hold on N sources. Their content, including items users delete, is kept
   until the hold is released, for as long as that takes. The hold is listed in the case's
   Hold policies, on each held mailbox, and in the tenant's hold reporting. It may take up to
@@ -6505,7 +6512,7 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. Phase 6, PR 
 
 **PR 8.2: `hold create` and `hold source add`.**
 - Scope: `WriteRoute::CreateHold`, `AddHoldUserSource` and `AddHoldSiteSource`, with
-  `WriteRoute` losing `Copy` and `ALL` becoming `all()`; the `CreateHold` and `HoldSource`
+  `WriteRoute` losing `Copy` and `ALL` becoming `all()` if PR 10.2 has not done it; the `CreateHold` and `HoldSource`
   bodies and `WritePlan::create_hold`; the hold templates' variable check in `check`; the
   holds' own sentence for a person not found; `HoldList` rendering (its parser comes in PR
   8.1); `WritePlan::add_hold_source` and the generic constructor's refusal of hold routes;
@@ -6515,7 +6522,7 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. Phase 6, PR 
   and `{case_short}`; the two-step check of the hold's description (`check`, then
   `plan`); the site-root rule for `--site`; the create result's exit-4 reasons; the
   effects and warnings of section 6.10; typed confirmation of the
-  case name, with `decide`'s prompt text made a parameter; `HoldNameInUse`,
+  case name, with `decide`'s prompt text made a parameter if PR 10.2 has not done it; `HoldNameInUse`,
   `HoldNotAddable`, `HoldChanged`; the query flags on `hold create` (without the guard's
   refusal, `--allow-generic` or `--agreed-term`), the `query` entry of `HoldList`,
   `sourceCheck.query`, `QueryChanged`, and the query warnings; the rule that `--team` needs
@@ -6763,7 +6770,10 @@ only.
   under `--wrap-untrusted`.
 
 **PR 10.2: `review-set create` and `review-set add`.**
-- Scope: `WriteRoute::CreateReviewSet` and `AddToReviewSet`, their typed plans, the action
+- Scope: `WriteRoute::CreateReviewSet` and `AddToReviewSet`, their typed plans,
+  `WriteRoute` losing `Copy` and `ALL` becoming `all()` (`ReviewSetId` holds a `String`,
+  as `HoldId` does) and `decide`'s prompt text made a parameter of the plan, each only if
+  PR 8.2 has not done it, since phases 8 and 10 may land in either order; the action
   preflight and size check on the search, the Teams context choice, typed confirmation of
   the review set's name for `add`, the recheck, `after_send` over `addToReviewSet`
   operations with section 4.4's `Location` rule, the `evidence_files` rule for adds,
@@ -6789,7 +6799,8 @@ only.
 - Tests: a closed case refused; a duplicate export blocking the plan; a review set renamed
   after approval refused; a `Location` outside the accepted forms stopping with candidates
   and nothing fetched; an operation of another action, review set or output name
-  downloading nothing; content parts never fetched as evidence.
+  downloading nothing; an operation whose `reviewSet` cannot be read exiting 4 with
+  nothing downloaded; content parts never fetched as evidence.
 - Ships only after PR 10.0.
 
 **PR 10.4: saved queries and tags (optional, later).**

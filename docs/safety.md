@@ -583,8 +583,10 @@ The hold is then read by its id, and an answer with another id is refused.
   the team's channel files are in its SharePoint site; the tool does not check that the
   site is the team's, and the plan says so.
 - Without query flags the hold keeps all content in its sources. With them (the query
-  flags of `search create`, without `--allow-generic` or `--agreed-term`), it keeps only
-  what the query matches. The query is checked by the parser, but the guard's
+  flags of `search create`, without `--allow-generic` or `--agreed-term`), it keeps what
+  the query matches, and also, by Microsoft's hold guidance, partially indexed items and
+  everything in a location where more than five holds apply. `hold source add` takes its
+  wording from the hold's own query, as read and checked against the recorded digest. The query is checked by the parser, but the guard's
   generic-query refusal does not apply: a broad hold keeps more, which is the safe
   direction. For a query-based hold the plan says that matching content, including items
   users delete, is kept until the hold is released; that content that does not match is
@@ -681,11 +683,12 @@ built. `review-set list` and `review-set get` only read. `review-set create` add
 review set, which Microsoft says cannot be deleted from its case. `review-set add` copies a
 search's results into a review set, which cannot be undone: the search goes through the
 same preflight as an export (its scope, its sources and the guard on its current query),
-the size check against its latest estimate, and the duplicate check, and approval needs the
+the size check against its latest estimate, and the duplicate check (unless
+`--allow-concurrent`), and approval needs the
 review set's name typed at a terminal, or `--yes`; with partially indexed items included,
 the size compared covers them too, or the command refuses, and the size limit is
 overridden only with `--allow-large` and a reason. `review-set export` needs an active
-case and no export already running, reads the review set again after approval, and
+case and no export already running, unless `--allow-concurrent` is given, reads the review set again after approval, and
 downloads nothing unless the operation Graph names is a review-set export of that set with
 the planned name; it then downloads the summary and load files only, until a live check
 shows the layout. A `Location` header the tool does not accept stops either command, with

@@ -254,6 +254,20 @@ pub enum ReadRoute {
 }
 
 impl ReadRoute {
+    /// The positions in `segments` of opaque ids (`HoldId`, `ReviewSetId`),
+    /// which Graph may treat as case-sensitive (Assumption) and so are
+    /// compared exactly; every other segment is a route name, a GUID or a
+    /// hexadecimal id, compared ignoring ASCII case.
+    pub fn opaque_positions(&self) -> &'static [usize] {
+        match self {
+            Self::LegalHold(..)
+            | Self::LegalHoldSources(..)
+            | Self::ReviewSet(..)
+            | Self::ReviewSetQueries(..) => &[5],
+            _ => &[],
+        }
+    }
+
     /// The path segments below the Graph base, each encoded on its own when
     /// the URL is built.
     pub fn segments(&self) -> Vec<String> {
@@ -491,6 +505,35 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Whether `next`, a paging link, has the path of `own`, the URL `route`
+/// was read from: the same number of segments, each opaque id of `route`
+/// equal exactly once percent-decoded, and every other segment equal
+/// ignoring ASCII case.
+pub fn same_list_path(route: &ReadRoute, own: &Url, next: &Url) -> bool {
+    let (Some(own), Some(next)) = (own.path_segments(), next.path_segments()) else {
+        return false;
+    };
+    let (own, next): (Vec<&str>, Vec<&str>) = (own.collect(), next.collect());
+    if own.len() != next.len() {
+        return false;
+    }
+    let offset = own.len().saturating_sub(route.segments().len());
+    let exact = route.opaque_positions();
+    own.iter()
+        .zip(&next)
+        .enumerate()
+        .all(|(index, (mine, theirs))| {
+            if index >= offset && exact.contains(&(index - offset)) {
+                matches!(
+                    (percent_decode(mine), percent_decode(theirs)),
+                    (Some(mine), Some(theirs)) if mine == theirs
+                )
+            } else {
+                mine.eq_ignore_ascii_case(theirs)
+            }
+        })
+}
+
 /// The URL of `segments` below `base`, each segment percent-encoded on its
 /// own, with `query` appended. A segment that would navigate (`.` or `..`)
 /// or is empty is refused, so no id can address another path.
@@ -668,6 +711,65 @@ mod tests {
         ] {
             let url = build_url(&base(), &route.segments(), &Query::new()).unwrap();
             assert_eq!(url.as_str(), format!("{prefix}{tail}"), "{route:?}");
+        }
+    }
+
+    #[test]
+    fn paging_paths_compare_opaque_ids_exactly_and_names_ignoring_case() {
+        let case = CaseId::parse(CASE).unwrap();
+        let set = ReviewSetId::parse("SetA:1").unwrap();
+        let route = ReadRoute::ReviewSetQueries(case, set.clone());
+        let own = build_url(&base(), &route.segments(), &Query::new()).unwrap();
+        let link = |path: &str| Url::parse(&format!("https://graph.microsoft.com{path}")).unwrap();
+        let tail = format!("security/cases/ediscoveryCases/{CASE}/reviewSets");
+        for (path, same) in [
+            (format!("/v1.0/{tail}/SetA:1/queries"), true),
+            (format!("/v1.0/{tail}/SetA%3A1/queries"), true),
+            (
+                format!("/V1.0/{}/SetA:1/QUERIES", tail.to_uppercase()),
+                true,
+            ),
+            (format!("/v1.0/{tail}/seta:1/queries"), false),
+            (format!("/v1.0/{tail}/SETA:1/queries"), false),
+            (format!("/v1.0/{tail}/SetA:1/queries/x"), false),
+            (format!("/v1.0/{tail}/SetA:1"), false),
+        ] {
+            assert_eq!(same_list_path(&route, &own, &link(&path)), same, "{path}");
+        }
+        let hold = HoldId::parse("HoldA").unwrap();
+        let route = ReadRoute::LegalHoldSources(case, hold, HoldSources::User);
+        let own = build_url(&base(), &route.segments(), &Query::new()).unwrap();
+        let tail = format!("security/cases/ediscoveryCases/{CASE}/legalHolds");
+        assert!(same_list_path(
+            &route,
+            &own,
+            &link(&format!("/v1.0/{tail}/HoldA/userSources"))
+        ));
+        assert!(!same_list_path(
+            &route,
+            &own,
+            &link(&format!("/v1.0/{tail}/holda/userSources"))
+        ));
+        // A GUID keeps comparing ignoring case.
+        let route = ReadRoute::ReviewSets(case);
+        let own = build_url(&base(), &route.segments(), &Query::new()).unwrap();
+        assert!(same_list_path(
+            &route,
+            &own,
+            &link(&format!(
+                "/v1.0/security/cases/ediscoveryCases/{}/reviewSets",
+                CASE.to_uppercase()
+            ))
+        ));
+        for route in [
+            ReadRoute::LegalHold(case, HoldId::parse("h").unwrap()),
+            ReadRoute::ReviewSet(case, set),
+        ] {
+            let position = route.opaque_positions()[0];
+            assert!(matches!(
+                route.segments()[position].as_str(),
+                "h" | "SetA:1"
+            ));
         }
     }
 

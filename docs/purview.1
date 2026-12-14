@@ -833,6 +833,8 @@ for information only.
 JSON results are Graph's records as they came.
 A list that stops before its last page exits 4 with the entries read
 .Pq Li ListIncomplete .
+A case that does not support review sets, such as a content search case, fails
+with Graph's code and status and a fixed message saying so.
 Read-only: no command creates, adds to, or exports a review set.
 .It Cm review-set get Ar CASE Ar REVIEW_SET | Fl -review-set-id Ar ID
 Show one review set with its saved queries, read to the last page.
@@ -853,10 +855,13 @@ no match fails with
 and several with
 .Li AmbiguousReviewSet .
 Errors from these reads give Graph's code and HTTP status, never its message.
-A case or review set matched by name prints a notice with the id once the
-saved queries have been read.
+A case that does not support review sets fails with Graph's code and status
+and a fixed message saying so.
 The review set is then read by its id, and an answer with another id is
-refused.
+refused before anything more is read.
+Its saved queries are read next.
+A case or review set matched by name prints a notice with the id only after
+those reads.
 .Pp
 The JSON record gains
 .Li queries ,

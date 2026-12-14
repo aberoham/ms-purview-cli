@@ -41,6 +41,30 @@ fn yes_no(value: bool) -> &'static str {
     }
 }
 
+/// The fixed message for a case that does not support review sets.
+const NO_REVIEW_SETS: &str = "this case does not support review sets: it is a content search \
+     case, not an eDiscovery (Premium) case; review sets are made in Premium cases";
+
+/// A failed first page of a case's review-set list, with Graph's message
+/// dropped. A case that is not an eDiscovery (Premium) case answers `400`
+/// with a message naming "the content search case" (Observed,
+/// `docs/api-notes.md`, PR 10.1); that answer keeps Graph's code and status
+/// and gets `NO_REVIEW_SETS` in place of Graph's text.
+fn list_error(error: PurviewError) -> PurviewError {
+    let content_search = matches!(
+        &error,
+        PurviewError::Graph(details) if details.status == 400
+            && details.message.to_ascii_lowercase().contains("content search case")
+    );
+    match without_graph_message(error) {
+        PurviewError::Graph(mut details) if content_search => {
+            details.message = NO_REVIEW_SETS.to_owned();
+            PurviewError::Graph(details)
+        }
+        other => other,
+    }
+}
+
 /// Why a listing stopped before its last page, for a warning or reason.
 fn gap_text(failure: Option<&PurviewError>, stopped: Option<ListStop>) -> Option<String> {
     match (failure, stopped) {
@@ -68,7 +92,7 @@ pub async fn list(session: &mut Session<'_>, case: &CaseKey, marker: &str) -> Re
             &mut session.env.stderr,
         )
         .await
-        .map_err(without_graph_message)?;
+        .map_err(list_error)?;
     // A broken sign-in on a later page is the command's error, not a gap.
     let failure = match failure {
         Some(error) if error.is_token_unavailable() => return Err(error),
@@ -174,9 +198,7 @@ pub async fn resolve_review_set(
     let (listing, failure) = graph
         .list_partial(&ReadRoute::ReviewSets(case), &Query::new(), log)
         .await
-        .map_err(|error| {
-            without_graph_message(error).context("finding the review set in the case's list")
-        })?;
+        .map_err(|error| list_error(error).context("finding the review set in the case's list"))?;
     let incomplete = |why: String| {
         PurviewError::ReviewSetPrecheckFailed(format!(
             "the review-set list of case {case} cannot be read in full, so the review set cannot \

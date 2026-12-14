@@ -1152,3 +1152,14 @@ In field use of v0.9.0, on one consenting mailbox:
 - How `holdStatus` and the policy's `status` change over the 24 hours Microsoft allows is
   still being observed, as are the `DELETE` and the search-source read in the same case.
   (Not checked)
+
+### PR 10.1: review-set reads
+
+In field use, before release:
+
+- In a case that is not an eDiscovery (Premium) case, `GET …/{case}/reviewSets` answered
+  `400 BadRequest` with the message "Cannot support review set operations in the content
+  search case". (Observed) `review-set list` on other cases answered normally. (Observed)
+  `review-set list` and `review-set get` therefore turn that answer into a fixed message
+  saying the case does not support review sets, keeping Graph's code and status and
+  printing none of Graph's text. (Derived)

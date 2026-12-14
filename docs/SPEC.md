@@ -360,8 +360,7 @@ Markdown views.
   the case is left out of the error, which keeps Graph's code, status and support
   identifiers: the message can quote tenant text. A read of the case answered with
   another case fails with a fixed message that names neither id.
-- Every list (searches, source lists, operations, hold lists, review sets and their saved
-  queries) is read through paging
+- Every list (searches, source lists, operations, hold lists) is read through paging
   links to that list alone: a link to any other path, or one that is malformed or off
   the Graph origin or base path, stops the list there, keeps the pages already read
   (the page that carried the link included), and is `ListIncomplete`. A case or search
@@ -3067,8 +3066,10 @@ The test's own samples gain a `.delete(` outside `send_write`, a second one insi
 - No 429 has been observed (Observed). The retry path is tested with mocks only.
 
 **Paging.** The tool follows `@odata.nextLink` only on the Graph origin, and only to the
-collection's own path (compared ignoring ASCII case; that a link keeps the path's form,
-not an OData key form, is an Assumption). It stops on a
+collection's own path (compared ignoring ASCII case, apart from an opaque hold or review
+set id, which must match exactly once percent-decoded since Graph may treat it as
+case-sensitive (Assumption); that a link keeps the path's form, not an OData key form, is
+an Assumption). It stops on a
 repeated link and after 200 pages. Paging has not been observed on cases or operations; it
 is handled anyway. A list read by `case close` preflight, the hold list read to find a hold
 (`hold get`'s lookup), or the review-set list read to find a review set (`review-set

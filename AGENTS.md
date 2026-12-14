@@ -216,7 +216,10 @@ run with `python3`.
   refuses. `review-set get` then reads `ReadRoute::ReviewSetQueries` to its
   last page and puts it on the record as `queries`, or warns (code and
   status only) and removes the key. Every read drops Graph's message
-  (`without_graph_message`), and the case and name-match notices are
+  (`without_graph_message`); a first page of the review-set list that
+  answers 400 naming a content search case (Observed, `docs/api-notes.md`)
+  keeps Graph's code and status with the fixed `NO_REVIEW_SETS` message
+  (`list_error`). The case and name-match notices are
   written only after the last read. No `operations` key until PR 10.0
   shows an operation's relationships can be read.
 - `src/holds.rs` is a hold's intended list and state: `HoldList` and
@@ -581,7 +584,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `.`, `..` and empty segments.
 - `src/graph.rs` is `GraphClient`, the only Graph transport: `get`,
   `get_page`, `list` (paging, with paging links to the collection's own
-  path only) and `list_partial` (the pages read before one failed or
+  path only, `routes::same_list_path`: an opaque hold or review set id
+  compared exactly, every other segment ignoring ASCII case) and `list_partial` (the pages read before one failed or
   whose paging link was refused, with the failure, for reconciliation
   and for reads that report how far a list was read), the origin and base-path check on every
   request and paging link, the retry loop of `docs/SPEC.md` section 4.3

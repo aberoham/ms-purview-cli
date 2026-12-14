@@ -859,3 +859,85 @@ async fn a_blank_marker_stops_both_review_set_reads_before_sign_in() {
     }
     assert!(requests(&harness).await.is_empty());
 }
+
+#[tokio::test]
+async fn a_queries_paging_link_with_the_id_in_other_letter_case_is_not_followed() {
+    let harness = signed_in().await;
+    // An opaque id may be case-sensitive: `seta` is not `SetA`.
+    let id = "SetA";
+    mount_set(
+        &harness,
+        vec![review_set(id, "Orders")],
+        review_set(id, "Orders"),
+        json!({
+            "value": [saved_query("q1", "Invoices", "subject:invoice")],
+            "@odata.nextLink": format!("{}{}", harness.graph.uri(), set_path("seta", "/queries")),
+        }),
+    )
+    .await;
+    mount(
+        &harness,
+        &set_path("seta", "/queries"),
+        200,
+        page(vec![saved_query("q9", "Other", "subject:other")]),
+    )
+    .await;
+    let run = harness
+        .run(&["--json", "review-set", "get", CASE, "--review-set-id", id])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(run.json()["results"].get("queries").is_none());
+    assert!(
+        run.stderr()
+            .contains("could not read the review set's queries"),
+        "{}",
+        run.stderr()
+    );
+    assert!(!paths(&requests(&harness).await).contains(&set_path("seta", "/queries")));
+}
+
+#[tokio::test]
+async fn a_content_search_case_gets_a_fixed_message_with_graph_s_code() {
+    let harness = signed_in().await;
+    let message =
+        format!("Cannot support review set operations in the content search case {GRAPH_CANARY}");
+    mount(
+        &harness,
+        &case_path("/reviewSets"),
+        400,
+        json!({"error": {"code": "BadRequest", "message": message}}),
+    )
+    .await;
+    for argv in [
+        &["review-set", "list", CASE][..],
+        &["review-set", "get", CASE, "--review-set-id", SET_A][..],
+    ] {
+        let mut full = vec!["--json"];
+        full.extend(argv);
+        let run = harness.run(&full).await;
+        assert_eq!(run.outcome.exit_code, 1, "{full:?}");
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "BadRequest", "{full:?}");
+        assert_eq!(error["status"], 400, "{full:?}");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("this case does not support review sets"),
+            "{error}"
+        );
+        assert_no_graph_canary(&run, &format!("{full:?}"));
+        let human = harness.run(argv).await;
+        assert!(human.stderr().contains("does not support review sets"));
+        assert_no_graph_canary(&human, "human");
+    }
+    // Another 400 keeps no message and gets no such text.
+    harness.graph.reset().await;
+    mount(&harness, &case_path("/reviewSets"), 400, reflected()).await;
+    let run = harness.run(&["--json", "review-set", "list", CASE]).await;
+    assert!(!run.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("does not support review sets"));
+    assert_no_graph_canary(&run, "other 400");
+}

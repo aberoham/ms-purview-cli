@@ -1195,6 +1195,18 @@ It also takes
 .Fl -expect-digest ,
 described under
 .Sx ACTION OPTIONS .
+.Fl -kql
+is trimmed of spaces, tabs and line breaks at either end, and one with any
+other control or invisible character is refused; the tabs and line breaks
+inside it separate tokens and are sent as given.
+Each
+.Fl -term ,
+.Fl -participant
+and
+.Fl -exclude-from
+value that holds a control or invisible character, a tab or line break
+included, is refused before the query is built, naming the flag and its
+position, and so is the query built.
 Accepts the query flags described under
 .Sx QUERY FLAGS
 and:
@@ -3285,6 +3297,11 @@ Read-only preflight sends only HTTP GET requests to Microsoft Graph
 .Pq plus token refreshes to the identity platform
 to verify names, scopes, empty sources, holds, estimates, and active
 operations.
+A case or search given by its display name prints no notice on standard
+error; the plan's preflight results say it was matched by its display
+name, so a failure under
+.Fl -json
+leaves standard error empty.
 .It
 The command builds a plan containing the account, tenant, HTTP method, path,
 request body serialised once, SHA-256 digest of method, path, and body, plain

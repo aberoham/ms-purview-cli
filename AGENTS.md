@@ -133,6 +133,20 @@ run with `python3`.
   command a `commands::Session`. A write subcommand is checked into its
   `WriteCommand` (flags trimmed; blank text, or a control or invisible
   character, refused; the query built) and handed to `write_command`.
+  `checked_query_flags` and `built_query` are the query checks of
+  `search create` and `hold create`: each raw `--term`, `--participant`
+  and `--exclude-from` checked with `check_sent_text` by flag and position
+  before building, `--kql` trimmed and checked as `KqlText` says (`Strict`,
+  `sent_text`, for `hold create`; `Separators`, `sent_query_text`, which
+  keeps tabs and line breaks inside, for `search create`), and the built
+  query under those flags' names. `purview kql` builds its query without
+  them and prints `--kql` as given.
+  A write resolves a `<case>` or `<search>` given by name with
+  `resolve_case_quietly`, `case_id_quietly` or `resolve_search_quietly`
+  and never writes the `notice:` of a match by name: its plan's
+  preflight says it (`active_case_line`, `matched_line`, and
+  `action::Checked::scope_lines` from `case_by_name` and
+  `search_by_name`), so a failure under `--json` leaves stderr empty.
 - `src/commands/` holds the bodies of the read commands: `case.rs`,
   `search.rs` and `operation.rs`, with key resolution in `mod.rs`.
   `case.rs` also holds `CaseClose`, the `WriteCommand` of `case close`:
@@ -221,9 +235,7 @@ run with `python3`.
   `recheck` reads the case, its hold names (`name_free`, shared with
   `plan`) and each person again (`HoldNameInUse` for a name taken since,
   else `HoldChanged`; a broken sign-in kept); `cli`'s `HoldQueryArgs::built`
-  trims and checks `--kql` as `sent_text`, checks each raw `--term`,
-  `--participant` and `--exclude-from` with `check_sent_text` by flag and
-  position before building, and the built query under those flags' names;
+  runs `checked_query_flags` with `KqlText::Strict` and `built_query`;
   `refusal` turns a 409 `Conflict` into `HoldNameInUse` with status 409 and
   a fixed message; `applied` reads the hold and both source lists once
   (`read_back`) and gives `sourceOutcomes`, `effective`, `resume` and the

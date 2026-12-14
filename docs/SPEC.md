@@ -205,7 +205,10 @@ Human output for 3, 4, 5 and 130 goes to stderr, apart from tables already writt
   not unique (Observed). Name matching covers every status, compares the whole name with
   case, and needs the case list to reach its last page. Several matches fail with
   `AmbiguousCase`, listing id, status and creation date but not the name; none fails with
-  `CaseNotFound`. A name match prints `notice:` on stderr with the id it matched. An id is
+  `CaseNotFound`. A name match prints `notice:` on stderr with the id it matched, except in a
+  write command, whose plan says in its preflight that the case (or search) was matched by
+  its display name and which writes no notice, so that a failure under `--json` leaves
+  stderr empty (section 6.2). An id is
   used as given, with no read of the case: a command that reads below the case gets Graph's
   answer to that read. `case get` reads a matched case again by its id, so a name and an id
   give the same record. Diagnostics never repeat the argument, a name or other tenant text.
@@ -591,6 +594,14 @@ Settled in PR 2.2:
   never the name; an entry whose name cannot be read refuses as for `case create`.
 - `{query_summary}` turns a line break or tab between the query's tokens into a space and
   drops white space at either end; the query sent is the one the guard checked, unchanged.
+- `--kql` is trimmed of spaces, tabs and line breaks at either end before the guard runs,
+  and refused when it holds any other control or invisible character (`sent_query_text`);
+  tabs and line breaks inside it separate tokens and are sent as given. Each raw `--term`,
+  `--participant` and `--exclude-from` value is refused when it holds a control or invisible
+  character, a tab or line break included, naming the flag and its position (`--term #2`),
+  before the builder trims it, and so is the query built from them. The checks are
+  `hold create`'s (`checked_query_flags`), except that `hold create` also refuses tabs and
+  line breaks in `--kql`, since a hold's create must echo the query byte for byte.
 - The plan warns when the query can match Teams messages and a branch of it is held only by
   two or more `participants:` restrictions on different addresses, with no `from:` and no
   specific text required with them (`kql::guard::participants_warning`, #81; each way the
@@ -4795,6 +4806,10 @@ audit log, not to a log inside the case (Docs).
   command in section 3.5. These resolve names, check for duplicates, fetch the search, check
   holds and list active operations. `--dry-run` runs them too, so the plan predicts what
   `--yes` would do.
+  A case or search given by name is resolved quietly (`resolve_case_quietly`,
+  `resolve_search_quietly`): the plan's preflight says it was matched by its display name
+  (`case <id>: active, matched by its display name`, or `<case|search> <id>: matched by its
+  display name`), and nothing goes to stderr, before or after the send.
 - **What may be sent before approval.**
   - To the Purview Graph origin: only these `GET`s, and no other method.
   - To the identity provider: token exchanges are allowed (a refresh of an expired token is

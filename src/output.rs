@@ -102,6 +102,14 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     "contentQuery",
     "uncommonWords",
     "fileName",
+    // A review set export's name as its creator typed it, on the export
+    // operation that `operation get` and `operation list` print as Graph
+    // sent it (`ediscoveryExportOperation`, Docs).
+    "outputName",
+    // An operation's result: Graph's message can quote tenant text, as a
+    // 409 that repeated a hold's name did (Observed). Numbers stay as
+    // they are.
+    "resultInfo",
     // Report files: location names, the messages beside them, and the
     // summary and settings, which repeat case, search and query text.
     "location",

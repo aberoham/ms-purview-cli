@@ -636,6 +636,158 @@ async fn operation_list_marks_ambiguous_exports_and_explains_them() {
     assert_eq!(json.json(), json!({"results": [entry], "count": 1}));
 }
 
+/// A review set export as Graph documents `ediscoveryExportOperation`,
+/// whose `outputName` its creator typed, here with a terminal escape.
+fn review_set_export(id: &str) -> Value {
+    json!({
+        "@odata.type": "#microsoft.graph.security.ediscoveryExportOperation",
+        "id": id,
+        "action": "contentExport",
+        "status": "succeeded",
+        "percentProgress": 100,
+        "createdDateTime": "2026-01-02T13:00:00Z",
+        "completedDateTime": "2026-01-02T13:05:00Z",
+        "outputName": "canary-output \u{1b}[31mred",
+        "description": "canary-description",
+    })
+}
+
+#[tokio::test]
+async fn wrap_untrusted_marks_an_export_s_output_name_in_operation_get_and_list() {
+    let harness = signed_in().await;
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0005";
+    Mock::given(method("GET"))
+        .and(path(operation_path(id)))
+        .respond_with(json_response(200, review_set_export(id)))
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(case_path("/operations")))
+        .respond_with(json_response(
+            200,
+            json!({"value": [review_set_export(id)]}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    let wrapped = |document: &Value, pointer: &str| {
+        let value = document.pointer(pointer).unwrap().as_str().unwrap();
+        let marker = value
+            .strip_prefix("[UNTRUSTED:")
+            .and_then(|rest| rest.split(']').next())
+            .unwrap_or_else(|| panic!("{pointer} is not wrapped: {value}"));
+        assert!(value.contains("canary-"), "{pointer}");
+        assert!(
+            value.ends_with(&format!("[/UNTRUSTED:{marker}]")),
+            "{pointer}"
+        );
+    };
+    let get = harness
+        .run(&["--json", "--wrap-untrusted", "operation", "get", CASE, id])
+        .await;
+    assert_eq!(get.outcome.exit_code, 0, "{}", get.stderr());
+    wrapped(&get.json(), "/results/outputName");
+    wrapped(&get.json(), "/results/description");
+    assert_eq!(get.json()["results"]["action"], "contentExport");
+    let list = harness
+        .run(&["--json", "--wrap-untrusted", "operation", "list", CASE])
+        .await;
+    assert_eq!(list.outcome.exit_code, 0, "{}", list.stderr());
+    wrapped(&list.json(), "/results/0/outputName");
+
+    // Without the flag JSON keeps Graph's text, and human views never
+    // print the escape.
+    let plain = harness.run(&["--json", "operation", "get", CASE, id]).await;
+    assert_eq!(
+        plain.json()["results"]["outputName"],
+        "canary-output \u{1b}[31mred"
+    );
+    for args in [
+        &["operation", "get", CASE, id][..],
+        &["operation", "list", CASE][..],
+        &["--plain", "operation", "list", CASE][..],
+    ] {
+        let human = harness.run(args).await;
+        assert_eq!(human.outcome.exit_code, 0, "{}", human.stderr());
+        assert!(!human.stdout().contains('\u{1b}'), "{args:?}");
+        assert!(!human.stderr().contains('\u{1b}'), "{args:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_operation_s_result_message_is_wrapped_and_never_in_the_outcome() {
+    let harness = signed_in().await;
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0006";
+    let canary = "canary-result Case Zebra";
+    let operation = json!({
+        "id": id,
+        "action": "estimateStatistics",
+        "status": "failed",
+        "percentProgress": 100,
+        "createdDateTime": "2026-01-02T13:00:00Z",
+        "completedDateTime": "2026-01-02T13:05:00Z",
+        "resultInfo": {"code": 2, "subcode": 17, "message": canary},
+    });
+    Mock::given(method("GET"))
+        .and(path(operation_path(id)))
+        .respond_with(json_response(200, operation.clone()))
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(case_path("/operations")))
+        .respond_with(json_response(200, json!({"value": [operation]})))
+        .mount(&harness.graph)
+        .await;
+    let reason = json!({
+        "code": "Incomplete",
+        "reasons": [{
+            "code": "OperationFailed",
+            "message": "the operation finished with status failed; code 2; subcode 17; \
+                        Graph's message is in the record's resultInfo",
+        }],
+    });
+
+    for wrap in [true, false] {
+        let mut args = vec!["--json"];
+        if wrap {
+            args.push("--wrap-untrusted");
+        }
+        args.extend(["operation", "get", CASE, id]);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 4, "{wrap}: {}", run.stderr());
+        let document = run.json();
+        assert_eq!(document["outcome"], reason, "{wrap}");
+        assert!(
+            !document["outcome"].to_string().contains("canary"),
+            "{wrap}"
+        );
+        let info = &document["results"]["resultInfo"];
+        assert_eq!(info["code"], 2, "{wrap}");
+        assert_eq!(info["subcode"], 17, "{wrap}");
+        let message = info["message"].as_str().unwrap();
+        assert_eq!(message.starts_with("[UNTRUSTED:"), wrap, "{message}");
+        assert!(message.contains(canary), "{message}");
+    }
+
+    let list = harness
+        .run(&["--json", "--wrap-untrusted", "operation", "list", CASE])
+        .await;
+    assert_eq!(list.outcome.exit_code, 0, "{}", list.stderr());
+    let message = list.json()["results"][0]["resultInfo"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(message.starts_with("[UNTRUSTED:"), "{message}");
+    assert_eq!(list.json()["results"][0]["resultInfo"]["code"], 2);
+
+    // The human warning is the same fixed text.
+    let human = harness.run(&["operation", "get", CASE, id]).await;
+    assert_eq!(human.outcome.exit_code, 4);
+    assert!(!human.stderr().contains("canary"), "{}", human.stderr());
+    assert!(human
+        .stderr()
+        .contains("the operation finished with status failed; code 2; subcode 17"));
+}
+
 #[tokio::test]
 async fn report_and_export_filters_need_resolve_and_are_refused_before_sign_in() {
     let harness = Harness::new().await;
@@ -769,30 +921,31 @@ async fn a_finished_operation_that_did_not_succeed_exits_4_with_its_reason() {
         (
             "operation-failed.json",
             "OperationFailed",
-            "the operation finished with status failed: The search could not be completed.; \
-             code 2; subcode 17",
+            "the operation finished with status failed; code 2; subcode 17; Graph's message is \
+             in the record's resultInfo",
         ),
         (
             "operation-partially-succeeded.json",
             "OperationPartiallySucceeded",
-            "the operation finished with status partiallySucceeded: Some locations could not be \
-             searched.; code 1; subcode 0",
+            "the operation finished with status partiallySucceeded; code 1; subcode 0; Graph's \
+             message is in the record's resultInfo",
         ),
         (
             "operation-submission-failed.json",
             "OperationSubmissionFailed",
-            "the operation finished with status submissionFailed: The operation could not be \
-             submitted.; code 3; subcode 4",
+            "the operation finished with status submissionFailed; code 3; subcode 4; Graph's \
+             message is in the record's resultInfo",
         ),
         (
             "operation-failed-resultinfo-strings.json",
             "OperationFailed",
-            "the operation finished with status failed: The search could not be completed.",
+            "the operation finished with status failed; Graph's message is in the record's \
+             resultInfo",
         ),
         (
             "operation-unknown-status.json",
             "UnknownStatus",
-            "the operation finished with status unknownFutureValue",
+            "the operation finished with a status this tool does not know",
         ),
     ] {
         let harness = signed_in().await;
@@ -1558,6 +1711,44 @@ async fn a_read_that_ends_after_the_deadline_does_not_count() {
         .await;
     assert_eq!(run.outcome.exit_code, 5, "{}", run.stderr());
     assert_eq!(run.json()["status"], "succeeded");
+}
+
+#[tokio::test]
+async fn an_unknown_status_at_the_deadline_is_not_repeated_on_stderr() {
+    let harness = signed_in().await;
+    let mut body = fixture_value(&harness, "operation-estimate-running.json");
+    body["status"] = json!("canary-status");
+    Mock::given(method("GET"))
+        .and(path(operation_path(ESTIMATE)))
+        .respond_with(SlowAnswer {
+            body,
+            clock: harness.clock.clone(),
+        })
+        .mount(&harness.graph)
+        .await;
+    let args = [
+        "operation",
+        "get",
+        CASE,
+        ESTIMATE,
+        "--wait",
+        "--wait-timeout",
+        "1s",
+    ];
+    let human = harness.run(&args).await;
+    assert_eq!(human.outcome.exit_code, 5, "{}", human.stderr());
+    assert!(!human.stderr().contains("canary"), "{}", human.stderr());
+    assert!(
+        human.stderr().contains(&format!(
+            "Operation {ESTIMATE} was in a status this tool does not know."
+        )),
+        "{}",
+        human.stderr()
+    );
+    // The JSON document keeps Graph's status.
+    let json = harness.run(&[&["--json"][..], &args[..]].concat()).await;
+    assert_eq!(json.outcome.exit_code, 5, "{}", json.stderr());
+    assert_eq!(json.json()["status"], "canary-status");
 }
 
 #[tokio::test]

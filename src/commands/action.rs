@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 use super::download::{fetch, Request};
-use super::operation::{incomplete_reason, stopped, Resume};
+use super::operation::{incomplete_reason, stopped, MessageAt, Resume};
 use super::{case_id, resolve_search, Produced};
 use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, WriteResponse};
@@ -1568,7 +1568,13 @@ impl ActionRun {
         let mut evidence_note: Option<String> = None;
         let mut items: Option<Value> = None;
         if self.no_download {
-            reasons.extend(incomplete_reason(&record));
+            reasons.extend(incomplete_reason(
+                &record,
+                MessageAt::OperationGet {
+                    case,
+                    operation: &operation,
+                },
+            ));
             evidence_note = Some("--no-download: the report zip was not read".into());
         } else {
             let context = after

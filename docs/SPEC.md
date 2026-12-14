@@ -182,7 +182,7 @@ nothing else on stdout, whatever the exit code; their summary and any reasons go
 | 0 | Success, including a write applied or a `--dry-run` | `{"results": …, "count": …}`. For a write, `results` is `{"applied": true|false, "plan": {…}, "result": {…}|null}` and `count` is 1. `--results-only` prints that inner object |
 | 1 | Failure, including argument errors, guard refusals and `WriteRefused` | `{"error": {"code", "status", "message"}}` |
 | 3 | Write not applied: no `--yes` in a non-interactive run, the user declined, or the plan's digest is not the one given with `--expect-digest` | `{"plan": {…}, "applied": false, "error": {"code": "ConfirmationRequired", "Declined" or "DigestMismatch", "status": 0, "message"}}` |
-| 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, items that failed to parse or join, an export's parts not downloaded (`ItemsNotDownloaded`: past the item or size limit, when the report part cannot be counted, or with `--format pst` when the run downloads, without `--no-download` or `--no-wait`, and the export lists a part beyond the report), an operation `operation list --resolve` could not read, or a list `case record` could not read to its last page | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, with `resultInfo` in the message. The envelope is printed whole even under `--results-only` |
+| 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, items that failed to parse or join, an export's parts not downloaded (`ItemsNotDownloaded`: past the item or size limit, when the report part cannot be counted, or with `--format pst` when the run downloads, without `--no-download` or `--no-wait`, and the export lists a part beyond the report), an operation `operation list --resolve` could not read, or a list `case record` could not read to its last page | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, whose message is fixed text with the status and `resultInfo`'s numeric `code` and `subcode`, never Graph's message or an unknown status. When Graph gave a message, `operation get` adds that it is in the record's `resultInfo`, which `--wrap-untrusted` wraps; `download`, `estimate`, `report` and `export create`, which do not print the record, add `see purview operation get <case> <op> for Graph's message` with the two ids. The envelope is printed whole even under `--results-only` |
 | 5 | Wait deadline reached | The wait of `--after-running`: `{"caseId", "waitingFor", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`, with nothing sent. Operation waits: `{"caseId", "operationId", "status", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`. Case-close waits: `{"caseId", "caseStatus", "elapsedSeconds", "resume": ["purview case get <case>"], "error": {"code": "WaitTimeout", …}}` |
 | 130 | Interrupted (Ctrl-C) while waiting or downloading (`download`, `operation get --check`, and the download of `estimate`, `report` and `export create`) | As exit 5, with code `Interrupted`. `download` alone prints `results` and `count` for the files already published, with `error` beside them, whole even under `--results-only` (section 3.5) |
 
@@ -2623,8 +2623,8 @@ relationship, Docs), an export with its `reviewSetQuery` when it has one
 (`ediscoveryExportOperation` has no `search` relationship, Docs). An add whose `search`
 cannot be read is listed with `search: null` and a reason. `displayName`, `description`,
 each query's `displayName` and `contentQuery`, and each export's `outputName` sit under
-keys of `output::UNTRUSTED_KEYS`; PR 10.1 adds `outputName` to that list, since another
-client's export name is tenant text.
+keys of `output::UNTRUSTED_KEYS`; `outputName` is already in that list, since another
+client's export name is tenant text and `operation get` prints it as Graph sends it.
 
 ##### `purview review-set create <case> --name NAME [--description TEXT]` (write: create)
 
@@ -3138,8 +3138,8 @@ States, from the Graph documentation for `caseOperationStatus`:
 | `notStarted` | continue | Observed |
 | `running` | continue | Observed |
 | `succeeded` | stop, success | Observed |
-| `partiallySucceeded`, `failed`, `submissionFailed` | stop, exit 4, show `resultInfo` | Docs |
-| `unknownFutureValue` or any other string | stop, exit 4, show the raw value | Docs or Assumption |
+| `partiallySucceeded`, `failed`, `submissionFailed` | stop, exit 4; `operation get` shows `resultInfo` in the record, and the reason gives only the status, code and subcode | Docs |
+| `unknownFutureValue` or any other string | stop, exit 4, show the raw value in the record, not in the reason | Docs or Assumption |
 
 - **Deadline.** `--wait-timeout` is a single deadline. It covers sleeps, `Retry-After` waits
   and requests in flight: each read runs under `tokio::time::timeout` for the time left, and
@@ -6965,7 +6965,7 @@ only.
 
 **PR 10.1: `review-set list` and `review-set get`.** Read-only.
 - Scope: `ReadRoute::ReviewSets`, `ReviewSet` and `ReviewSetQueries`; `ReviewSetId`; the
-  `<review-set>` resolution; `outputName` added to `output::UNTRUSTED_KEYS`; the manual
+  `<review-set>` resolution (`outputName` is already in `output::UNTRUSTED_KEYS`); the manual
   page, `SKILL.md`.
 - Tests: a list that stops early; two review sets where one's id is the other's name; a
   GET by id answering another id; canary text in names, descriptions, saved queries and an

@@ -1429,6 +1429,18 @@ impl HoldQueryArgs {
     /// other flags is checked the same way, naming those flags. Neither
     /// message repeats the value.
     fn built(self) -> Result<Option<String>> {
+        // Each raw value is checked before building, which trims, so that
+        // a control or invisible character at either end is refused, not
+        // dropped. The message names the flag and position, never the value.
+        for (flag, values) in [
+            ("--term", &self.terms),
+            ("--participant", &self.participants),
+            ("--exclude-from", &self.exclude_from),
+        ] {
+            for (index, value) in values.iter().enumerate() {
+                commands::check_sent_text(&format!("{flag} #{}", index + 1), value)?;
+            }
+        }
         let raw = self.kql.is_some();
         let kql = self
             .kql
@@ -1476,8 +1488,9 @@ Add one person's mailbox to a hold that 'hold create' placed, when a complete \
 read of the hold's sources shows it absent. The mailbox must be in the hold \
 list in the hold's description; the hold must be enabled, and its query must \
 still be the one its list records. The hold is named by --hold-id only, which \
-never matches a name. The hold, its sources and the person are read again \
-after approval, and a change refuses (HoldChanged). This command changes \
+never matches a name. The case, the hold, its sources and the person are read \
+again after approval: a case no longer active, or any change, refuses \
+(HoldChanged). This command changes \
 Purview: approval needs the case's display name typed at a terminal, or \
 --yes; --dry-run shows the plan and sends nothing.",
         after_help = "\

@@ -77,21 +77,33 @@ fn hold_effects(count: usize, query: bool) -> Vec<String> {
     effects
 }
 
-/// How a hold is narrowed (`docs/SPEC.md` section 3.5, "Replacing a
-/// hold"): the replacement is checked before the original is released.
-const REPLACEMENT_WARNING: &str = "this tool cannot narrow a hold later: it removes no source \
-     and changes no query. To hold less, create the correct hold and check it with 'purview hold \
-     get'. Release this one in the Purview portal only once the new one reads effective true \
-     (Success, enabled, no errors, every source applied), its sourceCheck shows every listed \
-     source present and no source its list does not hold, its sources cover every location this \
-     one should keep, and its query keeps at least what this one keeps, which you compare \
-     yourself. A create that stopped part way does not qualify";
+/// The one advice on releasing or removing a hold, used by every plan,
+/// result and reason that speaks of it (`docs/SPEC.md` section 3.5,
+/// "Replacing a hold"): a replacement is verified first, and only a hold
+/// that reads holding no source may go without one. Nothing else in the
+/// tool advises removing or releasing a hold.
+pub const RELEASE_ADVICE: &str = "never release or remove this hold before a replacement is \
+     verified: the replacement must read effective true in 'purview hold get' (Success, enabled, \
+     no errors, every source applied), with a sourceCheck that shows every listed source present \
+     and no source its list does not hold and whose query does not read changed, sources that \
+     cover every location this hold should keep, and a query that keeps at least what this one \
+     kept, which you compare yourself; a create that stopped part way does not qualify. Only a \
+     hold that 'purview hold get' shows holding no source may be removed in the Purview portal \
+     without a replacement";
+
+/// The plan warning on narrowing a hold, which ends in `RELEASE_ADVICE`.
+fn replacement_warning() -> String {
+    format!(
+        "this tool cannot narrow a hold later: it removes no source and changes no query. To hold \
+         less, create the correct hold; {RELEASE_ADVICE}"
+    )
+}
 
 /// The warnings every hold plan carries, and those of a query.
 fn hold_warnings(query: Option<&str>) -> Vec<String> {
     let mut warnings = vec![
         "each held user needs a licence with eDiscovery hold rights (Docs)".to_owned(),
-        REPLACEMENT_WARNING.to_owned(),
+        replacement_warning(),
     ];
     if let Some(query) = query {
         warnings.push(
@@ -249,22 +261,6 @@ fn add_advisable(read: &ReadBack, list: &HoldList, query_kept: bool) -> bool {
         && holds::scope(read.users.as_deref(), read.sites.as_deref()).is_ok()
 }
 
-/// The advice for a hold whose query is not the one approved. Removing it
-/// is advised only when a complete read shows it holds no source; a hold
-/// that may hold something is replaced first (`docs/SPEC.md`, "Replacing a
-/// hold"), never released first.
-fn query_changed_advice(read: &ReadBack) -> &'static str {
-    let empty = |list: &Option<Vec<Value>>| list.as_ref().is_some_and(Vec::is_empty);
-    if empty(&read.users) && empty(&read.sites) {
-        "; a complete read shows it holds no source, so remove it in the Purview portal and \
-         create the hold again"
-    } else {
-        "; do not release it first: create the correct hold, check it with 'purview hold get' \
-         until it reads effective true with every listed source present, and only then release \
-         this one in the Purview portal"
-    }
-}
-
 /// Whether a hold read back still holds `list`, exactly, in its
 /// description: the one fact `hold source add` works from.
 fn holds_list(record: Option<&Value>, list: &HoldList) -> bool {
@@ -331,8 +327,7 @@ fn state_reasons(
                     "QueryChanged",
                     format!(
                         "hold {hold} reads a contentQuery other than the one approved, so it may \
-                         not hold what was approved{}",
-                        query_changed_advice(read)
+                         not hold what was approved; {RELEASE_ADVICE}"
                     ),
                 ));
             }
@@ -885,8 +880,7 @@ impl WriteCommand for HoldCreate {
                 "code": "QueryChanged",
                 "message": format!(
                     "Graph's answer to the create gave a contentQuery other than the one sent, so \
-                     no source was placed under hold {id}; it holds nothing. Remove it in the \
-                     Purview portal and create the hold again"
+                     no source was placed under hold {id}; {RELEASE_ADVICE}"
                 ),
             })),
             Ok(_) => {}

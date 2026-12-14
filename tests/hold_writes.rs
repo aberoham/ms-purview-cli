@@ -2138,9 +2138,9 @@ async fn a_create_whose_query_and_list_changed_advises_only_recreating() {
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
     assert_eq!(writes(&harness).await.len(), 1);
     let reasons = run.json()["outcome"]["reasons"].to_string();
-    assert!(reasons.contains("create the hold again"), "{reasons}");
-    assert!(reasons.contains("holds no source"), "{reasons}");
-    assert!(!reasons.contains("do not release it first"), "{reasons}");
+    assert!(reasons.contains(RELEASE_RULE), "{reasons}");
+    assert!(!reasons.to_lowercase().contains("remove it"), "{reasons}");
+    assert!(!reasons.contains("create the hold again"), "{reasons}");
     assert!(reasons.contains("SourcesUnverified"), "{reasons}");
     assert!(!reasons.contains("add any missing mailbox"), "{reasons}");
     assert!(!reasons.contains("adds a missing source"), "{reasons}");
@@ -2225,7 +2225,7 @@ async fn hold_source_add_never_advises_releasing_a_hold_whose_query_changed() {
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
     let reasons = run.json()["outcome"]["reasons"].to_string();
     assert!(reasons.contains("QueryChanged"), "{reasons}");
-    assert!(reasons.contains("do not release it first"), "{reasons}");
+    assert!(reasons.contains(RELEASE_RULE), "{reasons}");
     assert!(!reasons.to_lowercase().contains("remove it"), "{reasons}");
     assert!(!reasons.contains("hold source add' adds"), "{reasons}");
 }
@@ -2284,4 +2284,64 @@ async fn hold_create_advises_no_add_when_a_complete_read_shows_every_mailbox_pre
     let reasons = run.json()["outcome"]["reasons"].to_string();
     assert!(reasons.contains("read back: present"), "{reasons}");
     assert!(!reasons.contains("adds a missing source"), "{reasons}");
+}
+
+/// The opening of the one release and removal advice every hold result
+/// gives.
+const RELEASE_RULE: &str = "never release or remove this hold before a replacement is verified";
+
+#[tokio::test]
+async fn a_changed_query_at_the_create_never_advises_removal_when_the_read_fails() {
+    let harness = signed_in().await;
+    let mut answer = policy("", "pending");
+    answer["contentQuery"] = json!("subject:orders");
+    ready(&harness, json_response(201, answer)).await;
+    let refused = json!({"error": {"code": "Forbidden", "message": "x"}});
+    for tail in ["", "/userSources", "/siteSources"] {
+        Mock::given(method("GET"))
+            .and(path(hold_path(tail)))
+            .respond_with(json_response(403, refused.clone()))
+            .mount(&harness.graph)
+            .await;
+    }
+    let run = harness.run(&create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    assert_eq!(writes(&harness).await.len(), 1);
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(reasons.contains("QueryChanged"), "{reasons}");
+    assert!(reasons.contains(RELEASE_RULE), "{reasons}");
+    assert!(!reasons.to_lowercase().contains("remove it"), "{reasons}");
+}
+
+#[tokio::test]
+async fn the_hold_plan_warning_gives_the_release_rule() {
+    let harness = signed_in().await;
+    ready(&harness, json_response(201, policy("", "pending"))).await;
+    let run = harness.run(&create(&["--json", "--dry-run"])).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(warnings.contains(RELEASE_RULE), "{warnings}");
+}
+
+#[tokio::test]
+async fn a_query_flag_with_a_hidden_character_at_either_end_is_refused_by_position() {
+    for (flag, value) in [
+        ("--term", "orders\u{2028}"),
+        ("--participant", "\u{2029}sam@contoso.example"),
+        ("--exclude-from", "sam@contoso.example\u{0007}"),
+    ] {
+        let harness = signed_in().await;
+        let run = harness
+            .run(&create(&[
+                "--term", "invoices", flag, value, "--json", "--yes",
+            ]))
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{flag}: {}", run.stdout());
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        let position = if flag == "--term" { "#2" } else { "#1" };
+        assert!(message.contains(&format!("{flag} {position}")), "{message}");
+        assert!(!message.contains("orders"), "{message}");
+        assert!(!message.contains("sam@"), "{message}");
+        assert!(graph_requests(&harness).await.is_empty(), "{flag}");
+    }
 }

@@ -163,10 +163,10 @@ When the requester names the people, search only them:
 
 Place a hold only for preservation a requester has asked for in writing,
 never for research, and show them the dry-run plan first. Release one only
-after the person who asked for it agrees in writing. A hold keeps content, including items users
-delete, until it is released, and the tool cannot release it, change its
-query or remove a source; a mistaken hold is replaced under the release rule
-below, with `purview hold create`.
+after the person who asked for it agrees in writing. A hold keeps content,
+including items users delete, until it is released, and the tool cannot
+release it, change its query or remove a source; a mistaken hold is replaced
+under the release rule below, with `purview hold create`.
 
 - `purview hold create <case> --person ADDRESS... --dry-run` plans a hold on
   those people's mailboxes; add `search create`'s query flags (`--term`,
@@ -205,8 +205,11 @@ below, with `purview hold create`.
 - A source's `holdStatus` reads `notApplied` while the hold
   is pending; a hold may take up to 24 hours to apply. Read it again later
   with the `resume` command. When the create's answer gave no usable hold
-  id, the result has no `resume` and nothing was read back: find the hold
-  with `purview hold list <case>` (`docs/troubleshooting.md`).
+  id, the result has no `resume` and nothing was read back, so whether a
+  hold was created, and what it holds, is not known: list the case's holds
+  with `purview --account=<you> hold list <case>`, check any with the
+  planned name with `purview hold get`, and follow the release rule above
+  (`docs/troubleshooting.md`).
 
 You may read holds: `purview hold list <case>` lists a case's hold
 policies, and `purview hold get <case> --hold-id <id>` shows one with its

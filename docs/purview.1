@@ -929,8 +929,12 @@ and the command exits 4
 When the answer gives no usable id, or an id that is not a hyphenated GUID,
 nothing is read back and the result has no
 .Li resume :
-.Cm hold list
-finds the hold
+whether a hold was created, and what it holds, is not known.
+List the case's holds with
+.Cm hold list ,
+as the signed-in account, then check one with the planned name with
+.Cm hold get ,
+under the release rule
 .Pq see Pa docs/troubleshooting.md .
 Otherwise, after the requests the hold and both source lists are read once.
 The result is that record, or only the hold's id when the record cannot be
@@ -958,13 +962,6 @@ its scope cannot be established
 .Pq Li HoldScopeUnverified ,
 its description does not hold the hold list written
 .Pq Li SourcesUnverified ,
-in which case, when the hold reads enabled and no
-.Li QueryChanged
-is given, a missing mailbox is added in the Purview portal, since
-.Cm hold source add
-works only from that list; with
-.Li QueryChanged
-the release rule below applies,
 or the hold or a source reads as failed
 .Pq Li HoldNotApplied :
 a status other than
@@ -983,6 +980,15 @@ or
 except
 .Li notApplied
 while the hold is pending.
+With
+.Li SourcesUnverified ,
+.Cm hold source add
+cannot add to the hold, since it works only from that list: when the hold
+reads enabled and no
+.Li QueryChanged
+is given, a missing mailbox is added in the Purview portal; with
+.Li QueryChanged ,
+the release rule below applies.
 A hold may take up to 24 hours to apply;
 .Cm hold get
 reads it again.

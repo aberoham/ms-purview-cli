@@ -899,8 +899,9 @@ impl WriteCommand for HoldCreate {
                 "message": format!(
                     "Graph's answer to the create gave a hold id that is not a hyphenated GUID, \
                      the form observed (PR 8.0a), so no source was sent and nothing was read \
-                     back: what the hold holds is not known. '{}' lists the case's holds; check \
-                     one with the planned name with 'purview hold get', and {RELEASE_ADVICE}",
+                     back: whether a hold was created, and what it holds, is not known. '{}' \
+                     lists the case's holds; check one with the planned name with 'purview hold \
+                     get', and {RELEASE_ADVICE}",
                     hold_list_command(&after.session.account.email, planned.case)
                 ),
             })),

@@ -320,6 +320,26 @@ async fn a_create_without_a_usable_id_stops_the_series() {
     let outcome = &document["results"]["result"]["sourceOutcomes"][0];
     assert_eq!(outcome["sent"], "not sent");
     assert_eq!(outcome["readBack"], "unread");
+    let reason = document["outcome"]["reasons"][0]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        reason.contains(
+            "no source was sent and nothing was read back: whether a hold was created, and what \
+             it holds, is not known"
+        ),
+        "{reason}"
+    );
+    assert!(
+        reason.contains(&format!(
+            "'purview --account=alex.wilber@contoso.example hold list {CASE}' lists the case's \
+             holds"
+        )),
+        "{reason}"
+    );
+    assert!(reason.contains(RELEASE_RULE), "{reason}");
+    assert!(!reason.contains("holds nothing"), "{reason}");
 }
 
 #[tokio::test]
@@ -1421,8 +1441,17 @@ async fn a_create_answering_an_id_that_is_not_a_guid_sends_no_source() {
     let reasons = document["outcome"]["reasons"].to_string();
     assert!(reasons.contains("not a hyphenated GUID"), "{reasons}");
     assert!(!reasons.contains("holds nothing"), "{reasons}");
-    assert!(reasons.contains("is not known"), "{reasons}");
+    assert!(
+        reasons.contains("whether a hold was created, and what it holds, is not known"),
+        "{reasons}"
+    );
     assert!(reasons.contains(RELEASE_RULE), "{reasons}");
+    assert!(
+        reasons.contains(&format!(
+            "'purview --account=alex.wilber@contoso.example hold list {CASE}'"
+        )),
+        "{reasons}"
+    );
     // The unvalidated id is never shown: no key wraps it.
     assert!(!run.stdout().contains("junk-id"), "{}", run.stdout());
     assert!(!run.stderr().contains("junk-id"), "{}", run.stderr());
@@ -2545,4 +2574,83 @@ async fn a_case_given_by_name_writes_no_notice_when_a_later_read_fails() {
         ))),
         "{preflight}"
     );
+}
+
+/// An unclear `hold source add` whose reconciliation reads the user
+/// sources (showing only Alex) and the site sources, one of which fails
+/// after the plan and the recheck read it.
+async fn unclear_add_with_failing(list: &str) -> Run {
+    let harness = signed_in().await;
+    case(&harness).await;
+    let record = two_person_hold(None);
+    get(&harness, &holds_path(), page(vec![record.clone()])).await;
+    get(&harness, &hold_path(""), record).await;
+    person(&harness, SAM, SAM_ID).await;
+    for tail in ["/userSources", "/siteSources"] {
+        let before = if tail == "/userSources" {
+            page(vec![user_source(ALEX, "applied")])
+        } else {
+            page(Vec::new())
+        };
+        Mock::given(method("GET"))
+            .and(path(hold_path(tail)))
+            .respond_with(json_response(200, before.clone()))
+            .up_to_n_times(2)
+            .with_priority(1)
+            .mount(&harness.graph)
+            .await;
+        let after = if tail == list {
+            json_response(403, json!({"error": {"code": "Forbidden", "message": "x"}}))
+        } else {
+            json_response(200, before)
+        };
+        Mock::given(method("GET"))
+            .and(path(hold_path(tail)))
+            .respond_with(after)
+            .with_priority(2)
+            .mount(&harness.graph)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path(hold_path("/userSources")))
+        .respond_with(json_response(
+            503,
+            json!({"error": {"code": "ServiceUnavailable", "message": "x"}}),
+        ))
+        .mount(&harness.graph)
+        .await;
+    let mut args = add();
+    args.push("--yes");
+    let run = harness.run(&args).await;
+    assert_eq!(writes(&harness).await.len(), 1);
+    run
+}
+
+#[tokio::test]
+async fn an_unclear_source_add_names_the_account_in_both_check_commands() {
+    let command =
+        format!("'purview --account=alex.wilber@contoso.example hold get {CASE} --hold-id={HOLD}'");
+    for (list, says) in [
+        (
+            "/siteSources",
+            "were read in full and do not show mailbox #2, but the site sources could not be \
+             read, so it is not shown absent",
+        ),
+        ("/userSources", "could not be read to their end"),
+    ] {
+        let run = unclear_add_with_failing(list).await;
+        let error = &run.json()["error"];
+        assert_eq!(
+            error["code"],
+            "WriteOutcomeUnknown",
+            "{list}: {}",
+            run.stdout()
+        );
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(says), "{list}: {message}");
+        assert!(
+            message.contains(&format!("check with {command}")),
+            "{list}: {message}"
+        );
+    }
 }

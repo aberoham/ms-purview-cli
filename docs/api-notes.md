@@ -1122,16 +1122,16 @@ In field use of a build of v0.8.0 before its release:
   How the portal reaches it, and whether that route is one Graph v1.0 offers, were not
   tried here. (Not checked)
 
-### PR 8.0a (partial): a hold policy and one user source
+### PR 8.0a and 8.0d: a hold policy, its user source and a name in use
 
 In field use of v0.9.0, on one consenting mailbox:
 
 - `POST …/legalHolds` with no `contentQuery` answered `201 Created`. The answer's `status`
   was `pending` in lower case, `isEnabled` was `true`, `errors` was an empty array, and
-  `contentQuery` was an empty string. The id had the form of a GUID. (Observed)
-- A create with a `contentQuery` echoed it byte for byte in the answer. (Observed) Whether
-  a later read echoes it the same way, and the rest of the query-hold check of PR 8.0a
-  (its status over 24 hours, and the mailbox under two holds at once), are Not checked.
+  `contentQuery` was an empty string. The id was a hyphenated GUID. (Observed)
+- A create with a `contentQuery` echoed it byte for byte in the answer. (Observed) The hold
+  commands take an empty string as no query, and require the echo of a query sent to be
+  equal to it. (Derived)
 - `createdBy.user.id` held the creator's display name, not an object id, and
   `createdBy.user.displayName` was `null`. (Observed) So a hold's `createdBy` cannot
   identify the account that made it, and reconciliation of a hold matches by name.
@@ -1141,17 +1141,29 @@ In field use of v0.9.0, on one consenting mailbox:
   The tool's `Location` rule (`docs/SPEC.md` section 4.4) would refuse it, so the hold
   commands take the id from the answer's body and never follow the header. (Derived)
   Whether a review set's action answers the same way is for PR 10.0. (Assumption)
-- `POST …/legalHolds/{id}/userSources` with the documented body answered `201 Created`
-  with `holdStatus` `applied`. A `hold get` about a minute later read the same source as
-  `notApplied`, under a policy whose `status` was still pending. (Observed) So a source
-  request's answer is not evidence that the hold applies; only later reads are. (Derived)
+- `POST …/legalHolds/{id}/userSources` with `{"email", "includedSources": "mailbox"}`
+  answered `201 Created` with `holdStatus` `applied`. A `hold get` about a minute later read
+  the same source as `notApplied`, under a policy whose `status` was still pending.
+  (Observed) So a source request's answer is not evidence that the hold applies; the
+  result of `hold create` and `hold source add` takes `holdStatus` from a read after the
+  requests. (Derived)
+- Within ten minutes the policy read `success` and the source `applied`; a query hold read
+  `applied` within about a minute. No retry was sent by this tool. (Observed) So no `hold
+  retry` command is built (`docs/SPEC.md` section 12.5, question 4). (Derived)
 - The read user source's own `id` was not the user's directory object id. (Observed)
   Sources are matched by address. (Derived)
 - A description holding `naming.marker` and a one-entry hold list came back byte for byte.
   (Observed) A description of a few thousand characters was not tried. (Not checked)
-- How `holdStatus` and the policy's `status` change over the 24 hours Microsoft allows is
-  still being observed, as are the `DELETE` and the search-source read in the same case.
-  (Not checked)
+- A search source in the same case read `holdStatus` `0` while the case's hold had that
+  mailbox applied, and an estimate over that mailbox succeeded. (Observed) So the action
+  preflight needs no change for a case that holds both a hold and named searches
+  (`docs/SPEC.md` section 12.5, question 12). (Derived)
+- A second hold whose name a hold in another case already used was refused with `409`,
+  code `Conflict`, and a message that repeats the name. (Observed) Hold names are unique
+  across the tenant (Docs), and one case's hold list cannot show a clash with another case.
+  `hold create` reports the 409 as `HoldNameInUse` with a fixed message, drops Graph's
+  message, and sends no source request. (Derived)
+- The `DELETE` of a hold is for PR 8.3. (Not checked)
 
 ### PR 10.0 (partial): a review set, adds and their operations
 

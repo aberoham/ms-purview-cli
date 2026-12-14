@@ -81,16 +81,19 @@ case (`POST /security/cases/ediscoveryCases`), closing a case
 an additional source (`POST …/{case}/searches/{search}/additionalSources`),
 running an estimate (`POST …/{case}/searches/{search}/estimateStatistics`),
 running an item report (`POST …/{case}/searches/{search}/exportReport`) and
-creating an export (`POST …/{case}/searches/{search}/exportResult`). No
-`PATCH`, `PUT` or `DELETE` exists anywhere in the crate, and no route touches
-holds, custodians or non-custodial data sources. The only Graph method that can
+creating an export (`POST …/{case}/searches/{search}/exportResult`), creating
+a hold policy (`POST …/{case}/legalHolds`) and adding a mailbox to it
+(`POST …/{case}/legalHolds/{hold}/userSources`). No `PATCH`, `PUT` or
+`DELETE` exists anywhere in the crate, no route touches custodians or
+non-custodial data sources, and no route changes or releases a hold. The only Graph method that can
 send a POST (`GraphClient::send_write`) takes an approved plan, and only the
 approval step can make one. A test (`tests/write_allow_list.rs`) fails the
 build if `PATCH`, `PUT` or `DELETE` appears anywhere in the crate, or if an
 HTTP POST is built anywhere outside `GraphClient::send_write` and the identity
 platform's token and device-code client (`src/auth.rs`).
-The hold commands designed for phase 8 would change this rule; see "Designed,
-not built: holds and review sets" below.
+`hold create` and `hold source add` follow the rules in "Holds" below; the
+site route and the release designed for phase 8 would change this rule
+again.
 
 Under JavaScript Object Notation (JSON) output (`--json`), exit 0 prints
 `{"results": {"applied", "plan", "result"}, "count": 1}`, with `applied` false
@@ -107,6 +110,8 @@ and the reason on standard error.
 | `case close` | The case's status to `closed` (possibly through `closing`, though one observed close read as `closed` within seconds without showing `closing`; Observed). Changes no hold, custodian or data source, since a case with any is refused. The tool never reopens a case; reopening is done by hand in the Purview portal. |
 | `search create` | A search over every tenant mailbox in an active case, or with `--person` or `--team` over named people's or teams' mailboxes, people's OneDrives with `--with-onedrive`, and `--site` sites, added as the search's additional sources. Nothing runs until an estimate, report or export is started. No custodians, non-custodial data sources or holds. |
 | `search source add` | One additional source of a search's intended list that is missing. Runs nothing and places no hold. |
+| `hold create` | A hold policy in an active case, and each named person's mailbox added to it. Without a query it keeps all content in those mailboxes, including items users delete, until it is released; with one it keeps what the query matches, and Microsoft clears the rest every seven to fourteen days. The tool cannot release it, change its query or remove a source; the Purview portal can. |
+| `hold source add` | One mailbox of a hold's intended list that is missing, added to that hold. |
 | `estimate` | Runs a search over every tenant mailbox, or over its named sources, adding an estimate operation and its report file to the case. Reads no item content and places no hold. |
 | `report` | Runs a search over every tenant mailbox, or over its named sources, adding an item report operation and its zip to the case: one row of metadata (sender, recipients, subject, dates, location) per copy of each item found. Collects no message bodies or attachments and places no hold. |
 | `export create` | Runs a search over every tenant mailbox, or over its named sources, adding an export operation to the case that collects a copy of every item found, with its body and attachments, as `.msg` files, and the item report beside them. The command downloads the report part into the data directory, then the items parts if the export is within the item limit its plan states. Changes no mailbox and places no hold. |
@@ -547,12 +552,16 @@ candidate: check it with `purview case get` or `purview search get` before
 running the command again. Purview may not list a new case, search or
 operation at once.
 
-## Designed, not built: holds and review sets
+## Holds and review sets, built in part
 
-This section describes rules for commands that do not exist yet, apart from the
-read-only `hold list`, `hold get`, `review-set list` and `review-set get`. They are designed in `docs/SPEC.md` section 6.10 and
-planned as phase 8, and the review-set commands of phase 10. Until they ship, everything above still holds: the tool places, changes
-and releases no hold, and creates, adds to and exports no review set. Phase 9's `export create --format` is built in report-only mode and
+`hold list`, `hold get`, `review-set list` and `review-set get` (read-only), and
+`hold create` and `hold source add` for named people's mailboxes, with or without a
+query, are built (PR 8.2, mailbox part, and PR 10.1). The rules below that name `--site`,
+`--with-onedrive`, `--onedrive`, `--team` or `hold release`, and the review-set writes of
+phase 10, are designed in `docs/SPEC.md` section 6.10 and phase 10 and are not built:
+those flags and commands do not exist yet. The tool releases no hold, changes no hold's
+query or description, removes no hold source, and creates, adds to and exports no review
+set. Phase 9's `export create --format` is built in report-only mode and
 described above; the live check that would let it download a PST export's other parts
 (PR 9.0) has not been done.
 
@@ -560,8 +569,8 @@ described above; the live check that would let it download a PST export's other 
 
 `hold list` and `hold get` are built and only read: they list a case's hold policies and
 show one with its sources, its effective scope and whether the policy reports itself
-applied. The planned commands are `hold create` and `hold source add` (place), and `hold
-release` (release). The tenant's eDiscovery administrators are
+applied. `hold create` and `hold source add` place a hold on mailboxes and are built; `hold
+release` (release) is planned. The tenant's eDiscovery administrators are
 trusted, so these commands work on any hold in any active case; the tool does not require
 that it created the case or the hold. `naming.marker` in a hold's description is shown for
 information only.
@@ -682,7 +691,8 @@ The hold is then read by its id, and an answer with another id is refused.
 
 **The allow list.** The write allow list gains four routes: three more `POST`s (create
 a hold, add a user source to it, add a site source to it) and one `DELETE` (release a
-hold), whatever phase 10 has added by then. No `DELETE` exists before the release lands. `tests/write_allow_list.rs` will allow the word `DELETE` only in `src/routes.rs`,
+hold), whatever phase 10 has added by then. The first two are built (nine routes in all);
+the site source comes after PR 8.0b and the `DELETE` with PR 8.3. No `DELETE` exists before the release lands. `tests/write_allow_list.rs` will allow the word `DELETE` only in `src/routes.rs`,
 and one `.delete(` HTTP call only in `GraphClient::send_write`. `PATCH` and `PUT` stay
 forbidden everywhere.
 

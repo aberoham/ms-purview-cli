@@ -1,6 +1,6 @@
 ---
 name: purview-cli
-description: Search mail, Microsoft Teams chats and channel posts, OneDrives and SharePoint sites in a Microsoft 365 tenant with the `purview` command-line interface (CLI), either across every mailbox or over named people, teams and sites, through Microsoft Purview eDiscovery (Premium) and Microsoft Graph. Use when a question needs other people's mail, Teams messages or documents, or for read-only questions about existing eDiscovery cases. Not for placing, changing or releasing holds, which the tool cannot do.
+description: Search mail, Microsoft Teams chats and channel posts, OneDrives and SharePoint sites in a Microsoft 365 tenant with the `purview` command-line interface (CLI), either across every mailbox or over named people, teams and sites, through Microsoft Purview eDiscovery (Premium) and Microsoft Graph. Use when a question needs other people's mail, Teams messages or documents, for read-only questions about existing eDiscovery cases, or to place a hold on named people's mailboxes when a person has asked for one. Not for releasing or changing holds, which the tool cannot do.
 ---
 
 # purview-cli
@@ -159,10 +159,31 @@ When the requester names the people, search only them:
   rerun `contrib/create-purview-app.sh` with the registration's `CLIENT_ID`,
   `TENANT_ID`, assignment and `--apply`, then sign in again.
 
-## Never place holds
+## Holds
 
-The tool has no command to place, change or release a hold. Do not try
-another way. A requester who needs a hold must ask a person to place it.
+Place a hold only when a person has asked for one for a named matter, and
+show them the dry-run plan first. A hold keeps content, including items users
+delete, until it is released, and the tool cannot release it, change its
+query or remove a source; a mistaken hold is replaced in the Purview portal.
+
+- `purview hold create <case> --person ADDRESS... --dry-run` plans a hold on
+  those people's mailboxes; add `search create`'s query flags (`--term`,
+  `--participant`, `--since`, `--until`, `--kind`, `--exclude-from`, `--kql`)
+  to keep only what matches. Microsoft clears content that does not match a
+  query every seven to fourteen days, so prefer no query, or dates and
+  participants, to keywords. Sites, OneDrives and teams cannot be held with
+  this tool yet.
+- Approval at a terminal needs the case's display name typed; `--yes` approves
+  without it. Show the plan and wait for an explicit yes before `--yes`.
+- `HoldNameInUse` means a hold in this or another case has the name: hold
+  names are unique across the tenant. Nothing was created; choose another
+  `--name`.
+- Exit 4 lists reasons: `SourcesIncomplete` (a mailbox missing: `purview hold
+  source add <case> --hold-id <id> --person ADDRESS` adds one the hold's list
+  holds), `QueryChanged`, `HoldNotRead`, `HoldScopeUnverified` or
+  `HoldNotApplied`. A source's `holdStatus` reads `notApplied` while the hold
+  is pending; a hold may take up to 24 hours to apply. Read it again later
+  with the `resume` command.
 
 You may read holds: `purview hold list <case>` lists a case's hold
 policies, and `purview hold get <case> --hold-id <id>` shows one with its

@@ -231,6 +231,25 @@ auth status --verbose` logs the request on standard error.
   failed, the list stopped early, or it holds an entry with no usable id (or,
   for `<review-set>`, no readable name); retry once reads succeed. A first
   page that fails gives Graph's own error code instead.
+- **`HoldNameInUse`** (`hold create`): a hold in the case has the name, or
+  Graph refused it with HTTP 409 because a hold in another case has it. Hold
+  names are unique across the tenant, and the plan can check only the case's
+  own holds. Nothing was created and no source was sent; pass another
+  `--name`, or keep the default name, which holds the case and the time.
+- **`HoldQueryRefused`** (`hold create`): the query holds `itemclass:`, which
+  a hold's query may not hold. Remove it, or place the hold without a query.
+- **`HoldNotAddable`, `HoldChanged` and `HoldScopeUnverified`** (`hold source
+  add`): the hold is disabled, or its query is not the one its hold list
+  records; the hold, its sources or the person's directory record changed
+  between the plan and approval (run the command again); or a source of the
+  hold has a shape the tool cannot read. Nothing was sent.
+- **Exit 4 from `hold create` or `hold source add`**: the requests were sent,
+  and the read after them gives reasons: `SourcesIncomplete` (a mailbox is
+  missing; `purview hold source add` adds one the hold's list holds),
+  `QueryChanged`, `HoldNotRead`, `HoldScopeUnverified` or `HoldNotApplied`.
+  A source reads `notApplied` while the hold is pending, which is not a
+  reason; a hold may take up to 24 hours to apply. Read it again later with
+  the result's `resume` command.
 - **`ResolveRequired`**: `purview operation list` was given `--action report`
   or `--action export` without `--resolve`. The operation list shows both
   item reports and exports as `exportResult` (Observed), so `purview` needs
@@ -459,8 +478,8 @@ create`):
   create`.
 - **`CaseHasHolds` and `ClosePrecheckFailed`**:
   - `CaseHasHolds`: `case close` found custodians, non-custodial data sources
-    or legal holds on the case. `purview` never changes holds, custodians or
-    data sources; remove them in the Microsoft Purview portal first if the
+    or legal holds on the case. `purview` never releases holds or changes
+    custodians or data sources; remove them in the Microsoft Purview portal first if the
     case should be closed.
   - `ClosePrecheckFailed`: `case close` could not confirm that the case may
     be closed: it is not `active`, it lacks `naming.marker` and was not

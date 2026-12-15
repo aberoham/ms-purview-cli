@@ -15,9 +15,8 @@
 //! With `--near` and `--within`, each item also gets `nearMatched`: whether
 //! its body holds a term within a number of words of a `--near` term
 //! ("Measuring proximity"). The distance is this tool's own, counted in
-//! the words the matcher folds; it is not Purview's `NEAR`, which the
-//! query guard refuses and whose acceptance and counting by Graph are
-//! unverified (Assumption).
+//! the words the matcher folds; it is not Purview's `NEAR(n=N)`, whose
+//! way of counting words is Not checked.
 
 use std::collections::VecDeque;
 
@@ -721,7 +720,13 @@ fn collect(node: &Node, negated: bool, terms: &mut Vec<Term>) {
         }
         Node::Not { inner, .. } => collect(inner, !negated, terms),
         Node::Group { inner, .. } => collect(inner, negated, terms),
-        Node::And(children) | Node::Or(children) => {
+        // Each operand of a NEAR pair is looked for as a term; the distance
+        // is not measured here (`--near` and `--within` measure it).
+        Node::And(children)
+        | Node::Or(children)
+        | Node::Near {
+            operands: children, ..
+        } => {
             for child in children {
                 collect(child, negated, terms);
             }
@@ -738,11 +743,17 @@ fn needs_term(node: &Node, negated: bool) -> bool {
         Node::Leaf(leaf) => !negated && leaf_text(leaf).and_then(Term::new).is_some(),
         Node::Not { inner, .. } => needs_term(inner, !negated),
         Node::Group { inner, .. } => needs_term(inner, negated),
-        Node::And(children) if negated => {
+        Node::And(children)
+        | Node::Near {
+            operands: children, ..
+        } if negated => {
             !children.is_empty() && children.iter().all(|child| needs_term(child, true))
         }
         Node::Or(children) if negated => children.iter().any(|child| needs_term(child, true)),
-        Node::And(children) => children.iter().any(|child| needs_term(child, false)),
+        Node::And(children)
+        | Node::Near {
+            operands: children, ..
+        } => children.iter().any(|child| needs_term(child, false)),
         Node::Or(children) => {
             !children.is_empty() && children.iter().all(|child| needs_term(child, false))
         }
@@ -852,6 +863,18 @@ mod tests {
     fn negated_terms_are_not_looked_for() {
         let m = matcher(&[], Some("orders-api AND NOT billing AND NOT NOT payments"));
         assert_eq!(shown(&m), ["orders-api", "payments"]);
+    }
+
+    /// Issue 127: each operand of a NEAR pair is a term, and the pair
+    /// decides a miss as their AND does; the distance is not measured.
+    #[test]
+    fn a_near_pair_gives_both_operands_as_terms() {
+        let m = matcher(&[], Some("orders-api NEAR(n=3) \"stock report\""));
+        assert_eq!(shown(&m), ["orders-api", "stock report"]);
+        assert!(m.decidable());
+        assert!(!matcher(&[], Some("svc2 OR NOT (orders-api NEAR(n=3) billing)")).decidable());
+        let negated = matcher(&[], Some("svc2 AND NOT (orders-api NEAR(n=3) billing)"));
+        assert_eq!(shown(&negated), ["svc2"]);
     }
 
     #[test]

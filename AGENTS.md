@@ -251,7 +251,7 @@ run with `python3`.
   `HoldCreate`: `check` refuses the hold templates' search-only variables
   (`Naming::check_hold_templates`), a list marker in `--description`,
   `--requester`, `naming.hold_description` or `naming.marker`, and
-  `itemclass:` (`HoldQueryRefused`), and parses the query with
+  `itemclass:` and `NEAR(n=N)` (`HoldQueryRefused`), and parses the query with
   `Override::Named` (no generic-query refusal); `plan` needs an active
   case, renders the name and description (with `{case_short}`) and checks
   the rendered description for list markers before any hold-list or
@@ -675,17 +675,27 @@ run with `python3`.
   each restriction (`participants:…`, `subject:…`, `kind:…`, `sent>=…`,
   `date>=…`, and `itemclass:` with the one value `lexer::COPILOT_CLASS`,
   which `commands::action::CopilotAsk` reads for the plans) as one token with its value checked, and reports every
-  refused construct in one `KqlError` (`others`, at most `MAX_PROBLEMS`); `parser.rs` is the
-  recursive-descent parser, with nesting bounded at 64; `classify.rs` holds
+  refused construct in one `KqlError` (`others`, at most `MAX_PROBLEMS`),
+  and `NEAR(n=N)` as one `TokenKind::Near` (N 1 to `MAX_NEAR`; a refused
+  `NEAR(…)` or `ONEAR(…)` is passed over whole through `Lexer::resume`);
+  `parser.rs` is the recursive-descent parser, with nesting bounded at 64,
+  and `Node::Near` (two word or phrase leaves, the whole query or the whole
+  of a group, never a chain), which every rule reads as the `AND` of its
+  operands, and `near_pairs` (`NearPair`, columns only); `classify.rs` holds
   the eight classification rules (rule 7 looks words up in the bundled
   `common-words.txt`, from SCOWL by `tests/scripts/common-words.py`; its
   licence is in NOTICE), the address pattern and
   `BUILT_IN_GENERIC`, which `docs/safety.md` and `docs/SPEC.md` reproduce
   between `built-in-generic-list` markers (a test compares the three);
   `guard.rs` holds `GuardConfig`, the verdict (`analyse`), `participants_warning`
-  (a Teams query held only by several participants, for `kql` and the plans) and `enforce`,
+  (a Teams query held only by several participants, for `kql` and the plans),
+  `near_lines` and `near_lines_of` (a plan line per `NEAR` pair, by
+  columns, in `search create`, `estimate`, `report`, `export create` and
+  `review-set add`), `NEAR_SCOPE` (`kql`'s note) and `enforce`,
   the entry point for write commands, whose `--allow-generic` needs a
-  non-blank reason and never covers a parse error; `build.rs` turns the
+  non-blank reason and never covers a parse error, and which refuses a
+  `NEAR` pair with `NearNeedsNamedSources` under any override but
+  `Override::Named`; `build.rs` turns the
   query flags into KQL that goes through the same parser. A refusal names
   a column and the construct, and quotes only ASCII punctuation, never a
   word or value from the query. A web address (`http://` or `https://`,

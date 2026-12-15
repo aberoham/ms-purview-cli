@@ -1258,3 +1258,26 @@ In field use, before release:
   `review-set list` and `review-set get` therefore turn that answer into a fixed message
   saying the case does not support review sets, keeping Graph's code and status and
   printing none of Graph's text. (Derived)
+
+### Issue 127: NEAR in a search query
+
+In field use of v0.9.0, on a search over one consenting mailbox (a named search):
+
+- `search create` with a `contentQuery` of the form `"<a>" NEAR(n=10) "<b>"`, two quoted
+  terms, was answered `201 Created`, and the mailbox source was added. (Observed)
+- The search's estimate succeeded with its collection complete. (Observed)
+- Over the same mailbox and the same two common terms, the `NEAR` estimate counted about
+  four fifths of what the estimate of `"<a>" AND "<b>"` counted, and that one about three
+  tenths of what `"<a>"` alone counted. (Observed) That `NEAR` matched a subset of what the
+  `AND` of its operands matched, and so the guard reads a `NEAR` pair as that `AND`, is
+  Derived from these counts, on one mailbox.
+- `ONEAR` was not tried. (Not checked)
+- How Purview counts words for `n`, and whether it counts the operands themselves, is not
+  documented here. (Not checked)
+- Not tried (Not checked): unquoted words, phrases of several words, a prefix with `*`,
+  `NEAR` beside a restriction or a Boolean operator without parentheses, a pair in
+  parentheses joined to the rest of a query with `AND`, `OR` or `NOT`, a search with
+  OneDrive, site or team sources, and `NEAR` in a hold's query. The tool accepts
+  unquoted words and phrases as operands and a pair in parentheses of its own anywhere
+  in a query, each an Assumption, on any named search, and refuses the rest
+  (`docs/SPEC.md` section 6.3).

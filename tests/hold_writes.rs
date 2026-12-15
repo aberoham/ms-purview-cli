@@ -437,6 +437,27 @@ async fn itemclass_is_refused_before_sign_in() {
     assert!(graph_requests(&harness).await.is_empty());
 }
 
+/// Issue 127: NEAR has been checked in a search's query only, so a hold's
+/// query may not hold it; the refusal names the column, not the words.
+#[tokio::test]
+async fn near_is_refused_in_a_hold_before_sign_in() {
+    let harness = Harness::new().await;
+    let run = harness
+        .run(&create(&[
+            "--kql",
+            "Brindlewick NEAR(n=3) \"orders-api\"",
+            "--json",
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "HoldQueryRefused");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("NEAR(n=N) at column 13"), "{message}");
+    assert!(!message.contains("Brindlewick"), "{message}");
+    assert!(graph_requests(&harness).await.is_empty());
+}
+
 #[tokio::test]
 async fn the_copilot_flags_are_not_hold_flags() {
     let harness = Harness::new().await;
@@ -1471,22 +1492,26 @@ async fn a_create_answering_an_id_that_is_not_a_guid_sends_no_source() {
 }
 
 #[tokio::test]
-async fn hold_source_add_refuses_a_hold_whose_query_holds_itemclass() {
-    let harness = signed_in().await;
-    let query = "itemclass:IPM.SkypeTeams.Message.Copilot*";
-    ready_to_add(&harness, two_person_hold(Some(query))).await;
-    get(
-        &harness,
-        &hold_path("/userSources"),
-        page(vec![user_source(ALEX, "applied")]),
-    )
-    .await;
-    let mut args = add();
-    args.push("--yes");
-    let run = harness.run(&args).await;
-    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
-    assert_eq!(run.json()["error"]["code"], "HoldQueryRefused");
-    assert!(writes(&harness).await.is_empty());
+async fn hold_source_add_refuses_a_hold_whose_query_holds_itemclass_or_near() {
+    for query in [
+        "itemclass:IPM.SkypeTeams.Message.Copilot*",
+        "orders-api NEAR(n=3) invoice",
+    ] {
+        let harness = signed_in().await;
+        ready_to_add(&harness, two_person_hold(Some(query))).await;
+        get(
+            &harness,
+            &hold_path("/userSources"),
+            page(vec![user_source(ALEX, "applied")]),
+        )
+        .await;
+        let mut args = add();
+        args.push("--yes");
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{query}: {}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "HoldQueryRefused", "{query}");
+        assert!(writes(&harness).await.is_empty());
+    }
 }
 
 #[tokio::test]

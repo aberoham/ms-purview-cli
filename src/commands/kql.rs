@@ -85,6 +85,13 @@ pub fn run(
         if let Some(warning) = crate::kql::guard::participants_warning(kql, config) {
             writeln!(env.stdout, "warning: {warning}")?;
         }
+        // Fixed text and columns only: no word of the query.
+        for line in crate::kql::guard::near_lines(&analysis.near) {
+            writeln!(env.stdout, "note: {line}")?;
+        }
+        if !analysis.near.is_empty() {
+            writeln!(env.stdout, "note: {}", crate::kql::guard::NEAR_SCOPE)?;
+        }
     }
     if analysis.narrowed {
         Ok(Produced::success(None))

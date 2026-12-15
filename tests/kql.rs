@@ -719,3 +719,63 @@ async fn an_agreed_term_is_specific_for_the_run() {
         "{stderr}"
     );
 }
+
+/// Issue 127: a NEAR pair is analysed as the AND of its operands, the
+/// table says what it matches and where it is accepted, and the JSON
+/// lists it by columns.
+#[tokio::test]
+async fn a_near_pair_is_analysed_and_its_scope_stated() {
+    let kql = "Brindlewick NEAR(n=10) \"orders-api\"";
+    let (code, stdout, stderr, _) = run(None, &["kql", "--kql", kql]).await;
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("verdict: narrowed"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "note: NEAR(n=10) at column 13: this pair matches only items where the operands at \
+             columns 1 and 24 are at most 10 words apart"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("note: NEAR(n=N) is accepted only on a search with named sources"),
+        "{stdout}"
+    );
+    let (code, _, _, value) = run(None, &["--json", "kql", "--kql", kql]).await;
+    assert_eq!(code, 0);
+    let value = value.unwrap();
+    assert_eq!(
+        value["results"]["near"],
+        serde_json::json!([{"column": 13, "within": 10, "operands": [1, 24], "excluded": false}])
+    );
+    assert_eq!(value["results"]["leaves"].as_array().unwrap().len(), 2);
+    // Generic operands are not narrowed, as their AND is not.
+    let (code, stdout, _, _) = run(None, &["kql", "--kql", "retention NEAR(n=3) meeting"]).await;
+    assert_eq!(code, 1);
+    assert!(stdout.contains("verdict: not narrowed"), "{stdout}");
+    assert!(stdout.contains("note: NEAR(n=3)"), "{stdout}");
+    // Without NEAR there is no note and no key.
+    let (_, stdout, _, value) = run(None, &["--json", "kql", "--kql", "orders-api"]).await;
+    assert!(!stdout.contains("near"), "{stdout}");
+    assert!(value.unwrap()["results"].get("near").is_none());
+}
+
+#[tokio::test]
+async fn a_refused_near_names_only_its_column() {
+    for (kql, column) in [
+        ("secretword NEAR(n=51) orders-api", "column 12"),
+        ("secretword near(n=3) orders-api", "column 12"),
+        ("secretword ONEAR(n=3) orders-api", "column 12"),
+        ("secretword NEAR orders-api", "column 12"),
+        ("svc2 AND secretword NEAR(n=3) orders-api", "column 21"),
+    ] {
+        let (code, stdout, _, value) = run(None, &["--json", "kql", "--kql", kql]).await;
+        assert_eq!(code, 1, "{kql}");
+        let value = value.unwrap();
+        assert_eq!(value["error"]["code"], "KqlNotUnderstood", "{kql}");
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(message.contains(column), "{kql}: {message}");
+        assert!(!message.contains("secretword"), "{message}");
+        assert!(!message.contains("51"), "{message}");
+        assert!(!stdout.contains("secretword"));
+    }
+}

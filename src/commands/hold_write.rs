@@ -640,6 +640,14 @@ impl WriteCommand for HoldCreate {
         if let Some(kql) = &self.kql {
             enforce(kql, &settings.guard, Override::Named)?;
             let node = crate::kql::parser::parse(kql)?;
+            if let Some(pair) = crate::kql::parser::near_pairs(&node).first() {
+                return Err(PurviewError::HoldQueryRefused(format!(
+                    "--kql holds NEAR(n=N) at column {}, which a hold's query may not hold: \
+                     NEAR has been checked against the service in a search only, not in a \
+                     hold, and items a hold does not keep can be deleted; nothing was sent",
+                    pair.column
+                )));
+            }
             if crate::kql::parser::has_item_class(&node) {
                 return Err(PurviewError::HoldQueryRefused(
                     "--kql holds an itemclass: restriction, which a hold's query may not hold \
@@ -1278,16 +1286,19 @@ async fn hold_now(
             )));
         }
     }
-    // The restriction `hold create` applies holds here too (`docs/SPEC.md`
-    // section 6.10): a source is never added under an `itemclass:` query,
-    // nor under one the guard's parser cannot read.
+    // The restrictions `hold create` applies hold here too (`docs/SPEC.md`
+    // section 6.10): a source is never added under a query with
+    // `itemclass:` or `NEAR(n=N)`, nor under one the guard's parser cannot
+    // read.
     if let QueryRead::Text(query) = holds::query_of(record.raw.get("contentQuery")) {
-        let refused = crate::kql::parser::parse(query)
-            .map_or(true, |node| crate::kql::parser::has_item_class(&node));
+        let refused = crate::kql::parser::parse(query).map_or(true, |node| {
+            crate::kql::parser::has_item_class(&node)
+                || !crate::kql::parser::near_pairs(&node).is_empty()
+        });
         if refused {
             return Err(PurviewError::HoldQueryRefused(format!(
-                "the query of hold {id} holds an itemclass: restriction, or cannot be parsed, so \
-                 no source is added under it; nothing was sent"
+                "the query of hold {id} holds an itemclass: restriction or NEAR(n=N), or cannot \
+                 be parsed, so no source is added under it; nothing was sent"
             )));
         }
     }

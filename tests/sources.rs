@@ -2164,3 +2164,118 @@ async fn actions_by_names_say_both_matches_in_the_plan() {
         );
     }
 }
+
+/// Issue 127: NEAR(n=N) is accepted on a search over named sources, sent
+/// as written, and the plan says what it matches by column.
+#[tokio::test]
+async fn a_search_over_named_people_takes_near_and_states_its_effect() {
+    let kql = "\"retention\" NEAR(n=10) \"invoice\"";
+    let harness = signed_in().await;
+    ready_for_named(&harness, created(Some(NEW_SEARCH)), Vec::new()).await;
+    let run = harness
+        .run(&[
+            "search",
+            "create",
+            CASE,
+            "--name",
+            "named",
+            "--kql",
+            kql,
+            "--person",
+            ALEX,
+            "--json",
+            "--dry-run",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert!(writes(&harness).await.is_empty());
+    let plan = &run.json()["results"]["plan"];
+    assert_eq!(plan["body"]["contentQuery"], kql);
+    let warnings = plan["warnings"].to_string();
+    assert!(
+        warnings.contains(
+            "NEAR(n=10) at column 13: this pair matches only items where the operands at \
+             columns 1 and 24 are at most 10 words apart; how Purview counts the words is not \
+             checked"
+        ),
+        "{warnings}"
+    );
+}
+
+/// A search over every mailbox never takes NEAR, whatever override is
+/// given, and nothing is read or sent.
+#[tokio::test]
+async fn a_tenant_wide_search_with_near_is_refused_before_sign_in() {
+    for extra in [
+        &[][..],
+        &["--allow-generic", "--reason", "legal review"][..],
+    ] {
+        let harness = signed_in().await;
+        let mut args = vec![
+            "search",
+            "create",
+            CASE,
+            "--name",
+            "wide",
+            "--kql",
+            "Brindlewick NEAR(n=3) \"orders-api\"",
+            "--json",
+            "--dry-run",
+        ];
+        args.extend_from_slice(extra);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "NearNeedsNamedSources");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("column 13"), "{message}");
+        assert!(!message.contains("Brindlewick"), "{message}");
+        assert!(graph_requests(&harness).await.is_empty());
+    }
+}
+
+fn search_with_query(description: Option<&str>, query: &str) -> Value {
+    let mut record = search_record(description);
+    record["contentQuery"] = json!(query);
+    record
+}
+
+/// An action on a saved search: a named search's NEAR is planned with its
+/// line, a tenant-wide search's is refused.
+#[tokio::test]
+async fn an_action_takes_near_only_on_a_named_search() {
+    let query = "retention NEAR(n=5) invoice";
+    let harness = signed_in().await;
+    let search = format!("{CASES}/{CASE}/searches/{SEARCH}");
+    get(
+        &harness,
+        &search,
+        search_with_query(Some(&alex_and_site()), query),
+    )
+    .await;
+    action_preflight(
+        &harness,
+        None,
+        vec![user_source(ALEX_ID, ALEX), site_source(&format!("{SITE}/"))],
+    )
+    .await;
+    let run = estimate(&harness, &["--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(
+        warnings.contains(
+            "NEAR(n=5) at column 11: this pair matches only items where the operands at \
+             columns 1 and 21"
+        ),
+        "{warnings}"
+    );
+
+    let harness = signed_in().await;
+    get(&harness, &search, search_with_query(Some("no list"), query)).await;
+    action_preflight(&harness, None, Vec::new()).await;
+    let run = estimate(&harness, &["--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "NearNeedsNamedSources");
+    assert!(!error["message"].as_str().unwrap().contains("invoice"));
+}

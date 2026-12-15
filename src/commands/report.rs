@@ -1110,6 +1110,7 @@ impl WriteCommand for Report {
             self.report_only(),
         ));
         warnings.extend(crate::kql::guard::participants_warning(&query, &guard));
+        warnings.extend(crate::kql::guard::near_lines_of(&query));
         warnings.extend(super::action::channel_warning(
             &query,
             checked.sources.as_ref(),

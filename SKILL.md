@@ -138,6 +138,15 @@ When the requester names the people, search only them:
   mailboxes are not affected.
 - On such a search a generic word such as `retention`, or a surname, is
   accepted: the guard's generic-term rule does not apply to named sources.
+- Only on such a search, `--kql` may hold a proximity pair,
+  `"<a>" NEAR(n=10) "<b>"`: two words or quoted phrases at most 10 words
+  apart, `n` from 1 to 50, upper case, no spaces. Join it to anything else
+  inside parentheses of its own: `("<a>" NEAR(n=10) "<b>") AND kind:email`.
+  It counted less than `"<a>" AND "<b>"` on one mailbox (Observed); how
+  Purview counts the words is not checked, so say so to the requester. A
+  search over every mailbox refuses it (`NearNeedsNamedSources`), and so does
+  `hold create`. `ONEAR` is refused. `purview kql` shows the pair and where
+  it is accepted.
 - If a query term (not under `NOT`) is a named person's own display name,
   given name or surname, the `search create` plan warns by flag position
   (`--term #N` or `--kql` and `--person #N`): searching a person's mailbox
@@ -694,8 +703,7 @@ each person's messages look like a conversation of their own.
   proximity rule, run it on an approved export and report what it cuts:
   the rule can drop most body matches, and the ones it drops can still
   discuss the person. The distance is this tool's own; whether Purview's
-  `NEAR` counts the same way has not been checked, and the guard refuses
-  `NEAR` in a search's query.
+  `NEAR(n=N)` counts the same way has not been checked.
 - `--match-query` takes the search's own query. Run
   `PURVIEW_WRAP_UNTRUSTED=false purview search get <case> <search> --json
   --results-only` without `--wrap-untrusted`, check

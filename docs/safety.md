@@ -697,7 +697,8 @@ The hold is then read by its id, and an answer with another id is refused.
   phrase or `subject:` (excluded ones included) rather than only dates, addresses or item
   types, that keyword conditions do not apply reliably to encrypted or partially indexed
   items. `itemclass:` is refused in a hold's query, and the two flags that write it are
-  not offered, until a search has shown what it does. A hold with a site or OneDrive
+  not offered, until a search has shown what it does. `NEAR(n=N)` is refused in a hold's
+  query too: it has been checked in a search only. A hold with a site or OneDrive
   source (and so any hold with a `--team`) takes only `--term` and `--kql`: the other
   query flags build mail properties, which do not select files, and the plan warns which
   restrictions in a `--kql` query do not apply to files. `date>=` and `date<=` are each
@@ -943,6 +944,25 @@ or site sources and its query uses `participants:`, `from:`, `to:`, `cc:` or
 `bcc:`, the plan warns that the restriction may leave out documents, which
 have authors, not participants (Assumption, not yet observed).
 
+**`NEAR`, on a search over named people only.** `a NEAR(n=N) b` matches
+items where the two operands are at most `N` words apart. Graph accepted it
+in a named search's query, and its estimate counted less than the `AND` of
+its operands counted (Observed on one mailbox, `docs/api-notes.md`), so it
+matched a subset of it (Derived). How Purview counts the words is not
+checked, nor `NEAR` on a search with OneDrive, site or team sources. So the guard reads a `NEAR`
+pair as the `AND` of its operands, and accepts it only on a search with
+named sources: `search create` with `--person` or `--team`, and an
+`estimate`, `report`, `export create` or `review-set add` on a search
+whose sources the preflight has shown to equal its intended list. A search
+over every mailbox is refused with `NearNeedsNamedSources`, which
+`--allow-generic` does not override, and `hold create` refuses it with
+`HoldQueryRefused`, because `NEAR` in a hold has not been checked. Each
+plan has a line for each pair, naming its operands by column: "NEAR(n=10)
+at column 9: this pair matches only items where the operands at columns 1
+and 20 are at most 10 words apart". `purview kql` analyses a `NEAR` pair,
+prints the same line and says where it is accepted, and lists each pair
+under `near` in its JSON, by columns.
+
 ### Building a query from flags
 
 `purview kql` and `purview search create` take the same query flags. The groups are ANDed in this order:
@@ -980,7 +1000,9 @@ query      = or_expr EOF
 or_expr    = and_expr { "OR" and_expr }
 and_expr   = unary { "AND" unary }
 unary      = "NOT" unary | primary
-primary    = "(" or_expr ")" | restriction | phrase | word
+primary    = "(" or_expr ")" | near | restriction | phrase | word
+near       = operand "NEAR(n=" N ")" operand          (no spaces; N from 1 to 50)
+operand    = phrase | word                             (a word without *)
 restriction= addr_prop ":" ( address | '"' address '"' )
            | "subject" ":" ( phrase | word )
            | "kind" ":" ( "email" | "microsoftteams" | "im" )
@@ -997,11 +1019,22 @@ class      = "IPM.SkypeTeams.Message.Copilot*"
   follows it. Use parentheses to say anything else.
 - `AND`, `OR` and `NOT` must be upper case.
 - The unquoted words `and`, `or`, `not`, `near` and `onear`, in any case,
-  are refused, because KQL might read them as operators. Quote them to
-  search for them.
+  are refused, because KQL might read them as operators, except the upper
+  case `NEAR(n=N)` below. Quote them to search for them.
+- `NEAR(n=N)` joins two operands, each a word without `*` or a quoted
+  phrase. It is written in upper case with its distance straight after it
+  and no spaces: `N` is a whole number from 1 to 50 with no leading zero. A
+  pair stands alone: it is the whole query or the whole of a group, so
+  `(a NEAR(n=3) b) AND c` and `NOT (a NEAR(n=3) b)` are accepted and
+  `a NEAR(n=3) b AND c` and `NOT a NEAR(n=3) b` are refused, because how KQL
+  orders `NEAR` against `AND`, `OR` and `NOT` is not checked. A chain such
+  as `a NEAR(n=3) b NEAR(n=3) c` is refused. The guard reads a pair as the
+  `AND` of its operands. It is accepted only on a search with named sources
+  (see "A search over named people" above).
 - Two operands with no operator between them are refused. KQL would join
   them with an implicit operator that is easy to misread.
-- Refused outright: a prefix `+` or `-`; `NEAR` and `ONEAR`;
+- Refused outright: a prefix `+` or `-`; `ONEAR`, which has not been
+  checked against the service; `NEAR` in any form but `NEAR(n=N)`;
   `property:(…)`; ranges with `..`; any property not in the grammar, such
   as `body:`, `recipients:` or `title:`; `=`, `<` and `>`; a wildcard
   anywhere but the end of a word, or in a phrase; a quoted value after an
@@ -1158,6 +1191,7 @@ narrowing leaf:
 | generic phrase or word, `from:`, `to:`, `cc:`, `bcc:`, `kind:`, `itemclass:`, `sent`, `date` | no |
 | `NOT x` | no |
 | `a AND b AND …` | if any child is narrowed |
+| `a NEAR(n=N) b` | as `a AND b` |
 | `a OR b OR …` | only if every child is narrowed |
 | parentheses | as the inner node |
 

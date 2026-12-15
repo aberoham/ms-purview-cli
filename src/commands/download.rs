@@ -2,11 +2,18 @@
 //!
 //! The operation is read again for current `downloadUrl` values. Every
 //! file is then planned before any download request: its local name, and
-//! whether its target is absent, already a verified download, a file with
-//! no manifest entry that verifies (recorded as recovered), or a file that
-//! needs `--overwrite`. A refusal stops the command before any request.
-//! The files are then fetched one at a time, each recorded in
-//! `manifest.json` as soon as it is published.
+//! whether its target is absent, already a verified download, a file that
+//! no trusted entry reaches and that must be compared with a fresh
+//! download (recorded as recovered only when the two are byte for byte the
+//! same), or a file that needs `--overwrite`. A refusal while planning
+//! stops the command before any request. The comparisons run next; one
+//! whose download the server refuses (a 4xx other than 401 and 403, such
+//! as an expired link) leaves that file kept with no entry and an exit-4
+//! reason, and the run goes on. Then
+//! the files are fetched one at a time, each recorded in `manifest.json`
+//! as soon as it is published. Errors name a file by its position among
+//! the files to download, never by its local name, which is made from the
+//! tenant's.
 //!
 //! A file with no name, no `downloadUrl` or one the host rule refuses is
 //! left out with a `FileNotDownloadable` reason, and the others are still
@@ -45,6 +52,12 @@ pub const DECLARED_SIZE_NOTE: &str =
     "declaredSize is the size Graph gives an add to a review set's file; it is not the file's \
      length, which was about 5% of it while declaredSize was about the search estimate's indexed \
      size (Observed, PR 10.2), so the download is checked against Content-Length instead";
+
+/// Why an operation whose action and type disagree about being an add to
+/// a review set is refused before anything is planned or downloaded.
+pub const MIXED_ADD: &str =
+    "the operation's action and its type disagree about whether it is an add to a review set, \
+     so its files' sizes cannot be checked; nothing was downloaded";
 
 /// The table `download` prints.
 pub const COLUMNS: &[&str] = &["STATUS", "SIZE", "PATH"];
@@ -129,24 +142,48 @@ pub struct Done {
     /// For an add to a review set, the `size` Graph gave, which is not the
     /// file's length (`DownloadableFile::declared_size`).
     pub declared_size: Option<u64>,
+    /// The file's place among the files to download, from 1, and how many
+    /// there are: the numbering every message about it uses.
+    pub position: usize,
+    pub of: usize,
     status: Status,
 }
 
 impl Done {
+    /// Whether the file still has the length and SHA-256 its download or
+    /// comparison verified. Readers that reopen it by path check this
+    /// after reading, so that a file replaced meanwhile is not taken.
+    pub fn unchanged(&self) -> bool {
+        digest_file(&self.path)
+            .is_ok_and(|(bytes, sha256)| bytes == self.bytes && sha256 == self.sha256)
+    }
+
     /// `downloaded`, `alreadyDownloaded` or `recovered`.
     pub fn status(&self) -> &'static str {
         self.status.as_str()
     }
 }
 
-/// One file's plan.
+/// One file's plan. `position` is the file's place among those to
+/// download, from 1, which errors name it by.
 enum Plan {
     Fetch {
         file: DownloadableFile,
         name: String,
         replace: bool,
+        position: usize,
+    },
+    /// A file is at the target, but no entry that can be trusted reaches
+    /// it: download the file again and compare.
+    Compare {
+        file: DownloadableFile,
+        name: String,
+        position: usize,
     },
     Done(Done),
+    /// A comparison the server refused, such as on an expired link: the
+    /// file found is kept, with no entry, and an exit-4 reason says so.
+    Unverified,
 }
 
 pub async fn run(
@@ -175,7 +212,20 @@ pub async fn run(
         &mut session.env.stderr,
         std::iter::once(&record),
     );
-    let fetched = fetch(session, case, &record, request, context).await?;
+    // One listener for the whole run; Ctrl-C abandons the file in flight,
+    // whose temporary file is removed, and keeps the files already
+    // published.
+    let interrupt = session.env.interrupt.clone();
+    let mut interrupted: download::Interrupted<'_> = interrupt.wait();
+    // Polled once at once, so that it listens from here on.
+    let fetched = if download::fired(&mut interrupted).await {
+        Fetched {
+            interrupted: true,
+            ..Fetched::default()
+        }
+    } else {
+        fetch(session, case, &record, request, context, &mut interrupted).await?
+    };
     // An add's local file names come from the tenant's, so its JSON paths go
     // under `localPath`, which `--wrap-untrusted` wraps; other actions keep
     // `path`.
@@ -194,26 +244,43 @@ pub async fn run(
 }
 
 /// What `fetch` wrote, and why the download is incomplete, if it is.
+#[derive(Default)]
 pub struct Fetched {
     pub done: Vec<Done>,
     /// Exit-4 reasons: the operation did not succeed, or a file cannot be
     /// downloaded.
     pub reasons: Vec<Value>,
+    /// Each file found at its target that the server's refusal left
+    /// unchecked (`Plan::Unverified`), as its position and the number of
+    /// files to download.
+    pub unverified: Vec<(usize, usize)>,
     /// Ctrl-C stopped it; the files already published are kept.
     pub interrupted: bool,
 }
 
 /// Downloads the files of `record`, a finished operation of `case` read
 /// just before, as `request` asks, printing nothing but notices.
+///
+/// `interrupted` is the caller's Ctrl-C listener, kept for its whole run,
+/// so that a Ctrl-C between two fetches, or after one, is not lost.
 pub async fn fetch(
     session: &mut Session<'_>,
     case: CaseId,
     record: &crate::model::wire::OperationRecord,
     request: &Request,
     context: &Context,
+    interrupted: &mut download::Interrupted<'_>,
 ) -> Result<Fetched> {
     let detail = record.detail();
     let export_detail = matches!(detail, Some(OperationDetail::SearchExport(_)));
+    // An add's `size` is not its file's length (Observed, PR 10.2), so an
+    // operation whose action and type disagree about being an add, or an
+    // add whose type is missing or not recognised, cannot say how its
+    // files are to be checked.
+    let add_detail = matches!(detail, Some(OperationDetail::AddToReviewSet(_)));
+    if add_detail != super::review_set_write::is_add(record) {
+        return Err(PurviewError::FileNotDownloadable(MIXED_ADD.to_owned()));
+    }
     let files: Vec<FileRecord> = detail
         .as_ref()
         .map(|detail| detail.files().to_vec())
@@ -241,10 +308,9 @@ pub async fn fetch(
         let message = shown(session, reason["message"].as_str().unwrap_or_default());
         reasons.push(json!({"code": reason["code"], "message": message}));
     }
-    // An add's `size` is not its file's length (Observed, PR 10.2), so the
-    // download is checked against Content-Length and the size limits alone.
-    let size_is_length = !(super::review_set_write::is_add(record)
-        && matches!(detail, Some(OperationDetail::AddToReviewSet(_))));
+    // An add's file is checked against Content-Length and the size limits
+    // alone.
+    let size_is_length = !add_detail;
     let candidates = downloadable(
         context.client.rule(),
         &session.env.redactor,
@@ -265,9 +331,8 @@ pub async fn fetch(
             );
         }
         return Ok(Fetched {
-            done: Vec::new(),
             reasons,
-            interrupted: false,
+            ..Fetched::default()
         });
     }
     // A known size over the limit is refused before anything is written.
@@ -335,74 +400,143 @@ pub async fn fetch(
         action,
     };
     let now = session.env.clock.now();
+    let planner = Planner {
+        dir: &dir,
+        ids: &ids,
+        overwrite: request.overwrite,
+        limits: context.limits,
+        of: candidates.len(),
+        faults: &context.faults,
+    };
     let mut plans = Vec::new();
-    let mut recovered = false;
-    for (file, name) in candidates {
-        let plan = plan(
-            &dir,
-            &manifest,
-            &ids,
-            (file, name),
-            request.overwrite,
-            context.limits.max_size,
-        )?;
-        if let Plan::Done(done) = &plan {
-            if done.status == Status::Recovered {
-                manifest.record(entry(&ids, done, &now, true));
-                recovered = true;
-            }
+    for (index, (file, name)) in candidates.into_iter().enumerate() {
+        plans.push(planner.plan(&manifest, index + 1, file, name)?);
+        // Planning reads every reused file whole; a Ctrl-C meanwhile stops
+        // the run before the next file is planned or any request is made,
+        // so a later file's refusal cannot hide it.
+        if download::fired(interrupted).await {
+            return Ok(stopped_with(plans, reasons, Vec::new()));
         }
-        plans.push(plan);
     }
-    if recovered {
+    // Files found with no entry that can be trusted are compared with a
+    // fresh download first, so that a refusal comes before any new file is
+    // published.
+    let mut unsaved = false;
+    let mut stopped = false;
+    let mut unverified = Vec::new();
+    for plan in &mut plans {
+        let Plan::Compare {
+            file,
+            name,
+            position,
+        } = plan
+        else {
+            continue;
+        };
+        let target = Target {
+            dir: &dir,
+            name,
+            position: *position,
+            of: planner.of,
+            rerun,
+        };
+        let compared = compare(session, context, file, &target, interrupted).await;
+        let found = match compared {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                stopped = true;
+                break;
+            }
+            Err(error) if error.is_file_link_refused() => {
+                // The server refused the comparison's download, as it does
+                // once the links have expired: the file found cannot be
+                // checked. It is kept, loses any entry that reaches it, and
+                // the other files are still handled.
+                let stale = owners(&dir, &manifest, name);
+                if !stale.is_empty() {
+                    manifest
+                        .files
+                        .retain(|entry| !stale.contains(&entry.file_name));
+                    unsaved = true;
+                }
+                let reason = unverified_reason(&error, *position, planner.of);
+                let _ = writeln!(
+                    session.env.stderr,
+                    "warning: {}",
+                    reason["message"].as_str().unwrap_or_default()
+                );
+                reasons.push(reason);
+                unverified.push((*position, planner.of));
+                *plan = Plan::Unverified;
+                continue;
+            }
+            Err(error) => {
+                // A file shown to differ from the server's loses any entry
+                // that reaches it, so that no reader takes it for this
+                // file. The files already matched stay recorded, so that
+                // the next run does not download them again. The refusal is
+                // what the command reports, even if that write fails too.
+                let mut dirty = unsaved;
+                if error.metadata().0 == "TargetExists" {
+                    let stale = owners(&dir, &manifest, name);
+                    dirty |= !stale.is_empty();
+                    manifest
+                        .files
+                        .retain(|entry| !stale.contains(&entry.file_name));
+                }
+                if dirty {
+                    let _ = save_manifest(&manifest, &dir, session, context, Saving::Recovered);
+                }
+                return Err(error);
+            }
+        };
+        manifest.record(entry(&ids, &found, &now, Recovery::Compared));
+        unsaved = true;
+        *plan = Plan::Done(found);
+    }
+    if unsaved {
         save_manifest(&manifest, &dir, session, context, Saving::Recovered)?;
     }
-    // One listener for the whole run; Ctrl-C abandons the file in flight,
-    // whose temporary file is removed, and keeps the files already
-    // published.
-    let interrupt = session.env.interrupt.clone();
-    let mut interrupted: download::Interrupted<'_> = interrupt.wait();
+    if stopped {
+        // Ctrl-C during a comparison: the files already verified or
+        // recovered are listed, and nothing new was published.
+        return Ok(stopped_with(plans, reasons, unverified));
+    }
     let mut done = Vec::new();
-    let fetches = plans
-        .iter()
-        .filter(|plan| matches!(plan, Plan::Fetch { .. }))
-        .count();
-    let mut fetch = 0;
     for plan in plans {
-        let (file, name, replace) = match plan {
+        let (file, name, replace, position) = match plan {
             Plan::Done(finished) => {
                 done.push(finished);
                 continue;
             }
+            Plan::Unverified => continue,
+            Plan::Compare { .. } => unreachable!("every comparison was made above"),
             Plan::Fetch {
                 file,
                 name,
                 replace,
-            } => (file, name, replace),
+                position,
+            } => (file, name, replace, position),
         };
         let placement = download::Placement {
             dir: &dir,
             name: &name,
             overwrite: replace,
         };
-        fetch += 1;
-        // Files are named by position: a server name is tenant text.
-        let what = format!("downloading file {fetch} of {fetches}");
-        let context_for = |error: PurviewError| {
-            let error = match error {
-                PurviewError::DownloadBadRequest { .. } => {
-                    PurviewError::DownloadBadRequest { rerun }
-                }
-                other => other,
-            };
-            error.context(what.clone())
+        let target = Target {
+            dir: &dir,
+            name: &name,
+            position,
+            of: planner.of,
+            rerun,
         };
+        let context_for = |error: PurviewError| target.located(error, "downloading");
         let staged = download::stage(
             &context.client,
             &file,
             &placement,
             context.limits,
-            &mut interrupted,
+            interrupted,
             &context.faults,
             &mut session.env.stderr,
         )
@@ -412,6 +546,7 @@ pub async fn fetch(
             return Ok(Fetched {
                 done,
                 reasons,
+                unverified,
                 interrupted: true,
             });
         };
@@ -421,52 +556,183 @@ pub async fn fetch(
             bytes: staged.bytes,
             sha256: staged.sha256.clone(),
             declared_size: file.declared_size,
+            position,
+            of: planner.of,
             status: Status::Downloaded,
         };
-        let recorded = entry(&ids, &finished, &session.env.clock.now(), false);
+        let recorded = entry(&ids, &finished, &session.env.clock.now(), Recovery::None);
+        let saving = Saving::AfterPublishing {
+            file: position,
+            of: planner.of,
+        };
         if replace {
-            // Written ahead: the manifest names the replacement, and no
-            // longer the file it replaces (under this name or another for
-            // the same file), before the rename. If the manifest cannot be
-            // written, nothing is replaced; if the rename fails, the entry's
-            // hash does not match the old file, so no later run takes it
-            // for this one.
+            // Written ahead: the manifest no longer names the file being
+            // replaced (under this name or another for the same file)
+            // before the rename, so if the manifest cannot be written,
+            // nothing is replaced. The replacement's entry is written only
+            // after the rename, so if the rename fails, no entry describes
+            // the old file as the new one: it has none, and the next run
+            // compares it with the server's file.
             let replaced = owners(&dir, &manifest, &name);
-            manifest
-                .files
-                .retain(|entry| !replaced.contains(&entry.file_name));
-            manifest.record(recorded);
-            save_manifest(&manifest, &dir, session, context, Saving::BeforeReplacing)?;
-            staged
-                .publish(true, &context.faults, &mut session.env.stderr)
-                .map_err(context_for)?;
-        } else {
-            staged
-                .publish(false, &context.faults, &mut session.env.stderr)
-                .map_err(context_for)?;
-            // A stale entry under another name for the same file, such as
-            // one whose file was deleted by hand, goes too: at most one
-            // entry reaches a file.
-            let stale = owners(&dir, &manifest, &name);
-            manifest
-                .files
-                .retain(|entry| !stale.contains(&entry.file_name));
-            manifest.record(recorded);
-            save_manifest(
-                &manifest,
-                &dir,
-                session,
-                context,
-                Saving::AfterPublishing(&finished.path),
-            )?;
+            if !replaced.is_empty() {
+                manifest
+                    .files
+                    .retain(|entry| !replaced.contains(&entry.file_name));
+                save_manifest(&manifest, &dir, session, context, Saving::BeforeReplacing)?;
+            }
         }
+        staged
+            .publish(replace, &context.faults, &mut session.env.stderr)
+            .map_err(context_for)?;
+        // A stale entry under another name for the same file, such as one
+        // whose file was deleted by hand, goes too: at most one entry
+        // reaches a file.
+        let stale = owners(&dir, &manifest, &name);
+        manifest
+            .files
+            .retain(|entry| !stale.contains(&entry.file_name));
+        manifest.record(recorded);
+        save_manifest(&manifest, &dir, session, context, saving)?;
         done.push(finished);
     }
+    // A Ctrl-C after the last poll, such as during the hashing of files
+    // that were all reused, is not lost.
+    let interrupted = download::fired(interrupted).await;
     Ok(Fetched {
         done,
         reasons,
-        interrupted: false,
+        unverified,
+        interrupted,
     })
+}
+
+/// What a run stopped by Ctrl-C before any fetch gives: the files already
+/// verified or recovered, and nothing new.
+fn stopped_with(plans: Vec<Plan>, reasons: Vec<Value>, unverified: Vec<(usize, usize)>) -> Fetched {
+    let done = plans
+        .into_iter()
+        .filter_map(|plan| match plan {
+            Plan::Done(done) => Some(done),
+            Plan::Fetch { .. } | Plan::Compare { .. } | Plan::Unverified => None,
+        })
+        .collect();
+    Fetched {
+        done,
+        reasons,
+        unverified,
+        interrupted: true,
+    }
+}
+
+/// The exit-4 reason for a file found at its target that the server's
+/// refusal (`error`) left unchecked, by position. The code is the
+/// refusal's, such as `DownloadLinkExpired`.
+fn unverified_reason(error: &PurviewError, position: usize, of: usize) -> Value {
+    json!({
+        "code": error.metadata().0,
+        "message": format!(
+            "file {position} of {of} is already at its target but could not be checked against \
+             the server ({error}); it is kept, with no entry in manifest.json, so no reader \
+             takes it as this operation's file"
+        ),
+    })
+}
+
+/// Where one file goes, and how errors about it name it: by its position
+/// among the files to download, never by its name, which is made from the
+/// tenant's.
+struct Target<'a> {
+    dir: &'a Path,
+    name: &'a str,
+    position: usize,
+    of: usize,
+    /// The command a 400 advises running again, if any.
+    rerun: Option<&'static str>,
+}
+
+impl Target<'_> {
+    fn path(&self) -> PathBuf {
+        self.dir.join(self.name)
+    }
+
+    fn exists(&self) -> PurviewError {
+        PurviewError::TargetExists {
+            file: self.position,
+            of: self.of,
+        }
+    }
+
+    /// `error` with the file's position, and a 400's advice set.
+    fn located(&self, error: PurviewError, doing: &str) -> PurviewError {
+        let error = match error {
+            PurviewError::DownloadBadRequest { .. } => {
+                PurviewError::DownloadBadRequest { rerun: self.rerun }
+            }
+            other => other,
+        };
+        error.context(format!("{doing} file {} of {}", self.position, self.of))
+    }
+}
+
+/// Downloads `file` again into a temporary file and compares it with the
+/// file already at the target, which no trusted entry reaches. The same
+/// length and SHA-256 make it the server's file, recovered; anything else
+/// is `TargetExists`, and the file found is never replaced. The temporary
+/// file is removed either way. `Ok(None)` when Ctrl-C came first.
+async fn compare(
+    session: &mut Session<'_>,
+    context: &Context,
+    file: &DownloadableFile,
+    target: &Target<'_>,
+    interrupted: &mut download::Interrupted<'_>,
+) -> Result<Option<Done>> {
+    let placement = download::Placement {
+        dir: target.dir,
+        name: target.name,
+        overwrite: false,
+    };
+    let staged = download::stage(
+        &context.client,
+        file,
+        &placement,
+        context.limits,
+        interrupted,
+        &context.faults,
+        &mut session.env.stderr,
+    )
+    .await
+    .map_err(|error| target.located(error, "checking against the server"))?;
+    let Some(staged) = staged else {
+        return Ok(None);
+    };
+    let path = target.path();
+    // Read again: the file found must still be a regular file, not a link.
+    let metadata = fs::symlink_metadata(&path)?;
+    if crate::config::is_link_like(&metadata) || !metadata.is_file() {
+        return Err(target.exists());
+    }
+    if let Some(hook) = &context.faults.before_compare_hash {
+        hook(&path);
+    }
+    let (bytes, sha256) = digest_file(&path)?;
+    if bytes != staged.bytes || sha256 != staged.sha256 {
+        return Err(target.exists());
+    }
+    // A Ctrl-C during the hash of the file found ends the run here, before
+    // it is recorded. The listener stays ready once fired.
+    if download::fired(interrupted).await {
+        return Ok(None);
+    }
+    Ok(Some(Done {
+        server_name: file.server_name.clone(),
+        path,
+        bytes,
+        sha256,
+        declared_size: file.declared_size,
+        position: target.position,
+        of: target.of,
+        status: Status::Recovered,
+    }))
 }
 
 struct Ids {
@@ -671,95 +937,145 @@ pub(crate) fn same_file(path: &Path, metadata: &fs::Metadata, other: &Path) -> b
     }
 }
 
-/// The plan for one file whose target is `dir/name`; a file found there
-/// that no entry reaches is recovered only up to `max_size` bytes.
-fn plan(
-    dir: &Path,
-    manifest: &Manifest,
-    ids: &Ids,
-    (file, name): (DownloadableFile, String),
+/// What every file's plan shares.
+struct Planner<'a> {
+    dir: &'a Path,
+    ids: &'a Ids,
     overwrite: bool,
-    max_size: u64,
-) -> Result<Plan> {
-    let path = dir.join(&name);
-    let shown_path = || sanitize(&path.display().to_string());
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    limits: Limits,
+    /// How many files are to be downloaded, for the positions errors give.
+    of: usize,
+    faults: &'a DownloadFaults,
+}
+
+impl Planner<'_> {
+    /// The plan for the file at `position` whose target is `dir/name`,
+    /// made without any request. A file found there is reused only when
+    /// an entry of this operation's file and action reaches it and still
+    /// matches it; one that no such entry reaches is compared with a fresh
+    /// download (`Plan::Compare`) unless a local check already shows it
+    /// cannot be the server's file.
+    fn plan(
+        &self,
+        manifest: &Manifest,
+        position: usize,
+        file: DownloadableFile,
+        name: String,
+    ) -> Result<Plan> {
+        let path = self.dir.join(&name);
+        let refused = |why: &str| {
+            PurviewError::message(format!(
+                "file {position} of the {} to download: its target {why}",
+                self.of
+            ))
+        };
+        let exists = || PurviewError::TargetExists {
+            file: position,
+            of: self.of,
+        };
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Plan::Fetch {
+                    file,
+                    name,
+                    replace: self.overwrite,
+                    position,
+                })
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if crate::config::is_link_like(&metadata) {
+            return Err(refused("is a link; refusing to write through it"));
+        }
+        if !metadata.is_file() {
+            return Err(refused("exists and is not a regular file"));
+        }
+        if self.overwrite {
             return Ok(Plan::Fetch {
                 file,
                 name,
-                replace: overwrite,
-            })
+                replace: true,
+                position,
+            });
         }
-        Err(error) => return Err(error.into()),
-    };
-    if crate::config::is_link_like(&metadata) {
-        return Err(PurviewError::message(format!(
-            "{} is a link; refusing to write through it",
-            shown_path()
-        )));
-    }
-    if !metadata.is_file() {
-        return Err(PurviewError::message(format!(
-            "{} exists and is not a regular file",
-            shown_path()
-        )));
-    }
-    if overwrite {
-        return Ok(Plan::Fetch {
-            file,
-            name,
-            replace: true,
-        });
-    }
-    let entry = entry_for(dir, manifest, &name, &metadata);
-    let ours = entry.is_some_and(|entry| {
-        entry.file_name == name
-            && entry.case_id == ids.case.to_string()
-            && entry.operation_id == ids.operation.to_string()
-            && entry.server_file_name == file.server_name
-    });
-    match (entry, ours) {
-        (Some(entry), true) => {
+        let entry = entry_for(self.dir, manifest, &name, &metadata);
+        if let Some(entry) = entry {
+            if !self.of_this_file(entry, &name, &file) {
+                // Another file's entry: never taken over.
+                return Err(exists());
+            }
+            if let Some(hook) = &self.faults.before_reuse_hash {
+                hook(&path);
+            }
             let (bytes, sha256) = digest_file(&path)?;
-            if bytes == entry.size && sha256 == entry.sha256 {
+            if bytes != entry.size || sha256 != entry.sha256 {
+                // Changed since it was recorded.
+                return Err(exists());
+            }
+            if self.reusable(entry, &file) {
                 return Ok(Plan::Done(Done {
                     declared_size: file.declared_size,
                     server_name: file.server_name,
                     path,
                     bytes,
                     sha256,
+                    position,
+                    of: self.of,
                     status: Status::AlreadyDownloaded,
                 }));
             }
         }
-        // A file no entry reaches: verified and recorded, as after a
-        // manifest write that failed. Not for an add's file, whose length
-        // only the server gives: an unrelated zip of the same name would
-        // pass every local check. Never above `max_size`.
-        (None, _) if !file.length_from_server && metadata.len() <= max_size => {
-            let size_ok = file.size.is_none_or(|size| size == metadata.len());
-            if size_ok && check_zip(&path).is_ok() {
-                let (bytes, sha256) = digest_file(&path)?;
-                if file.size.is_none_or(|size| size == bytes) {
-                    return Ok(Plan::Done(Done {
-                        declared_size: file.declared_size,
-                        server_name: file.server_name,
-                        path,
-                        bytes,
-                        sha256,
-                        status: Status::Recovered,
-                    }));
-                }
-            }
+        // Checks that need no request: a file over the cap its download
+        // has, of another length than Graph gives, or that is not a zip
+        // cannot be what a download would write.
+        let cap = if file.length_from_server {
+            self.limits.max_size
+        } else {
+            self.limits.cap(file.size)
+        };
+        let length = metadata.len();
+        if length > cap || file.size.is_some_and(|size| size != length) || check_zip(&path).is_err()
+        {
+            return Err(exists());
         }
-        (None, _) | (Some(_), false) => {}
+        Ok(Plan::Compare {
+            file,
+            name,
+            position,
+        })
     }
-    Err(PurviewError::TargetExists { path: shown_path() })
+
+    /// Whether `entry` records this operation's `file` under `name`.
+    fn of_this_file(&self, entry: &Entry, name: &str, file: &DownloadableFile) -> bool {
+        entry.file_name == name
+            && entry.case_id == self.ids.case.to_string()
+            && entry.operation_id == self.ids.operation.to_string()
+            && entry.server_file_name == file.server_name
+    }
+
+    /// Whether an entry of this file that matches the file on disk may be
+    /// trusted without a request: of this operation's action, of the
+    /// length Graph gives now (when it gives one that is the length), and
+    /// not a recovery that an earlier release made without comparing.
+    fn reusable(&self, entry: &Entry, file: &DownloadableFile) -> bool {
+        entry.action == self.ids.action
+            && file.size.is_none_or(|size| size == entry.size)
+            && (!entry.recovered || entry.compared)
+    }
 }
 
-fn entry(ids: &Ids, done: &Done, now: &chrono::DateTime<chrono::Utc>, recovered: bool) -> Entry {
+/// How a file came to be recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recovery {
+    /// Downloaded by the run that records it.
+    None,
+    /// Found at the target and byte for byte the same as a fresh download.
+    Compared,
+}
+
+fn entry(ids: &Ids, done: &Done, now: &chrono::DateTime<chrono::Utc>, how: Recovery) -> Entry {
+    let recovered = how == Recovery::Compared;
     Entry {
         case_id: ids.case.to_string(),
         operation_id: ids.operation.to_string(),
@@ -774,26 +1090,31 @@ fn entry(ids: &Ids, done: &Done, now: &chrono::DateTime<chrono::Utc>, recovered:
         sha256: done.sha256.clone(),
         downloaded_at: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         recovered,
+        compared: recovered,
         extra: Default::default(),
     }
 }
 
 /// Why the manifest is being saved, for the error if it cannot be.
 #[derive(Debug, Clone, Copy)]
-enum Saving<'a> {
+enum Saving {
     Recovered,
     BeforeReplacing,
-    AfterPublishing(&'a Path),
+    /// After the file at this position was published.
+    AfterPublishing {
+        file: usize,
+        of: usize,
+    },
 }
 
 /// Saves the manifest. After a publication, a failure is
-/// `ManifestWriteFailed`, naming the file that stays.
+/// `ManifestWriteFailed`, naming the file that stays by its position.
 fn save_manifest(
     manifest: &Manifest,
     dir: &Path,
     session: &Session<'_>,
     context: &Context,
-    saving: Saving<'_>,
+    saving: Saving,
 ) -> Result<()> {
     let saved = if context.faults.manifest_write {
         Err(PurviewError::message("the manifest write was made to fail"))
@@ -804,8 +1125,9 @@ fn save_manifest(
         return Ok(());
     };
     Err(match saving {
-        Saving::AfterPublishing(path) => PurviewError::ManifestWriteFailed {
-            path: sanitize(&path.display().to_string()),
+        Saving::AfterPublishing { file, of } => PurviewError::ManifestWriteFailed {
+            file,
+            of,
             reason: sanitize(&error.to_string()),
         },
         Saving::Recovered => error.context("recording recovered files in manifest.json"),

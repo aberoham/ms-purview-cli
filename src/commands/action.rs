@@ -1176,6 +1176,7 @@ fn merged(
     super::download::Fetched {
         done,
         reasons: second.reasons,
+        unverified: second.unverified,
         interrupted: second.interrupted,
     }
 }
@@ -1248,6 +1249,17 @@ pub(crate) fn export_count_notice(
     )
 }
 
+/// Why a downloaded file read by path is not trusted: it no longer has
+/// the length and SHA-256 its download or comparison verified.
+pub(crate) const CHANGED_AFTER_VERIFIED: &str = "a report part changed after it was verified";
+
+/// A report part as verified: its path, length and SHA-256.
+struct Verified<'a> {
+    path: &'a std::path::Path,
+    bytes: u64,
+    sha256: &'a str,
+}
+
 /// An export's counts, read before its items parts are downloaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ExportCount {
@@ -1308,16 +1320,42 @@ impl ExportCount {
             count.set_unknown("no report part was downloaded");
             return count;
         }
-        let mut paths = Vec::with_capacity(names.len());
+        let mut parts = Vec::with_capacity(names.len());
         for name in &names {
             let Some(report) = done.iter().find(|done| done.server_name == *name) else {
                 count.set_unknown("a report part was not downloaded");
                 return count;
             };
-            paths.push(report.path.as_path());
+            parts.push(Verified {
+                path: report.path.as_path(),
+                bytes: report.bytes,
+                sha256: &report.sha256,
+            });
         }
-        count.count_parts(&paths, limits, crate::report::items::DEFAULT_MAX_UNIQUE);
+        count.count_verified(&parts, limits, crate::report::items::DEFAULT_MAX_UNIQUE);
         count
+    }
+
+    /// Counts the report parts as `count_parts` does, then reads each
+    /// again and keeps the counts only when every part still has the
+    /// length and SHA-256 its download or comparison verified. The parts
+    /// are read by path, so a file replaced after it was verified could
+    /// otherwise lend its rows to the item limit.
+    fn count_verified(&mut self, parts: &[Verified<'_>], limits: ReportLimits, max_unique: usize) {
+        let paths: Vec<&std::path::Path> = parts.iter().map(|part| part.path).collect();
+        self.count_parts(&paths, limits, max_unique);
+        let unchanged = parts.iter().all(|part| {
+            crate::download::digest_file(part.path)
+                .is_ok_and(|(bytes, sha256)| bytes == part.bytes && sha256 == part.sha256)
+        });
+        if !unchanged {
+            *self = Self {
+                parts: self.parts,
+                bytes: self.bytes,
+                ..Self::default()
+            };
+            self.set_unknown(CHANGED_AFTER_VERIFIED);
+        }
     }
 
     /// Both counts unknown, for `why`.
@@ -1482,6 +1520,9 @@ pub struct Finished {
     pub evidence: Option<ReportFiles>,
     /// Where the evidence file was written, when one was read.
     pub evidence_path: Option<PathBuf>,
+    /// The evidence file's length and SHA-256 as its download or
+    /// comparison verified them, for a reader that reopens it by path.
+    pub evidence_digest: Option<(u64, String)>,
     /// Why the collection is unchecked, when it is for want of evidence.
     pub evidence_note: Option<String>,
     /// Each file with its path, size, SHA-256 and download status.
@@ -1664,6 +1705,7 @@ impl ActionRun {
         let mut files: Vec<Value> = Vec::new();
         let mut evidence: Option<ReportFiles> = None;
         let mut evidence_path: Option<PathBuf> = None;
+        let mut evidence_digest: Option<(u64, String)> = None;
         let mut evidence_note: Option<String> = None;
         let mut items: Option<Value> = None;
         if self.no_download {
@@ -1698,19 +1740,58 @@ impl ActionRun {
                 },
                 just_submitted: true,
             };
-            let mut fetched = fetch(&mut after.session, case, &record, &request, context).await?;
+            // One Ctrl-C listener across both fetches and the count
+            // between them, so that a Ctrl-C after the report part is
+            // published stops the run before any items part is requested.
+            // It is polled once at once, so that it listens from here even
+            // when every file is reused and nothing else polls it before
+            // the count.
+            let interrupt = after.session.env.interrupt.clone();
+            let mut interrupted: crate::download::Interrupted<'_> = interrupt.wait();
+            let mut fetched = if crate::download::fired(&mut interrupted).await {
+                super::download::Fetched {
+                    interrupted: true,
+                    ..super::download::Fetched::default()
+                }
+            } else {
+                fetch(
+                    &mut after.session,
+                    case,
+                    &record,
+                    &request,
+                    context,
+                    &mut interrupted,
+                )
+                .await?
+            };
             if let (Some(gate), false) = (&self.gate, fetched.interrupted) {
+                if let (Some(hook), Some(first)) =
+                    (&context.faults.before_count, fetched.done.first())
+                {
+                    hook(&first.path);
+                }
                 let counted = ExportCount::of(&record, &fetched.done, limits);
+                if crate::download::fired(&mut interrupted).await {
+                    fetched.interrupted = true;
+                }
                 let command = download_command(after, case, &operation, &self.out);
                 let log = &mut after.session.env.stderr;
                 let _ = writeln!(log, "{}", counted.line(&operation));
                 match gate.refusal(&counted) {
+                    _ if fetched.interrupted => {}
                     // Nothing past the report part: no second fetch.
                     None if counted.parts == 0 => items = Some(counted.to_json(gate, false)),
                     None => {
                         request.keep = super::download::Keep::Every;
-                        let second =
-                            fetch(&mut after.session, case, &record, &request, context).await?;
+                        let second = fetch(
+                            &mut after.session,
+                            case,
+                            &record,
+                            &request,
+                            context,
+                            &mut interrupted,
+                        )
+                        .await?;
                         fetched = merged(fetched, second);
                         let every = items_parts_done(&record, &fetched.done);
                         items = Some(counted.to_json(gate, every && !fetched.interrupted));
@@ -1776,9 +1857,15 @@ impl ActionRun {
                 };
                 if evidence.is_none() && evidence_names.contains(&done.server_name) {
                     match ReportFiles::read_for(&done.path, limits, evidence_of) {
+                        // Read by path, so a file replaced since it was
+                        // verified is not evidence.
+                        Ok(read) if read.has_evidence_for(evidence_of) && !done.unchanged() => {
+                            evidence_note = Some(CHANGED_AFTER_VERIFIED.into());
+                        }
                         Ok(read) if read.has_evidence_for(evidence_of) => {
                             evidence = Some(read);
                             evidence_path = Some(done.path.clone());
+                            evidence_digest = Some((done.bytes, done.sha256.clone()));
                             // A note about an earlier file no longer
                             // explains the collection.
                             evidence_note = None;
@@ -1856,6 +1943,7 @@ impl ActionRun {
             record,
             evidence,
             evidence_path,
+            evidence_digest,
             evidence_note,
             files,
             reasons,
@@ -2121,6 +2209,32 @@ mod tests {
 
     fn limits() -> ReportLimits {
         ReportLimits::from_config(&Default::default()).unwrap()
+    }
+
+    #[test]
+    fn a_part_that_changed_after_it_was_verified_leaves_the_count_unknown() {
+        let part = report_part(&[("a", "IPM.Note"), ("b", "IPM.Note")]);
+        let (bytes, sha256) = crate::download::digest_file(part.path()).unwrap();
+        let verified = |sha256| Verified {
+            path: part.path(),
+            bytes,
+            sha256,
+        };
+        let mut count = ExportCount::default();
+        count.count_verified(&[verified(&sha256)], limits(), 10);
+        assert_eq!(count.items, Some(2));
+        let mut count = ExportCount {
+            parts: 1,
+            ..ExportCount::default()
+        };
+        count.count_verified(&[verified("00")], limits(), 10);
+        assert_eq!(count.items, None);
+        assert_eq!(count.unique, None);
+        assert_eq!(count.parts, 1);
+        assert_eq!(
+            count.why.as_deref(),
+            Some("a report part changed after it was verified")
+        );
     }
 
     #[test]

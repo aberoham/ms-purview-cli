@@ -1035,3 +1035,76 @@ async fn the_pst_refusal_names_every_msg_reader_and_export_create_format_msg() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_uncompared_recovered_entry_does_not_name_the_part() {
+    // Recorded by an earlier release without a check against the server.
+    let dir = tempfile::tempdir().unwrap();
+    let saved = items_zip(dir.path(), "saved.zip", &[1]);
+    let size = std::fs::metadata(&saved).unwrap().len();
+    manifest(dir.path(), "saved.zip", PART, size);
+    let path_of = dir.path().join("manifest.json");
+    let mut recorded: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path_of).unwrap()).unwrap();
+    recorded["files"][0]["recovered"] = serde_json::json!(true);
+    std::fs::write(&path_of, recorded.to_string()).unwrap();
+    let run = run(dir.path(), &["export", "index", path(&saved)]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.records()[0]["part"], "saved.zip");
+    assert!(
+        run.stderr
+            .contains("was recovered by an earlier release without a check against the server"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("download links are live") && run.stderr.contains("read as given"),
+        "{}",
+        run.stderr
+    );
+    // Compared, it names the part.
+    recorded["files"][0]["compared"] = serde_json::json!(true);
+    std::fs::write(&path_of, recorded.to_string()).unwrap();
+    let run = self::run(dir.path(), &["export", "index", path(&saved)]).await;
+    assert_eq!(run.records()[0]["part"], PART);
+}
+
+/// An entry not trusted to name the part, because an earlier release
+/// recovered it without a check or its size differs, still ties the part
+/// to its operation's part of PST files, so the part is refused.
+#[tokio::test]
+async fn an_untrusted_entry_still_refuses_the_items_part_of_a_pst_export() {
+    const CASE: &str = "00000000-0000-4000-8000-000000000001";
+    const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
+    const PST_PART: &str = "PSTs.001.export_2026_07_01_0900Z.zip";
+    let refused = vec![(1, Value::from("PstPart"), true); 2];
+    let transcript = (
+        "Exchange/alex@contoso.example/TeamsMessagesData/item.html".to_owned(),
+        b"<html></html>".to_vec(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let part = zip_at(&dir.path().join(PART), std::slice::from_ref(&transcript));
+    let size = std::fs::metadata(&part).unwrap().len();
+    for (recovered, recorded_size) in [(true, size), (false, size + 1)] {
+        manifest_of(
+            dir.path(),
+            &[
+                (CASE, OP, PART, PART, recorded_size),
+                (CASE, OP, PST_PART, PST_PART, 10),
+            ],
+        );
+        let path_of = dir.path().join("manifest.json");
+        let mut recorded: Value =
+            serde_json::from_slice(&std::fs::read(&path_of).unwrap()).unwrap();
+        recorded["files"][0]["recovered"] = Value::from(recovered);
+        std::fs::write(&path_of, recorded.to_string()).unwrap();
+        let outcomes = both(dir.path(), &[path(&part)]).await;
+        // The stderr warning about the entry comes with the refusal.
+        let codes: Vec<(i32, Value)> = outcomes
+            .into_iter()
+            .map(|(code, error, _)| (code, error))
+            .collect();
+        let expected: Vec<(i32, Value)> = refused.iter().map(|(c, e, _)| (*c, e.clone())).collect();
+        assert_eq!(codes, expected, "recovered {recovered}");
+    }
+}

@@ -391,10 +391,9 @@ impl DownloadClient {
         // 206's Content-Length describes a part.
         if status != StatusCode::OK {
             self.record(&current, Some((status, &headers, 0)), None, log);
-            return Err(PurviewError::message(format!(
-                "the download service answered HTTP {}",
-                status.as_u16()
-            )));
+            return Err(PurviewError::DownloadAnswered {
+                status: status.as_u16(),
+            });
         }
         let declared = response.content_length();
         // An add's file takes Content-Length as its length, when the server
@@ -550,6 +549,20 @@ pub struct DownloadFaults {
     /// Called with the final path when a file has been fetched, before its
     /// zip check.
     pub before_zip_check: Option<PathHook>,
+    /// Called with the path of a file found at a target, just before its
+    /// SHA-256 is read for the comparison with a fresh download.
+    pub before_compare_hash: Option<PathHook>,
+    /// Called with the path of a file a manifest entry reaches, just
+    /// before its SHA-256 is read to decide whether it is reused.
+    pub before_reuse_hash: Option<PathHook>,
+    /// Called with the final path just after a file is published.
+    pub after_publish: Option<PathHook>,
+    /// Called with the first report part's path just before an export's
+    /// items are counted.
+    pub before_count: Option<PathHook>,
+    /// Called with the report's path just before `report --profile`
+    /// profiles it.
+    pub before_profile: Option<PathHook>,
     /// Makes every manifest write after a publication fail.
     pub manifest_write: bool,
     /// Makes publishing by hard link fail as on a file system without
@@ -563,6 +576,11 @@ impl std::fmt::Debug for DownloadFaults {
             .debug_struct("DownloadFaults")
             .field("before_publish", &self.before_publish.is_some())
             .field("before_zip_check", &self.before_zip_check.is_some())
+            .field("before_compare_hash", &self.before_compare_hash.is_some())
+            .field("before_reuse_hash", &self.before_reuse_hash.is_some())
+            .field("after_publish", &self.after_publish.is_some())
+            .field("before_count", &self.before_count.is_some())
+            .field("before_profile", &self.before_profile.is_some())
             .field("manifest_write", &self.manifest_write)
             .field("no_hard_links", &self.no_hard_links)
             .finish()
@@ -670,12 +688,7 @@ pub async fn stage(
     // A Ctrl-C during the sync or the zip check ends the run here, before
     // anything is published or recorded. The listener stays ready once
     // fired, so this one check sees it.
-    let interrupted_now = tokio::select! {
-        biased;
-        () = interrupted.as_mut() => true,
-        () = std::future::ready(()) => false,
-    };
-    if interrupted_now {
+    if fired(interrupted).await {
         drop(guard);
         return Ok(None);
     }
@@ -685,6 +698,15 @@ pub async fn stage(
         bytes: fetched.bytes,
         sha256: fetched.sha256,
     }))
+}
+
+/// Whether Ctrl-C has come, without waiting for it.
+pub async fn fired(interrupted: &mut Interrupted<'_>) -> bool {
+    tokio::select! {
+        biased;
+        () = interrupted.as_mut() => true,
+        () = std::future::ready(()) => false,
+    }
 }
 
 impl Staged {
@@ -702,12 +724,16 @@ impl Staged {
         if let Some(hook) = &faults.before_publish {
             hook(&self.target);
         }
-        if let Some(left) = publish(self.part, &self.target, overwrite, faults.no_hard_links)? {
+        // The temporary name holds the local name, which is made from the
+        // tenant's, so the warning does not repeat it.
+        if publish(self.part, &self.target, overwrite, faults.no_hard_links)?.is_some() {
             let _ = writeln!(
                 log,
-                "warning: the temporary file {} could not be removed",
-                sanitize(&left.display().to_string())
+                "warning: a temporary .part file in the download directory could not be removed"
             );
+        }
+        if let Some(hook) = &faults.after_publish {
+            hook(&self.target);
         }
         Ok(Published {
             path: self.target,
@@ -820,14 +846,12 @@ fn publish(
     overwrite: bool,
     no_hard_links: bool,
 ) -> Result<Option<PathBuf>> {
-    let shown = || sanitize(&target.display().to_string());
     if overwrite {
         if let Ok(metadata) = fs::symlink_metadata(target) {
             if crate::config::is_link_like(&metadata) {
-                return Err(PurviewError::message(format!(
-                    "{} is a link; refusing to write through it",
-                    shown()
-                )));
+                return Err(PurviewError::message(
+                    "the target is a link; refusing to write through it",
+                ));
             }
         }
         fs::rename(part.path(), target)?;
@@ -846,11 +870,9 @@ fn publish(
             Ok(fs::remove_file(&left).err().map(|_| left))
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(PurviewError::TargetAppeared { path: shown() })
+            Err(PurviewError::TargetAppeared)
         }
-        Err(error) if links_unsupported(&error) => {
-            Err(PurviewError::PublishUnsupported { path: shown() })
-        }
+        Err(error) if links_unsupported(&error) => Err(PurviewError::PublishUnsupported),
         Err(error) => Err(error.into()),
     }
 }

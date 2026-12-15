@@ -587,6 +587,13 @@ async fn check_collection(
         );
     }
     let export = record.action(Source::Single) == Action::ExportResult;
+    // One Ctrl-C listener for every fetch below.
+    let interrupt = session.env.interrupt.clone();
+    let mut interrupted: crate::download::Interrupted<'_> = interrupt.wait();
+    // Polled once at once, so that it listens from here on.
+    if crate::download::fired(&mut interrupted).await {
+        return Ok(None);
+    }
     if names.is_empty() {
         let _ = writeln!(
             session.env.stderr,
@@ -611,26 +618,51 @@ async fn check_collection(
             keep,
             just_submitted: false,
         };
-        let fetched =
-            super::download::fetch(session, case, record, &request, check.download).await?;
+        let fetched = super::download::fetch(
+            session,
+            case,
+            record,
+            &request,
+            check.download,
+            &mut interrupted,
+        )
+        .await?;
         if fetched.interrupted {
             return Ok(None);
         }
         // The file's name is made from the tenant's, so the notice names it
-        // by position and gives the directory, which holds ids only.
-        for (index, done) in fetched.done.iter().enumerate() {
-            let dir = done
-                .path
-                .parent()
-                .map(|dir| dir.display().to_string())
-                .unwrap_or_default();
-            let _ = writeln!(
-                session.env.stderr,
-                "notice: downloaded file {} of the operation ({} bytes) into {}",
-                index + 1,
-                done.bytes,
-                sanitize(&dir)
+        // by the position `fetch` gave it, the one its warnings use, and
+        // gives the directory, which holds ids only. A file left unverified
+        // is listed in its place, so the two cannot be confused.
+        let mut lines: Vec<(usize, String)> = fetched
+            .done
+            .iter()
+            .map(|done| {
+                let dir = done
+                    .path
+                    .parent()
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_default();
+                let line = format!(
+                    "notice: downloaded file {} of {} ({} bytes) into {}",
+                    done.position,
+                    done.of,
+                    done.bytes,
+                    sanitize(&dir)
+                );
+                (done.position, line)
+            })
+            .collect();
+        lines.extend(fetched.unverified.iter().map(|(position, of)| {
+            let line = format!(
+                "notice: file {position} of {of} is unverified: it was not checked against the \
+                 server, has no manifest entry and is not taken as downloaded"
             );
+            (*position, line)
+        }));
+        lines.sort_by_key(|(position, _)| *position);
+        for (_, line) in lines {
+            let _ = writeln!(session.env.stderr, "{line}");
         }
         let _ = writeln!(
             session.env.stderr,
@@ -653,8 +685,15 @@ async fn check_collection(
             just_submitted: false,
         };
         // Its reasons were reported with the listing above.
-        let fetched =
-            super::download::fetch(session, case, record, &request, check.download).await?;
+        let fetched = super::download::fetch(
+            session,
+            case,
+            record,
+            &request,
+            check.download,
+            &mut interrupted,
+        )
+        .await?;
         if fetched.interrupted {
             return Ok(None);
         }
@@ -663,6 +702,15 @@ async fn check_collection(
         fetched_reports.extend(fetched.done);
         for done in &fetched_reports[start..] {
             match crate::report::ReportFiles::read_for(&done.path, check.limits, evidence_of) {
+                // Read by path, so a file replaced since it was verified is
+                // not evidence.
+                Ok(files) if files.has_evidence_for(evidence_of) && !done.unchanged() => {
+                    let _ = writeln!(
+                        session.env.stderr,
+                        "warning: {}",
+                        super::action::CHANGED_AFTER_VERIFIED
+                    );
+                }
                 Ok(files) if files.has_evidence_for(evidence_of) => {
                     super::parse::warn_missing_columns(&mut session.env.stderr, &files);
                     let _ = writeln!(

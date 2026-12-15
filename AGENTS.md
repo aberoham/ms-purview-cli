@@ -380,7 +380,8 @@ run with `python3`.
   review set or search. `operation get` on an add adds `reviewSetId`,
   `searchId` and `relationships` (`shown_relationships`), and `--check`
   downloads its files without reading them, naming each on stderr by
-  position, never by name; its human view shows `createdBy.user.id`.
+  the position `fetch` gave it (`Done::position`, `Fetched::unverified`
+  for a file left unverified, listed in its place), never by name; its human view shows `createdBy.user.id`.
   `download` on an add puts each path under `localPath` in JSON. Every
   fetch of an add's files (`commands::download::fetch`, `size_is_length`
   false only for the add action with add detail) builds each
@@ -389,9 +390,11 @@ run with `python3`.
   is not its file's length (Observed, PR 10.2): `DownloadClient::fetch`
   caps it at Content-Length (else `max_unknown_size`), within
   `max_size`, checks the body against Content-Length and the zip check,
-  and `download`'s JSON adds `declaredSize` and the note; such a file is
-  never recovered from disk without a manifest entry; every other
-  action's files are still compared with Graph's `size`. After an
+  and `download`'s JSON adds `declaredSize` and the note; every other
+  action's files are still compared with Graph's `size`. An operation
+  whose action and type disagree about being an add, or an add whose
+  type is missing or unknown, is refused with `FileNotDownloadable`
+  (`MIXED_ADD`) before planning. After an
   `--after-running` wait, the rest of the plan and the check after
   approval (`WriteCommand::recheck_or_stop`) listen for Ctrl-C, since
   tokio's handler stays installed, and stop with exit 130, nothing sent.
@@ -626,7 +629,8 @@ run with `python3`.
   written as one JSON Lines record (or one `--json` document), exit 4 when
   any item has an error, an item has no report row, or an `--entry` or
   `--immutable-id` matched nothing. Every zip is opened through
-  `export::index::Parts` (part names from `manifest.json`) and checked,
+  `export::index::Parts` (part names from `manifest.json`, never from an
+  uncompared `recovered` entry, which is a warning) and checked,
   and `--report` read whole through `export::index::read_report` under the
   built-in report limits, before anything is written. It is the pipeline
   of `docs/SPEC.md` section 4.11 under `std::thread::scope`, never tokio:
@@ -910,9 +914,30 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   names (section 4.7.1); `src/download/manifest.rs` is `manifest.json`.
   `src/commands/download.rs` holds the directory lock (`DirLock`) from
   reading the manifest to its last write, plans every file before any
-  download request, recovers verified files that no manifest entry
-  reaches (never one over `max_size`, nor an add's file, whose length
-  only the server gives; `DownloadableFile::length_from_server`), exits
+  download request (`Planner::plan`: an entry is reused only when it is
+  of this file and action, matches the file, gives Graph's current
+  `size` when Graph gives the length, and is not an uncompared
+  `recovered` one), then runs `compare` for each file found that no
+  trusted entry reaches and that passes the local checks: it downloads
+  it again to a `.part` file and records the file found (`recovered`,
+  `compared`) only when length and SHA-256 match, else `TargetExists`,
+  never replacing it, and dropping every entry that reached it. A
+  comparison the server refuses with a 4xx other than 401 and 403
+  (`PurviewError::is_file_link_refused`, an expired link among them)
+  leaves the file kept with no entry (`Plan::Unverified`) and an exit-4
+  reason by position, and the other files are still handled. A
+  Ctrl-C during the comparison's hash records nothing
+  (`download::fired`); the listener is polled again after planning and
+  before `fetch` returns, so a Ctrl-C while reused files are hashed is
+  exit 130. The comparisons all run before any new download.
+  `fetch` takes the caller's Ctrl-C listener, so `export create` keeps
+  one across both fetches and the count; readers that reopen a download
+  by path check `Done::unchanged` after reading it (`report --profile`
+  through `Finished::evidence_digest`). Under `--overwrite` the
+  replacement's entry, and the removal of any stale entry reaching the
+  new file, are written only after the rename.
+  `TargetExists` and `ManifestWriteFailed` name a file by its position
+  among the files to download, never by its local name. It exits
   4 when a file cannot be downloaded or the operation did
   not succeed, and 130 on Ctrl-C.
 - `src/trace.rs` is `TraceSink` (`docs/SPEC.md` section 4.9). Only

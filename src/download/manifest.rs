@@ -67,6 +67,12 @@ pub struct Entry {
     /// recorded, rather than downloaded by the run that recorded it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recovered: bool,
+    /// A recovered file that was downloaded again and found byte for byte
+    /// the same (same length and SHA-256). A recovered entry without it,
+    /// written by an earlier release, was never compared with the server's
+    /// file, so it is not reused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compared: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -162,6 +168,7 @@ mod tests {
             sha256: sha.into(),
             downloaded_at: "2026-01-05T09:00:00Z".into(),
             recovered: false,
+            compared: false,
             extra: BTreeMap::new(),
         }
     }

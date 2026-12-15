@@ -1473,3 +1473,36 @@ async fn a_summary_with_conflicting_values_is_not_attributed() {
         .map(|op| op["unmatchedReason"].clone());
     assert_eq!(reason, Some(json!("summaryConflict")));
 }
+
+/// A report recorded as recovered by an earlier release, without a
+/// comparison with the server's file, is not used: the operation is
+/// unmatched with its report unusable, and `--check` is the way on.
+#[tokio::test]
+async fn an_uncompared_recovered_report_is_unusable() {
+    let setup = Setup::new().await;
+    let manifest_path = setup
+        .data_root()
+        .join("cases")
+        .join(CASE)
+        .join(MATCHED)
+        .join("manifest.json");
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["files"][0]["recovered"] = json!(true);
+    std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    mount_case(&setup.harness, page(operations())).await;
+    let run = setup.run(&["--json", "case", "record", CASE]).await;
+    let results = &run.json()["results"];
+    assert_eq!(results["searches"][0]["operations"], json!([]));
+    let unmatched = results["unmatchedOperations"].as_array().unwrap();
+    let op = unmatched
+        .iter()
+        .find(|op| op["id"] == MATCHED)
+        .expect("the operation is unmatched");
+    assert_eq!(op["unmatchedReason"], "localFilesUnusable");
+    assert_eq!(op["local"]["state"], "unusable");
+    assert_eq!(
+        op["local"]["checkCommand"],
+        format!("purview operation get {CASE} {MATCHED} --check")
+    );
+}

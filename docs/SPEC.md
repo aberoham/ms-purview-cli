@@ -1284,14 +1284,26 @@ again, unless `--overwrite` is given. A URL cannot be passed on the command line
   repeat the name.
 - Every file is planned before any download request: its local name (section 4.7.1, made
   across all the operation's files, so `--file` gives the same name a full download does),
-  and whether its target is absent, a verified download (skipped), a file that no manifest
-  entry reaches and that verifies (recorded as `recovered`), or anything else
-  (`TargetExists` without `--overwrite`). An entry reaches a file under its own name or
-  under another name for the same file (`Report.zip` and `report.zip` on a case-insensitive
-  file system), so another operation's file is never recovered as this one's. A link at a
-  target, and a link at any directory of the managed path below the data root, is refused
-  even with `--overwrite`. A known size over `download.max_size` is refused too. Any refusal
-  ends the command before a download request or a download-token refresh.
+  and whether its target is absent, a verified download (skipped), a file to compare with
+  a fresh download (below, recorded as `recovered` when they match), or anything else
+  (`TargetExists` without `--overwrite`). A verified download is a file that an entry of
+  this case, operation, server file name and action reaches, whose length and SHA-256 match
+  the entry, whose recorded length equals Graph's current `size` when Graph gives one that
+  is the file's length (never for an add), and that is not a `recovered` entry without
+  `compared: true`, which an earlier release wrote without comparing. An entry reaches a
+  file under its own name or under another name for the same file (`Report.zip` and
+  `report.zip` on a case-insensitive file system), so another operation's file is never
+  recovered as this one's; an entry of another file, or one whose file has changed, is
+  `TargetExists`. A link at a target, and a link at any directory of the managed path below
+  the data root, is refused even with `--overwrite`. A known size over `download.max_size`
+  is refused too. Any of these refusals ends the command before a download request or a
+  download-token refresh. Every comparison then runs before any new file is downloaded, so
+  a comparison that refuses comes before anything is published. An operation whose
+  `action` and `@odata.type` disagree about being an add to a review set (one says add and
+  the other does not, or the action is missing beside an add's type) is refused with
+  `FileNotDownloadable` before anything is planned, because the two decide whether Graph's
+  `size` is the file's length. An add whose `@odata.type` is missing or not one the tool
+  knows is refused the same way.
 - A command holds an exclusive lock on the directory (`.purview-download.lock`) from
   reading the manifest to its last write, so two commands writing into one directory never
   lose each other's entries. A command waits up to 30 seconds for the lock, then fails.
@@ -1306,11 +1318,13 @@ again, unless `--overwrite` is given. A URL cannot be passed on the command line
   files already published stay recorded, and the next run skips them. A download is not
   retried automatically.
 - Under `--overwrite`, the replacement is fetched and checked first. The manifest is then
-  written ahead of the rename: it names the replacement, with its size and SHA-256, and
-  drops every entry that reaches the target (under its name or another for the same file).
-  If that write fails, nothing is replaced. If the rename fails after it, the entry's hash
-  does not match the file left in place, so no later run takes that file for this
-  operation's. Without `--overwrite`, the file is published first and recorded after.
+  written ahead of the rename without every entry that reaches the target (under its name
+  or another for the same file); if that write fails, nothing is replaced. The
+  replacement's entry is written only after the rename, together with dropping any entry
+  under another name that the new file now answers to (as without `--overwrite`), so a
+  rename that fails leaves the old file with no entry, which the next run compares with the server's file (section 4.7,
+  "Recovery"), and no reader ever finds the old file under the replacement's entry.
+  Without `--overwrite`, the file is published first and recorded after.
 - Ctrl-C ends the run with exit 130: the file in flight is abandoned and its temporary
   file removed, and the files already published are printed, with `"error": {"code":
   "Interrupted", …}` beside `results` under `--json`.
@@ -3495,33 +3509,78 @@ the bytes the service sent.
      the other process's file. A filesystem without hard links gives `PublishUnsupported`,
      naming `--overwrite` as the alternative.
    - **With `--overwrite`:** `std::fs::rename`, which replaces the old file on every
-     platform. The manifest is written first (step 9 before step 8): its entry names the
-     replacement, and every entry that reaches the target is dropped (section 3.5).
-9. Update `manifest.json` atomically (temporary file and rename): after publication by
-   default, before it with `--overwrite`. Each entry records:
+     platform. The manifest is first written without every entry that reaches the target
+     (section 3.5); the replacement's entry is added after the rename (step 9).
+9. Update `manifest.json` atomically (temporary file and rename) after publication. Each
+   entry records:
    - case id, operation id and action;
    - server file name and local file name;
    - size and SHA-256;
    - `downloadedAt`.
 
-   An entry recorded for a file that was already present and verified also has
-   `recovered: true`, and its `downloadedAt` is when it was recorded. The guard verdict
+   An entry recorded for a file that was already present and matched a fresh download
+   (Recovery, below) also has `recovered: true` and `compared: true`, and its
+   `downloadedAt` is when it was recorded. The guard verdict
    of an estimate, and its `--allow-generic` reason when the query needed the override,
    are in its plan only; the manifest does not record them.
 
 **Failures.**
 - Before publication, the temporary file is removed and the final name is left untouched.
 - By default, if publication succeeded but the manifest update failed, the verified file
-  stays. The command exits 1 with `ManifestWriteFailed`, naming the file.
-- With `--overwrite`, a manifest update that fails replaces nothing. A rename that fails
-  after it leaves the old file under an entry whose SHA-256 does not match it, so the next
-  run refuses it with `TargetExists` rather than recording it.
+  stays. The command exits 1 with `ManifestWriteFailed`, naming the file by its position
+  among the files to download. `TargetExists`, `TargetAppeared`, `PublishUnsupported` and
+  the refusal of a link at a target name the file the same way, or not at all, never by
+  its local name, which is made from the tenant's.
+- With `--overwrite`, a manifest update that fails before the rename replaces nothing. A
+  rename that fails leaves the old file with no entry, so the next run compares it with a
+  fresh download and refuses it with `TargetExists` unless the two match. A manifest
+  update that fails after the rename is `ManifestWriteFailed`, as by default.
 - **Recovery:** the next `download` or `--check` in that directory finds, under the local
-  names of the operation's files, files that have no manifest entry. It verifies each one (size when known, central directory, SHA-256) and adds
-  an entry marked `recovered: true`. A file that fails verification is left in place and
-  reported, and is never overwritten without `--overwrite`. A file over
-  `download.max_size` is never recovered, nor an add to a review set's file: only the
-  server gives its length, so any zip of the same name would pass the local checks.
+  names of the operation's files, files that no entry it can trust reaches (no entry, or
+  one of this file that is of another action, of a length other than Graph's current
+  `size`, or an uncompared recovery). A file over the limit its download would have
+  (`download.max_size` for an add's file, else the cap of step 4), of a length other than
+  Graph's `size` when Graph gives one, or whose central directory does not open is
+  `TargetExists` with no request. Every other one is downloaded again into a temporary
+  file, under the usual checks of steps 3 to 7, and the file found is recorded, with
+  `recovered: true` and `compared: true`, only when the two have the same length and
+  SHA-256; otherwise the command refuses with `TargetExists`, and `--overwrite` replaces
+  the file with the new download. This relies on a second download giving the same bytes:
+  Observed for an estimate's and an add's report file (`docs/api-notes.md`, "Downloading a
+  file twice"); Not checked for an export's parts and an item report's file, for which a
+  difference would make recovery refuse. The temporary file is
+  removed either way, and the file found is never replaced without `--overwrite`. This
+  holds for every action, adds included: local checks alone would let an unrelated zip of
+  the same name and length, or any zip when the length is unknown, be recorded as the
+  server's file, and an export's `ItemsGate` would then trust its row counts. A comparison
+  that refuses also drops every entry that reached the file, so no reader takes it for
+  this file. A comparison whose download the server refuses with a 4xx other than 401 and
+  403, such as the 400 of a link that has expired two to three weeks after the operation
+  (Observed, `docs/api-notes.md`), cannot check the file: it is kept, every entry that
+  reached it is dropped, the other files are still compared and downloaded, and the
+  command exits 4 with a reason that names the file by its position and carries the
+  refusal's code (`DownloadLinkExpired`, `DownloadBadRequest` or `CommandFailed`). This
+  matters after an upgrade, when an uncompared recovery an earlier release wrote meets an
+  operation whose links have expired. 401 and 403 refuse the download token, which every
+  file shares, and stay the command's error. `ItemsGate` counts the report parts by path, then reads each part's length
+  and SHA-256 again and treats the count as unknown when any part differs from what its
+  download or comparison verified. The actions and `operation get --check` likewise read
+  a report as evidence only when, after it is read, it still has the length and SHA-256
+  verified (`Done::unchanged`); otherwise the collection is unchecked with the reason "a
+  report part changed after it was verified". `report --profile` checks the same after
+  profiling the report and gives `ProfileUnavailable` with that reason when it changed. A run keeps one Ctrl-C listener across its
+  fetches and the count between them, polled once as soon as it is made (as `download`
+  and `operation get --check` also do), so a Ctrl-C
+  after the report part is published, or during the count of a report part reused from
+  an earlier run, stops `export create` with exit 130 before any items part is requested.
+  A Ctrl-C while planning reads a reused file stops the run before the next file is
+  planned or any request is made, so a later file's planning refusal cannot hide it, and one
+  after the last poll, such as while every file is reused, still exits 130. A swap of a file
+  and its restoration between the read and the hash is not detected: it needs a
+  concurrent writer inside the operator's own data directory during the run. `parse` and `case record`, finding a report through the
+  manifest, skip a `recovered` entry without `compared: true` and say so: the check
+  (`operation get --check` or `download`) needs the operation's download links to be live,
+  and a zip path given directly is read as given.
 - **Status.** Only `200` is a whole file. The tool never asks for a range, so any other
   success, a `206 Partial Content` included, whose `Content-Length` describes a part, is
   refused.
@@ -3613,7 +3672,18 @@ it is. When the report is missing or changed, the message names `purview operati
 fetch an export's items parts too. The other refusals say what is wrong with the
 directory, or to give the path of the file to read. The manifest has no record of the operation's detail,
 so the lookup goes by the recorded action alone. The file's SHA-256 is not checked again;
-`operation get --check` does that.
+`operation get --check` does that. An entry marked `recovered: true` without
+`compared: true`, which an earlier release recorded without checking the file against the
+server (section 4.7, "Recovery"), is never the report: when no other entry is, the
+command refuses with `ReportNotDownloaded` naming `purview operation get <case> <op>
+--check`, which compares the file with a fresh download and records it again. `case
+record` reads the report this way, so such an operation is unmatched with its local
+report `unusable` and that command as `checkCommand`. `export index`, `export read`,
+`export attachment` and `export document` do not take an items part's name from such an
+entry either: the zip's own file name is its part name, with a warning on stderr, as for
+an entry of another size. Such an entry, like one of another size, still ties the zip to
+its case and operation, so a part of PST files of that operation beside it still refuses
+the zip (`PstPart`).
 
 **Several reports as one set.** `parse items` and `parse profile` take `--also <ZIP>`, any
 number of times: each names another item report of the case (a zip or a folder, by path
@@ -6468,7 +6538,7 @@ Each flow runs through `cli::execute_with` against separate mock origins.
    - a file created under the final name by another writer while the download runs is kept,
      and the command gives `TargetAppeared`;
    - a manifest write failure after publication gives `ManifestWriteFailed`, and the next
-     run recovers the entry;
+     run downloads the file again, compares it and records the entry;
    - `operation get --check` followed by `download` fetches the evidence file once.
 7. **POST timeout:** exactly one POST is recorded; the candidate list is printed; exit 1
    with `WriteOutcomeUnknown`. The same holds for 503 with `Retry-After` and for 429.

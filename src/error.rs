@@ -171,14 +171,21 @@ pub enum PurviewError {
     #[error("{}", bad_request_message(*.rerun))]
     DownloadBadRequest { rerun: Option<&'static str> },
 
+    /// The download service answered a file's request with a status that
+    /// is neither 200 nor one of those above. Its code is `CommandFailed`.
+    #[error("the download service answered HTTP {status}")]
+    DownloadAnswered { status: u16 },
+
     /// A download redirected to another origin. `target` is that origin
     /// alone (scheme, host and port), never its path or query.
     #[error("the download service redirected to another origin ({target}); refusing to follow it")]
     CrossOriginRedirect { target: String },
 
     /// A file of the operation that cannot be downloaded: no name, no
-    /// `downloadUrl`, or one the download host rule refuses. The other
-    /// files are still downloaded.
+    /// `downloadUrl`, or one the download host rule refuses; the other
+    /// files are still downloaded. Also the refusal of a whole operation
+    /// whose action and type disagree about being an add to a review set,
+    /// before anything is downloaded.
     #[error("{0}")]
     FileNotDownloadable(String),
 
@@ -211,36 +218,44 @@ pub enum PurviewError {
         notes: Vec<String>,
     },
 
-    /// The target exists and is not a verified download of the file.
+    /// The target exists and is not a verified download of the file. The
+    /// file is named by its position among the files to download: its
+    /// local name is made from the tenant's.
     #[error(
-        "{path} already exists and is not a verified download of this file; pass --overwrite to \
-         replace it"
+        "file {file} of the {of} to download already exists in the download directory and is \
+         not a verified download of it; pass --overwrite to replace it with the server's file"
     )]
-    TargetExists { path: String },
+    TargetExists { file: usize, of: usize },
 
     /// Another writer created the target while the download ran. Its file
     /// is kept.
     #[error(
-        "{path} was created by another writer while the download ran; it was kept, and the \
+        "the file was created by another writer while the download ran; it was kept, and the \
          download was not published"
     )]
-    TargetAppeared { path: String },
+    TargetAppeared,
 
     /// The file system cannot make the hard link that publishing without
     /// replacement needs.
     #[error(
-        "the file system holding {path} does not support hard links, which publishing without \
-         --overwrite needs; pass --overwrite to publish by renaming"
+        "the file system holding the download directory does not support hard links, which \
+         publishing without --overwrite needs; pass --overwrite to publish by renaming"
     )]
-    PublishUnsupported { path: String },
+    PublishUnsupported,
 
     /// The file was published and verified, but the manifest could not be
-    /// updated. The next download in the directory records it.
+    /// updated. The next download in the directory compares it with the
+    /// server's file and records it. Named by position, as `TargetExists`.
     #[error(
-        "{path} was downloaded and verified, but manifest.json could not be updated ({reason}); \
-         the next download in that directory records it"
+        "file {file} of the {of} to download was downloaded and verified, but manifest.json could \
+         not be updated ({reason}); the next download in that directory checks it against the \
+         server and records it, and if that check refuses, --overwrite downloads it again"
     )]
-    ManifestWriteFailed { path: String, reason: String },
+    ManifestWriteFailed {
+        file: usize,
+        of: usize,
+        reason: String,
+    },
 
     /// A stored password entry that its backend cannot decode (on Windows,
     /// a blob that is not UTF-16LE). Kept apart from access failures, so
@@ -603,11 +618,12 @@ impl PurviewError {
             Self::DownloadRefused { status } => ("DownloadRefused", *status),
             Self::DownloadBadRequest { rerun: Some(_) } => ("DownloadLinkExpired", 400),
             Self::DownloadBadRequest { rerun: None } => ("DownloadBadRequest", 400),
+            Self::DownloadAnswered { .. } => ("CommandFailed", 0),
             Self::CrossOriginRedirect { .. } => ("CrossOriginRedirect", 0),
             Self::FileNotDownloadable(_) => ("FileNotDownloadable", 0),
             Self::TargetExists { .. } => ("TargetExists", 0),
-            Self::TargetAppeared { .. } => ("TargetAppeared", 0),
-            Self::PublishUnsupported { .. } => ("PublishUnsupported", 0),
+            Self::TargetAppeared => ("TargetAppeared", 0),
+            Self::PublishUnsupported => ("PublishUnsupported", 0),
             Self::ManifestWriteFailed { .. } => ("ManifestWriteFailed", 0),
             Self::KqlNotUnderstood { .. } | Self::KqlNotUnderstoodMany { .. } => {
                 ("KqlNotUnderstood", 0)
@@ -688,6 +704,19 @@ impl PurviewError {
         match self {
             Self::TokenUnavailable(_) => true,
             Self::Context { source, .. } => source.is_token_unavailable(),
+            _ => false,
+        }
+    }
+
+    /// Whether the download service refused one file's link with a 4xx
+    /// other than 401 and 403, through any context: an expired link
+    /// (`DownloadLinkExpired`) among them. 401 and 403 refuse the download
+    /// token, which every file shares, so they are not one file's.
+    pub fn is_file_link_refused(&self) -> bool {
+        match self {
+            Self::DownloadBadRequest { .. } => true,
+            Self::DownloadAnswered { status } => (400..500).contains(status),
+            Self::Context { source, .. } => source.is_file_link_refused(),
             _ => false,
         }
     }

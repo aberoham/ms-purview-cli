@@ -77,18 +77,24 @@ impl ManualInterrupt {
         self.fired.store(true, std::sync::atomic::Ordering::SeqCst);
         self.notify.notify_waiters();
     }
+
+    /// Wakes only the listeners waiting now, as a real Ctrl-C does: one
+    /// made later never sees it.
+    pub fn pulse(&self) {
+        self.notify.notify_waiters();
+    }
 }
 
 #[async_trait]
 impl Interrupt for ManualInterrupt {
+    /// Ends once `fire` has been called, or when `pulse` wakes it while it
+    /// waits. `Notify` wakes no waiter without a call, so one wake ends it.
     async fn wait(&self) {
-        loop {
-            let notified = self.notify.notified();
-            if self.fired.load(std::sync::atomic::Ordering::SeqCst) {
-                return;
-            }
-            notified.await;
+        let notified = self.notify.notified();
+        if self.fired.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
         }
+        notified.await;
     }
 }
 

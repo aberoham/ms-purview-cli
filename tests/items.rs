@@ -1941,3 +1941,28 @@ async fn two_items_files_of_one_number_are_refused() {
         }
     }
 }
+
+/// A recovery recorded by an earlier release without a comparison with
+/// the server's file is not the operation's report; one with
+/// `compared: true` is.
+#[tokio::test]
+async fn an_uncompared_recovered_entry_is_not_the_downloaded_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = estimate(dir.path());
+    let op_dir = download_of(dir.path(), &zip, "estimate", "Estimate.zip", "Estimate.zip");
+    let path = op_dir.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["files"][0]["recovered"] = serde_json::json!(true);
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let refused = run_in_data(dir.path(), &["--json", "parse", "locations", CASE, OP]).await;
+    assert_eq!(refused.code, 1, "{}", refused.stdout);
+    let document: Value = serde_json::from_str(&refused.stdout).unwrap();
+    let message = document["error"]["message"].as_str().unwrap();
+    assert!(message.contains("without a check against the server"));
+    assert!(message.contains("download links to be live"), "{message}");
+    assert!(message.contains("read as given"), "{message}");
+    manifest["files"][0]["compared"] = serde_json::json!(true);
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let found = run_in_data(dir.path(), &["--json", "parse", "locations", CASE, OP]).await;
+    assert_eq!(found.code, 0, "{}", found.stdout);
+}

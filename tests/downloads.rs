@@ -822,6 +822,7 @@ async fn a_linked_target_is_refused_even_with_overwrite() {
         let run = setup.run(&args).await;
         assert_eq!(run.outcome.exit_code, 1);
         assert!(run.stderr().contains("is a link"), "{}", run.stderr());
+        assert!(!run.stderr().contains("Orders"), "{}", run.stderr());
     }
     assert!(Setup::requests(&setup.alpha).await.is_empty());
     assert_eq!(std::fs::read(&elsewhere).unwrap(), b"keep");
@@ -843,6 +844,7 @@ async fn a_file_another_writer_creates_meanwhile_is_kept() {
         .await;
     assert_eq!(run.outcome.exit_code, 1);
     assert_eq!(run.json()["error"]["code"], "TargetAppeared");
+    assert!(!run.stdout().contains("Orders"), "{}", run.stdout());
     assert_eq!(
         std::fs::read(setup.target_dir().join(NAME)).unwrap(),
         b"theirs"
@@ -869,9 +871,12 @@ async fn a_failed_manifest_write_keeps_the_file_and_the_next_run_recovers_it() {
     let again = setup.run(&["--json", "download", CASE, OP]).await;
     assert_eq!(again.outcome.exit_code, 0, "{}", again.stderr());
     assert_eq!(again.json()["results"][0]["status"], "recovered");
-    assert_eq!(Setup::requests(&setup.alpha).await.len(), 1);
+    // The file found is compared with a fresh download, which is not kept.
+    assert_eq!(Setup::requests(&setup.alpha).await.len(), 2);
+    assert_eq!(entries(&setup.target_dir()), [NAME, "manifest.json"]);
     let recorded = manifest(&setup.target_dir());
     assert_eq!(recorded["files"][0]["recovered"], true);
+    assert_eq!(recorded["files"][0]["compared"], true);
     assert_eq!(recorded["files"][0]["sha256"], sha256(&body));
 }
 
@@ -1329,6 +1334,7 @@ async fn without_hard_links_overwrite_publishes_by_renaming() {
         .await;
     assert_eq!(refused.outcome.exit_code, 1);
     assert_eq!(refused.json()["error"]["code"], "PublishUnsupported");
+    assert!(!refused.stdout().contains("Orders"), "{}", refused.stdout());
     assert_eq!(entries(&setup.target_dir()), Vec::<String>::new());
     let renamed = setup
         .run_with(&["download", CASE, OP, "--overwrite"], no_links)
@@ -1818,4 +1824,605 @@ async fn a_206_partial_answer_is_refused() {
         run.stdout()
     );
     assert_eq!(entries(&setup.target_dir()), Vec::<String>::new());
+}
+
+/// Mounts `record` as the operation, in place of anything mounted.
+async fn mount_record(setup: &Setup, record: Value) {
+    setup.harness.graph.reset().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{CASES}/{CASE}/operations/{OP}")))
+        .respond_with(json_response(200, record))
+        .mount(&setup.harness.graph)
+        .await;
+}
+
+/// Plants `bytes` at the default file's target, with no manifest.
+fn plant(setup: &Setup, bytes: &[u8]) -> PathBuf {
+    std::fs::create_dir_all(setup.target_dir()).unwrap();
+    let target = setup.target_dir().join(NAME);
+    std::fs::write(&target, bytes).unwrap();
+    target
+}
+
+#[tokio::test]
+async fn an_unrelated_zip_of_the_same_length_is_refused_after_a_comparison() {
+    // With Graph's size known and equal to the planted file's, and with it
+    // unknown, every local check passes; only the download tells them apart.
+    let served = zip_bytes("server\n");
+    let planted = zip_bytes("planty\n");
+    assert_eq!(planted.len(), served.len());
+    assert_ne!(planted, served);
+    for size in [served.len() as u64, 0] {
+        let setup = Setup::new().await;
+        setup
+            .operation("succeeded", json!([file(NAME, size, &setup.file_url())]))
+            .await;
+        setup.serve(served.clone()).await;
+        let target = plant(&setup, &planted);
+        let run = setup.run(&["--json", "download", CASE, OP]).await;
+        assert_eq!(run.outcome.exit_code, 1, "{size}: {}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "TargetExists");
+        assert!(!run.stdout().contains("Orders"), "{}", run.stdout());
+        assert_eq!(Setup::requests(&setup.alpha).await.len(), 1, "{size}");
+        assert_eq!(std::fs::read(&target).unwrap(), planted);
+        // No temporary file is left, and nothing is recorded.
+        assert_eq!(entries(&setup.target_dir()), [NAME]);
+    }
+}
+
+#[tokio::test]
+async fn an_identical_unrecorded_file_is_recovered_with_one_request_then_reused() {
+    let body = zip_bytes("same\n");
+    for size in [body.len() as u64, 0] {
+        let setup = Setup::new().await;
+        setup
+            .operation("succeeded", json!([file(NAME, size, &setup.file_url())]))
+            .await;
+        setup.serve(body.clone()).await;
+        plant(&setup, &body);
+        let run = setup.run(&["--json", "download", CASE, OP]).await;
+        assert_eq!(run.outcome.exit_code, 0, "{size}: {}", run.stdout());
+        assert_eq!(run.json()["results"][0]["status"], "recovered");
+        assert_eq!(Setup::requests(&setup.alpha).await.len(), 1);
+        assert_eq!(entries(&setup.target_dir()), [NAME, "manifest.json"]);
+        let recorded = &manifest(&setup.target_dir())["files"][0];
+        assert_eq!(recorded["recovered"], true);
+        assert_eq!(recorded["compared"], true);
+        assert_eq!(recorded["action"], "estimate");
+        let again = setup.run(&["--json", "download", CASE, OP]).await;
+        assert_eq!(again.json()["results"][0]["status"], "alreadyDownloaded");
+        assert_eq!(Setup::requests(&setup.alpha).await.len(), 1);
+    }
+}
+
+/// Downloads the default file once, then rewrites its manifest entry with
+/// `change`.
+async fn recorded_then_changed(setup: &Setup, body: &[u8], change: impl Fn(&mut Value)) {
+    setup.serve(body.to_vec()).await;
+    let first = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(first.outcome.exit_code, 0, "{}", first.stdout());
+    let mut recorded = manifest(&setup.target_dir());
+    change(&mut recorded["files"][0]);
+    std::fs::write(
+        setup.target_dir().join("manifest.json"),
+        serde_json::to_vec(&recorded).unwrap(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_entry_of_another_action_or_an_uncompared_recovery_is_checked_again() {
+    let body = zip_bytes("entry\n");
+    let changes: [fn(&mut Value); 2] = [
+        |entry| entry["action"] = json!("report"),
+        |entry| entry["recovered"] = json!(true),
+    ];
+    for change in changes {
+        let setup = Setup::new().await;
+        setup
+            .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+            .await;
+        recorded_then_changed(&setup, &body, change).await;
+        let run = setup.run(&["--json", "download", CASE, OP]).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+        assert_eq!(run.json()["results"][0]["status"], "recovered");
+        assert_eq!(Setup::requests(&setup.alpha).await.len(), 2);
+        let recorded = &manifest(&setup.target_dir())["files"][0];
+        assert_eq!(recorded["action"], "estimate");
+        assert_eq!(recorded["compared"], true);
+    }
+}
+
+#[tokio::test]
+async fn an_entry_of_another_action_whose_file_differs_from_the_server_s_is_refused() {
+    let setup = Setup::new().await;
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    let body = zip_bytes("first\n");
+    recorded_then_changed(&setup, &body, |entry| entry["action"] = json!("report")).await;
+    setup.alpha.reset().await;
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    setup.serve(zip_bytes("other\n")).await;
+    let run = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "TargetExists");
+    assert_eq!(Setup::requests(&setup.alpha).await.len(), 1);
+    assert_eq!(std::fs::read(setup.target_dir().join(NAME)).unwrap(), body);
+    // The entry the comparison disproved no longer reaches the file.
+    assert_eq!(manifest(&setup.target_dir())["files"], json!([]));
+}
+
+#[tokio::test]
+async fn an_entry_whose_length_is_not_graph_s_size_now_is_refused_without_a_request() {
+    let setup = Setup::new().await;
+    let body = zip_bytes("sized\n");
+    setup
+        .operation(
+            "succeeded",
+            json!([file(NAME, body.len() as u64, &setup.file_url())]),
+        )
+        .await;
+    recorded_then_changed(&setup, &body, |_| {}).await;
+    setup
+        .operation(
+            "succeeded",
+            json!([file(NAME, body.len() as u64 + 1, &setup.file_url())]),
+        )
+        .await;
+    let run = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "TargetExists");
+    assert_eq!(Setup::requests(&setup.alpha).await.len(), 1);
+    assert_eq!(std::fs::read(setup.target_dir().join(NAME)).unwrap(), body);
+}
+
+#[tokio::test]
+async fn an_operation_whose_action_and_type_disagree_about_an_add_is_refused() {
+    let add_type = "#microsoft.graph.security.ediscoveryAddToReviewSetOperation";
+    let mut estimate_as_add = estimate("succeeded", json!([]));
+    estimate_as_add["action"] = json!("addToReviewSet");
+    let mut add_as_estimate = estimate("succeeded", json!([]));
+    add_as_estimate["@odata.type"] = json!(add_type);
+    let mut add_without_action = add_as_estimate.clone();
+    add_without_action.as_object_mut().unwrap().remove("action");
+    // An add whose type is not one the tool knows, or is missing.
+    let mut add_of_unknown_type = estimate_as_add.clone();
+    add_of_unknown_type["@odata.type"] = json!("#microsoft.graph.security.somethingElse");
+    let mut add_without_type = estimate_as_add.clone();
+    add_without_type
+        .as_object_mut()
+        .unwrap()
+        .remove("@odata.type");
+    for mut record in [
+        estimate_as_add,
+        add_as_estimate,
+        add_without_action,
+        add_of_unknown_type,
+        add_without_type,
+    ] {
+        let setup = Setup::new().await;
+        record["reportFileMetadata"] = json!([file(NAME, 0, &setup.file_url())]);
+        mount_record(&setup, record.clone()).await;
+        setup.serve(zip_bytes("x\n")).await;
+        let run = setup.run(&["--json", "download", CASE, OP]).await;
+        assert_eq!(run.outcome.exit_code, 1, "{record}: {}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "FileNotDownloadable", "{record}");
+        assert!(error["message"].as_str().unwrap().contains("disagree"));
+        assert!(Setup::requests(&setup.alpha).await.is_empty());
+        assert_eq!(entries(&setup.target_dir()), Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn target_and_manifest_errors_name_the_file_by_position_only() {
+    let canary = "Canary-Report-7f3e.zip";
+    let setup = Setup::new().await;
+    setup
+        .operation("succeeded", json!([file(canary, 0, &setup.file_url())]))
+        .await;
+    setup.serve(zip_bytes("canary\n")).await;
+    let failed = setup
+        .run_with(&["--json", "download", CASE, OP], |env| {
+            env.download_faults.manifest_write = true;
+        })
+        .await;
+    assert_eq!(failed.json()["error"]["code"], "ManifestWriteFailed");
+    let message = failed.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(message.contains("file 1 of the 1"), "{message}");
+    std::fs::write(setup.target_dir().join(canary), b"not the server's").unwrap();
+    let json = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(json.json()["error"]["code"], "TargetExists");
+    let human = setup.run(&["download", CASE, OP]).await;
+    assert_eq!(human.outcome.exit_code, 1);
+    assert!(
+        human.stderr().contains("file 1 of the 1"),
+        "{}",
+        human.stderr()
+    );
+    for text in [
+        failed.stdout(),
+        failed.stderr(),
+        json.stdout(),
+        json.stderr(),
+        human.stdout(),
+        human.stderr(),
+    ] {
+        assert!(!text.contains("Canary"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn ctrl_c_during_a_comparison_keeps_the_files_recovered_before_it() {
+    let setup = Setup::new().await;
+    let first = zip_bytes("first\n");
+    let second = zip_bytes("second\n");
+    setup.serve(first.clone()).await;
+    Mock::given(method("GET"))
+        .and(path("/second"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(second.clone()))
+        .mount(&setup.alpha)
+        .await;
+    setup
+        .operation(
+            "succeeded",
+            json!([
+                file(NAME, 0, &setup.file_url()),
+                file("Second.zip", 0, &setup.url(&setup.alpha, ALPHA, "/second")),
+            ]),
+        )
+        .await;
+    plant(&setup, &first);
+    std::fs::write(setup.target_dir().join("Second.zip"), &second).unwrap();
+    let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+    let fired = interrupt.clone();
+    let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let run = setup
+        .run_with(&["--json", "download", CASE, OP], |env| {
+            env.interrupt = interrupt.clone();
+            // Ctrl-C arrives during the second comparison's zip check.
+            env.download_faults.before_zip_check = Some(Arc::new(move |_: &Path| {
+                if checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                    fired.fire();
+                }
+            }));
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 130, "{}", run.stdout());
+    let document = run.json();
+    assert_eq!(document["count"], 1);
+    assert_eq!(document["results"][0]["status"], "recovered");
+    assert_eq!(
+        entries(&setup.target_dir()),
+        [NAME, "Second.zip", "manifest.json"]
+    );
+    let recorded = manifest(&setup.target_dir());
+    assert_eq!(recorded["files"].as_array().unwrap().len(), 1);
+    assert_eq!(recorded["files"][0]["fileName"], NAME);
+}
+
+#[tokio::test]
+async fn a_refused_comparison_keeps_the_files_recovered_before_it() {
+    let setup = Setup::new().await;
+    let first = zip_bytes("first\n");
+    setup.serve(first.clone()).await;
+    Mock::given(method("GET"))
+        .and(path("/second"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes("second\n")))
+        .mount(&setup.alpha)
+        .await;
+    setup
+        .operation(
+            "succeeded",
+            json!([
+                file(NAME, 0, &setup.file_url()),
+                file("Second.zip", 0, &setup.url(&setup.alpha, ALPHA, "/second")),
+            ]),
+        )
+        .await;
+    plant(&setup, &first);
+    let other = zip_bytes("others\n");
+    std::fs::write(setup.target_dir().join("Second.zip"), &other).unwrap();
+    let run = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "TargetExists");
+    assert!(run.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("file 2 of the 2"));
+    let recorded = manifest(&setup.target_dir());
+    assert_eq!(recorded["files"].as_array().unwrap().len(), 1);
+    assert_eq!(recorded["files"][0]["fileName"], NAME);
+    assert_eq!(recorded["files"][0]["compared"], true);
+    assert_eq!(
+        std::fs::read(setup.target_dir().join("Second.zip")).unwrap(),
+        other
+    );
+}
+
+#[tokio::test]
+async fn ctrl_c_during_the_hash_of_the_file_found_records_nothing() {
+    let setup = Setup::new().await;
+    let body = zip_bytes("same\n");
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    setup.serve(body.clone()).await;
+    plant(&setup, &body);
+    let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+    let fired = interrupt.clone();
+    let run = setup
+        .run_with(&["--json", "download", CASE, OP], |env| {
+            env.interrupt = interrupt.clone();
+            env.download_faults.before_compare_hash = Some(Arc::new(move |_: &Path| fired.fire()));
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 130, "{}", run.stdout());
+    assert_eq!(run.json()["count"], 0);
+    assert_eq!(entries(&setup.target_dir()), [NAME]);
+}
+
+#[tokio::test]
+async fn an_overwrite_whose_rename_fails_leaves_no_entry_for_the_old_file() {
+    let setup = Setup::new().await;
+    let first = zip_bytes("v1\n");
+    let second = zip_bytes("v2\n");
+    assert_eq!(first.len(), second.len());
+    setup.serve(first.clone()).await;
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    assert_eq!(
+        setup.run(&["download", CASE, OP]).await.outcome.exit_code,
+        0
+    );
+    setup.alpha.reset().await;
+    setup.serve(second.clone()).await;
+    let dir = setup.target_dir();
+    let failed = setup
+        .run_with(&["--json", "download", CASE, OP, "--overwrite"], |env| {
+            // The temporary file goes before the rename, which then fails.
+            env.download_faults.before_publish = Some(Arc::new(move |target: &Path| {
+                for entry in std::fs::read_dir(target.parent().unwrap()).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.extension().is_some_and(|ext| ext == "part") {
+                        std::fs::remove_file(path).unwrap();
+                    }
+                }
+            }));
+        })
+        .await;
+    assert_eq!(failed.outcome.exit_code, 1, "{}", failed.stdout());
+    assert_eq!(std::fs::read(dir.join(NAME)).unwrap(), first);
+    // Neither the old entry nor the replacement's describes the old file.
+    assert_eq!(manifest(&dir)["files"], json!([]));
+    let again = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(again.json()["error"]["code"], "TargetExists");
+}
+
+/// Under `--overwrite`, an entry under another case of the name whose file
+/// was deleted by hand is dropped after the rename when, on a
+/// case-insensitive file system, it reaches the new file.
+#[tokio::test]
+async fn an_overwrite_drops_a_stale_entry_that_reaches_the_new_file() {
+    const OTHER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002";
+    let setup = Setup::new().await;
+    setup.serve(zip_bytes("one\n")).await;
+    Mock::given(method("GET"))
+        .and(path("/second"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes("two\n")))
+        .mount(&setup.alpha)
+        .await;
+    let out = setup.harness.root.path().join("shared");
+    let out_text = out.to_str().unwrap().to_owned();
+    setup
+        .operation(
+            "succeeded",
+            json!([file("Report.zip", 0, &setup.file_url())]),
+        )
+        .await;
+    let second = setup.url(&setup.alpha, ALPHA, "/second");
+    setup
+        .add_operation(OTHER, "succeeded", json!([file("report.zip", 0, &second)]))
+        .await;
+    let first = setup.run(&["download", CASE, OP, "--out", &out_text]).await;
+    assert_eq!(first.outcome.exit_code, 0, "{}", first.stderr());
+    let insensitive = out.join("REPORT.ZIP").exists();
+    std::fs::remove_file(out.join("Report.zip")).unwrap();
+    let replaced = setup
+        .run(&["download", CASE, OTHER, "--out", &out_text, "--overwrite"])
+        .await;
+    assert_eq!(replaced.outcome.exit_code, 0, "{}", replaced.stderr());
+    let files = manifest(&out)["files"].as_array().unwrap().clone();
+    if insensitive {
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0]["operationId"], OTHER);
+    } else {
+        assert_eq!(files.len(), 2, "{files:?}");
+    }
+}
+
+/// A file an earlier release recorded as recovered without comparing,
+/// whose comparison the server refuses, as it does once the links have
+/// expired: the file is kept with no entry, the other file is still
+/// downloaded, and the run exits 4 naming the file by position. A refused
+/// download token stays the command's error.
+#[tokio::test]
+async fn a_refused_comparison_leaves_the_file_unverified_and_the_rest_downloaded() {
+    for (status, code) in [
+        (400, Some("DownloadBadRequest")),
+        (404, Some("CommandFailed")),
+        (410, Some("CommandFailed")),
+        (403, None),
+    ] {
+        let setup = Setup::new().await;
+        let body = zip_bytes("old\n");
+        setup
+            .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+            .await;
+        recorded_then_changed(&setup, &body, |entry| {
+            entry["recovered"] = json!(true);
+            entry.as_object_mut().unwrap().remove("compared");
+        })
+        .await;
+        setup.alpha.reset().await;
+        Mock::given(method("GET"))
+            .and(path(FILE_PATH))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&setup.alpha)
+            .await;
+        let second = zip_bytes("second\n");
+        Mock::given(method("GET"))
+            .and(path("/second"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(second.clone()))
+            .mount(&setup.alpha)
+            .await;
+        setup
+            .operation(
+                "succeeded",
+                json!([
+                    file(NAME, 0, &setup.file_url()),
+                    file("Second.zip", 0, &setup.url(&setup.alpha, ALPHA, "/second")),
+                ]),
+            )
+            .await;
+        let run = setup.run(&["--json", "download", CASE, OP]).await;
+        let dir = setup.target_dir();
+        assert_eq!(std::fs::read(dir.join(NAME)).unwrap(), body, "{status}");
+        let Some(code) = code else {
+            assert_eq!(run.outcome.exit_code, 1, "{status}: {}", run.stdout());
+            assert_eq!(run.json()["error"]["code"], "DownloadRefused");
+            continue;
+        };
+        assert_eq!(run.outcome.exit_code, 4, "{status}: {}", run.stdout());
+        let document = run.json();
+        assert_eq!(document["count"], 1, "{status}");
+        assert_eq!(document["results"][0]["fileName"], "Second.zip");
+        let reasons = document["outcome"]["reasons"].as_array().unwrap();
+        assert_eq!(reasons.len(), 1, "{status}: {reasons:?}");
+        assert_eq!(reasons[0]["code"], code, "{status}");
+        let message = reasons[0]["message"].as_str().unwrap();
+        assert!(message.starts_with("file 1 of 2"), "{message}");
+        assert!(!message.contains(NAME), "{message}");
+        assert!(run.stderr().contains("file 1 of 2"), "{}", run.stderr());
+        assert_eq!(std::fs::read(dir.join("Second.zip")).unwrap(), second);
+        // The old entry is gone; only the new download is recorded.
+        let recorded = manifest(&dir);
+        let files = recorded["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "{status}: {recorded}");
+        assert_eq!(files[0]["fileName"], "Second.zip");
+    }
+}
+
+/// A Ctrl-C while planning reads a reused file stops the run before any
+/// request, with exit 130, whether or not another file is still to fetch.
+#[tokio::test]
+async fn ctrl_c_while_a_reused_file_is_hashed_stops_the_run() {
+    for with_new_file in [false, true] {
+        let setup = Setup::new().await;
+        setup
+            .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+            .await;
+        recorded_then_changed(&setup, &zip_bytes("kept\n"), |_| {}).await;
+        setup.alpha.reset().await;
+        setup.serve(zip_bytes("kept\n")).await;
+        Mock::given(method("GET"))
+            .and(path("/second"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes("second\n")))
+            .mount(&setup.alpha)
+            .await;
+        let mut listed = vec![file(NAME, 0, &setup.file_url())];
+        if with_new_file {
+            listed.push(file(
+                "Second.zip",
+                0,
+                &setup.url(&setup.alpha, ALPHA, "/second"),
+            ));
+        }
+        setup.operation("succeeded", json!(listed)).await;
+        let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+        let fired = interrupt.clone();
+        let run = setup
+            .run_with(&["--json", "download", CASE, OP], |env| {
+                env.interrupt = interrupt.clone();
+                env.download_faults.before_reuse_hash =
+                    Some(Arc::new(move |_: &Path| fired.fire()));
+            })
+            .await;
+        assert_eq!(
+            run.outcome.exit_code,
+            130,
+            "{with_new_file}: {}",
+            run.stdout()
+        );
+        assert!(
+            Setup::requests(&setup.alpha).await.is_empty(),
+            "{with_new_file}"
+        );
+        assert!(!setup.target_dir().join("Second.zip").exists());
+    }
+}
+
+/// A Ctrl-C after the last file is published, when nothing else polls the
+/// listener, still ends the run with exit 130, the file recorded.
+#[tokio::test]
+async fn ctrl_c_after_the_last_file_is_published_exits_130() {
+    let setup = Setup::new().await;
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    setup.serve(zip_bytes("last\n")).await;
+    let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+    let fired = interrupt.clone();
+    let run = setup
+        .run_with(&["--json", "download", CASE, OP], |env| {
+            env.interrupt = interrupt.clone();
+            env.download_faults.after_publish = Some(Arc::new(move |_: &Path| fired.fire()));
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 130, "{}", run.stdout());
+    assert_eq!(run.json()["count"], 1);
+    assert_eq!(manifest(&setup.target_dir())["files"][0]["fileName"], NAME);
+}
+
+/// A Ctrl-C while a reused file is hashed, followed by a later file whose
+/// planning refuses, exits 130 rather than with the later refusal.
+#[tokio::test]
+async fn ctrl_c_while_planning_is_not_hidden_by_a_later_file_s_refusal() {
+    let setup = Setup::new().await;
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    recorded_then_changed(&setup, &zip_bytes("kept\n"), |_| {}).await;
+    setup.alpha.reset().await;
+    setup
+        .operation(
+            "succeeded",
+            json!([
+                file(NAME, 0, &setup.file_url()),
+                file("Second.zip", 0, &setup.url(&setup.alpha, ALPHA, "/second")),
+            ]),
+        )
+        .await;
+    // The second file's target is a directory, which planning refuses.
+    std::fs::create_dir(setup.target_dir().join("Second.zip")).unwrap();
+    let refused = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(refused.outcome.exit_code, 1, "{}", refused.stdout());
+    let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+    let fired = interrupt.clone();
+    let run = setup
+        .run_with(&["--json", "download", CASE, OP], |env| {
+            env.interrupt = interrupt.clone();
+            env.download_faults.before_reuse_hash = Some(Arc::new(move |_: &Path| fired.fire()));
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 130, "{}", run.stdout());
+    assert_eq!(run.json()["count"], 1);
+    assert!(Setup::requests(&setup.alpha).await.is_empty());
 }

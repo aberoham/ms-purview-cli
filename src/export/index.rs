@@ -274,6 +274,9 @@ pub(crate) struct Parts {
     seen: Vec<Identity>,
     unreadable: bool,
     mismatched: bool,
+    /// An entry recovered by an earlier release without a check against
+    /// the server's file was found, and not trusted.
+    uncompared: bool,
 }
 
 impl Parts {
@@ -314,21 +317,27 @@ impl Parts {
             }
             Ok(manifest) => match entry_for(&dir, &manifest, &file_name, &metadata) {
                 None => file_name,
-                // A replacement whose rename failed leaves an entry that
-                // names another file: its size tells it apart.
-                Some(entry) if entry.size != metadata.len() => {
-                    self.mismatched = true;
-                    file_name
-                }
                 Some(entry) => {
                     // Its operation's own files, as downloaded beside it:
-                    // a part of PST files among them makes it a PST export.
+                    // a part of PST files among them makes it a PST export,
+                    // whether or not the entry is trusted to name the part.
                     in_pst_export = manifest.files.iter().any(|other| {
                         other.case_id == entry.case_id
                             && other.operation_id == entry.operation_id
                             && is_pst_part_name(&other.server_file_name)
                     });
-                    entry.server_file_name.clone()
+                    if entry.size != metadata.len() {
+                        // A replacement whose rename failed leaves an entry
+                        // that names another file: its size tells it apart.
+                        self.mismatched = true;
+                        file_name
+                    } else if entry.recovered && !entry.compared {
+                        // `download` does not reuse such an entry either.
+                        self.uncompared = true;
+                        file_name
+                    } else {
+                        entry.server_file_name.clone()
+                    }
                 }
             },
         };
@@ -358,6 +367,15 @@ impl Parts {
             warnings.push(
                 "a manifest.json entry for an items zip records another size than the file has; \
                  the zip's own file name is used as its part name"
+                    .into(),
+            );
+        }
+        if self.uncompared {
+            warnings.push(
+                "a manifest.json entry for an items zip was recovered by an earlier release \
+                 without a check against the server; the zip's own file name is used as its part \
+                 name; 'purview download <case> <op>' checks it while the operation's download \
+                 links are live, and a zip path given directly is read as given"
                     .into(),
             );
         }

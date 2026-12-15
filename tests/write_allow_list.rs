@@ -46,11 +46,36 @@ fn forbidden_calls() -> Vec<String> {
     ]
 }
 
-/// `.delete(` is also the credential store's method, so it is refused
-/// only in a file that talks HTTP. In `src/graph.rs` the span rule of
-/// `misplaced_calls` judges it instead: one call, in `send_write`.
+/// `.delete(` is refused in every source file. In `src/graph.rs`'s
+/// production code the span rule of `misplaced_calls` judges it instead
+/// (one call, in `send_write`), and the credential store's own method is
+/// exempt only where `store_delete` names it.
 fn forbidden_http_calls() -> Vec<String> {
     vec![[".del", "ete("].concat()]
+}
+
+/// The credential store's `delete`, the one other method of that name:
+/// called on a store (`store`, `self.inner` or `self.0`) in
+/// `src/secrets.rs` or `src/token.rs`, which build no HTTP request. Any
+/// other receiver, or the same receiver in another file, is refused.
+fn store_delete(file: &str, line: &str) -> bool {
+    let store_file = ["secrets.rs", "token.rs"]
+        .iter()
+        .any(|name| Path::new(file).ends_with(Path::new("src").join(name)));
+    let call = &forbidden_http_calls()[0];
+    store_file
+        && !line.contains("reqwest")
+        && line.matches(call.as_str()).count() == 1
+        && ["store", "self.inner", "self.0"].iter().any(|receiver| {
+            line.trim_start()
+                .split(call.as_str())
+                .next()
+                .is_some_and(|before| {
+                    before == *receiver
+                        || before.ends_with(&format!(" {receiver}"))
+                        || before.ends_with(&format!("({receiver}"))
+                })
+        })
 }
 
 /// The upper-case name of the release's method.
@@ -95,7 +120,6 @@ fn word_count(line: &str, word: &str) -> usize {
 }
 
 fn scan(file: &str, text: &str) -> Vec<Finding> {
-    let speaks_http = text.contains("reqwest");
     // The release's name is allowed in the production code of routes.rs
     // only, up to RELEASE_WORDS_ALLOWED times; its unit tests build it.
     let production_lines = if is_routes(file) || is_graph(file) {
@@ -132,7 +156,7 @@ fn scan(file: &str, text: &str) -> Vec<Finding> {
         }
         // In graph.rs's production code the span rule judges the call.
         let judged_elsewhere = is_graph(file) && index < production_lines;
-        if speaks_http && !judged_elsewhere {
+        if !judged_elsewhere && !store_delete(file, line) {
             for call in forbidden_http_calls() {
                 if line.contains(&call) {
                     found(&call);
@@ -211,16 +235,45 @@ fn the_scan_finds_each_forbidden_form() {
     // Not in its unit tests.
     let graph_tests = format!("use reqwest;\n#[cfg(test)]\nmod tests {{\n    c{call}u);\n}}\n");
     assert_eq!(scan(&graph, &graph_tests).len(), 1, "{graph_tests}");
-    // Not methods: other words that contain the letters, and the store's
-    // delete in a file that sends no HTTP.
+    // Not methods: other words that contain the letters.
     for text in [
         format!("OUT{} IN{}", forbidden_words()[1], forbidden_words()[1]),
         format!("{}_X", forbidden_words()[2]),
-        format!("store{}key)", forbidden_http_calls()[0]),
         "client.get(url).send()".to_owned(),
         "client.post(url)".to_owned(),
     ] {
         assert!(scan("sample.rs", &text).is_empty(), "{text}");
+    }
+    // The store's delete is exempt in the store's files only, on a store.
+    let secrets = ["src", "secrets.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    let token = ["src", "token.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    for (file, text) in [
+        (&secrets, format!("    store{call}key)?;")),
+        (&secrets, format!("            self.inner{call}key)")),
+        (&secrets, format!("                self.0{call}key)")),
+        (&token, format!("            self.inner{call}key)")),
+    ] {
+        assert!(scan(file, &text).is_empty(), "{file}: {text}");
+    }
+    // Everywhere else, whether or not the file names reqwest: a child
+    // module of graph.rs, another receiver in the store's files, and a
+    // store's receiver in any other file.
+    let child = ["src", "graph", "extra.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    for (file, text) in [
+        (&child, format!("        self.http{call}url)")),
+        (&secrets, format!("        self.http{call}url)")),
+        (&secrets, format!("        client{call}url)")),
+        (&token, format!("        reqwest::Client::new(){call}url)")),
+        (
+            &graph,
+            format!("#[cfg(test)]\nmod tests {{\n    store{call}key)\n}}\n"),
+        ),
+        (
+            &"src/commands/sample.rs".to_owned(),
+            format!("    store{call}key)?;"),
+        ),
+    ] {
+        assert_eq!(scan(file, &text).len(), 1, "{file}: {text}");
     }
 }
 

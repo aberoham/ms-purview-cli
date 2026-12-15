@@ -262,7 +262,9 @@ run with `python3`.
   `hold create` does, `SourcesUnverified` included.
 - `src/commands/hold_release.rs` is `hold release` (`docs/SPEC.md`
   sections 3.5 and 6.10, PR 8.3), `HoldRelease`: `plan` needs an active
-  case (`hold_write::active_case`), finds the hold by `--hold-id` with
+  case (`release_case`: a failed case read is `HoldPrecheckFailed`, at the
+  recheck too), refuses a policy whose `isEnabled` is not a boolean or whose
+  `displayName` is neither a string nor `null` (`readable_policy`), finds the hold by `--hold-id` with
   `hold::resolve_hold_listed` (which also returns the case's hold list),
   reads both source lists to their last pages (`HoldPrecheckFailed` by
   code and status for any failure, a broken sign-in kept) and
@@ -275,7 +277,10 @@ run with `python3`.
   `WritePlan::release_hold` with the hold name typed. `recheck` reads the
   case and the hold again and compares the subject and the query check
   (`HoldChanged`); `refusal` drops Graph's message, as `cli`'s
-  `without_release_text` does for an unclear outcome. `applied` gives
+  `without_release_text` does for an unclear outcome; the runner treats a
+  release answered with a success other than 204 as an unclear outcome
+  too. The first hold-list failure gives fixed text, never the `--hold-id`
+  given. `applied` gives
   `deleteAccepted`, `policyGone`, `holdId` and `sources`; `--wait` runs
   `Poller::until_gone` (exit 5 or 130 in the release's own shape, a 403
   or other read failure exit 1), then `close_notice` names `case close`
@@ -572,7 +577,8 @@ run with `python3`.
   after the interval or the `Retry-After`, whichever is longer.
   `Poller::until_gone` is the release's wait: it ends only on 404
   (`GoneEnd::Gone`), continues on 200 and on those transient failures,
-  and ends with any other error.
+  and ends with any other error; `TimedOut` and `Interrupted` carry
+  `present`, true only when the last completed read returned the record.
 - `src/env.rs` defines `Env`: stdout and stderr (each through the
   Redactor), terminal detection, the configuration directory override
   (`PURVIEW_CONFIG_DIR`) and the `PURVIEW_*` variables that give flags their
@@ -1138,8 +1144,8 @@ checks separately, and update `docs/api-notes.md` with what they observed.
 A live check that adds a source does so only to a new search created for the
 check, never to an existing one. A mailbox source replaces the tenant-wide
 mailbox scope (Derived, `docs/api-notes.md` PR 7.0), the Graph v1.0
-documentation lists no call that removes an additional source and the tool
-sends no `DELETE`, and an existing search may be the baseline the check is
+documentation lists no call that removes an additional source and the tool's
+one `DELETE` releases a hold policy only, and an existing search may be the baseline the check is
 compared with. Show every write to the
 maintainer as a dry-run plan, and send it only after approval.
 

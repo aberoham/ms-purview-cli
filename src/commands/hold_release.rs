@@ -16,15 +16,13 @@ use serde_json::{json, Value};
 
 use super::case::{failure_text, hold_reads};
 use super::hold::{not_found_listing, resolve_hold_listed};
-use super::hold_write::{
-    active_case, changed_unless_token, hold_get_command, hold_list_command, RELEASE_ADVICE,
-};
+use super::hold_write::{active_case, hold_get_command, hold_list_command, RELEASE_ADVICE};
 use super::operation::shell_word;
 use super::{active_case_line, without_graph_message, Produced, Session};
 use crate::error::{PurviewError, Result};
 use crate::graph::WriteResponse;
 use crate::holds::{self, HoldFound};
-use crate::model::valid::{CaseKey, HoldKey};
+use crate::model::valid::{CaseKey, CaseRef, HoldKey};
 use crate::model::wire::HoldRecord;
 use crate::output::OutputFormat;
 use crate::poll::{elapsed_text, GoneEnd, Poller, Timing};
@@ -130,6 +128,43 @@ fn precheck_failed(what: &str, error: PurviewError) -> PurviewError {
     ))
 }
 
+/// The case `key` names, which must be active (`hold_write::active_case`).
+/// A read of it that fails refuses with `HoldPrecheckFailed` by code and
+/// status, as every other read the release needs does; a case that is not
+/// found or not unique by name, and a broken sign-in, keep their errors.
+async fn release_case(preflight: &mut Preflight<'_>, key: &CaseKey) -> Result<CaseRef> {
+    active_case(preflight, key, "this command releases none of its holds")
+        .await
+        .map_err(|error| match error {
+            error @ (PurviewError::CaseNotActive(_)
+            | PurviewError::CaseNotFound(_)
+            | PurviewError::AmbiguousCase(_)) => error,
+            error => precheck_failed("reading the case", error),
+        })
+}
+
+/// Refuses a policy whose subject would not pin what the plan showed:
+/// `isEnabled` that is not a boolean, or a `displayName` that is neither a
+/// string nor `null`. Either would read the same in a later answer that
+/// changed it, so the digest and the recheck could not tell. A disabled
+/// hold, a name that shows as nothing and a query that cannot be read are
+/// kept: the plan shows them, and the query check warns.
+fn readable_policy(record: &HoldRecord) -> Result<()> {
+    let enabled = matches!(record.raw.get("isEnabled"), Some(Value::Bool(_)));
+    let named = matches!(
+        record.raw.get("displayName"),
+        None | Some(Value::Null | Value::String(_))
+    );
+    if enabled && named {
+        return Ok(());
+    }
+    Err(PurviewError::HoldPrecheckFailed(format!(
+        "the hold's {} cannot be read, so the plan cannot show what would be released; nothing \
+         was sent",
+        if enabled { "displayName" } else { "isEnabled" }
+    )))
+}
+
 /// Finds `hold` in the case's hold list read to its last page, reads it by
 /// that id and reads both source lists to their last pages through paging
 /// links to that list alone. Any read that is denied, malformed or partial
@@ -143,11 +178,11 @@ async fn read_hold(preflight: &mut Preflight<'_>, case: CaseId, hold: &HoldId) -
         .map_err(|error| match error {
             PurviewError::HoldNotFound(_) => not_found_listing(case, &key, &list_command),
             error @ PurviewError::HoldPrecheckFailed(_) => error,
-            error => precheck_failed(
-                &format!("reading hold {hold} or the case's hold list"),
-                error,
-            ),
+            // Fixed text: until the lookup matches, the id is only the
+            // argument as given, which a diagnostic never repeats.
+            error => precheck_failed("reading the case's hold list or the hold", error),
         })?;
+    readable_policy(&record)?;
     let mut lists = Vec::new();
     for (kind, name) in [
         (HoldSources::User, "user sources"),
@@ -274,11 +309,25 @@ fn hold_state(hold: &HoldId, read: &HoldRead, marker: &str, query: &str) -> Valu
         "isEnabled": field("isEnabled"),
         "errors": field("errors"),
         "contentQuery": field("contentQuery"),
+        "keeps": keeps(raw.get("contentQuery")),
         "query": query,
         "marked": marked,
         "scopeEqualsList": scope_equals_list(read),
         "sources": sources,
     })
+}
+
+/// What the hold keeps, in fixed text beside the raw `contentQuery`
+/// (`docs/SPEC.md` section 3.5, "Plan": its query, or "all content"): a
+/// hold with no query, or an empty or blank one, keeps all content in its
+/// sources.
+fn keeps(query: Option<&Value>) -> &'static str {
+    match query {
+        None | Some(Value::Null) => "all content",
+        Some(Value::String(text)) if text.trim().is_empty() => "all content",
+        Some(Value::String(_)) => "what its query matches",
+        Some(_) => "unknown: its query cannot be read",
+    }
 }
 
 /// The case's other holds as one plain preflight line: how many, and the
@@ -360,12 +409,7 @@ impl WriteCommand for HoldRelease {
     }
 
     async fn plan(&mut self, preflight: &mut Preflight<'_>) -> Result<Planned> {
-        let case = active_case(
-            preflight,
-            &self.case,
-            "this command releases none of its holds",
-        )
-        .await?;
+        let case = release_case(preflight, &self.case).await?;
         let read = read_hold(preflight, case.id, &self.hold).await?;
         let hold = self.hold.clone();
         let query = query_check(&read.record);
@@ -435,18 +479,12 @@ impl WriteCommand for HoldRelease {
                  command again to see a new plan"
             ))
         };
-        active_case(
-            preflight,
-            &CaseKey::Id(planned.case),
-            "this command releases none of its holds",
-        )
-        .await
-        .map_err(|error| {
-            changed_unless_token(error, |error| match error {
+        release_case(preflight, &CaseKey::Id(planned.case))
+            .await
+            .map_err(|error| match error {
                 PurviewError::CaseNotActive(_) => changed("the case is no longer active"),
-                error => changed(&format!("the case could not be read again: {error}")),
-            })
-        })?;
+                error => error,
+            })?;
         let read = read_hold(preflight, planned.case, hold)
             .await
             .map_err(|error| match error {
@@ -470,20 +508,19 @@ impl WriteCommand for HoldRelease {
         without_graph_message(error)
     }
 
-    async fn applied(&mut self, after: &mut After<'_>, response: WriteResponse) -> Result<Applied> {
+    async fn applied(
+        &mut self,
+        after: &mut After<'_>,
+        _response: WriteResponse,
+    ) -> Result<Applied> {
         let Some(planned) = self.planned.clone() else {
             return Err(PurviewError::message(
                 "hold release was applied without a plan",
             ));
         };
+        // The runner calls this only after a 204: any other answer is an
+        // unclear outcome there (`cli::run_write`).
         let session = &mut after.session;
-        if response.status != 204 {
-            let _ = writeln!(
-                session.env.stderr,
-                "warning: Graph answered HTTP {}, where 204 is documented (Docs)",
-                response.status
-            );
-        }
         let check = hold_get_command(&session.account.email, planned.case, &planned.hold);
         let gone = match self.wait {
             None => {
@@ -613,8 +650,12 @@ async fn wait_until_gone(
     let waited = clock.elapsed().saturating_sub(started);
     Ok(match end {
         GoneEnd::Gone => Waited::Gone,
-        GoneEnd::TimedOut => Waited::Stopped(release_stopped(session, planned, waited, false)),
-        GoneEnd::Interrupted => Waited::Stopped(release_stopped(session, planned, waited, true)),
+        GoneEnd::TimedOut { present } => {
+            Waited::Stopped(release_stopped(session, planned, waited, false, present))
+        }
+        GoneEnd::Interrupted { present } => {
+            Waited::Stopped(release_stopped(session, planned, waited, true, present))
+        }
     })
 }
 
@@ -625,6 +666,7 @@ fn release_stopped(
     planned: &PlannedRelease,
     waited: Duration,
     interrupted: bool,
+    present: bool,
 ) -> Produced {
     let account = shell_word(&session.account.email);
     let resume = vec![format!(
@@ -637,9 +679,16 @@ fn release_stopped(
     } else {
         (5, "WaitTimeout", "stopped waiting")
     };
+    // "Still read" only when a read returned the policy: a wait whose
+    // reads all failed, or that read nothing, shows nothing either way.
+    let state = if present {
+        "and the policy still read by its id at the last read"
+    } else {
+        "but whether the policy is gone could not be confirmed, because the last read failed or \
+         none completed"
+    };
     let message = format!(
-        "{verb} after {}; the release was accepted, and the policy still read by its id at the \
-         last read",
+        "{verb} after {}; the release was accepted, {state}",
         elapsed_text(waited)
     );
     if session.output.format == OutputFormat::Json {

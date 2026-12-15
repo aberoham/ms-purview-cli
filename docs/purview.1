@@ -1144,7 +1144,12 @@ which matches an id only, in an active case; this releases every mailbox and
 site in it.
 The hold is found in the case's hold list read to its last page and read by
 its id, and its user and site sources are each read to their last page; any
-read that is denied, malformed or partial refuses with
+read of the case or the hold that is denied, malformed or partial, and a
+policy whose
+.Li isEnabled
+is not a boolean or whose
+.Li displayName
+is neither a string nor null, refuses with
 .Li HoldPrecheckFailed ,
 by error code and HTTP status only, and a scope that cannot be established
 refuses with
@@ -1155,7 +1160,10 @@ in its description is shown for information only.
 The plan shows the hold's name, description, status,
 .Li isEnabled ,
 .Li errors ,
-.Li contentQuery ,
+.Li contentQuery
+with
+.Li keeps
+.Pq Li all content No for a hold with no query, or an empty one ,
 every source with its kind, position,
 .Li holdStatus
 and address or site address, whether the scope equals the hold list in the
@@ -1220,9 +1228,9 @@ query check, refuses with
 and sends nothing.
 Graph offers no conditional delete, so a source added after that read is
 released too.
-The request is sent once and never retried; an unclear outcome reads the
-policy once by its id, reports it as still present, no longer read, or
-unknown, and exits 1 with
+The request is sent once and never retried; an unclear outcome, or a success
+other than the documented HTTP 204, reads the policy once by its id, reports
+it as still present, no longer read, or unknown, and exits 1 with
 .Li WriteOutcomeUnknown .
 The result is
 .Li deleteAccepted ,
@@ -1255,7 +1263,9 @@ At the deadline the command exits 5, and after Ctrl-C 130, with
 .Li elapsedSeconds
 and a
 .Li resume
-command.
+command; the message says the policy still read by its id only when the last
+read returned it, and otherwise that whether it is gone could not be
+confirmed.
 .It Fl -wait-timeout Ar DUR
 How long to wait; default 15m, at most 24h.
 Requires

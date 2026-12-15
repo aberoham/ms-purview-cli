@@ -235,10 +235,12 @@ impl Poller<'_> {
 pub enum GoneEnd {
     /// A read answered 404: the record can no longer be read by its id.
     Gone,
-    /// The deadline passed first.
-    TimedOut,
-    /// Ctrl-C.
-    Interrupted,
+    /// The deadline passed first. `present` is true only when the last
+    /// read that completed returned the record; false when every read
+    /// failed transiently, the last one did, or none completed.
+    TimedOut { present: bool },
+    /// Ctrl-C, with `present` as for `TimedOut`.
+    Interrupted { present: bool },
 }
 
 impl Poller<'_> {
@@ -264,30 +266,38 @@ impl Poller<'_> {
         let query = Query::new();
         let interrupted = self.interrupt.wait();
         tokio::pin!(interrupted);
+        let mut present = false;
         loop {
             let Some(remaining) = deadline
                 .checked_sub(self.clock.elapsed())
                 .filter(|left| !left.is_zero())
             else {
-                return Ok(GoneEnd::TimedOut);
+                return Ok(GoneEnd::TimedOut { present });
             };
             let read = tokio::select! {
                 biased;
-                () = &mut interrupted => return Ok(GoneEnd::Interrupted),
+                () = &mut interrupted => return Ok(GoneEnd::Interrupted { present }),
                 read = tokio::time::timeout(remaining, self.graph.get(route, &query, log)) => read,
             };
             let Ok(read) = read else {
-                return Ok(GoneEnd::TimedOut);
+                return Ok(GoneEnd::TimedOut { present });
             };
-            if self.clock.elapsed() >= deadline {
-                return Ok(GoneEnd::TimedOut);
-            }
             let waited = self.clock.elapsed().saturating_sub(started);
             let mut asked: Option<Duration> = None;
             match read {
-                Ok(_) => progress(waited, log),
+                Ok(_) => {
+                    present = true;
+                    if self.clock.elapsed() >= deadline {
+                        return Ok(GoneEnd::TimedOut { present });
+                    }
+                    progress(waited, log);
+                }
                 Err(error) if error.graph_status() == Some(404) => return Ok(GoneEnd::Gone),
                 Err(error) if error.is_transient_graph_failure() => {
+                    present = false;
+                    if self.clock.elapsed() >= deadline {
+                        return Ok(GoneEnd::TimedOut { present });
+                    }
                     asked = error.retry_after();
                     // The code and status only: Graph's message can quote
                     // the record's text.
@@ -315,11 +325,11 @@ impl Poller<'_> {
                 .checked_sub(self.clock.elapsed())
                 .filter(|left| !left.is_zero())
             else {
-                return Ok(GoneEnd::TimedOut);
+                return Ok(GoneEnd::TimedOut { present });
             };
             tokio::select! {
                 biased;
-                () = &mut interrupted => return Ok(GoneEnd::Interrupted),
+                () = &mut interrupted => return Ok(GoneEnd::Interrupted { present }),
                 () = self.clock.sleep(pause.min(remaining)) => {}
             }
         }

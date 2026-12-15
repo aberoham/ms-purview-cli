@@ -3062,9 +3062,9 @@ object id; `DirectoryKey` is a full address or a GUID, one path segment). They n
 delegated permission `User.Read.All` (Docs; Observed). `ReadRoute::Groups` and
 `ReadRoute::Group` read the groups collection by mail and a single group by id with
 `GroupMember.Read.All` (Docs). No custodian or non-custodial route exists, and
-no `PATCH`, `PUT` or `DELETE`. The hold routes are `CreateHold` and
-`AddHoldUserSource` (PR 8.2, below) and the reads `LegalHolds`, `LegalHold`
-and `LegalHoldSources`.
+no `PATCH` or `PUT`; the one `DELETE` is `ReleaseHold`. The hold routes are
+`CreateHold` and `AddHoldUserSource` (PR 8.2, below), `ReleaseHold` (PR 8.3) and
+the reads `LegalHolds`, `LegalHold` and `LegalHoldSources`.
 
 `ReadRoute`: list and get cases, searches and operations; the search's `custodianSources`,
 `noncustodialSources` and `additionalSources` (Docs, section 6.4); the search's
@@ -3074,8 +3074,10 @@ and `LegalHoldSources`.
 
 `GraphClient` has two request methods: `get(ReadRoute)` (from PR 1.3) and
 `send_write(ApprovedWrite)` (from PR 2.1, together with its argument type). A unit test
-asserts that `WriteRoute::all()` equals the table above, with the hold routes built so far. No `PATCH`, `PUT` or
-`DELETE` exists anywhere in the crate; a test scans the source tree for those method names.
+asserts that `WriteRoute::all()` equals the table above, with the hold routes built so far. No `PATCH` or `PUT`
+exists anywhere in the crate, and `DELETE` only in the production code of `src/routes.rs`
+for `ReleaseHold`, with its one call in `send_write`; a test scans the source tree for
+those method names.
 Adding a write needs a reviewed design, a change to that test and an update to
 `docs/safety.md`.
 
@@ -5318,8 +5320,8 @@ values; `"0"` appears only in the documentation's example answers (Docs), so rea
 not on hold is Derived. The action preflight refuses a source whose `holdStatus` is anything
 else (section 6.4). The portal's Hold policies tab is still to be checked live. The Graph
 v1.0 documentation lists and adds additional sources but removes only custodian and
-non-custodial ones (Docs), and the tool sends no `DELETE`, so its recovery from a wrong
-source is a new search.
+non-custodial ones (Docs), and the tool's one `DELETE` releases a hold policy only, so its
+recovery from a wrong source is a new search.
 
 Built in PR 8.2: section 6.10 replaces the second bullet's rule for holds.
 Create plans other than `hold create` and `hold source add` keep "Places no hold".
@@ -6111,8 +6113,8 @@ tests/fixtures/exchanges/          estimate-flow, report-flow, export-flow, toke
   - the Redactor replaces live secrets and JSON Web Tokens.
 - **`Location`:** key form and path form, mixed case, a wrong case id, a foreign host and a
   malformed operation id each give the expected result or error.
-- **Routes:** `WriteRoute::all()` equals the nine pairs; the source scan finds no
-  `PATCH`/`PUT`/`DELETE`.
+- **Routes:** `WriteRoute::all()` equals the ten pairs (nine POSTs and the release); the
+  source scan finds no `PATCH`/`PUT`, and `DELETE` only where section 4.3 allows it.
 - **Model:**
   - placeholder date and seven-digit fractions;
   - size 0, negative and fractional counts;

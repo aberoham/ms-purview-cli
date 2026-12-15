@@ -985,3 +985,266 @@ async fn the_plan_for_a_person_is_sanitised_and_its_urls_redacted() {
         assert!(writes(&harness).await.is_empty(), "{case}");
     }
 }
+
+#[tokio::test]
+async fn a_policy_without_a_readable_enabled_state_or_name_is_refused() {
+    for (key, value) in [
+        ("isEnabled", Value::Null),
+        ("isEnabled", json!("true")),
+        ("displayName", json!(7)),
+        ("displayName", json!(["canary-name"])),
+    ] {
+        // At the plan.
+        let harness = signed_in().await;
+        let mut record = policy();
+        record[key] = value.clone();
+        ready(
+            &harness,
+            record.clone(),
+            Vec::new(),
+            vec![user_source(ALEX, "applied")],
+            ResponseTemplate::new(204),
+        )
+        .await;
+        let run = harness.run(&release(&["--json", "--dry-run"])).await;
+        assert_eq!(run.outcome.exit_code, 1, "{key}: {}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "HoldPrecheckFailed", "{key}");
+        assert!(
+            error["message"].as_str().unwrap().contains(key),
+            "{key}: {error}"
+        );
+        assert!(!run.stdout().contains("canary-name"));
+
+        // At the recheck: the plan read a whole policy, the recheck not.
+        let harness = signed_in().await;
+        get_first(&harness, &hold_path(""), json_response(200, policy()), 1, 1).await;
+        ready(
+            &harness,
+            record,
+            Vec::new(),
+            vec![user_source(ALEX, "applied")],
+            ResponseTemplate::new(204),
+        )
+        .await;
+        let (run, _) = at_a_terminal(&harness, &[], &[HOLD_NAME]).await;
+        assert_eq!(run.outcome.exit_code, 1, "{key}: {}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "HoldPrecheckFailed", "{key}");
+        assert!(writes(&harness).await.is_empty(), "{key}");
+    }
+    // A disabled hold is still released.
+    let harness = signed_in().await;
+    let mut record = policy();
+    record["isEnabled"] = json!(false);
+    ready(
+        &harness,
+        record,
+        Vec::new(),
+        vec![user_source(ALEX, "applied")],
+        ResponseTemplate::new(204),
+    )
+    .await;
+    let (run, _) = at_a_terminal(&harness, &[], &[HOLD_NAME]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(writes(&harness).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_hold_list_read_that_fails_never_repeats_the_hold_id_given() {
+    let given = "canary-hold-id-given";
+    for json_output in [true, false] {
+        let harness = signed_in().await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}"),
+            graph_fixture("case-get.json", &harness.graph.uri()),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path(holds_path()))
+            .respond_with(json_response(
+                403,
+                json!({"error": {"code": "Forbidden", "message": "x"}}),
+            ))
+            .mount(&harness.graph)
+            .await;
+        let mut args = vec!["hold", "release", CASE, "--hold-id", given, "--dry-run"];
+        if json_output {
+            args.push("--json");
+        }
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
+        let shown = format!("{}{}", run.stdout(), run.stderr());
+        assert!(shown.contains("reading the case's hold list"), "{shown}");
+        assert!(shown.contains("Forbidden"), "{shown}");
+        assert!(!shown.contains(given), "json {json_output}: {shown}");
+    }
+}
+
+#[tokio::test]
+async fn a_case_that_cannot_be_read_refuses_by_code_and_status() {
+    let failure = || {
+        json_response(
+            403,
+            json!({"error": {"code": "Forbidden", "message": "canary-graph-message"}}),
+        )
+    };
+    // At the plan.
+    let harness = signed_in().await;
+    get_first(&harness, &format!("{CASES}/{CASE}"), failure(), 10, 1).await;
+    standard(&harness).await;
+    let run = harness.run(&release(&["--json", "--dry-run"])).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "HoldPrecheckFailed");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("Forbidden, HTTP 403"));
+    assert!(!run.stdout().contains("canary-graph-message"));
+    // At the recheck: the same refusal, nothing sent.
+    let harness = signed_in().await;
+    get_first(
+        &harness,
+        &format!("{CASES}/{CASE}"),
+        json_response(200, graph_fixture("case-get.json", &harness.graph.uri())),
+        1,
+        1,
+    )
+    .await;
+    get_first(&harness, &format!("{CASES}/{CASE}"), failure(), 10, 2).await;
+    standard(&harness).await;
+    let (run, _) = at_a_terminal(&harness, &[], &[HOLD_NAME]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "HoldPrecheckFailed");
+    assert!(!run.stdout().contains("canary-graph-message"));
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_stopped_wait_says_the_policy_still_read_only_when_a_read_returned_it() {
+    for (reads_return_it, interrupted) in
+        [(true, false), (false, false), (true, true), (false, true)]
+    {
+        let harness = signed_in().await;
+        let digest = {
+            let dry = signed_in().await;
+            standard(&dry).await;
+            dry_run_digest(&dry).await
+        };
+        // The plan's and the recheck's reads find the policy; every read of
+        // the wait then fails transiently, or finds it.
+        get_first(&harness, &hold_path(""), json_response(200, policy()), 2, 1).await;
+        if !reads_return_it {
+            let down = json!({"error": {"code": "ServiceUnavailable", "message": "x"}});
+            get_first(&harness, &hold_path(""), json_response(503, down), 1000, 2).await;
+        }
+        standard(&harness).await;
+        let args = release(&[
+            "--json",
+            "--yes",
+            "--expect-digest",
+            &digest,
+            "--wait",
+            "--wait-timeout",
+            "1m",
+            "--poll-interval",
+            "10s",
+        ]);
+        let run = if interrupted {
+            // Fired before the wait, Ctrl-C ends it before any read.
+            let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+            interrupt.fire();
+            harness
+                .run_with(&args, |env, _| env.interrupt = interrupt.clone())
+                .await
+        } else {
+            harness.run(&args).await
+        };
+        let case = format!("returned {reads_return_it}, interrupted {interrupted}");
+        assert_eq!(
+            run.outcome.exit_code,
+            if interrupted { 130 } else { 5 },
+            "{case}: {}",
+            run.stdout()
+        );
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        let still = message.contains("still read by its id");
+        let unconfirmed = message.contains("could not be confirmed");
+        // Ctrl-C fired before the wait reads nothing, so nothing is known.
+        let expect_still = reads_return_it && !interrupted;
+        assert_eq!(still, expect_still, "{case}: {message}");
+        assert_eq!(unconfirmed, !expect_still, "{case}: {message}");
+        assert!(
+            message.contains("the release was accepted"),
+            "{case}: {message}"
+        );
+        assert_eq!(writes(&harness).await.len(), 1, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_success_other_than_204_is_an_unclear_outcome_read_once() {
+    for status in [200u16, 202] {
+        let harness = signed_in().await;
+        let digest = {
+            let dry = signed_in().await;
+            standard(&dry).await;
+            dry_run_digest(&dry).await
+        };
+        ready(
+            &harness,
+            policy(),
+            Vec::new(),
+            vec![user_source(ALEX, "applied")],
+            ResponseTemplate::new(status),
+        )
+        .await;
+        let run = harness
+            .run(&release(&[
+                "--json",
+                "--yes",
+                "--expect-digest",
+                &digest,
+                "--wait",
+            ]))
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{status}: {}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "WriteOutcomeUnknown", "{status}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(&format!("HTTP {status}")), "{message}");
+        assert!(message.contains("is still present"), "{message}");
+        assert_eq!(writes(&harness).await.len(), 1, "{status}");
+        // The plan's read, the recheck's, and the one read after.
+        assert_eq!(hold_reads(&harness).await, 3, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn the_plan_says_what_the_hold_keeps() {
+    for (query, keeps) in [
+        (json!(""), "all content"),
+        (Value::Null, "all content"),
+        (json!("   "), "all content"),
+        (json!("sent>=2025-01-01"), "what its query matches"),
+        (json!(3), "unknown: its query cannot be read"),
+    ] {
+        let harness = signed_in().await;
+        let mut record = policy();
+        record["contentQuery"] = query.clone();
+        ready(
+            &harness,
+            record,
+            Vec::new(),
+            vec![user_source(ALEX, "applied")],
+            ResponseTemplate::new(204),
+        )
+        .await;
+        let run = harness.run(&release(&["--json", "--dry-run"])).await;
+        assert_eq!(run.outcome.exit_code, 0, "{query}: {}", run.stderr());
+        let state = &run.json()["results"]["plan"]["preflight"][1];
+        assert_eq!(state["keeps"], keeps, "{query}");
+        assert_eq!(state["contentQuery"], query, "{query}");
+    }
+}

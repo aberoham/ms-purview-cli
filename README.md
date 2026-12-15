@@ -96,7 +96,7 @@ Design rules enforced in code by the write commands:
 
 Protections active today:
 
-- **Graph origin and redirects:** Microsoft Graph requests, paging links included, go only to `https://graph.microsoft.com:443` below `/v1.0/`, with redirects disabled. A test fails the build if `PATCH`, `PUT` or `DELETE` appears in the source.
+- **Graph origin and redirects:** Microsoft Graph requests, paging links included, go only to `https://graph.microsoft.com:443` below `/v1.0/`, with redirects disabled. A test fails the build if `PATCH` or `PUT` appears in the source, or if `DELETE` appears anywhere but the one route that releases a hold policy.
 - **Query guard (`purview kql`):** a tenant-wide query must be narrowed in every branch by a specific term or a `participants:` restriction on a full address; syntax outside a small KQL subset is refused. `search create`, `estimate`, `report` and `export create` all run the guard; on a search over named sources, the generic-term rule does not apply. See [docs/safety.md](docs/safety.md).
 - **Download origin:** the download token goes only to the one `https` Purview download host on port 443 that each file names, never with the Graph token; a redirect to any other origin is refused without contacting it.
 - **Credential storage:** tokens persist only in the operating system's credential store (macOS Keychain, Windows Credential Manager or Linux kernel keyring). `config.json` and account files hold no secrets.

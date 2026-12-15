@@ -1334,7 +1334,7 @@ impl HoldNow {
 
 /// A failed read after approval as `HoldChanged` (through `changed`),
 /// except a broken sign-in, through any context, which stays the error.
-pub(crate) fn changed_unless_token(
+fn changed_unless_token(
     error: PurviewError,
     changed: impl FnOnce(PurviewError) -> PurviewError,
 ) -> PurviewError {

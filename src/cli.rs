@@ -4876,6 +4876,25 @@ async fn run_write(
                 let sent = graph.send_write(request, &mut env.stderr).await;
                 if created.is_none() {
                     created = Some(match sent {
+                        // Graph documents 204 for the release (Docs). Any
+                        // other success is not that answer, so it is
+                        // treated as an unclear outcome: one read, never a
+                        // second request.
+                        Ok((_, response)) if release && response.status != 204 => {
+                            let error = PurviewError::WriteOutcomeUnknown {
+                                reason: format!(
+                                    "Graph answered HTTP {} to the release, where 204 is \
+                                     documented, so whether it was applied is not known",
+                                    response.status
+                                ),
+                                candidates: Vec::new(),
+                                notes: Vec::new(),
+                            };
+                            return Err(unclear_write(
+                                error, command, graph, account, env, globals,
+                            )
+                            .await);
+                        }
                         Ok(sent) => sent,
                         Err(error) => {
                             // A command may tell one refusal apart, such as

@@ -685,7 +685,8 @@ The hold is then read by its id, and an answer with another id is refused.
 
 - One hold per run, in an active case.
 - Preflight reads the case, the hold and both of its source lists to their last pages, and
-  establishes everything the hold covers: each mailbox's address and included sources (with
+  refuses with `HoldPrecheckFailed` when a read fails or the policy's `isEnabled` or
+  `displayName` cannot be read. It establishes everything the hold covers: each mailbox's address and included sources (with
   the OneDrive address when it includes one) and each site's URL. If that cannot be
   established, nothing is sent.
 - The hold's current query is compared with the one its list of intended sources records.
@@ -722,10 +723,13 @@ The hold is then read by its id, and an answer with another id is refused.
   before the plan. Graph offers no conditional delete, so a source added
   after this recheck is released too.
 - The one request is a `DELETE` of the hold policy, sent once and never again. Graph's
-  message about it, which can quote the hold's name, is not shown. `--wait` reads the hold
+  message about it, which can quote the hold's name, is not shown. Graph documents 204;
+  any other success is treated as an unclear outcome. `--wait` reads the hold
   until Graph answers 404, which shows only that the policy no longer reads, not that every
   location has been released; a read with no answer, 429 or a 5xx continues the wait, and
-  any other failed read ends it with exit 1, since the state is then unknown. An unclear
+  any other failed read ends it with exit 1, since the state is then unknown. At the
+  deadline or on Ctrl-C the message says the policy still read only when the last read
+  returned it. An unclear
   outcome reads the hold once, reports it as still present, no longer read, or unknown, and
   fails with `WriteOutcomeUnknown`. Afterwards, only when complete reads show the case with
   no hold, custodian or non-custodial source left does a notice suggest `case close`, which

@@ -249,12 +249,14 @@ async fn export_attachment_writes_an_image_named_from_the_entry() {
 
 /// One case of `export_attachment_writes_every_kind_and_warns`: the
 /// attachment, the written file's suffix after `-attachment-<index>`, the
-/// `type`, and whether `activeKind` is set.
+/// `type`, whether `activeKind` is set, and whether the extension was left
+/// off because a folder view acts on the kind merely by showing it.
 struct Case {
     attachment: Props,
     suffix: &'static str,
     kind: Option<&'static str>,
     active: bool,
+    folder: bool,
 }
 
 fn case(attachment: Props, suffix: &'static str, kind: Option<&'static str>, active: bool) -> Case {
@@ -263,6 +265,19 @@ fn case(attachment: Props, suffix: &'static str, kind: Option<&'static str>, act
         suffix,
         kind,
         active,
+        folder: false,
+    }
+}
+
+/// A shortcut or a search or library description whose bytes are not
+/// recognised: written with no extension, flagged, and said so.
+fn folder_case(attachment: Props) -> Case {
+    Case {
+        attachment,
+        suffix: "",
+        kind: None,
+        active: true,
+        folder: true,
     }
 }
 
@@ -320,12 +335,8 @@ async fn export_attachment_writes_every_kind_and_warns() {
             None,
             true,
         ),
-        case(
-            attachment("Report.lnk", b"L\0\0\0\x01\x14\x02\0"),
-            ".lnk",
-            None,
-            true,
-        ),
+        // A binary shortcut is written with no extension.
+        folder_case(attachment("Report.lnk", b"L\0\0\0\x01\x14\x02\0")),
         // A legacy Office file can hold macros.
         case(attachment("old-plan.doc", OLE), ".doc", None, true),
         // A shortcut whose bytes are text is written as .txt, and its own
@@ -358,7 +369,14 @@ async fn export_attachment_writes_every_kind_and_warns() {
             true,
         ),
         // An extension outside the narrow rule is not kept, and still flags.
-        case(attachment("find.searchConnector-ms", OLE), "", None, true),
+        folder_case(attachment("find.searchConnector-ms", OLE)),
+        // A shortcut named with a trailing dot and space, and a binary
+        // property list named as a Finder location, have no extension.
+        folder_case(attachment("x.url. ", b"\0\x01 shortcut bytes")),
+        folder_case(attachment(
+            "Places.WEBLOC",
+            b"bplist00\xd1\x01\x02SURL\x08\x0b",
+        )),
         // A script is written as .txt and flagged by its own extension.
         case(
             attachment("run.sh", b"#!/bin/sh\necho hello\n"),
@@ -447,7 +465,14 @@ async fn export_attachment_writes_every_kind_and_warns() {
             case.active,
             "{index}: {warnings:?}"
         );
+        let folder_warning = "acts when a folder view merely shows it";
+        assert_eq!(
+            warnings.iter().any(|w| w.contains(folder_warning)),
+            case.folder,
+            "{index}: {warnings:?}"
+        );
         let expected = match (case.kind, case.suffix) {
+            _ if case.folder => Some(folder_warning),
             (Some(_), _) => None,
             (None, "") => Some("written with no extension"),
             (None, _) => Some("may not match its content"),
@@ -466,7 +491,9 @@ async fn export_attachment_writes_every_kind_and_warns() {
         }
         // The sender's name is never repeated outside attachmentName.
         assert!(!stderr.contains("find."), "{index}: {stderr}");
-        assert!(!stderr.contains("Report.lnk"), "{index}: {stderr}");
+        for name in ["Report", "Places", "WEBLOC", "x.url"] {
+            assert!(!stderr.contains(name), "{index}: {stderr}");
+        }
         assert!(results["caution"].as_str().unwrap().contains(".library-ms"));
     }
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), cases.len());

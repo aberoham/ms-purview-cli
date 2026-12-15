@@ -8,8 +8,10 @@
 //! observed a dot and the file's extension (Observed, PR 7.0). The file is
 //! named from the entry alone, never from the document's own name in the
 //! report: `<32 hex>.<extension>` when the extension is 1 to 16 ASCII
-//! letters and digits, else `<32 hex>` alone, which the result says
-//! (`extensionKept`). It is created new in an existing directory that is
+//! letters and digits and not a shortcut's or a search or library
+//! description's (`untrusted_file::acts_when_shown_in_folder`), which a
+//! folder view acts on merely by showing them, else `<32 hex>` alone,
+//! which the result says (`extensionKept`). It is created new in an existing directory that is
 //! not a link, with mode 0600 on Unix and, on Windows, the permissions
 //! `--out` gives it; an existing file is never replaced. Its bytes are
 //! written as the export holds them, whatever they are: documents are
@@ -35,7 +37,8 @@ use crate::error::{PurviewError, Result};
 use crate::export::attachment::{checked_out, hex, pdf_markers, write_new};
 use crate::export::join::{document_extension, document_file_name};
 use crate::export::untrusted_file::{
-    self, acts_when_shown, mark_origin, origin_mark_warning, ACTIVE_KIND_WARNING,
+    self, acts_when_shown, acts_when_shown_in_folder, mark_origin, origin_mark_warning,
+    ACTIVE_KIND_WARNING, FOLDER_KIND_WARNING,
 };
 use crate::output::{sanitize, OutputFormat, OutputOptions};
 use crate::zipread::{ZipLimits, ZipReader, EXPORT_ZIP_ENTRIES, MAX_RATIO};
@@ -106,9 +109,13 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &DocumentRequest) -> 
     let pdf = bytes.starts_with(b"%PDF-");
     let markers = if pdf { pdf_markers(&bytes) } else { Vec::new() };
     let caution = caution(pdf, &markers);
-    let active_kind = document_extension(&request.entry).is_some_and(|ext| acts_when_shown(&ext));
+    let extension = document_extension(&request.entry);
+    let active_kind = extension.as_deref().is_some_and(acts_when_shown);
+    let folder_kind = extension.as_deref().is_some_and(acts_when_shown_in_folder);
     let mut warnings = Vec::new();
-    if !extension_kept {
+    if folder_kind {
+        warnings.push(FOLDER_KIND_WARNING.to_owned());
+    } else if !extension_kept {
         warnings.push(
             "the entry's extension is not 1 to 16 letters and digits, so the file is named by \
              its 32 hexadecimal digits alone"

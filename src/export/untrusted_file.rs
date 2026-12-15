@@ -11,28 +11,24 @@
 //! attribute, which Gatekeeper and Launch Services read (Assumption). Linux has
 //! no common marker, so nothing is set there. A marker that cannot be set
 //! is reported and never undoes the file.
+//!
+//! Shortcuts and search or library descriptions act when a folder view
+//! merely shows them, which the marker does not stop, so both commands
+//! write a file of those kinds (`acts_when_shown_in_folder`) with no
+//! extension and say so (`FOLDER_KIND_WARNING`).
 
 use std::path::Path;
 
 use serde_json::{json, Value};
 
-/// The extensions of kinds that can act when merely shown in a file
-/// browser, or when opened: shortcuts and search or library descriptions
-/// that a folder view resolves, scripts, programs, disk images and
+/// The extensions of kinds that can act when opened, beside the shortcuts
+/// and search or library descriptions of `FOLDER_KINDS`, which act when a
+/// folder view merely shows them: scripts, programs, disk images and
 /// Office files that can hold macros, and the web pages, help files,
 /// OneNote files, Office add-ins, databases, remote desktop and registry
 /// files and web queries that render or run code when opened. Lower case,
 /// without the dot.
 const ACTIVE_KINDS: &[&str] = &[
-    // Shortcuts and descriptions a file browser reads to show them.
-    "url",
-    "lnk",
-    "scf",
-    "library-ms",
-    "searchconnector-ms",
-    "desktop",
-    "webloc",
-    "inetloc",
     // Scripts and HTML applications.
     "hta",
     "js",
@@ -130,6 +126,33 @@ const ACTIVE_KINDS: &[&str] = &[
     "iqy",
 ];
 
+/// The extensions of shortcuts and search or library descriptions, which a
+/// folder view reads merely to show them: Windows Explorer resolves a
+/// `.lnk`'s icon path, or the icon file a `.url` or `.scf` names, on
+/// display, which can send an authentication attempt to another computer
+/// with no click (Assumption), and Finder reads a `.webloc` or `.inetloc`
+/// the same way (Assumption). The origin marker does not stop it, so a file
+/// of these kinds is written with no extension. Lower case, without the
+/// dot.
+const FOLDER_KINDS: &[&str] = &[
+    "lnk",
+    "url",
+    "scf",
+    "library-ms",
+    "searchconnector-ms",
+    "desktop",
+    "webloc",
+    "inetloc",
+];
+
+/// The warning for a file written with no extension because its extension
+/// is one of `FOLDER_KINDS`. Fixed text: the extension is the sender's or
+/// the file owner's and is not repeated.
+pub const FOLDER_KIND_WARNING: &str =
+    "the file is written with no extension: by its extension it is a shortcut or a search or \
+     library description, a kind that acts when a folder view merely shows it, even before \
+     anything opens it";
+
 /// The caution every written file carries about these kinds.
 pub const ACTIVE_KINDS_TEXT: &str =
     "some kinds act when a file browser merely shows them or when they are opened: shortcuts \
@@ -214,9 +237,35 @@ pub fn origin_mark_warning(origin_mark: &Value) -> Option<String> {
 /// Whether `extension`, without its dot, in any case, is one of the kinds
 /// that can act when shown or opened.
 pub fn acts_when_shown(extension: &str) -> bool {
-    ACTIVE_KINDS
+    acts_when_shown_in_folder(extension)
+        || ACTIVE_KINDS
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(extension))
+}
+
+/// Whether `extension`, without its dot, in any case and with trailing
+/// dots and white space trimmed, as Windows trims a file name, is one of
+/// the kinds a folder view acts on merely by showing them
+/// (`FOLDER_KINDS`). A file of these kinds is written with no extension.
+pub fn acts_when_shown_in_folder(extension: &str) -> bool {
+    let extension = trim_name_end(extension);
+    FOLDER_KINDS
         .iter()
         .any(|kind| kind.eq_ignore_ascii_case(extension))
+}
+
+/// `name` without the trailing dots and white space that Windows drops
+/// from a file name.
+pub fn trim_name_end(name: &str) -> &str {
+    name.trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+}
+
+/// The last extension of `name`, lower-cased, after trailing dots and
+/// white space are trimmed: what follows the last dot, when that is not
+/// empty. For warnings and the folder-kind check, never for a file name.
+pub fn last_extension(name: &str) -> Option<String> {
+    let (_, extension) = trim_name_end(name).rsplit_once('.')?;
+    (!extension.is_empty()).then(|| extension.to_ascii_lowercase())
 }
 
 /// The marker this platform sets, by name, or `None` where there is none.
@@ -309,6 +358,40 @@ mod tests {
         ] {
             assert!(acts_when_shown(kind), "{kind}");
         }
+    }
+
+    #[test]
+    fn folder_kinds_are_known_in_any_case_after_trimming_and_also_act() {
+        for kind in FOLDER_KINDS {
+            assert!(acts_when_shown_in_folder(kind), "{kind}");
+            assert!(acts_when_shown(kind), "{kind}");
+        }
+        for kind in [
+            "LNK",
+            "Url",
+            "url. ",
+            "lnk..",
+            "webloc \t",
+            "searchConnector-ms",
+            "INETLOC",
+        ] {
+            assert!(acts_when_shown_in_folder(kind), "{kind:?}");
+        }
+        for plain in ["txt", "exe", "html", "lnk2", "ur", "", ".", "desktop.ini"] {
+            assert!(!acts_when_shown_in_folder(plain), "{plain:?}");
+        }
+        // The warning names the kinds generically, never an extension.
+        assert!(!FOLDER_KIND_WARNING.contains(".lnk"));
+    }
+
+    #[test]
+    fn the_last_extension_is_taken_after_trimming() {
+        assert_eq!(last_extension("x.url. "), Some("url".to_owned()));
+        assert_eq!(last_extension("x.old.LNK"), Some("lnk".to_owned()));
+        assert_eq!(last_extension("x.lnk."), Some("lnk".to_owned()));
+        assert_eq!(last_extension("x"), None);
+        assert_eq!(last_extension("x. "), None);
+        assert_eq!(last_extension(""), None);
     }
 
     #[test]

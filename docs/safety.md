@@ -565,7 +565,20 @@ the extension of a kind recognised from the bytes (an image, a PDF or
 plain text, so that script source is written as `.txt`), else the last
 extension of the attachment's name under the same rule, with a warning
 that it may not match the content, else none (`extensionKept: false`).
-The result's `path` can therefore end in an extension the sender chose.
+The result's `path` can therefore end in an extension the sender chose,
+except the eight kinds a folder view acts on merely by showing them:
+`.lnk`, `.url`, `.scf`, `.library-ms`, `.searchConnector-ms`, `.desktop`,
+`.webloc` and `.inetloc`, compared in any case after trailing dots and
+white space are removed. Windows Explorer resolves a `.lnk`'s icon path,
+or the icon file a `.url` or `.scf` names, on display, which can send an
+authentication attempt to another computer with no click (Assumption);
+Finder treats `.webloc` and `.inetloc` the same way (Assumption); and the
+origin marker does not stop it. Both commands write such a file with no
+extension, its bytes unchanged, with `extensionKept: false`,
+`activeKind: true` and a fixed warning that names the kind only as a
+shortcut or a search or library description. A kind recognised from an
+attachment's bytes keeps its extension, so a text `.url` is still written
+as `.txt`.
 The caution names the kinds that act when a file browser merely shows them
 or when they are opened (shortcuts such as `.url`, `.lnk`, `.scf`,
 `.library-ms` and `.searchConnector-ms`, scripts and HTML applications

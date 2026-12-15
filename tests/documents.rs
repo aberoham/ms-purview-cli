@@ -668,19 +668,26 @@ async fn export_document_marks_the_file_and_warns_about_kinds_that_act() {
         (document(2, "LNK"), b"L\0\0\0".to_vec()),
         (document(3, "docx"), b"PK".to_vec()),
         (odd_document(4, ".old.url"), b"[InternetShortcut]".to_vec()),
+        (odd_document(5, ".url."), b"[InternetShortcut]".to_vec()),
+        (document(6, "webloc"), b"bplist00\xd1\x01\x02".to_vec()),
     ];
     let zip = write(&harness, PART, &entries);
     let out = harness.root.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
 
+    // A shortcut is written with no extension, its bytes unchanged.
     let run = document_run(&harness, &zip, &document(2, "LNK"), &out).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     let results = &run.json()["results"];
     assert_eq!(results["activeKind"], true);
-    assert_eq!(results["extensionKept"], true);
+    assert_eq!(results["extensionKept"], false);
     assert!(run.stderr().contains("can act when shown or opened"));
+    assert!(run.stderr().contains(FOLDER_WARNING), "{}", run.stderr());
+    assert!(!run.stderr().contains("32 hexadecimal digits alone"));
     assert!(results["caution"].as_str().unwrap().contains(".library-ms"));
-    let written = out.join(format!("{:032x}.LNK", 2));
+    let written = out.join(format!("{:032x}", 2));
+    assert_eq!(results["path"], written.to_string_lossy().as_ref());
+    assert_eq!(std::fs::read(&written).unwrap(), b"L\0\0\0");
     if cfg!(any(windows, target_os = "macos")) {
         assert_eq!(results["originMark"]["set"], true, "{results}");
     } else {
@@ -713,15 +720,38 @@ async fn export_document_marks_the_file_and_warns_about_kinds_that_act() {
     let run = document_run(&harness, &zip, &document(3, "docx"), &out).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert_eq!(run.json()["results"]["activeKind"], false);
+    assert_eq!(run.json()["results"]["extensionKept"], true);
     assert!(!run.stderr().contains("can act when shown or opened"));
+    assert!(!run.stderr().contains(FOLDER_WARNING));
     assert!(run.stderr().contains(".searchConnector-ms"));
 
-    // The last extension counts even when the file is named without it.
-    let run = document_run(&harness, &zip, &odd_document(4, ".old.url"), &out).await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
-    assert_eq!(run.json()["results"]["activeKind"], true);
-    assert_eq!(run.json()["results"]["extensionKept"], false);
+    // The last extension counts even when the file is named without it,
+    // and after a trailing dot too (the command
+    // trims white space from --entry, so a trailing space cannot be named),
+    // and a Finder location is a shortcut as well.
+    for (n, entry) in [
+        (4, odd_document(4, ".old.url")),
+        (5, odd_document(5, ".url.")),
+        (6, document(6, "webloc")),
+    ] {
+        let run = document_run(&harness, &zip, &entry, &out).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+        let results = &run.json()["results"];
+        assert_eq!(results["activeKind"], true, "{n}");
+        assert_eq!(results["extensionKept"], false, "{n}");
+        assert!(
+            run.stderr().contains(FOLDER_WARNING),
+            "{n}: {}",
+            run.stderr()
+        );
+        let written = out.join(format!("{n:032x}"));
+        assert_eq!(results["path"], written.to_string_lossy().as_ref());
+    }
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 5);
 }
+
+/// What `export document` says of a shortcut written with no extension.
+const FOLDER_WARNING: &str = "acts when a folder view merely shows it";
 
 #[tokio::test]
 async fn odd_document_entries_never_make_a_part_a_report_or_a_pst_export() {

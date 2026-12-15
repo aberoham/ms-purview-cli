@@ -835,11 +835,14 @@ built; no route updates or deletes a review set or a query, and the tool never s
 
 As built, `review-set add` downloads the add's report files (every file Graph lists that
 is not an items or PST part) into the data directory, or `--out`, and reads none of
-them: its result says `collection: "unchecked"`, and `parse` and `case record` never
+them: its result gives each file's local path under `localPath`, which
+`--wrap-untrusted` wraps since the name comes from the tenant, lists a file it could not
+download by name and size only, and says `collection: "unchecked"`, and `parse` and `case record` never
 take those files for a search's report, because the manifest records them under the
 add's action. Its plan lists the review set, the search and each named source in
 objects under `output::UNTRUSTED_KEYS`, never in a plain line, and the plan is never
-marked as the operator's own text.
+marked as the operator's own text. Graph's message about an add's request is dropped,
+as for `review-set create`, since it can quote the review set's or the search's name.
 
 ## The guard against generic tenant-wide searches
 

@@ -110,6 +110,30 @@ pub fn copilot_warning_in(query: &str, report_only: bool) -> Option<String> {
     } else {
         ("as downloading them", "an export downloads them")
     };
+    copilot_warning_with(query, "an export", treat, downloads)
+}
+
+/// `copilot_warning` for `review-set add`: Purview copies the
+/// conversations into the review set, from which no item can be removed
+/// (Docs).
+pub fn copilot_warning_review_set(query: &str) -> Option<String> {
+    copilot_warning_with(
+        query,
+        "an add",
+        "as copying them into the review set",
+        "Purview copies them into the review set, from which they cannot be removed",
+    )
+}
+
+/// The Copilot warning with the plan's own words for what happens to the
+/// conversations: `subject` and `treat` in "treat <subject> of a search …
+/// <treat>", and `downloads` as a clause.
+fn copilot_warning_with(
+    query: &str,
+    subject: &str,
+    treat: &str,
+    downloads: &str,
+) -> Option<String> {
     let node = crate::kql::parser::parse(query).ok()?;
     match CopilotAsk::of(&node) {
         CopilotAsk::Nothing => {
@@ -127,7 +151,7 @@ pub fn copilot_warning_in(query: &str, report_only: bool) -> Option<String> {
                  documented but not yet observed to take effect, so check the Item class \
                  column of an item report before relying on it (copilotItems in an export's \
                  result counts the same column, and is 0 too when the report has no such \
-                 column); until it is observed, treat an export of a search that can match \
+                 column); until it is observed, treat {subject} of a search that can match \
                  Teams messages {treat}, and Teams context is not filtered by \
                  the query"
             ))
@@ -1722,13 +1746,22 @@ impl ActionRun {
                 .map(|(_, names)| names)
                 .unwrap_or_default();
             for done in &fetched.done {
-                files.push(json!({
+                // An add's local path ends in a name made from the tenant's
+                // file name, so it goes under `localPath`, a key that
+                // `--wrap-untrusted` wraps. The other actions keep `path`.
+                let path_key = if self.add.is_some() {
+                    "localPath"
+                } else {
+                    "path"
+                };
+                let mut entry = json!({
                     "fileName": done.server_name,
-                    "path": done.path.to_string_lossy(),
                     "size": done.bytes,
                     "sha256": done.sha256,
                     "status": done.status(),
-                }));
+                });
+                entry[path_key] = json!(done.path.to_string_lossy());
+                files.push(entry);
                 let Some(evidence_of) = self.evidence_of else {
                     continue;
                 };
@@ -1753,6 +1786,32 @@ impl ActionRun {
             }
             if self.evidence_of.is_none() {
                 evidence_note = Some(ADD_FILES_UNREAD.into());
+            }
+            // An add lists every file Graph names, so one on a refused host
+            // or with an unusable name does not disappear from its result:
+            // by name and size only, never its URL (`docs/SPEC.md` section
+            // 3.5). The reason is already among the exit-4 reasons.
+            if self.add.is_some() {
+                let fetched_names: Vec<&str> = fetched
+                    .done
+                    .iter()
+                    .map(|done| done.server_name.as_str())
+                    .collect();
+                for file in record
+                    .detail()
+                    .map(|detail| detail.files().to_vec())
+                    .unwrap_or_default()
+                {
+                    let name = file.file_name.as_deref();
+                    if name.is_some_and(|name| fetched_names.contains(&name)) {
+                        continue;
+                    }
+                    files.push(json!({
+                        "fileName": name,
+                        "size": file.size,
+                        "status": "notDownloaded",
+                    }));
+                }
             }
             if evidence.is_none() && evidence_note.is_none() {
                 evidence_note = Some(if evidence_names.is_empty() {

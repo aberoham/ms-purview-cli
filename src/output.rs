@@ -106,6 +106,9 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     // operation that `operation get` and `operation list` print as Graph
     // sent it (`ediscoveryExportOperation`, Docs).
     "outputName",
+    // The local path of a file an add to a review set downloaded: its last
+    // part is made from the tenant's file name.
+    "localPath",
     // An operation's result: Graph's message can quote tenant text, as a
     // 409 that repeated a hold's name did (Observed). Numbers stay as
     // they are.

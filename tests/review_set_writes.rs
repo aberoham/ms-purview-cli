@@ -1276,3 +1276,234 @@ async fn case_record_never_puts_an_add_under_a_search() {
     assert_eq!(results["searches"][0]["operations"], json!([]), "{results}");
     assert_eq!(results["unmatchedOperations"][0]["id"], OP, "{results}");
 }
+
+// --- review round 1 ------------------------------------------------------
+
+#[tokio::test]
+async fn a_search_renamed_after_approval_refuses_with_search_changed() {
+    let setup = Setup::new().await;
+    setup.get_first(&search_path(""), 1, setup.search()).await;
+    let mut renamed = setup.search();
+    renamed["displayName"] = json!("Renamed search");
+    setup
+        .preflight(renamed, json!({"value": []}), estimate(GIB, None))
+        .await;
+    setup.accept().await;
+    let run = setup.add(&["--json", "--yes"]).await;
+    assert_eq!(
+        run.json()["error"]["code"],
+        "SearchChanged",
+        "{}",
+        run.stdout()
+    );
+    assert!(!message(&run).contains("Renamed"));
+    assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn graphs_message_about_an_add_is_never_shown() {
+    for (status, code) in [(400, "BadRequest"), (503, "ServiceUnavailable")] {
+        let setup = Setup::new().await;
+        setup.standard().await;
+        Mock::given(method("POST"))
+            .and(path(set_path("/addToReviewSet")))
+            .respond_with(json_response(
+                status,
+                json!({"error": {"code": code, "message": "Review set Canary 3f9b is busy"}}),
+            ))
+            .mount(&setup.harness.graph)
+            .await;
+        let run = setup.add(&["--json", "--yes"]).await;
+        assert_eq!(run.outcome.exit_code, 1);
+        let error = &run.json()["error"];
+        let text = error["message"].as_str().unwrap();
+        if status == 400 {
+            assert_eq!(error["code"], code);
+            assert_eq!(error["status"], status);
+            assert!(
+                text.contains("Graph's message about an add to a review set is not shown"),
+                "{text}"
+            );
+        } else {
+            assert_eq!(error["code"], "WriteOutcomeUnknown");
+            assert!(
+                text.contains("can quote the review set's or the search's name"),
+                "{text}"
+            );
+        }
+        assert!(!run.stdout().contains("3f9b"), "{}", run.stdout());
+        assert!(!run.stderr().contains("3f9b"), "{}", run.stderr());
+        assert_eq!(setup.posts().await.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_adds_files_keep_their_local_path_under_an_untrusted_key() {
+    let setup = Setup::new().await;
+    let mut operation = setup.succeeded();
+    // A second file on a host the download rule refuses.
+    operation["reportFileMetadata"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"fileName": "other_report.zip", "size": 77, "downloadUrl": "https://download.example/file?downloadType=Report"}));
+    setup.ready_with(operation).await;
+    let run = setup.add(&["--json", "--yes", "--wrap-untrusted"]).await;
+    assert_eq!(
+        run.outcome.exit_code,
+        4,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    let files = run.json()["results"]["result"]["files"].clone();
+    let downloaded = &files[0];
+    assert!(downloaded.get("path").is_none(), "{files}");
+    let local = downloaded["localPath"].as_str().unwrap();
+    assert!(local.contains("[UNTRUSTED:"), "{local}");
+    let refused = &files[1];
+    assert_eq!(refused["status"], "notDownloaded", "{files}");
+    assert_eq!(refused["size"], 77);
+    assert!(refused["fileName"]
+        .as_str()
+        .unwrap()
+        .contains("other_report.zip"));
+    assert!(refused.get("downloadUrl").is_none());
+    assert!(
+        !run.stdout().contains("download.example"),
+        "{}",
+        run.stdout()
+    );
+    assert_eq!(setup.downloads().await.len(), 1);
+}
+
+#[tokio::test]
+async fn operation_get_on_an_add_names_files_by_position_and_shows_the_creator() {
+    let setup = Setup::new().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    setup.serve_file().await;
+    let run = setup
+        .harness
+        .run_with(&["operation", "get", CASE, OP, "--check"], |env, _| {
+            setup.configure(env)
+        })
+        .await;
+    assert_eq!(
+        run.outcome.exit_code,
+        0,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    assert!(
+        run.stderr()
+            .contains("notice: downloaded file 1 of the operation"),
+        "{}",
+        run.stderr()
+    );
+    assert!(!run.stderr().contains("add_report"), "{}", run.stderr());
+    assert!(
+        run.stdout().contains("Created by (user id)"),
+        "{}",
+        run.stdout()
+    );
+    assert!(run.stdout().contains(ALEX_OID), "{}", run.stdout());
+}
+
+#[tokio::test]
+async fn the_plan_warns_about_teams_channels_and_copilot_conversations() {
+    let setup = Setup::new().await;
+    setup.standard().await;
+    let run = setup.add(&["--json", "--dry-run"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(
+        warnings.contains("does not search posts in standard Teams channels"),
+        "{warnings}"
+    );
+    assert!(
+        warnings.contains("Microsoft 365 Copilot conversations"),
+        "{warnings}"
+    );
+    assert!(
+        warnings.contains("Purview copies them into the review set"),
+        "{warnings}"
+    );
+}
+
+#[tokio::test]
+async fn after_running_reads_the_review_set_again_after_the_wait() {
+    let setup = Setup::new().await;
+    setup
+        .get_first(&set_path(""), 1, review_set(SET, "Old name"))
+        .await;
+    setup
+        .get_first(
+            &case_path("/operations"),
+            1,
+            json!({"value": [
+                {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003", "action": "addToReviewSet", "status": "running", "createdDateTime": "2026-01-05T08:00:00Z"},
+            ]}),
+        )
+        .await;
+    setup.standard().await;
+    let run = setup.add(&["--json", "--after-running"]).await;
+    assert_eq!(
+        run.outcome.exit_code,
+        3,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    let preflight = run.json()["plan"]["preflight"].to_string();
+    assert!(preflight.contains(SET_NAME), "{preflight}");
+    assert!(!preflight.contains("Old name"), "{preflight}");
+    assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_review_set_name_that_cannot_be_read_refuses_and_null_is_confirmed_by_id() {
+    for bad in [None, Some(json!(7))] {
+        let setup = Setup::new().await;
+        let mut record = review_set(SET, SET_NAME);
+        match &bad {
+            None => {
+                record.as_object_mut().unwrap().remove("displayName");
+            }
+            Some(value) => record["displayName"] = value.clone(),
+        }
+        setup.get_first(&set_path(""), 1, record).await;
+        setup.standard().await;
+        setup.accept().await;
+        let run = setup.add(&["--json", "--yes"]).await;
+        assert_eq!(
+            run.json()["error"]["code"],
+            "ReviewSetPrecheckFailed",
+            "{bad:?}: {}",
+            run.stdout()
+        );
+        assert!(setup.posts().await.is_empty());
+    }
+    // A null name is confirmed by the review set's id; a name that appears
+    // after approval is a change.
+    let setup = Setup::new().await;
+    let mut record = review_set(SET, SET_NAME);
+    record["displayName"] = Value::Null;
+    setup.get(&set_path(""), record).await;
+    setup.ready_with(setup.succeeded()).await;
+    let input = Arc::new(ScriptedInput::new(&[SET]));
+    let run = setup
+        .add_with(&["--json"], move |env| {
+            env.stdin_is_terminal = true;
+            env.stderr_is_terminal = true;
+            env.input = input.clone();
+        })
+        .await;
+    assert_eq!(
+        run.outcome.exit_code,
+        0,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    assert_eq!(setup.posts().await.len(), 1);
+}

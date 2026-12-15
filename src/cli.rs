@@ -1723,7 +1723,8 @@ review set and search an add used, so the tool checks the operation its own \
 request's Location header names: its action, its creator (the signed-in \
 account), its creation time, its options and any review set or search Graph \
 does give; anything else exits 1 (UnexpectedLocation) with nothing \
-downloaded. The result says relationships: unread when Graph gave no review \
+downloaded. Graph's own message about the request is not shown, since it can \
+quote the review set's or the search's name. The result says relationships: unread when Graph gave no review \
 set or search to compare. The add's report files are downloaded into the \
 data directory (or --out) and not read: collection stays unchecked. A \
 stopped add resumes with 'operation get --wait --check'.",
@@ -5212,9 +5213,13 @@ async fn run_write(
             // that repeated a hold's name did (Observed, PR 8.0d).
             let release = matches!(write.route(), crate::routes::WriteRoute::ReleaseHold(..));
             // Graph's text about a review set's create can quote the name or
-            // description sent (`docs/SPEC.md` section 3.5).
-            let review_set_create =
-                matches!(write.route(), crate::routes::WriteRoute::CreateReviewSet(_));
+            // description sent, and about an add the review set's or the
+            // search's name (`docs/SPEC.md` section 3.5).
+            let review_set = match write.route() {
+                crate::routes::WriteRoute::CreateReviewSet(_) => Some(Withheld::ReviewSet),
+                crate::routes::WriteRoute::AddToReviewSet(..) => Some(Withheld::ReviewSetAdd),
+                _ => None,
+            };
             let (first, mut pending) = write.split_series();
             let mut queue = std::collections::VecDeque::from([first]);
             let mut created: Option<(safety::WritePlan, crate::graph::WriteResponse)> = None;
@@ -5258,8 +5263,8 @@ async fn run_write(
                             // and a review set's create its name or description.
                             let error = if source_request || pending.is_some() {
                                 without_graph_text(error, Withheld::Source)
-                            } else if review_set_create {
-                                without_graph_text(error, Withheld::ReviewSet)
+                            } else if let Some(withheld) = review_set {
+                                without_graph_text(error, withheld)
                             } else if release {
                                 without_release_text(error)
                             } else {
@@ -5352,6 +5357,8 @@ enum Withheld {
     Source,
     /// A review set's create: its name or description.
     ReviewSet,
+    /// An add to a review set: the review set's or the search's name.
+    ReviewSetAdd,
 }
 
 impl Withheld {
@@ -5360,6 +5367,10 @@ impl Withheld {
         match self {
             Self::Source => ("a source", "the address or URL sent"),
             Self::ReviewSet => ("a review set", "the name or description sent"),
+            Self::ReviewSetAdd => (
+                "an add to a review set",
+                "the review set's or the search's name",
+            ),
         }
     }
 }

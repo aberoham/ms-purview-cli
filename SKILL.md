@@ -268,8 +268,11 @@ export a review set; do not try another way.
   review set and search the add used; the tool checked the operation its
   own request named by creator, time and options. The add's report files
   are downloaded but not read (`collection: "unchecked"`).
-- A stopped add (exit 5 or 130) resumes with the `operation get` command it
-  prints, never by running the add again.
+- An add stopped while `--after-running` waited (exit 5 or 130, "nothing
+  was sent") sent nothing: run the same command again when you are ready.
+  An add stopped after it was submitted (`--no-wait`, the deadline, or
+  Ctrl-C while it ran or downloaded) resumes with the `operation get`
+  command it prints, never by running the add again.
 
 You may read review sets: `purview review-set list <case>` lists a case's
 review sets, and `purview review-set get <case> --review-set-id <id>` shows

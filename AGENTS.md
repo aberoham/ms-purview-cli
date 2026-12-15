@@ -328,7 +328,8 @@ run with `python3`.
   and the names again; `applied` takes the id from the body, never
   `Location`; `reconcile` lists review sets with the planned name. `cli`'s
   `run_write` drops Graph's message from its errors
-  (`without_graph_text` with `Withheld::ReviewSet`). `ReviewSetAdd`
+  (`without_graph_text` with `Withheld::ReviewSet`, and
+  `Withheld::ReviewSetAdd` for an add). `ReviewSetAdd`
   (`--review-set-id` only): the case active, the review set read by id
   (`resolve_review_set`), the search through `action::check_search`, the
   duplicate check over `ADD_ACTIONS` (`--allow-concurrent`,
@@ -338,23 +339,30 @@ run with `python3`.
   (`WritePlan::add_to_review_set`) puts the review set, the search and
   each named source in objects under untrusted keys and asks for the
   review set's name typed (`typed_name`, the id when the name is blank);
+  a `displayName` that is missing or not a string or `null` is
+  `ReviewSetPrecheckFailed` (`readable_name`); after an `--after-running`
+  wait the case and the review set are read again; the plan carries
+  `action::copilot_warning_review_set` and `action::channel_warning`;
   `recheck` reads the case, the review set (`ReviewSetChanged`), the
-  search, the estimate (a size block before `SearchChanged`) and the
-  duplicates again, then sets the window's start five minutes before
+  search (its name pinned too, `SearchChanged`), the estimate (a size
+  block before `SearchChanged`) and the duplicates again, then sets the window's start five minutes before
   its end; `applied` runs `ActionRun` with `evidence_of: None` and
   `AddCheck`, whose `verify` is the weaker operation check (action and
   add detail, `createdBy.user.id` the account's oid, `createdDateTime`
   in the window, the options as sets through `wire::option_set`, and any
   `reviewSet` or `search` Graph gives), anything else
   `UnexpectedLocation`; the result has `verified`, `relationships`
-  (`unread` when either cannot be compared), `sent` and
-  `collection: "unchecked"`, and a stopped run adds `verified`, `sent`
+  (`unread` when either cannot be compared), `sent`,
+  `collection: "unchecked"` and `files` (each downloaded file's path under
+  `localPath`, an untrusted key, and each file not downloaded by name and
+  size only), and a stopped run adds `verified`, `sent`
   and `earliestCreatedDateTime` (`AddCheck::stopped`). `reconcile` lists
   adds since the window's start through `action::started_since`, reads up
   to ten for their options, and notes they cannot be told apart by
   review set or search. `operation get` on an add adds `reviewSetId`,
   `searchId` and `relationships` (`shown_relationships`), and `--check`
-  downloads its files without reading them.
+  downloads its files without reading them, naming each on stderr by
+  position, never by name; its human view shows `createdBy.user.id`.
 - `src/holds.rs` is a hold's intended list and state: `HoldList` and
   `find` (`[[purview-hold-sources v1: …]]`, the entry format of
   `sources::Intended`, sites alone allowed, an optional first `query

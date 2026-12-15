@@ -63,13 +63,39 @@ const UNREAD_NOTE: &str = "Graph does not show which review set and search an ad
      header of its own request";
 
 /// The name a person types to approve: the review set's display name, or
-/// its id when the terminal would show the name as nothing.
-fn typed_name(set: &ReviewSetId, record: &ReviewSetRecord) -> String {
-    record
-        .display_name
-        .clone()
-        .filter(|name| !sanitize(name).trim().is_empty())
-        .unwrap_or_else(|| set.as_str().to_owned())
+/// its id when the name is `null` or the terminal would show it as nothing.
+fn typed_name(set: &ReviewSetId, name: Option<&str>) -> String {
+    name.filter(|name| !sanitize(name).trim().is_empty())
+        .map_or_else(|| set.as_str().to_owned(), str::to_owned)
+}
+
+/// The review set's `displayName` as read: a string, or `None` for `null`.
+/// A missing key or a value of another type cannot be pinned for the check
+/// after approval, so it refuses with `ReviewSetPrecheckFailed`, as
+/// `hold release` refuses an unreadable policy name.
+fn readable_name(set: &ReviewSetId, record: &ReviewSetRecord) -> Result<Option<String>> {
+    match record.raw.get("displayName") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) => Ok(Some(name.clone())),
+        _ => Err(PurviewError::ReviewSetPrecheckFailed(format!(
+            "review set {} has a displayName that is missing or not a string, so its name \
+             cannot be shown or checked again after approval; nothing was sent",
+            sanitize(set.as_str())
+        ))),
+    }
+}
+
+/// The search's `displayName` as read, kept for the check after approval:
+/// the JSON value itself, so that a missing key, `null` and a string all
+/// compare as they are.
+fn search_name(checked: &Checked) -> Value {
+    checked
+        .search
+        .record
+        .raw
+        .get("displayName")
+        .cloned()
+        .unwrap_or(Value::Null)
 }
 
 /// `purview review-set list <case>`, as the signed-in account.
@@ -626,6 +652,7 @@ struct PlannedAdd {
     set: ReviewSetId,
     set_name: Option<String>,
     search: SearchId,
+    search_name: Value,
     query: String,
     narrowed: bool,
     sources: Option<IntendedList>,
@@ -841,10 +868,33 @@ impl WriteCommand for ReviewSetAdd {
             preflight.log,
         )
         .await?;
+        readable_name(&set, &set_record)?;
         let (checked, listed) = match self.checked(preflight, case.id, &guard).await? {
             Ok(found) => found,
             Err(stopped) => return Ok(stopped),
         };
+        // Under --after-running the wait can be long: the case and the
+        // review set are read again, so the plan shows them as they are now
+        // and asks for the name the review set has now.
+        let (case, set, set_record) = if listed.is_some() {
+            let case = active_case(
+                preflight,
+                &CaseKey::Id(case.id),
+                "nothing can be added to its review sets",
+            )
+            .await?;
+            let (set, record, _) = resolve_review_set(
+                preflight.graph,
+                case.id,
+                &ReviewSetKey::Id(set),
+                preflight.log,
+            )
+            .await?;
+            (case, set, record)
+        } else {
+            (case, set, set_record)
+        };
+        let set_name = readable_name(&set, &set_record)?;
         let active = match listed {
             Some(active) => active,
             None => {
@@ -896,9 +946,14 @@ impl WriteCommand for ReviewSetAdd {
                 "every mailbox"
             },
         ));
+        warnings.extend(super::action::copilot_warning_review_set(&checked.query));
         warnings.extend(crate::kql::guard::participants_warning(
             &checked.query,
             &guard,
+        ));
+        warnings.extend(super::action::channel_warning(
+            &checked.query,
+            checked.sources.as_ref(),
         ));
         if super::action::excludes_teams(&checked.query) {
             warnings.push(
@@ -985,12 +1040,13 @@ impl WriteCommand for ReviewSetAdd {
             // The size comes first: --allow-concurrent does not cover it.
             size_block.or(concurrent),
         )?
-        .with_typed_confirmation("review set name", typed_name(&set, &set_record));
+        .with_typed_confirmation("review set name", typed_name(&set, set_name.as_deref()));
         self.planned = Some(PlannedAdd {
             case: case.id,
             set,
-            set_name: set_record.display_name.clone(),
+            set_name,
             search,
+            search_name: search_name(&checked),
             query: checked.query.clone(),
             narrowed: checked.narrowed,
             sources: checked.sources.clone(),
@@ -1039,7 +1095,9 @@ impl WriteCommand for ReviewSetAdd {
             PurviewError::ReviewSetNotFound(_) => set_changed("it is no longer listed"),
             error => error.context("reading the review set again after approval; nothing was sent"),
         })?;
-        if record.display_name != planned.set_name {
+        let name = readable_name(&planned.set, &record)
+            .map_err(|error| error.context("reading the review set again after approval"))?;
+        if name != planned.set_name {
             return Err(set_changed("its name is not the one shown"));
         }
         let changed = |what: &str| {
@@ -1064,6 +1122,9 @@ impl WriteCommand for ReviewSetAdd {
         })?;
         if again.search.id != search || again.query != planned.query {
             return Err(changed("its query is not the one shown"));
+        }
+        if search_name(&again) != planned.search_name {
+            return Err(changed("its name is not the one shown"));
         }
         if again.narrowed != planned.narrowed {
             return Err(changed("the guard's verdict is not the one shown"));

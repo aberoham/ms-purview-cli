@@ -85,7 +85,8 @@ query (PR 8.2), and `hold release` (PR 8.3). Sites, OneDrives and teams (PR 8.0b
   SharePoint sites as additional sources (section 3.5). `allTenantSites` stays out. Review
   sets and their tags were a non-goal until 14 December 2026; phase 10 adds them (section
   3.5, "Review-set commands"). PR 10.1 built `review-set list` and `review-set get`, which
-  only read; the review-set writes are designed, not built.
+  only read, and PR 10.2 `review-set create` and `review-set add`; `review-set export`
+  and the writes of PR 10.4 are designed, not built.
 - **Purging data.** Graph's `purgeData` is `POST …/searches/{search}/purgeData`, to
   "Delete Exchange mailbox items or Microsoft Teams messages contained in an eDiscovery
   search", at most 100 items per location (Docs, "ediscoverySearch: purgeData";
@@ -2657,7 +2658,7 @@ hold (above).
 `effective` is the policy's own report: the tool cannot show that every item stayed
 preserved between the two holds, and promises no unbroken protection.
 
-#### Review-set commands (phase 10; `review-set list` and `review-set get` built in PR 10.1)
+#### Review-set commands (phase 10; `review-set list` and `review-set get` built in PR 10.1, `review-set create` and `review-set add` in PR 10.2)
 
 `review-set list` and `review-set get` are built (PR 10.1), read-only, as their subsections
 below describe; `--review-set-id`, the `<review-set>` resolution, `ReviewSetId` and the
@@ -3025,8 +3026,9 @@ src/
                  hold.rs is hold list and hold get (PR 8.1); hold_write.rs is hold
                  create and hold source add (PR 8.2); hold_release.rs is hold
                  release (PR 8.3)
-                 review_set.rs is review-set list and review-set get (PR 10.1); the
-                 review-set writes (phase 10) are designed
+                 review_set.rs is review-set list and review-set get (PR 10.1);
+                 review_set_write.rs is review-set create and review-set add (PR
+                 10.2); review-set export (PR 10.3) is designed
   sources.rs     a search's named sources: SiteUrl, the intended list in a description,
                  and its comparison with additionalSources (phase 7)
   holds.rs       a hold's intended list (HoldList), effective scope, source check and
@@ -4933,10 +4935,10 @@ and adds its sources; `hold source add` (create) adds one listed source to it. B
 PR 8.3: `hold release` (state) deletes the policy, which releases every source
 in it.
 
-Designed, not built (phase 10, section 3.5): `review-set create` (create) adds an empty
+Built in PR 10.2 (phase 10, section 3.5): `review-set create` (create) adds an empty
 review set, which cannot be deleted (Docs); `review-set add` (action) copies a search's
-results into it, which cannot be removed (Docs); `review-set export` (action) collects its
-content into packages.
+results into it, which cannot be removed (Docs). Designed, not built: `review-set export`
+(action) collects its content into packages.
 
 **What the tenant records.** The tool reads no audit log. Microsoft documents eDiscovery
 activity performed in the Purview portal as going to the tenant-wide Microsoft 365 unified
@@ -7674,7 +7676,7 @@ answers.
     Settled (maintainer, 14 December 2026): a separate issue, raised only if PR 9.0 shows
     that transcripts matter.
 
-### 12.6 Questions for phase 10 (review sets; the writes designed, not built)
+### 12.6 Questions for phase 10 (review sets; `create` and `add` built in PR 10.2, the other writes designed)
 
 Each was a decision the design made provisionally. The maintainer settled questions 1 to
 4 and 6 to 8 on 15 December 2026; each answer follows its question. Question 5 is still

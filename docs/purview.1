@@ -1429,6 +1429,10 @@ five minutes before the checks after approval ended, the options sent, and
 any review set or search Graph gives.
 Any other operation fails with
 .Li UnexpectedLocation .
+Graph's message about the request is never shown, because it can quote the
+review set's or the search's name.
+The plan warns about Teams channel coverage and about Microsoft 365 Copilot
+conversations, which Purview copies into the review set.
 The result gives
 .Li verified ,
 .Li relationships
@@ -3671,7 +3675,7 @@ download the report with
 .Cm operation get Ar CASE OP Fl -check ,
 or pass its file path.
 .Sh WRITE SAFETY
-Ten commands modify Microsoft Purview:
+Twelve commands modify Microsoft Purview:
 .Cm case create ,
 .Cm case close ,
 .Cm search create ,

@@ -616,11 +616,20 @@ async fn check_collection(
         if fetched.interrupted {
             return Ok(None);
         }
-        for done in &fetched.done {
+        // The file's name is made from the tenant's, so the notice names it
+        // by position and gives the directory, which holds ids only.
+        for (index, done) in fetched.done.iter().enumerate() {
+            let dir = done
+                .path
+                .parent()
+                .map(|dir| dir.display().to_string())
+                .unwrap_or_default();
             let _ = writeln!(
                 session.env.stderr,
-                "notice: downloaded {}",
-                sanitize(&done.path.display().to_string())
+                "notice: downloaded file {} of the operation ({} bytes) into {}",
+                index + 1,
+                done.bytes,
+                sanitize(&dir)
             );
         }
         let _ = writeln!(
@@ -903,6 +912,16 @@ fn show(
                 Some(_) => "(unreadable)".to_owned(),
                 None => String::new(),
             };
+            // What the manual check of an unverified add compares with the
+            // signed-in account (`docs/SPEC.md` section 3.5).
+            fields.push((
+                "Created by (user id)",
+                record
+                    .created_by
+                    .as_ref()
+                    .and_then(crate::model::wire::identity::user_id)
+                    .map_or_else(|| "(not given)".to_owned(), str::to_owned),
+            ));
             fields.push(("Items to include", option(&detail.items_to_include)));
             fields.push(("Data options", option(&detail.additional_data_options)));
             if let Some((set, search, read)) = &related {

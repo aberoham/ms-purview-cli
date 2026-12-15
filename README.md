@@ -12,7 +12,7 @@ Sibling project of [ms-entra-cli](https://github.com/aberoham/ms-entra-cli), sha
 
 `purview` is a command-line interface (CLI) for security, compliance and records staff holding the Purview eDiscovery Manager or eDiscovery Administrator role, and for artificial intelligence (AI) coding agents running under a skill file. Rules that an agent skill would otherwise state in prose are enforced in code by the write commands; [SKILL.md](SKILL.md) is the guidance for an agent.
 
-Scope from [docs/SPEC.md](docs/SPEC.md), all built (holds are placed on mailboxes only; Personal Storage Table (PST) export is built with its report part downloaded only):
+Scope from [docs/SPEC.md](docs/SPEC.md), all built (holds on sites, OneDrives and teams are built ahead of their live checks; Personal Storage Table (PST) export is built with its report part downloaded only):
 
 - list, inspect, create and close eDiscovery cases;
 - create searches over every mailbox in the tenant (covering email and Microsoft Teams one-to-one and group chats), or over named people's mailboxes (`--person`), their OneDrives (`--with-onedrive`), SharePoint sites (`--site`) and teams' group mailboxes (`--team`). In field checks, a tenant-wide search missed known standard-channel, shared-channel and new private-channel posts, and returned an older private-channel post only from some people's mailboxes, while `--team` of the team that hosts the channel found each (Observed, [docs/api-notes.md](docs/api-notes.md)); to search a team's channels, pass `--team` for the host team (Derived);

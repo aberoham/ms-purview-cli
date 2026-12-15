@@ -669,6 +669,32 @@ fn typed_as_other(intended: &Intended, kind: Kind, item: &Value) -> bool {
         && (names(intended, Kind::User, item) || names(intended, Kind::Site, item))
 }
 
+/// Whether `item`, read from `kind`'s list and typed as that kind (or
+/// untyped), gives the field the check compares for the listed source's
+/// kind in a readable form: a user
+/// source's `email` for a mailbox or team, a site source's `site.webUrl`
+/// in `SiteUrl` form for a OneDrive or site. One that does not could be
+/// the listed source, so the listed source is not shown absent. Whether a
+/// read site source carries `site.webUrl` without `$expand=site` is Not
+/// checked (PR 8.0b).
+fn names_anything(intended: &Intended, kind: Kind, item: &Value) -> bool {
+    // A source typed as the other kind is judged by `typed_as_other`.
+    if !item.is_object() || !type_agrees(item, kind) {
+        return true;
+    }
+    match (intended, kind) {
+        (Intended::Mailbox { .. } | Intended::Team { .. }, Kind::User) => {
+            text(item, "email").is_some()
+        }
+        (Intended::OneDrive { .. } | Intended::Site { .. }, Kind::Site) => item
+            .get("site")
+            .and_then(|site| text(site, "webUrl"))
+            .and_then(SiteUrl::from_graph)
+            .is_some(),
+        _ => true,
+    }
+}
+
 /// Whether `item` is a user source that gives the listed OneDrive as its
 /// `siteWebUrl` but whose `includedSources` cannot be read (missing,
 /// blank or holding an undocumented value): it may cover the OneDrive, so
@@ -764,7 +790,9 @@ fn listed_entry(label: String, intended: &Intended, state: &str, item: Option<&V
 /// either shape. It is `unread` too when a source in either list names it
 /// by address or URL but carries an `@odata.type` other than its list's,
 /// and, for a listed OneDrive, when a user source gives its URL as
-/// `siteWebUrl` with an `includedSources` that cannot be read.
+/// `siteWebUrl` with an `includedSources` that cannot be read. It is
+/// `unread` too when a source in the listed source's own list does not give
+/// its address or URL in a readable form (`names_anything`).
 ///
 /// `query` says whether the hold's `contentQuery` is what the list
 /// records (`HoldList::query_state`): `matches`, `changed`, `unreadable`,
@@ -832,7 +860,10 @@ pub fn source_check(
         }) || users
             .unwrap_or_default()
             .iter()
-            .any(|item| may_cover_onedrive(intended, item));
+            .any(|item| may_cover_onedrive(intended, item))
+            || items
+                .iter()
+                .any(|item| !names_anything(intended, kind, item));
         let state = if both_read && !typed_away {
             "absent"
         } else {
@@ -1439,5 +1470,36 @@ mod tests {
                 assert!(!text[0].contains("Success"), "{status}");
             }
         }
+    }
+
+    /// A site source read without a usable `site.webUrl` could be the
+    /// listed site, so the site is `unread`, never `absent`, and the scope
+    /// cannot be established; a user source with no `email` does the same
+    /// for a listed mailbox.
+    #[test]
+    fn a_source_without_its_address_or_url_leaves_the_listed_one_unread() {
+        let list = HoldList::new(vec![mailbox(), site_entry()]).unwrap();
+        let alex = json!({"id": "u1", "email": "alex@contoso.example",
+                          "includedSources": "mailbox", "holdStatus": "applied"});
+        for unnamed in [
+            json!({"id": "s1", "holdStatus": "applied"}),
+            json!({"id": "s1", "site": {}, "holdStatus": "applied"}),
+            json!({"id": "s1", "site": {"webUrl": "not a url"}, "holdStatus": "applied"}),
+        ] {
+            let sites = [unnamed];
+            let check = source_check(&list, None, Some(std::slice::from_ref(&alex)), Some(&sites));
+            assert_eq!(check["listed"][0]["state"], "present");
+            assert_eq!(check["listed"][1]["state"], "unread", "{}", sites[0]);
+        }
+        let check = source_check(&list, None, Some(std::slice::from_ref(&alex)), Some(&[]));
+        assert_eq!(check["listed"][1]["state"], "absent");
+        assert!(scope(
+            Some(std::slice::from_ref(&alex)),
+            Some(&[json!({"id": "s1"})])
+        )
+        .is_err());
+        let nameless = [json!({"id": "u1", "includedSources": "mailbox"})];
+        let check = source_check(&list, None, Some(&nameless), Some(&[]));
+        assert_eq!(check["listed"][0]["state"], "unread");
     }
 }

@@ -70,7 +70,7 @@ Every write runs the same steps, in this order:
 6. **Send.** The approved request is sent once, exactly as planned. It is
    never sent again automatically. Two plans hold several requests, each sent
    in order under its one approval: a search with named sources (see `search
-   create` below) and `hold create` (the hold, then one request per mailbox).
+   create` below) and `hold create` (the hold, then one request per source).
    The digest covers every request of the series. If the connection to Graph is refused before
    sending, the command fails with `CommandFailed` (status 0) and nothing was sent. For
    a single-request write (or the create request of a source series), a refusal
@@ -86,7 +86,7 @@ Every write runs the same steps, in this order:
    and nothing more is sent.
 
 The code makes the order hard to break. The write allow list (`WriteRoute::all()`
-in `src/routes.rs`) has exactly twelve Microsoft Graph routes, eleven `POST`s and
+in `src/routes.rs`) has exactly thirteen Microsoft Graph routes, twelve `POST`s and
 one `DELETE`: creating a
 case (`POST /security/cases/ediscoveryCases`), closing a case
 (`POST …/{case}/close`), creating a search (`POST …/{case}/searches`), adding
@@ -95,7 +95,8 @@ running an estimate (`POST …/{case}/searches/{search}/estimateStatistics`),
 running an item report (`POST …/{case}/searches/{search}/exportReport`) and
 creating an export (`POST …/{case}/searches/{search}/exportResult`), creating
 a hold policy (`POST …/{case}/legalHolds`), adding a mailbox to it
-(`POST …/{case}/legalHolds/{hold}/userSources`), releasing one hold policy
+(`POST …/{case}/legalHolds/{hold}/userSources`), adding a site or OneDrive to it
+(`POST …/{case}/legalHolds/{hold}/siteSources`), releasing one hold policy
 (`DELETE …/{case}/legalHolds/{hold}`, no body), creating a review set
 (`POST …/{case}/reviewSets`) and adding a search's results to one
 (`POST …/{case}/reviewSets/{set}/addToReviewSet`). No `PATCH` or `PUT` exists
@@ -129,8 +130,8 @@ and the reason on standard error.
 | `case close` | The case's status to `closed` (possibly through `closing`, though one observed close read as `closed` within seconds without showing `closing`; Observed). Changes no hold, custodian or data source, since a case with any is refused. The tool never reopens a case; reopening is done by hand in the Purview portal. |
 | `search create` | A search over every tenant mailbox in an active case, or with `--person` or `--team` over named people's or teams' mailboxes, people's OneDrives with `--with-onedrive`, and `--site` sites, added as the search's additional sources. Nothing runs until an estimate, report or export is started. No custodians, non-custodial data sources or holds. |
 | `search source add` | One additional source of a search's intended list that is missing. Runs nothing and places no hold. |
-| `hold create` | A hold policy in an active case, and each named person's mailbox added to it. Without a query it keeps all content in those mailboxes, including items users delete, until it is released; with one it keeps what the query matches, and Microsoft clears the rest every seven to fourteen days. The tool releases it only with `hold release`, and cannot change its query or remove a single source; the Purview portal can. |
-| `hold source add` | One mailbox of a hold's intended list that is missing, added to that hold. |
+| `hold create` | A hold policy in an active case, and each named source added to it: people's mailboxes, with `--with-onedrive` their OneDrives, teams' group mailboxes, and `--site` sites. Without a query it keeps all content in those mailboxes, including items users delete, until it is released; with one it keeps what the query matches, and Microsoft clears the rest every seven to fourteen days. The tool releases it only with `hold release`, and cannot change its query or remove a single source; the Purview portal can. |
+| `hold source add` | One source of a hold's intended list (a mailbox, a OneDrive, a team's group mailbox or a site) that is missing, added to that hold. |
 | `hold release` | Deletes one hold policy, which releases every mailbox and site in it. Other holds and retention policies on those locations are not changed. Content they no longer keep may then be permanently deleted, and the tool cannot undo the release. |
 | `estimate` | Runs a search over every tenant mailbox, or over its named sources, adding an estimate operation and its report file to the case. Reads no item content and places no hold. |
 | `report` | Runs a search over every tenant mailbox, or over its named sources, adding an item report operation and its zip to the case: one row of metadata (sender, recipients, subject, dates, location) per copy of each item found. Collects no message bodies or attachments and places no hold. |
@@ -674,13 +675,15 @@ operation at once.
 ## Holds and review sets, built in part
 
 `hold list`, `hold get`, `review-set list` and `review-set get` (read-only),
-`hold create` and `hold source add` for named people's mailboxes, with or without a
-query, and `hold release` are built (PR 8.2, mailbox part, PR 8.3 and PR 10.1). The rules
-below that name `--site`, `--with-onedrive`, `--onedrive` or `--team`, and the review-set
-writes of phase 10, are designed in `docs/SPEC.md` section 6.10 and phase 10 and are not
-built: those flags and commands do not exist yet. The tool changes no hold's query or
-description, removes no single hold source, and creates, adds to and exports no review
-set. Whether Graph needs `Content-Length: 0` on the release, as it did on the close of a
+`hold create` and `hold source add`, with or without a query, `hold release`, and
+`review-set create` and `review-set add` are built (PR 8.2, PR 8.3, PR 10.1 and PR 10.2).
+The rules below that name `--site`, `--with-onedrive`, `--onedrive` or `--team` are built
+ahead of the live checks PR 8.0b and 8.0c, which run from that build: until they pass,
+whether Graph accepts a site or OneDrive as a hold's site source in the form sent, reads it
+back with its URL, and accepts a team's group mailbox as a hold's user source is an
+Assumption, each such plan says so, and the result exits 4 when a source does not read
+present. `review-set export` is not built. The tool changes no hold's query or
+description, removes no single hold source, and exports no review set. Whether Graph needs `Content-Length: 0` on the release, as it did on the close of a
 case, has not been checked live; the release sends it. Phase 9's `export create --format` is built in report-only mode and
 described above; the live check that would let it download a PST export's other parts
 (PR 9.0) has not been done. `export create --include-partially-indexed` and
@@ -691,7 +694,8 @@ been done.
 
 `hold list` and `hold get` are built and only read: they list a case's hold policies and
 show one with its sources, its effective scope and whether the policy reports itself
-applied. `hold create` and `hold source add` place a hold on mailboxes, and `hold release`
+applied. `hold create` and `hold source add` place a hold on mailboxes, OneDrives and
+sites, and `hold release`
 deletes one hold policy; all three are built. The tenant's eDiscovery administrators are
 trusted, so these commands work on any hold in any active case; the tool does not require
 that it created the case or the hold. `naming.marker` in a hold's description is shown for
@@ -831,8 +835,9 @@ The hold is then read by its id, and an answer with another id is refused.
 
 **The allow list.** The write allow list gains four routes: three more `POST`s (create
 a hold, add a user source to it, add a site source to it) and one `DELETE` (release a
-hold), whatever phase 10 has added by then. Three are built (ten routes from phases 1
-to 8, the `DELETE` among them, and twelve with phase 10's two); the site source comes after PR 8.0b. `tests/write_allow_list.rs`
+hold), whatever phase 10 has added by then. All four are built (eleven routes from phases
+1 to 8, the `DELETE` among them, and thirteen with phase 10's two); the site source is
+built ahead of PR 8.0b's live check. `tests/write_allow_list.rs`
 allows the word `DELETE` only in the production code of `src/routes.rs`, at most twice,
 and one `.delete(` HTTP call only in `GraphClient::send_write`. `PATCH` and `PUT` stay
 forbidden everywhere.

@@ -313,7 +313,19 @@ pub fn checked_persons(persons: &[String]) -> Result<Vec<String>> {
     )
 }
 
-fn team_key(value: &str) -> Option<String> {
+/// The `--team` values checked before sign-in: each a group object id or
+/// a full address (`--team #N`), none repeating another, ignoring case.
+pub fn checked_teams(teams: &[String]) -> Result<Vec<String>> {
+    checked_directory_values(
+        teams,
+        "--team",
+        "a group object id or full address",
+        team_key,
+    )
+}
+
+/// A `--team` value as a group object id or a full address.
+pub(crate) fn team_key(value: &str) -> Option<String> {
     crate::sources::object_id(value).or_else(|| crate::sources::mail_address(value))
 }
 
@@ -373,12 +385,7 @@ impl SearchCreate {
     /// refused. `now` gives the date variables of the naming templates.
     pub fn new(flags: SearchCreateFlags, now: DateTime<Utc>) -> Result<Self> {
         let persons = checked_persons(&flags.persons)?;
-        let teams = checked_directory_values(
-            &flags.teams,
-            "--team",
-            "a group object id or full address",
-            team_key,
-        )?;
+        let teams = checked_teams(&flags.teams)?;
         let sites = checked_sites(&flags.sites)?;
         if persons.is_empty() && flags.with_onedrive {
             return Err(PurviewError::SourceRefused(

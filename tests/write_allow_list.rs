@@ -1,6 +1,6 @@
 //! The write allow list (`AGENTS.md`, `docs/SPEC.md` section 4.3): the
-//! only Graph writes are the twelve routes in `routes::WriteRoute::all()`,
-//! eleven POSTs and one release of a hold policy, the only use of the method this
+//! only Graph writes are the thirteen routes in `routes::WriteRoute::all()`,
+//! twelve POSTs and one release of a hold policy, the only use of the method this
 //! test spells from pieces as `release_word()`. No other HTTP write method
 //! exists anywhere in the crate. This test scans `src/` and `build.rs` for
 //! them. Adding a write needs a reviewed design, a change to this test and

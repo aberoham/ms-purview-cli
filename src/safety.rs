@@ -284,7 +284,8 @@ impl WritePlan {
     }
 
     /// The plan of a hold (`docs/SPEC.md` sections 4.3 and 6.2): the create
-    /// `POST …/legalHolds`, then one `AddHoldUserSource` per source, in
+    /// `POST …/legalHolds`, then one `AddHoldUserSource` or
+    /// `AddHoldSiteSource` per source, in
     /// that order, under one approval, with `{hold}` in each source path
     /// until the create answers. At least one source is needed: a hold has
     /// no tenant-wide scope (Docs).
@@ -814,11 +815,13 @@ impl ApprovedWrite {
     }
 }
 
-/// The source route that adds `source` to the hold `hold`. Only a mailbox
-/// exists until PR 8.0b observes a site source on a hold.
+/// The source route that adds `source` to the hold `hold`: a mailbox (a
+/// person's or a team's) to its user sources, a site or OneDrive to its
+/// site sources.
 fn hold_source_route(case: CaseId, hold: HoldId, source: &HoldSource<'_>) -> WriteRoute {
     match source {
         HoldSource::Mailbox { .. } => WriteRoute::AddHoldUserSource(case, hold),
+        HoldSource::Site { .. } => WriteRoute::AddHoldSiteSource(case, hold),
     }
 }
 
@@ -889,6 +892,9 @@ impl PendingSources {
                     }
                     (WriteRoute::AddHoldUserSource(case, _), Bound::Hold(hold)) => {
                         WriteRoute::AddHoldUserSource(*case, hold.clone())
+                    }
+                    (WriteRoute::AddHoldSiteSource(case, _), Bound::Hold(hold)) => {
+                        WriteRoute::AddHoldSiteSource(*case, hold.clone())
                     }
                     // A constructor per kind fixes every entry's route.
                     (route, _) => route.clone(),
@@ -1668,6 +1674,7 @@ mod tests {
         for route in [
             WriteRoute::CreateHold(case),
             WriteRoute::AddHoldUserSource(case, HoldId::nil()),
+            WriteRoute::AddHoldSiteSource(case, HoldId::nil()),
         ] {
             let refused = WritePlan::new(PlanInput {
                 command: "hold create",
@@ -1852,6 +1859,56 @@ mod tests {
                 .bind_sources(&answer(json!({"id": "not-a-guid"})))
                 .map(|(bound, _)| bound),
             Err(Unbound::NoId)
+        );
+    }
+
+    /// A site source in a hold's series goes to the hold's site sources,
+    /// bound to the hold the create made, never to the placeholder.
+    #[tokio::test]
+    async fn a_hold_series_binds_a_site_source_to_the_new_hold() {
+        let site = "https://contoso.sharepoint.example/sites/orders";
+        let plan = WritePlan::create_hold(
+            hold_text(),
+            CaseId::parse(HOLD_CASE).unwrap(),
+            &CreateHold {
+                display_name: "h",
+                description: "d",
+                content_query: None,
+            },
+            &[
+                HoldSource::Mailbox {
+                    email: "alex@contoso.example",
+                },
+                HoldSource::Site { web_url: site },
+            ],
+        )
+        .unwrap();
+        let requests = plan.to_value()["requests"].clone();
+        assert_eq!(
+            requests[2]["path"],
+            format!("/security/cases/ediscoveryCases/{HOLD_CASE}/legalHolds/{{hold}}/siteSources")
+        );
+        assert_eq!(requests[2]["body"], json!({"site": {"webUrl": site}}));
+        let hold = "00000000-0000-4000-8000-000000000041";
+        let (_, pending) = approved(plan).await.split_series();
+        let (_, sources) = pending
+            .unwrap()
+            .bind_sources(&WriteResponse {
+                status: 201,
+                location: None,
+                body: Some(json!({"id": hold, "contentQuery": ""})),
+            })
+            .unwrap();
+        assert_eq!(
+            sources[1].plan().path(),
+            format!("/security/cases/ediscoveryCases/{HOLD_CASE}/legalHolds/{hold}/siteSources")
+        );
+        assert_eq!(
+            sources[1].plan().route(),
+            &WriteRoute::AddHoldSiteSource(
+                CaseId::parse(HOLD_CASE).unwrap(),
+                HoldId::parse(hold).unwrap()
+            )
         );
     }
 

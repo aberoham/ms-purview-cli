@@ -219,11 +219,12 @@ Examples:
     Hold(HoldArgs),
     #[command(
         name = "review-set",
-        about = "List and show the review sets in a case, read-only",
+        about = "List, show, create and add to the review sets in a case",
         long_about = "\
-List and show the review sets in a case and their saved queries. Both \
-commands only read: nothing here creates a review set, adds to one or exports \
-one.",
+List and show the review sets in a case and their saved queries, create an \
+empty review set, and copy a search's results into one. 'list' and 'get' only \
+read; 'create' and 'add' change Purview after an approved plan. Nothing here \
+exports a review set, removes items from one or deletes one.",
         after_help = "\
 Examples:
   purview review-set list <case>
@@ -1677,6 +1678,178 @@ Examples:
         )]
         review_set_id: Option<String>,
     },
+    #[command(
+        about = "Create an empty review set in a case",
+        long_about = "\
+Create an empty review set in an active case. --name is required, at most \
+64 characters; the case's review sets are listed to the last page first, and \
+a review set with the exact name already refuses (ReviewSetNameInUse). \
+naming.marker in config.json is added to the description. Purview says a \
+review set cannot be deleted from its case. Graph's own message about the \
+request is not shown, since it can repeat the name or description sent. This \
+command changes Purview: it shows a plan and sends it only when approved, by \
+--yes or by answering y at a terminal; --dry-run shows the plan and sends \
+nothing.",
+        after_help = "\
+Examples:
+  purview review-set create <case> --name \"Orders API review\" --dry-run
+  purview review-set create <case> --name \"Orders API review\" --yes --json"
+    )]
+    Create(ReviewSetCreateArgs),
+    #[command(
+        about = "Copy a search's results into a review set",
+        long_about = "\
+Add a search's results to a review set, named by --review-set-id only. The \
+case must be active. The search gets the same checks as for report: every \
+tenant mailbox with no sources, or named sources equal to its intended list, \
+a query that passes the guard (--allow-generic with --reason overrides a \
+query that is not narrowed), and a latest estimate whose size, times \
+volume.size_factor_teams_context when Teams context is on and the query can \
+match Teams items, is within volume.max_export_size, else --allow-large \
+with --reason. --include-partially-indexed adds partially indexed items, \
+and the size compared then adds the estimate's unindexedItemsSize; an \
+estimate without it is refused (VolumeUnchecked) unless --allow-large. \
+Choose Teams context with exactly one of --teams-context and \
+--no-teams-context. An add to a review set in the case not yet finished may \
+be a duplicate, and needs --allow-concurrent, or --after-running to wait for \
+it.
+
+Items cannot be removed from a review set, and the review set cannot be \
+deleted, so approval needs the review set's display name typed at a \
+terminal, or --yes. After approval the case, the review set, the search and \
+its latest estimate are read again, and a change refuses (ReviewSetChanged, \
+SearchChanged). The add is then polled to its end. Graph does not show which \
+review set and search an add used, so the tool checks the operation its own \
+request's Location header names: its action, its creator (the signed-in \
+account), its creation time, its options and any review set or search Graph \
+does give; anything else exits 1 (UnexpectedLocation) with nothing \
+downloaded. Graph's own message about the request is not shown, since it can \
+quote the review set's or the search's name. The result says relationships: unread when Graph gave no review \
+set or search to compare. The add's report files are downloaded into the \
+data directory (or --out) and not read: collection stays unchecked. A \
+stopped add resumes with 'operation get --wait --check'.",
+        after_help = "\
+Examples:
+  purview review-set add <case> --review-set-id <id> <search> --no-teams-context --dry-run
+  purview review-set add <case> --review-set-id <id> <search> --teams-context --yes --json"
+    )]
+    Add(ReviewSetAddArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+struct ReviewSetCreateArgs {
+    #[arg(value_name = "CASE", help = CASE_HELP)]
+    case: String,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "The review set's name, at most 64 characters"
+    )]
+    name: String,
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help = "The review set's description; naming.marker is added to it"
+    )]
+    description: Option<String>,
+    #[command(flatten)]
+    digest: DigestArgs,
+}
+
+#[derive(Debug, Clone, Args)]
+#[command(group(clap::ArgGroup::new("overrides").multiple(true).args(["allow_generic", "allow_large"])))]
+struct ReviewSetAddArgs {
+    #[arg(value_name = "CASE", help = CASE_HELP)]
+    case: String,
+    #[arg(
+        long = "review-set-id",
+        value_name = "ID",
+        help = "The review set's id; matches ids only, never a name"
+    )]
+    review_set_id: String,
+    #[arg(value_name = "SEARCH", help = SEARCH_HELP)]
+    search: String,
+    #[arg(
+        long,
+        help = "Include the messages around each Teams hit; this or --no-teams-context is required"
+    )]
+    teams_context: bool,
+    #[arg(
+        long,
+        help = "Leave out the messages around each Teams hit; this or --teams-context is required"
+    )]
+    no_teams_context: bool,
+    #[arg(
+        long,
+        help = "Add the search's partially indexed items too; the size compared includes them"
+    )]
+    include_partially_indexed: bool,
+    #[arg(
+        long,
+        requires = "reason",
+        help = "Run even though the guard finds the search's query not narrowed; needs --reason"
+    )]
+    allow_generic: bool,
+    #[arg(
+        long,
+        requires = "reason",
+        help = "Run even though the latest estimate passes volume.max_export_size, or cannot be \
+compared with it; needs --reason"
+    )]
+    allow_large: bool,
+    #[arg(
+        long,
+        value_name = "TEXT",
+        requires = "overrides",
+        help = "Why the override is needed; shown in the plan"
+    )]
+    reason: Option<String>,
+    #[command(flatten)]
+    agreed: AgreedArgs,
+    #[arg(
+        long,
+        help = "Run even though an add to a review set in the case is not yet finished and may be \
+a duplicate"
+    )]
+    allow_concurrent: bool,
+    #[arg(
+        long,
+        conflicts_with_all = ["allow_concurrent", "no_wait"],
+        help = "Wait for the case's unfinished adds to review sets to finish, then plan and ask as \
+usual"
+    )]
+    after_running: bool,
+    #[arg(
+        long,
+        help = "Submit the add and stop, printing the commands that carry on"
+    )]
+    no_wait: bool,
+    #[arg(long, help = "Wait for the add, but do not download its report files")]
+    no_download: bool,
+    #[arg(
+        long,
+        value_name = "DUR",
+        conflicts_with = "no_wait",
+        help = "How long to wait for the add, such as 30m or 2h (default 2h, at most 24h)"
+    )]
+    wait_timeout: Option<String>,
+    #[arg(
+        long,
+        value_name = "DUR",
+        conflicts_with = "no_wait",
+        help = "A fixed interval between reads, at least 5s (default: 10s, then 30s after 2 \
+minutes, then 60s after 10)"
+    )]
+    poll_interval: Option<String>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        conflicts_with_all = ["no_download", "no_wait"],
+        help = "Write the add's report files here instead of the data directory"
+    )]
+    out: Option<String>,
+    #[command(flatten)]
+    digest: DigestArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -3486,6 +3659,68 @@ async fn run(
         Command::Hold(hold) => {
             read_command(env, output, globals, ReadCommand::hold(hold.command)?).await
         }
+        Command::ReviewSet(ReviewSetArgs {
+            command: ReviewSetCommand::Create(args),
+        }) => {
+            let name = commands::sent_text("--name", &args.name)?;
+            if name.chars().count() > commands::review_set_write::NAME_MAX {
+                return Err(PurviewError::message(format!(
+                    "--name is longer than {} characters, the most a review set's name may have \
+                     (Docs)",
+                    commands::review_set_write::NAME_MAX
+                )));
+            }
+            let description = args
+                .description
+                .map(|text| commands::sent_text("--description", &text))
+                .transpose()?;
+            let mut command = commands::review_set_write::ReviewSetCreate::new(
+                CaseKey::parse(&args.case)?,
+                name,
+                description,
+            )
+            .expecting(args.digest.checked()?);
+            write_command(env, output, globals, &mut command).await
+        }
+        Command::ReviewSet(ReviewSetArgs {
+            command: ReviewSetCommand::Add(args),
+        }) => {
+            let ReviewSetKey::Id(set) = ReviewSetKey::id(&args.review_set_id)? else {
+                return Err(PurviewError::message("--review-set-id takes an id"));
+            };
+            let reason = args
+                .reason
+                .map(|reason| commands::sent_text("--reason", &reason))
+                .transpose()?;
+            let mut command = commands::review_set_write::ReviewSetAdd::new(
+                commands::review_set_write::AddFlags {
+                    case: CaseKey::parse(&args.case)?,
+                    set,
+                    search: SearchKey::parse(&args.search)?,
+                    teams_context: teams_context_choice(args.teams_context, args.no_teams_context)?,
+                    partially_indexed: args.include_partially_indexed,
+                    allow_generic: args.allow_generic,
+                    allow_large: args.allow_large,
+                    reason,
+                    agreed_terms: args.agreed.checked()?,
+                    expect_digest: args.digest.checked()?,
+                    allow_concurrent: args.allow_concurrent,
+                    after_running: args.after_running,
+                    no_wait: args.no_wait,
+                    no_download: args.no_download,
+                    timing: poll::timing(
+                        args.wait_timeout.as_deref(),
+                        args.poll_interval.as_deref(),
+                        poll::DEFAULT_WAIT_TIMEOUT,
+                    )?,
+                    out: args
+                        .out
+                        .map(|out| not_blank("--out", out).map(PathBuf::from))
+                        .transpose()?,
+                },
+            );
+            write_command(env, output, globals, &mut command).await
+        }
         Command::ReviewSet(set) => {
             read_command(env, output, globals, ReadCommand::review_set(set.command)?).await
         }
@@ -4413,6 +4648,11 @@ impl ReadCommand {
                 };
                 Self::ReviewSetGet(case, key)
             }
+            ReviewSetCommand::Create(_) | ReviewSetCommand::Add(_) => {
+                return Err(PurviewError::message(
+                    "review-set create and review-set add are writes",
+                ))
+            }
         })
     }
 
@@ -4828,19 +5068,7 @@ async fn run_write(
             document,
             message,
         } => {
-            // The whole document, whatever --results-only says: it is not
-            // a success envelope.
-            if json {
-                return Ok(Outcome {
-                    exit_code,
-                    stdout_value: Some(redactor.redact_value(&document)),
-                });
-            }
-            writeln!(env.stderr, "{}", sanitize(&message))?;
-            return Ok(Outcome {
-                exit_code,
-                stdout_value: None,
-            });
+            return stopped_outcome(env, json, &redactor, exit_code, &document, &message);
         }
         Planned::Existing { result, notice } => {
             if json {
@@ -4949,8 +5177,8 @@ async fn run_write(
             if write.by_flag() && !json {
                 write.plan().write_text(&mut env.stderr, &redactor)?;
             }
-            command
-                .recheck(&mut Preflight {
+            let stopped = command
+                .recheck_or_stop(&mut Preflight {
                     graph,
                     account,
                     log: &mut env.stderr,
@@ -4961,6 +5189,14 @@ async fn run_write(
                     stderr_is_terminal,
                 })
                 .await?;
+            if let Some(Planned::Stopped {
+                exit_code,
+                document,
+                message,
+            }) = stopped
+            {
+                return stopped_outcome(env, json, &redactor, exit_code, &document, &message);
+            }
             // A series sends its create, then each source request bound to
             // the search or hold the create made, once each, from this one
             // call site; the first source that does not succeed stops it.
@@ -4972,6 +5208,14 @@ async fn run_write(
             // Graph's text about a hold policy can quote its name, as a 409
             // that repeated a hold's name did (Observed, PR 8.0d).
             let release = matches!(write.route(), crate::routes::WriteRoute::ReleaseHold(..));
+            // Graph's text about a review set's create can quote the name or
+            // description sent, and about an add the review set's or the
+            // search's name (`docs/SPEC.md` section 3.5).
+            let review_set = match write.route() {
+                crate::routes::WriteRoute::CreateReviewSet(_) => Some(Withheld::ReviewSet),
+                crate::routes::WriteRoute::AddToReviewSet(..) => Some(Withheld::ReviewSetAdd),
+                _ => None,
+            };
             let (first, mut pending) = write.split_series();
             let mut queue = std::collections::VecDeque::from([first]);
             let mut created: Option<(safety::WritePlan, crate::graph::WriteResponse)> = None;
@@ -5011,9 +5255,12 @@ async fn run_write(
                                 error @ PurviewError::Graph(_) => command.refusal(error),
                                 other => other,
                             };
-                            // A named create can echo the list in its description.
+                            // A named create can echo the list in its description,
+                            // and a review set's create its name or description.
                             let error = if source_request || pending.is_some() {
-                                without_graph_text(error)
+                                without_graph_text(error, Withheld::Source)
+                            } else if let Some(withheld) = review_set {
+                                without_graph_text(error, withheld)
                             } else if release {
                                 without_release_text(error)
                             } else {
@@ -5099,24 +5346,75 @@ async fn run_write(
     }
 }
 
-/// The error of a source request with Graph's own text removed: Graph's
-/// message about a source can quote the address or URL sent
-/// (`docs/SPEC.md` section 3.5), so only its code and status are kept.
-fn without_graph_text(error: PurviewError) -> PurviewError {
+/// The outcome of a write that stopped before anything was sent: the whole
+/// document, whatever --results-only says, since it is not a success
+/// envelope, or the message on stderr.
+fn stopped_outcome(
+    env: &mut Env,
+    json: bool,
+    redactor: &crate::redact::Redactor,
+    exit_code: i32,
+    document: &Value,
+    message: &str,
+) -> Result<Outcome> {
+    if json {
+        return Ok(Outcome {
+            exit_code,
+            stdout_value: Some(redactor.redact_value(document)),
+        });
+    }
+    writeln!(env.stderr, "{}", sanitize(message))?;
+    Ok(Outcome {
+        exit_code,
+        stdout_value: None,
+    })
+}
+
+/// Whose text a write's error leaves out, for its fixed wording.
+#[derive(Debug, Clone, Copy)]
+enum Withheld {
+    /// A source request, or a create with sources: the address or URL.
+    Source,
+    /// A review set's create: its name or description.
+    ReviewSet,
+    /// An add to a review set: the review set's or the search's name.
+    ReviewSetAdd,
+}
+
+impl Withheld {
+    /// What Graph's message could quote, and what it is about.
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Source => ("a source", "the address or URL sent"),
+            Self::ReviewSet => ("a review set", "the name or description sent"),
+            Self::ReviewSetAdd => (
+                "an add to a review set",
+                "the review set's or the search's name",
+            ),
+        }
+    }
+}
+
+/// The error of a request with Graph's own text removed: Graph's message
+/// about a source can quote the address or URL sent, and about a review
+/// set its name or description (`docs/SPEC.md` section 3.5), so only its
+/// code and status are kept, with fixed wording for `withheld`.
+fn without_graph_text(error: PurviewError, withheld: Withheld) -> PurviewError {
+    let (about, quoted) = withheld.words();
     match error {
         PurviewError::Graph(mut details) => {
-            details.message = "Graph's message about a source is not shown, because it can \
-                               quote the address or URL sent"
-                .to_owned();
+            details.message = format!(
+                "Graph's message about {about} is not shown, because it can quote {quoted}"
+            );
             PurviewError::Graph(details)
         }
         PurviewError::WriteOutcomeUnknown {
             candidates, notes, ..
         } => PurviewError::WriteOutcomeUnknown {
-            reason: "the request was sent, but whether Graph applied it is not known \
-                     (Graph's message is not shown, because it can quote the address or URL \
-                     sent)"
-                .to_owned(),
+            reason: format!(
+                "the request was sent, but whether Graph applied it is not known (Graph's \
+                 message is not shown, because it can quote {quoted})"
+            ),
             candidates,
             notes,
         },

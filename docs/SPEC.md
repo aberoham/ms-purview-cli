@@ -85,7 +85,8 @@ query (PR 8.2), and `hold release` (PR 8.3). Sites, OneDrives and teams (PR 8.0b
   SharePoint sites as additional sources (section 3.5). `allTenantSites` stays out. Review
   sets and their tags were a non-goal until 14 December 2026; phase 10 adds them (section
   3.5, "Review-set commands"). PR 10.1 built `review-set list` and `review-set get`, which
-  only read; the review-set writes are designed, not built.
+  only read, and PR 10.2 `review-set create` and `review-set add`; `review-set export`
+  and the writes of PR 10.4 are designed, not built.
 - **Purging data.** Graph's `purgeData` is `POST …/searches/{search}/purgeData`, to
   "Delete Exchange mailbox items or Microsoft Teams messages contained in an eDiscovery
   search", at most 100 items per location (Docs, "ediscoverySearch: purgeData";
@@ -2657,12 +2658,14 @@ hold (above).
 `effective` is the policy's own report: the tool cannot show that every item stayed
 preserved between the two holds, and promises no unbroken protection.
 
-#### Review-set commands (phase 10; `review-set list` and `review-set get` built in PR 10.1)
+#### Review-set commands (phase 10; `review-set list` and `review-set get` built in PR 10.1, `review-set create` and `review-set add` in PR 10.2)
 
 `review-set list` and `review-set get` are built (PR 10.1), read-only, as their subsections
 below describe; `--review-set-id`, the `<review-set>` resolution, `ReviewSetId` and the
-three read routes are built with them. `review-set create`, `review-set add`, `review-set
-export`, saved queries and tags, and every write rule here are designed, not built. This
+three read routes are built with them. `review-set create` and `review-set add` are built
+(PR 10.2), with the write rules here that apply to them; their live acceptance check has
+not run. `review-set export`, saved queries and tags, and the write rules for them are
+designed, not built. This
 is the design for phase 10 (section 11), which replaces section
 1's non-goal for review sets (issue #62); analytics stay a non-goal. In field use of
 v0.9.0, operations that add a search's results to a review set appeared in roughly half of
@@ -2886,7 +2889,7 @@ check settles them.
 - **Stopped early.** Three stages, as `ActionRun` and `wait_for_active` tell them apart
   today (`commands/action.rs`). The first exists as it is; the second and third come from
   `operation::stopped`, whose output today gives the operation, its last status and the
-  resume command but not what was sent. PR 10.2 extends that output (`Applied::Produced`)
+  resume command but not what was sent. PR 10.2 (built) extends that output (`Applied::Produced`)
   with the review set id and the search id, which are validated ids and stay unwrapped as
   every other id does, and the `itemsToInclude` and `additionalDataOptions` sent, fixed
   values also unwrapped, and PR 10.3 with the `outputName`, under its key of
@@ -3025,8 +3028,9 @@ src/
                  hold.rs is hold list and hold get (PR 8.1); hold_write.rs is hold
                  create and hold source add (PR 8.2); hold_release.rs is hold
                  release (PR 8.3)
-                 review_set.rs is review-set list and review-set get (PR 10.1); the
-                 review-set writes (phase 10) are designed
+                 review_set.rs is review-set list and review-set get (PR 10.1);
+                 review_set_write.rs is review-set create and review-set add (PR
+                 10.2); review-set export (PR 10.3) is designed
   sources.rs     a search's named sources: SiteUrl, the intended list in a description,
                  and its comparison with additionalSources (phase 7)
   holds.rs       a hold's intended list (HoldList), effective scope, source check and
@@ -3136,7 +3140,8 @@ the reads `LegalHolds`, `LegalHold` and `LegalHoldSources`.
 
 `GraphClient` has two request methods: `get(ReadRoute)` (from PR 1.3) and
 `send_write(ApprovedWrite)` (from PR 2.1, together with its argument type). A unit test
-asserts that `WriteRoute::all()` equals the table above, with the hold routes built so far. No `PATCH` or `PUT`
+asserts that `WriteRoute::all()` equals the table above, with the hold and review-set
+routes built so far. No `PATCH` or `PUT`
 exists anywhere in the crate, and `DELETE` only in the production code of `src/routes.rs`
 for `ReleaseHold`, with its one call in `send_write`; a test scans the source tree for
 those method names.
@@ -3175,11 +3180,14 @@ refuses every hold route, so these three are the only ways to build one. The sev
 routes before phase 8 keep today's constructor; the typed guarantee covers the phase 8 routes
 only.
 
-**Review-set routes (phase 10; the reads built in PR 10.1).** Phase 10 adds three write
-routes, then two more in PR 10.4, all `POST`, none built; and the reads `ReviewSets(case)`,
-`ReviewSet(case, set)` and `ReviewSetQueries(case, set)`, built in PR 10.1. Each PR adds its routes to whatever
-`WriteRoute::all()` holds when it lands: with phase 8, fourteen variants, sixteen after
-PR 10.4. `ReleaseHold`, built in PR 8.3, stays the only `DELETE`.
+**Review-set routes (phase 10; the reads built in PR 10.1, `CreateReviewSet` and
+`AddToReviewSet` in PR 10.2).** Phase 10 adds three write routes, then two more in PR 10.4,
+all `POST`; and the reads `ReviewSets(case)`, `ReviewSet(case, set)` and
+`ReviewSetQueries(case, set)`, built in PR 10.1. Each PR adds its routes to whatever
+`WriteRoute::all()` holds when it lands: PR 10.2 makes it twelve (eleven `POST`s and the
+release), PR 10.3 thirteen, and PR 10.4 fifteen, with sixteen once `AddHoldSiteSource`
+lands. `WritePlan::create_review_set` and `WritePlan::add_to_review_set` build the two
+plans of PR 10.2, and `WritePlan::new` refuses every review-set route. `ReleaseHold`, built in PR 8.3, stays the only `DELETE`.
 
 | Variant | Method and path | Graph answers (Docs) |
 |---|---|---|
@@ -4929,10 +4937,10 @@ and adds its sources; `hold source add` (create) adds one listed source to it. B
 PR 8.3: `hold release` (state) deletes the policy, which releases every source
 in it.
 
-Designed, not built (phase 10, section 3.5): `review-set create` (create) adds an empty
+Built in PR 10.2 (phase 10, section 3.5): `review-set create` (create) adds an empty
 review set, which cannot be deleted (Docs); `review-set add` (action) copies a search's
-results into it, which cannot be removed (Docs); `review-set export` (action) collects its
-content into packages.
+results into it, which cannot be removed (Docs). Designed, not built: `review-set export`
+(action) collects its content into packages.
 
 **What the tenant records.** The tool reads no audit log. Microsoft documents eDiscovery
 activity performed in the Purview portal as going to the tenant-wide Microsoft 365 unified
@@ -6223,7 +6231,7 @@ tests/fixtures/exchanges/          estimate-flow, report-flow, export-flow, toke
   - the Redactor replaces live secrets and JSON Web Tokens.
 - **`Location`:** key form and path form, mixed case, a wrong case id, a foreign host and a
   malformed operation id each give the expected result or error.
-- **Routes:** `WriteRoute::all()` equals the ten pairs (nine POSTs and the release); the
+- **Routes:** `WriteRoute::all()` equals the twelve pairs (eleven POSTs and the release); the
   source scan finds no `PATCH`/`PUT`, and `DELETE` only where section 4.3 allows it.
 - **Model:**
   - placeholder date and seven-digit fractions;
@@ -7259,7 +7267,9 @@ only.
   `operation list`. No PR is assigned yet to add `operations` to `review-set get` and its
   canary after PR 10.0.
 
-**PR 10.2: `review-set create` and `review-set add`.**
+**PR 10.2: `review-set create` and `review-set add`.** Built: both commands, the two routes
+and the tests below; its live acceptance check has not run, so the Assumptions it names
+stay open.
 - Scope: `WriteRoute::CreateReviewSet` and `AddToReviewSet`, their typed plans,
   `WriteRoute` losing `Copy` and `ALL` becoming `all()` (`ReviewSetId` holds a `String`,
   as `HoldId` does) and `decide`'s prompt text made a parameter of the plan, each only if
@@ -7668,7 +7678,7 @@ answers.
     Settled (maintainer, 14 December 2026): a separate issue, raised only if PR 9.0 shows
     that transcripts matter.
 
-### 12.6 Questions for phase 10 (review sets; the writes designed, not built)
+### 12.6 Questions for phase 10 (review sets; `create` and `add` built in PR 10.2, the other writes designed)
 
 Each was a decision the design made provisionally. The maintainer settled questions 1 to
 4 and 6 to 8 on 15 December 2026; each answer follows its question. Question 5 is still
@@ -7743,8 +7753,8 @@ the check.
   the file new at 0600 and never replaces one (named by the maintainer, 15 December 2026).
   The layout was observed in PR 7.0 (`docs/api-notes.md`). Built in PR 7.2.
 - **Review sets, all of phase 10**: `review-set create` and `review-set add` (PR 10.2,
-  with the weaker check of section 12.6, question 8; buildable now, its design
-  questions settled), `review-set export`
+  with the weaker check of section 12.6, question 8; built, its live acceptance check
+  not yet run), `review-set export`
   (PR 10.3, gated on the rest of PR 10.0), and saved queries and tags (PR 10.4, gated on
   its own design and live check).
 - **`NEAR` and `ONEAR` in search queries** (issue #127). Gated on a live check of whether

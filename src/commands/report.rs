@@ -317,10 +317,14 @@ impl Basis {
 /// as the basis of the size limit. An HTTP error is a basis that cannot
 /// be compared, by its code and status only; an error with no answer from
 /// Graph, such as a sign-in that cannot be refreshed, is the command's.
+/// With `unindexed` (`review-set add --include-partially-indexed`) the size
+/// is `indexedItemsSize` plus `unindexedItemsSize`, both properties of an
+/// estimate (Docs), and a missing one leaves no size to compare.
 pub(crate) async fn latest_estimate(
     graph: &GraphClient,
     case: CaseId,
     search: &SearchRef,
+    unindexed: bool,
     log: &mut (dyn Write + Send),
 ) -> Result<Basis> {
     let unknown = |operation: Option<String>, why: String| Basis::Unknown { operation, why };
@@ -422,18 +426,43 @@ pub(crate) async fn latest_estimate(
             "its latest estimate has no readable id".into(),
         ));
     };
-    match detail.indexed_items_size {
-        Some(size) => Ok(Basis::Sized {
-            operation,
-            items: detail.indexed_item_count,
-            size,
-            partial,
-        }),
-        None => Ok(unknown(
+    let Some(indexed) = detail.indexed_items_size else {
+        return Ok(unknown(
             Some(operation),
             "its latest estimate has no indexedItemsSize".into(),
-        )),
-    }
+        ));
+    };
+    let size =
+        if unindexed {
+            match detail
+                .unindexed_items_size
+                .map(|extra| indexed.checked_add(extra))
+            {
+                Some(Some(size)) => size,
+                Some(None) => {
+                    return Ok(unknown(
+                        Some(operation),
+                        "its latest estimate's indexedItemsSize and unindexedItemsSize add up to \
+                     more than can be compared"
+                            .into(),
+                    ))
+                }
+                None => return Ok(unknown(
+                    Some(operation),
+                    "its latest estimate has no unindexedItemsSize, which the size of partially \
+                     indexed items needs"
+                        .into(),
+                )),
+            }
+        } else {
+            indexed
+        };
+    Ok(Basis::Sized {
+        operation,
+        items: detail.indexed_item_count,
+        size,
+        partial,
+    })
 }
 
 /// What the size limit multiplies the estimate's size by before comparing
@@ -1021,7 +1050,7 @@ impl WriteCommand for Report {
                 active_operations(preflight.graph, case, &EXPORT_ACTIONS, preflight.log).await?
             }
         };
-        let basis = latest_estimate(preflight.graph, case, &search, preflight.log).await?;
+        let basis = latest_estimate(preflight.graph, case, &search, false, preflight.log).await?;
         let limit = self.volume.unwrap_or_default().max_export_size;
         let (size_block, size_warning, size_line) = size_check(
             &basis,
@@ -1342,7 +1371,7 @@ impl WriteCommand for Report {
         if again.sources != shown.sources {
             return Err(changed("its sources are not the ones shown"));
         }
-        let basis = latest_estimate(preflight.graph, case, &again.search, preflight.log)
+        let basis = latest_estimate(preflight.graph, case, &again.search, false, preflight.log)
             .await
             .map_err(|error| {
                 error.context(format!(
@@ -1412,7 +1441,8 @@ impl WriteCommand for Report {
                 Collect::Report => "exportReport",
                 Collect::Export => "exportResult",
             },
-            evidence_of: EvidenceOf::Report,
+            evidence_of: Some(EvidenceOf::Report),
+            add: None,
             list_hint: match collect {
                 Collect::Report => "--action report --resolve",
                 Collect::Export => "--action export --resolve",

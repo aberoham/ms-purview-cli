@@ -2,9 +2,9 @@
 //! (`docs/SPEC.md` section 4.3). Requests are built only from `ReadRoute`
 //! and `WriteRoute`; no other code names a Graph path.
 //!
-//! Every read route is a `GET`. `WriteRoute` lists the ten writes the tool
-//! can send, in `WriteRoute::all()`: nine `POST`s and the release of a hold
-//! policy, whose method `WriteMethod::Delete` names. No other method exists
+//! Every read route is a `GET`. `WriteRoute` lists the twelve writes the
+//! tool can send, in `WriteRoute::all()`: eleven `POST`s and the release of a
+//! hold policy, whose method `WriteMethod::Delete` names. No other method exists
 //! in the crate, and `tests/write_allow_list.rs` scans the source tree to
 //! keep it so. Adding a write needs a reviewed design, a change to that test
 //! and an update to `docs/safety.md`. No route adds custodians or
@@ -12,7 +12,9 @@
 //! sources only, `CreateHold` with `AddHoldUserSource` places a hold on
 //! mailboxes, and `ReleaseHold` deletes one hold policy (`docs/SPEC.md`
 //! section 6.10). No route changes a hold's query or description, or
-//! removes a single source.
+//! removes a single source. `CreateReviewSet` makes a review set and
+//! `AddToReviewSet` copies a search's results into one; no route updates,
+//! exports or deletes a review set.
 
 use std::fmt;
 
@@ -134,6 +136,11 @@ impl ReviewSetId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The nil GUID, used only to spell the routes in `WriteRoute::all()`.
+    pub fn nil() -> Self {
+        Self(Uuid::nil().hyphenated().to_string())
     }
 }
 
@@ -404,6 +411,15 @@ pub enum WriteRoute {
     /// policy, which releases every source in it (Docs: HTTP 204). Built
     /// only by `WritePlan::release_hold`.
     ReleaseHold(CaseId, HoldId),
+    /// `POST …/{case}/reviewSets`: an empty review set (Observed, PR 10.0:
+    /// HTTP 201 and the review set). Built only by
+    /// `WritePlan::create_review_set`.
+    CreateReviewSet(CaseId),
+    /// `POST …/{case}/reviewSets/{set}/addToReviewSet`: a search's results
+    /// copied into the review set (Observed, PR 10.0: HTTP 202, the
+    /// operation in `Location`). Built only by
+    /// `WritePlan::add_to_review_set`.
+    AddToReviewSet(CaseId, ReviewSetId),
 }
 
 impl WriteRoute {
@@ -420,6 +436,8 @@ impl WriteRoute {
             Self::CreateHold(CaseId::NIL),
             Self::AddHoldUserSource(CaseId::NIL, HoldId::nil()),
             Self::ReleaseHold(CaseId::NIL, HoldId::nil()),
+            Self::CreateReviewSet(CaseId::NIL),
+            Self::AddToReviewSet(CaseId::NIL, ReviewSetId::nil()),
         ]
     }
 
@@ -433,6 +451,7 @@ impl WriteRoute {
                 | Self::AddSource(..)
                 | Self::CreateHold(_)
                 | Self::AddHoldUserSource(..)
+                | Self::CreateReviewSet(_)
         )
     }
 
@@ -443,6 +462,12 @@ impl WriteRoute {
             self,
             Self::CreateHold(_) | Self::AddHoldUserSource(..) | Self::ReleaseHold(..)
         )
+    }
+
+    /// Whether the route writes to a review set, which only the typed
+    /// constructors of `WritePlan` may build a plan for.
+    pub fn is_review_set(&self) -> bool {
+        matches!(self, Self::CreateReviewSet(_) | Self::AddToReviewSet(..))
     }
 
     /// Whether the request carries a body. Closing a case takes none
@@ -463,7 +488,9 @@ impl WriteRoute {
             | Self::ExportResult(..)
             | Self::AddSource(..)
             | Self::CreateHold(_)
-            | Self::AddHoldUserSource(..) => WriteMethod::Post,
+            | Self::AddHoldUserSource(..)
+            | Self::CreateReviewSet(_)
+            | Self::AddToReviewSet(..) => WriteMethod::Post,
             Self::ReleaseHold(..) => WriteMethod::Delete,
         }
     }
@@ -492,23 +519,30 @@ impl WriteRoute {
                 "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}/userSources"
             }
             Self::ReleaseHold(..) => "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}",
+            Self::CreateReviewSet(_) => "/security/cases/ediscoveryCases/{case}/reviewSets",
+            Self::AddToReviewSet(..) => {
+                "/security/cases/ediscoveryCases/{case}/reviewSets/{set}/addToReviewSet"
+            }
         }
     }
 
     /// The path segments below the Graph base.
     pub fn segments(&self) -> Vec<String> {
-        let (case, search, hold) = match self {
+        let (case, search, opaque): (Option<&CaseId>, Option<&SearchId>, Option<&str>) = match self
+        {
             Self::CreateCase => (None, None, None),
-            Self::CloseCase(case) | Self::CreateSearch(case) | Self::CreateHold(case) => {
-                (Some(case), None, None)
-            }
+            Self::CloseCase(case)
+            | Self::CreateSearch(case)
+            | Self::CreateHold(case)
+            | Self::CreateReviewSet(case) => (Some(case), None, None),
             Self::EstimateStatistics(case, search)
             | Self::ExportReport(case, search)
             | Self::ExportResult(case, search)
             | Self::AddSource(case, search) => (Some(case), Some(search), None),
             Self::AddHoldUserSource(case, hold) | Self::ReleaseHold(case, hold) => {
-                (Some(case), None, Some(hold))
+                (Some(case), None, Some(hold.as_str()))
             }
+            Self::AddToReviewSet(case, set) => (Some(case), None, Some(set.as_str())),
         };
         self.template()
             .trim_start_matches('/')
@@ -516,7 +550,7 @@ impl WriteRoute {
             .map(|part| match part {
                 "{case}" => case.map(ToString::to_string).unwrap_or_default(),
                 "{search}" => search.map(ToString::to_string).unwrap_or_default(),
-                "{hold}" => hold.map(ToString::to_string).unwrap_or_default(),
+                "{hold}" | "{set}" => opaque.map(str::to_owned).unwrap_or_default(),
                 literal => literal.to_owned(),
             })
             .collect()
@@ -697,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn the_write_routes_are_exactly_the_nine_posts_and_the_release() {
+    fn the_write_routes_are_exactly_the_eleven_posts_and_the_release() {
         // The release's method, built from pieces: the word may appear in
         // this file's production code only (`tests/write_allow_list.rs`).
         let release = ["DEL", "ETE"].concat();
@@ -736,12 +770,33 @@ mod tests {
                     release.as_str(),
                     "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}"
                 ),
+                ("POST", "/security/cases/ediscoveryCases/{case}/reviewSets"),
+                (
+                    "POST",
+                    "/security/cases/ediscoveryCases/{case}/reviewSets/{set}/addToReviewSet"
+                ),
             ]
         );
         let holds: Vec<bool> = WriteRoute::all().iter().map(WriteRoute::is_hold).collect();
         assert_eq!(
             holds,
-            [false, false, false, false, false, false, false, true, true, true]
+            [false, false, false, false, false, false, false, true, true, true, false, false]
+        );
+        let review_sets: Vec<bool> = WriteRoute::all()
+            .iter()
+            .map(WriteRoute::is_review_set)
+            .collect();
+        assert_eq!(
+            review_sets,
+            [false, false, false, false, false, false, false, false, false, false, true, true]
+        );
+        let objects: Vec<bool> = WriteRoute::all()
+            .iter()
+            .map(WriteRoute::answers_with_object)
+            .collect();
+        assert_eq!(
+            objects,
+            [true, false, true, false, false, false, true, true, true, false, true, false]
         );
         let bodies: Vec<bool> = WriteRoute::all()
             .iter()
@@ -749,7 +804,7 @@ mod tests {
             .collect();
         assert_eq!(
             bodies,
-            [true, false, true, true, true, true, true, true, true, false]
+            [true, false, true, true, true, true, true, true, true, false, true, true]
         );
     }
 
@@ -785,6 +840,8 @@ mod tests {
                 WriteRoute::CreateHold(_) => 7,
                 WriteRoute::AddHoldUserSource(..) => 8,
                 WriteRoute::ReleaseHold(..) => 9,
+                WriteRoute::CreateReviewSet(_) => 10,
+                WriteRoute::AddToReviewSet(..) => 11,
             }
         }
         let all = WriteRoute::all();
@@ -831,6 +888,37 @@ mod tests {
         assert_eq!(
             HoldId::nil().as_str(),
             "00000000-0000-0000-0000-000000000000"
+        );
+    }
+
+    #[test]
+    fn review_set_write_segments_fill_in_the_set() {
+        let case = CaseId::parse(CASE).unwrap();
+        let set = ReviewSetId::parse("00000000-0000-4000-8000-000000000061").unwrap();
+        let url = build_url(
+            &base(),
+            &WriteRoute::AddToReviewSet(case, set).segments(),
+            &Query::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            format!(
+                "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/{CASE}/reviewSets/\
+                 00000000-0000-4000-8000-000000000061/addToReviewSet"
+            )
+        );
+        let url = build_url(
+            &base(),
+            &WriteRoute::CreateReviewSet(case).segments(),
+            &Query::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            format!(
+                "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/{CASE}/reviewSets"
+            )
         );
     }
 

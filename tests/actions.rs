@@ -1827,8 +1827,8 @@ async fn a_settings_key_in_graphs_record_is_not_shown() {
     // has no `collection`, and a `settings` of its own is kept.
     let setup = Setup::new().await;
     let mut other = operation("running", json!([]));
-    other["action"] = json!("addToReviewSet");
-    other["@odata.type"] = json!("#microsoft.graph.security.ediscoveryAddToReviewSetOperation");
+    other["action"] = json!("applyTags");
+    other["@odata.type"] = json!("#microsoft.graph.security.caseOperation");
     other["settings"] = json!("from the tenant");
     setup.operation(0, other).await;
     let run = setup

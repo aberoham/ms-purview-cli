@@ -35,11 +35,11 @@ use crate::env::Input;
 use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, WriteResponse};
 use crate::kql::GuardConfig;
-use crate::model::requests::{CreateHold, HoldSource};
+use crate::model::requests::{AddToReviewSet, CreateHold, CreateReviewSet, HoldSource};
 use crate::naming::Naming;
 use crate::output::{sanitize, sanitize_multiline};
 use crate::redact::Redactor;
-use crate::routes::{CaseId, HoldId, SearchId, WriteRoute};
+use crate::routes::{CaseId, HoldId, ReviewSetId, SearchId, WriteRoute};
 
 /// One write, as preflight planned it.
 #[derive(Debug, Clone, PartialEq)]
@@ -204,11 +204,17 @@ impl WritePlan {
     /// shown, digested and sent. A route that takes no body
     /// (`WriteRoute::takes_body`) is given `null` and sends no bytes. A
     /// hold route is refused: only `create_hold` and `add_hold_source`
-    /// build one, from a typed request.
+    /// build one, from a typed request; so is a review-set route, which
+    /// only `create_review_set` and `add_to_review_set` build.
     pub fn new(input: PlanInput) -> Result<Self> {
         if input.route.is_hold() {
             return Err(PurviewError::message(
                 "a hold write is planned only from its typed request",
+            ));
+        }
+        if input.route.is_review_set() {
+            return Err(PurviewError::message(
+                "a review-set write is planned only from its typed request",
             ));
         }
         Self::build(input)
@@ -337,6 +343,39 @@ impl WritePlan {
         plan.digest = subject_digest(plan.method(), &plan.path, &plan.body, subject);
         plan.requires_digest = true;
         Ok(plan)
+    }
+
+    /// The plan of a new review set (`review-set create`, `docs/SPEC.md`
+    /// section 3.5): one `POST …/{case}/reviewSets` with its name and
+    /// description.
+    pub fn create_review_set(
+        text: PlanText,
+        case: CaseId,
+        request: &CreateReviewSet<'_>,
+    ) -> Result<Self> {
+        Self::build(text.input(
+            WriteRoute::CreateReviewSet(case),
+            serde_json::to_value(request)?,
+        ))
+    }
+
+    /// The plan of adding a search's results to a review set (`review-set
+    /// add`, `docs/SPEC.md` section 3.5): one `POST
+    /// …/reviewSets/{set}/addToReviewSet`. `blocked` is the size limit's or
+    /// the duplicate check's refusal, which a dry run shows.
+    pub fn add_to_review_set(
+        text: PlanText,
+        case: CaseId,
+        set: ReviewSetId,
+        request: &AddToReviewSet,
+        blocked: Option<Blocked>,
+    ) -> Result<Self> {
+        let mut input = text.input(
+            WriteRoute::AddToReviewSet(case, set),
+            serde_json::to_value(request)?,
+        );
+        input.blocked = blocked;
+        Self::build(input)
     }
 
     /// Every request in send order, as (method, path, body).
@@ -1246,6 +1285,13 @@ pub trait WriteCommand: Send {
         Ok(())
     }
 
+    /// `recheck`, or a stop with nothing sent: a command whose earlier wait
+    /// installed the Ctrl-C handler listens for it here and returns
+    /// `Planned::Stopped`, which the runner prints as it prints a plan's.
+    async fn recheck_or_stop(&mut self, preflight: &mut Preflight<'_>) -> Result<Option<Planned>> {
+        self.recheck(preflight).await.map(|()| None)
+    }
+
     /// Whether the command downloads files after its write, so that the
     /// runner sets up the download client.
     fn downloads(&self) -> bool {
@@ -1539,6 +1585,81 @@ mod tests {
             ],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_review_set_write_is_planned_only_from_its_typed_request() {
+        use crate::model::requests::{ConversationExpansion, ItemsToInclude, SearchReference};
+        let case = CaseId::parse(HOLD_CASE).unwrap();
+        for route in [
+            WriteRoute::CreateReviewSet(case),
+            WriteRoute::AddToReviewSet(case, ReviewSetId::nil()),
+        ] {
+            let refused = WritePlan::new(PlanInput {
+                command: "review-set create",
+                account: String::new(),
+                tenant: String::new(),
+                route,
+                body: json!({"displayName": "r"}),
+                effects: Vec::new(),
+                warnings: Vec::new(),
+                preflight: Vec::new(),
+                blocked: None,
+            });
+            assert!(refused.is_err());
+        }
+        let text = || PlanText {
+            command: "review-set add",
+            account: "a@contoso.example".into(),
+            tenant: "t".into(),
+            effects: Vec::new(),
+            warnings: Vec::new(),
+            preflight: Vec::new(),
+        };
+        let created = WritePlan::create_review_set(
+            text(),
+            case,
+            &CreateReviewSet {
+                display_name: "r",
+                description: "d",
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            created.to_value()["path"],
+            format!("/security/cases/ediscoveryCases/{HOLD_CASE}/reviewSets")
+        );
+        let search = SearchId::parse("00000000-0000-4000-8000-000000000051").unwrap();
+        let set = ReviewSetId::parse("00000000-0000-4000-8000-000000000061").unwrap();
+        let added = WritePlan::add_to_review_set(
+            text(),
+            case,
+            set,
+            &AddToReviewSet {
+                search: SearchReference { id: search },
+                items_to_include: ItemsToInclude::WithPartiallyIndexed,
+                additional_data_options: Some(ConversationExpansion),
+            },
+            Some(Blocked::Concurrent("c".into())),
+        )
+        .unwrap();
+        let value = added.to_value();
+        assert_eq!(
+            value["path"],
+            format!(
+                "/security/cases/ediscoveryCases/{HOLD_CASE}/reviewSets/\
+                 00000000-0000-4000-8000-000000000061/addToReviewSet"
+            )
+        );
+        assert_eq!(
+            value["body"],
+            json!({
+                "search": {"id": "00000000-0000-4000-8000-000000000051"},
+                "itemsToInclude": "searchHits,partiallyIndexed",
+                "additionalDataOptions": "messageConversationExpansion",
+            })
+        );
+        assert!(added.blocked().is_some());
     }
 
     #[test]

@@ -13,6 +13,10 @@ use serde_json::{Map, Value};
 pub const ESTIMATE_OPERATION: &str = "#microsoft.graph.security.ediscoveryEstimateOperation";
 /// Graph's `@odata.type` for an item report or export operation (Observed).
 pub const EXPORT_OPERATION: &str = "#microsoft.graph.security.ediscoverySearchExportOperation";
+/// Graph's `@odata.type` for an add to a review set (Docs:
+/// `ediscoveryAddToReviewSetOperation`).
+pub const ADD_TO_REVIEW_SET_OPERATION: &str =
+    "#microsoft.graph.security.ediscoveryAddToReviewSetOperation";
 
 fn field<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     object.get(key).filter(|value| !value.is_null())
@@ -477,6 +481,9 @@ fn detail_of(odata_type: Option<&str>, object: &Map<String, Value>) -> Option<Op
         EXPORT_OPERATION => Some(OperationDetail::SearchExport(ExportDetail::from_object(
             object,
         ))),
+        ADD_TO_REVIEW_SET_OPERATION => Some(OperationDetail::AddToReviewSet(
+            AddDetail::from_object(object),
+        )),
         _ => None,
     }
 }
@@ -486,6 +493,8 @@ fn detail_of(odata_type: Option<&str>, object: &Map<String, Value>) -> Option<Op
 pub enum OperationDetail {
     Estimate(EstimateDetail),
     SearchExport(ExportDetail),
+    /// An add to a review set (`ediscoveryAddToReviewSetOperation`).
+    AddToReviewSet(AddDetail),
 }
 
 impl OperationDetail {
@@ -493,6 +502,7 @@ impl OperationDetail {
         match self {
             Self::Estimate(detail) => &detail.report_file_metadata,
             Self::SearchExport(detail) => &detail.export_file_metadata,
+            Self::AddToReviewSet(detail) => &detail.report_file_metadata,
         }
     }
 
@@ -500,6 +510,7 @@ impl OperationDetail {
         match self {
             Self::Estimate(detail) => detail.invalid_counts.clone(),
             Self::SearchExport(detail) => detail.invalid_counts.clone(),
+            Self::AddToReviewSet(detail) => detail.invalid_counts.clone(),
         }
     }
 }
@@ -579,6 +590,56 @@ impl ExportDetail {
             invalid_counts: invalid,
         }
     }
+}
+
+/// The options and report files of an add to a review set (Observed, PR
+/// 10.0: `itemsToInclude`, `additionalDataOptions` and `reportFileMetadata`
+/// on the record). Its `reviewSet` and `search` relationships stay in
+/// `raw`: they read `null` while it runs and are absent once it finishes
+/// (Observed, PR 10.0).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AddDetail {
+    /// The property as Graph sent it: absent and `null` are `None`; any
+    /// other value is kept, including one that is not a string, which
+    /// `option_set` then reads as unreadable. The same holds for
+    /// `additional_data_options`.
+    pub items_to_include: Option<Value>,
+    pub additional_data_options: Option<Value>,
+    pub report_file_metadata: Vec<FileRecord>,
+    invalid_counts: Vec<String>,
+}
+
+impl AddDetail {
+    fn from_object(object: &Map<String, Value>) -> Self {
+        let mut invalid = Vec::new();
+        let files = files(object, "reportFileMetadata", &mut invalid);
+        Self {
+            items_to_include: field(object, "itemsToInclude").cloned(),
+            additional_data_options: field(object, "additionalDataOptions").cloned(),
+            report_file_metadata: files,
+            invalid_counts: invalid,
+        }
+    }
+}
+
+/// The values of an add's option property as a set: a comma-separated
+/// string split and trimmed, with absent, `null`, empty and `none` all the
+/// empty set (`docs/SPEC.md` section 3.5: `exportReport` echoed
+/// `additionalOptions: none`, Observed, PR 2.5). `None` for a value that is
+/// not a string, which cannot be compared.
+pub fn option_set(value: Option<&Value>) -> Option<std::collections::BTreeSet<String>> {
+    let text = match value {
+        None | Some(Value::Null) => return Some(Default::default()),
+        Some(Value::String(text)) => text,
+        Some(_) => return None,
+    };
+    Some(
+        text.split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty() && *part != "none")
+            .map(str::to_owned)
+            .collect(),
+    )
 }
 
 /// A file an operation produced.

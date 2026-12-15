@@ -86,7 +86,7 @@ Every write runs the same steps, in this order:
    and nothing more is sent.
 
 The code makes the order hard to break. The write allow list (`WriteRoute::all()`
-in `src/routes.rs`) has exactly ten Microsoft Graph routes, nine `POST`s and
+in `src/routes.rs`) has exactly twelve Microsoft Graph routes, eleven `POST`s and
 one `DELETE`: creating a
 case (`POST /security/cases/ediscoveryCases`), closing a case
 (`POST …/{case}/close`), creating a search (`POST …/{case}/searches`), adding
@@ -95,8 +95,10 @@ running an estimate (`POST …/{case}/searches/{search}/estimateStatistics`),
 running an item report (`POST …/{case}/searches/{search}/exportReport`) and
 creating an export (`POST …/{case}/searches/{search}/exportResult`), creating
 a hold policy (`POST …/{case}/legalHolds`), adding a mailbox to it
-(`POST …/{case}/legalHolds/{hold}/userSources`) and releasing one hold policy
-(`DELETE …/{case}/legalHolds/{hold}`, no body). No `PATCH` or `PUT` exists
+(`POST …/{case}/legalHolds/{hold}/userSources`), releasing one hold policy
+(`DELETE …/{case}/legalHolds/{hold}`, no body), creating a review set
+(`POST …/{case}/reviewSets`) and adding a search's results to one
+(`POST …/{case}/reviewSets/{set}/addToReviewSet`). No `PATCH` or `PUT` exists
 anywhere in the crate, and the one `DELETE` is the release of a hold policy. No
 route touches custodians or non-custodial data sources, and no route changes a
 hold's query or description or removes a single hold source. The only Graph
@@ -763,8 +765,8 @@ The hold is then read by its id, and an answer with another id is refused.
 
 **The allow list.** The write allow list gains four routes: three more `POST`s (create
 a hold, add a user source to it, add a site source to it) and one `DELETE` (release a
-hold), whatever phase 10 has added by then. Three are built (ten routes in all, the
-`DELETE` among them); the site source comes after PR 8.0b. `tests/write_allow_list.rs`
+hold), whatever phase 10 has added by then. Three are built (ten routes from phases 1
+to 8, the `DELETE` among them, and twelve with phase 10's two); the site source comes after PR 8.0b. `tests/write_allow_list.rs`
 allows the word `DELETE` only in the production code of `src/routes.rs`, at most twice,
 and one `.delete(` HTTP call only in `GraphClient::send_write`. `PATCH` and `PUT` stay
 forbidden everywhere.
@@ -777,8 +779,13 @@ hold list`.
 
 ### Review sets (phase 10)
 
-Designed in `docs/SPEC.md` section 3.5 ("Review-set commands") and phase 10; only the
-read-only `review-set list` and `review-set get` (PR 10.1) are built, and they only read. `review-set create` adds an empty
+Designed in `docs/SPEC.md` section 3.5 ("Review-set commands") and phase 10. The
+read-only `review-set list` and `review-set get` (PR 10.1) and the writes `review-set
+create` and `review-set add` (PR 10.2) are built; `review-set export` is not, and the
+paragraph below describes it as designed. `review-set create` refuses a case that is not
+active and a name a review set of the case already has (`ReviewSetNameInUse`, which
+names ids and dates only), adds `naming.marker` to the description, and is approved with
+`y` or `--yes`, as `case create` is. `review-set create` adds an empty
 review set, which Microsoft says cannot be deleted from its case. `review-set add` copies a
 search's results into a review set, which cannot be undone: the search goes through the
 same preflight as an export (its scope, its sources and the guard on its current query),
@@ -825,6 +832,17 @@ after approval and repeats the size check. Review-set names and export names are
 text, wrapped by `--wrap-untrusted`. The allow list grows by three `POST`s, and two more when saved queries and tags are
 built; no route updates or deletes a review set or a query, and the tool never sends
 `purgeData`.
+
+As built, `review-set add` downloads the add's report files (every file Graph lists that
+is not an items or PST part) into the data directory, or `--out`, and reads none of
+them: its result gives each file's local path under `localPath`, which
+`--wrap-untrusted` wraps since the name comes from the tenant, lists a file it could not
+download by name and size only, and says `collection: "unchecked"`, and `parse` and `case record` never
+take those files for a search's report, because the manifest records them under the
+add's action. Its plan lists the review set, the search and each named source in
+objects under `output::UNTRUSTED_KEYS`, never in a plain line, and the plan is never
+marked as the operator's own text. Graph's message about an add's request is dropped,
+as for `review-set create`, since it can quote the review set's or the search's name.
 
 ## The guard against generic tenant-wide searches
 

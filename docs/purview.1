@@ -105,6 +105,32 @@
 .Ar CASE
 .Ar REVIEW_SET | Fl -review-set-id Ar ID
 .Nm
+.Cm review-set create
+.Fl -name Ar NAME
+.Op Fl -description Ar TEXT
+.Op Fl -expect-digest Ar SHA256
+.Ar CASE
+.Nm
+.Cm review-set add
+.Fl -review-set-id Ar ID
+.Bro
+.Fl -teams-context | Fl -no-teams-context
+.Brc
+.Op Fl -include-partially-indexed
+.Op Fl -allow-generic
+.Op Fl -allow-large
+.Op Fl -reason Ar TEXT
+.Op Fl -agreed-term Ar TEXT
+.No ...
+.Op Fl -expect-digest Ar SHA256
+.Op Fl -allow-concurrent | Fl -after-running
+.Op Fl -no-wait
+.Op Fl -no-download
+.Op Fl -wait-timeout Ar DUR
+.Op Fl -poll-interval Ar DUR
+.Op Fl -out Ar DIR
+.Ar CASE Ar SEARCH
+.Nm
 .Cm search create
 .Fl -name Ar NAME
 .Op Fl -term Ar TEXT
@@ -396,7 +422,7 @@ one HTTP POST to Microsoft Graph
 or, for
 .Cm hold release ,
 one request that deletes one hold policy
-.Pq Cm case create , case close , search create , search source add , hold create , hold source add , hold release , estimate , report , export create .
+.Pq Cm case create , case close , search create , search source add , hold create , hold source add , hold release , review-set create , review-set add , estimate , report , export create .
 .El
 .Pp
 .Nm
@@ -1299,7 +1325,7 @@ A list that stops before its last page exits 4 with the entries read
 .Pq Li ListIncomplete .
 A case that does not support review sets, such as a content search case, fails
 with Graph's code and status and a fixed message saying so.
-Read-only: no command creates, adds to, or exports a review set.
+No command exports a review set.
 .It Cm review-set get Ar CASE Ar REVIEW_SET | Fl -review-set-id Ar ID
 Show one review set with its saved queries, read to the last page.
 .Fl -review-set-id
@@ -1337,6 +1363,123 @@ shows its count as unknown or as
 and lists no query, and the JSON leaves
 .Li queries
 out.
+.It Cm review-set create Fl -name Ar NAME Ar CASE
+Create an empty review set in an active case.
+A review set cannot be deleted from its case.
+The case's review-set list is read to its last page first, and a review set
+that already has
+.Ar NAME
+fails with
+.Li ReviewSetNameInUse ,
+which names the review sets by id and creation date only.
+Approval is
+.Fl -yes
+or
+.Li y
+at a terminal.
+After approval the case and the review-set names are read again.
+Graph's message about the request is never shown, because it can quote the
+name or description sent: a refusal keeps its code and HTTP status, and an
+unclear outcome fails with
+.Li WriteOutcomeUnknown
+and lists review sets with the planned name.
+.Bl -tag -width Ds
+.It Fl -name Ar NAME
+The review set's name, at most 64 characters.
+.It Fl -description Ar TEXT
+The description;
+.Li naming.marker
+is added to it.
+.It Fl -expect-digest Ar SHA256
+Send only if the plan's digest is this one.
+.El
+.It Cm review-set add Fl -review-set-id Ar ID Ar CASE Ar SEARCH
+Copy the results of
+.Ar SEARCH
+into a review set of an active case.
+Items cannot be removed from a review set.
+The search passes the checks of
+.Cm report :
+its scope, its sources, the guard on its query, and its latest estimate
+against
+.Li volume.max_export_size ,
+scaled by
+.Li volume.size_factor_teams_context
+when Teams context is on and the query can match Teams items.
+An add to a review set in the case that has not finished blocks the plan
+.Pq Li ConcurrentOperation ,
+whatever its review set, because Graph does not say which review set an
+add uses.
+Approval needs the review set's display name typed at a terminal, or
+.Fl -yes .
+After approval the case, the review set
+.Pq Li ReviewSetChanged ,
+the search, its latest estimate
+.Po
+a size check that now fails first, then
+.Li SearchChanged
+.Pc
+and the unfinished adds are read again.
+.Pp
+The operation named by the request's
+.Li Location
+header is checked before anything is downloaded: its action and detail, its
+creator (the signed-in account's object id), a creation time no earlier than
+five minutes before the checks after approval ended, the options sent, and
+any review set or search Graph gives.
+Any other operation fails with
+.Li UnexpectedLocation .
+Graph's message about the request is never shown, because it can quote the
+review set's or the search's name.
+The plan warns about Teams channel coverage and about Microsoft 365 Copilot
+conversations, which Purview copies into the review set.
+The result gives
+.Li verified ,
+.Li relationships
+.Po
+.Li unread
+when Graph gave no review set or search to compare
+.Pc ,
+.Li sent
+(the review set and search ids and the options), and
+.Li collection: unchecked :
+the add's report files are downloaded and not read.
+A run stopped by
+.Fl -no-wait ,
+the deadline or Ctrl-C adds
+.Li sent
+and
+.Li earliestCreatedDateTime
+and resumes with
+.Cm operation get .
+.Bl -tag -width Ds
+.It Fl -review-set-id Ar ID
+The review set's id; never a name.
+.It Fl -teams-context , Fl -no-teams-context
+Send, or leave out,
+.Li additionalDataOptions: messageConversationExpansion .
+Exactly one is required.
+That it adds the messages around Teams hits is an assumption until a live check.
+.It Fl -include-partially-indexed
+Send
+.Li itemsToInclude: searchHits,partiallyIndexed ;
+the size compared adds the estimate's
+.Li unindexedItemsSize ,
+and an estimate without it fails with
+.Li VolumeUnchecked
+unless
+.Fl -allow-large .
+.It Fl -allow-generic , Fl -allow-large , Fl -reason Ar TEXT , Fl -agreed-term Ar TEXT
+As for
+.Cm report .
+.It Fl -allow-concurrent , Fl -after-running
+Start despite an unfinished add, or wait for it first.
+.It Fl -no-wait , Fl -no-download , Fl -wait-timeout Ar DUR , Fl -poll-interval Ar DUR , Fl -out Ar DIR
+As for
+.Cm report .
+.It Fl -expect-digest Ar SHA256
+Send only if the plan's digest is this one.
+.El
 .It Cm search create Ar CASE
 Create a search over every tenant mailbox
 .Pq Li dataSourceScopes: allTenantMailboxes
@@ -3360,7 +3503,7 @@ and
 .Cm export create
 share the concurrency, wait, and download options below.
 Every write command
-.Pq Cm case create , case close , search create , search source add , hold create , hold source add , hold release , estimate , report , No and Cm export create
+.Pq Cm case create , case close , search create , search source add , hold create , hold source add , hold release , review-set create , review-set add , estimate , report , No and Cm export create
 takes
 .Fl -expect-digest .
 .Bl -tag -width Ds
@@ -3532,7 +3675,7 @@ download the report with
 .Cm operation get Ar CASE OP Fl -check ,
 or pass its file path.
 .Sh WRITE SAFETY
-Ten commands modify Microsoft Purview:
+Twelve commands modify Microsoft Purview:
 .Cm case create ,
 .Cm case close ,
 .Cm search create ,
@@ -3540,6 +3683,8 @@ Ten commands modify Microsoft Purview:
 .Cm hold create ,
 .Cm hold source add ,
 .Cm hold release ,
+.Cm review-set create ,
+.Cm review-set add ,
 .Cm estimate ,
 .Cm report ,
 and
@@ -3619,7 +3764,7 @@ otherwise, if both standard input and standard error are terminals and
 .Fl -no-input
 is not set, the plan is printed to standard error followed by
 .Li "Apply? [y/N]"
-.Pq only Li y No or Li yes No approves\&; Cm case close , hold create No and Cm hold source add No require typing the case name, and Cm hold release No the hold name ;
+.Pq only Li y No or Li yes No approves\&; Cm case close , hold create No and Cm hold source add No require typing the case name, and Cm hold release No the hold name and Cm review-set add No the review set name ;
 otherwise no Purview write is sent and the command exits 3 with
 .Li ConfirmationRequired
 .Pq or Li Declined No if refused at the prompt .
@@ -3633,14 +3778,15 @@ prints the plan with a warning and exits 0.
 .It
 For
 .Cm case close , search source add , hold create , hold source add ,
-.Cm hold release , estimate , report ,
+.Cm hold release , review-set create , review-set add , estimate , report ,
 and
 .Cm export create ,
 key preflight checks run again after approval and before sending; changes
 fail with the check's error,
-.Li SearchChanged
+.Li SearchChanged ,
+.Li HoldChanged
 or
-.Li HoldChanged .
+.Li ReviewSetChanged .
 .It
 One-request rule: an approved plan is sent as a single HTTP request with the
 exact planned bytes
@@ -4646,7 +4792,7 @@ The download service redirected to a different origin and was refused without
 contacting it; check for proxy interference or retry later.
 .It Li Declined
 Exit 3: the operator declined the interactive prompt
-.Pq or did not type the case name for Cm case close , hold create No or Cm hold source add , No or the hold name for Cm hold release ;
+.Pq or did not type the case name for Cm case close , hold create No or Cm hold source add , No the hold name for Cm hold release , No or the review set name for Cm review-set add ;
 nothing was sent.
 .It Li DigestMismatch
 Exit 3: the plan's SHA-256 digest differed from
@@ -4864,6 +5010,16 @@ without
 .Fl -resolve ;
 add
 .Fl -resolve .
+.It Li ReviewSetChanged
+.Cm review-set add :
+the review set was renamed or is no longer listed after the plan was shown.
+Nothing was sent; rerun the command to inspect a fresh plan.
+.It Li ReviewSetNameInUse
+.Cm review-set create :
+a review set in the case already has the name.
+Nothing was created.
+Choose another
+.Fl -name .
 .It Li ReviewSetNotFound
 No review set in the case has that id
 .Pq or, for Ar REVIEW_SET , No that exact display name ;
@@ -4872,7 +5028,10 @@ never matches a name.
 Check
 .Cm review-set list .
 .It Li ReviewSetPrecheckFailed
-.Cm review-set get
+.Cm review-set get ,
+.Cm review-set create
+or
+.Cm review-set add
 could not find the review set with certainty: the case's review-set list
 stopped before its last page, or holds an entry that is not an object, has no
 usable id, or
@@ -4895,9 +5054,10 @@ was absent or a source list did not read to its last page; check with
 and retry once reads succeed.
 .It Li SearchChanged
 The search's query, guard verdict, or sources, or (for
-.Cm report
+.Cm report ,
+.Cm export create
 and
-.Cm export create )
+.Cm review-set add )
 its latest estimate, changed between approval and submission; rerun the
 command to inspect a fresh plan.
 .It Li SearchHasSources
@@ -5161,16 +5321,20 @@ including ordinary words in other languages.
 .It
 National clouds, the tenant-wide SharePoint and OneDrive scope
 .Pq Li allTenantSites ; No individual OneDrives and SharePoint sites are supported via named searches ,
-creating, adding to or exporting review sets, holds on sites, OneDrives or
-teams, changing a hold's query or description, removing a single hold source,
-releasing more than one hold per run, and deleting or reopening cases are not
-supported;
+exporting review sets, removing items from or deleting a review set, holds
+on sites, OneDrives or teams, changing a hold's query or description,
+removing a single hold source, releasing more than one hold per run, and
+deleting or reopening cases are not supported;
 .Cm hold create
 and
 .Cm hold source add
 place holds on named people's mailboxes only,
 .Cm hold release
-releases one named hold policy, and
+releases one named hold policy,
+.Cm review-set create
+and
+.Cm review-set add
+create a review set and add a search's results to one, and
 .Cm hold list ,
 .Cm hold get ,
 .Cm review-set list

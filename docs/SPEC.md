@@ -2837,7 +2837,9 @@ check settles them.
     deadline with exit 5, Ctrl-C with exit 130): only the header was checked, so the
     result says the operation is `submitted` and not verified, with the operation id and
     what was sent (the review set id, the search id, and the `itemsToInclude` and
-    `additionalDataOptions` sent), and nothing downloaded. It gives
+    `additionalDataOptions` sent), the earliest creation time the operation check accepts
+    (five minutes before the end of the recheck), and nothing downloaded. `review-set
+    export`'s submitted result gives that time too. It gives
     `purview operation get <case> <op> --wait --check` to resume.
   - During the download, after the operation was verified (Ctrl-C, exit 130): the result
     says it was verified, and some evidence files may already be in the data directory.
@@ -7199,7 +7201,10 @@ only.
   includes Teams items. Together they settle the remaining Assumptions: the `search` body
   shape, the route of the operation read, what an add echoes for `additionalDataOptions`
   when none is sent, whether `messageConversationExpansion` alone succeeds, and whether
-  the report file is a zip.
+  the report file is a zip. That `messageConversationExpansion` gives Teams context is
+  accepted only if the `--teams-context` add's report file lists conversation items that
+  the `--no-teams-context` add of the same search does not; otherwise `--teams-context`
+  is left out of `review-set add` until it can be shown.
 
 **PR 10.3: `review-set export`.**
 - Scope: `WriteRoute::ExportReviewSet`, the export body, the active-case and duplicate

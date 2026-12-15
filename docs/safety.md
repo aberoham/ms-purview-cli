@@ -758,9 +758,10 @@ export's name or description; a refusal (4xx) keeps its code and HTTP status, an
 sent nothing. One stopped after the request and before the operation finished
 (`--no-wait`, the deadline or Ctrl-C) says the operation was submitted and not verified,
 and `operation get --wait --check` on the operation the request's own `Location` named
-checks only its action; it shows its creator, creation time and options, its review set
+checks only that its action and detail agree before any evidence is downloaded; it shows its creator, creation time and options, its review set
 and search when Graph gives them, and the output name for an export, for the operator to
-compare with what the submitted result says was sent. One stopped during the download says the
+compare with what the submitted result says was sent and with the earliest creation
+time it gives. One stopped during the download says the
 operation was verified, that some files may already be downloaded, and gives
 `operation get --check`, which downloads into the default data directory, not into an
 `--out` directory the first run was given. `review-set add` reads the search's latest estimate again

@@ -6950,8 +6950,9 @@ Results go into `docs/api-notes.md` with counts and timings only.
     status, whether `Content-Length: 0` is needed, and how long until `GET` on each policy
     answers 404. Close both cases once their hold lists read empty. Done with `hold
     release` (PR 8.3): each release accepted, each policy answering 404 within about three
-    to five minutes, and the close notice after the second (Observed, `docs/api-notes.md`,
-    "PR 8.3: releasing a hold"). Whether the length is needed remains Not checked, since a
+    to five minutes, the close notice after the second, and the check's case closed with
+    `case close`, reading `closed` within a minute (Observed, `docs/api-notes.md`, "PR 8.3:
+    releasing a hold"). Whether the length is needed remains Not checked, since a
     release without it was not sent.
 - **PR 8.0b: a OneDrive and a site (gates `--with-onedrive` and `--site`).** The same
   person's OneDrive and one site whose owner agrees. Whether the String or the object form
@@ -7089,9 +7090,10 @@ is: it already asks for the case name, so making it a parameter is left to PR 8.
 **PR 8.3: `hold release`.** Built, with the scope and tests below. The live acceptance check
 is done: in field use of v0.9.0, `hold release --yes --expect-digest --wait` released the
 two holds PR 8.0a's check left in place, a query hold and then the hold with no query; each
-release was accepted, each policy read 404 within about three to five minutes, and the
-close notice named `case close` after the second (Observed, `docs/api-notes.md`, "PR 8.3:
-releasing a hold"). Whether Graph needs `Content-Length: 0` on the release remains Not
+release was accepted, each policy read 404 within about three to five minutes, the close
+notice named `case close` after the second, and `case close --wait` then closed the check's
+case, which read `closed` within a minute (Observed, `docs/api-notes.md`, "PR 8.3:
+releasing a hold"). The acceptance is complete. Whether Graph needs `Content-Length: 0` on the release remains Not
 checked: the tool sends it, and a release without it was not sent.
 - Scope: `WriteRoute::ReleaseHold` and `WriteMethod`; the one `.delete(` in `send_write`;
   the allow-list test change of section 4.3, with `DELETE` counted in `routes.rs`'s
@@ -7806,7 +7808,8 @@ the check.
 
 - Everything built at v0.9.0, and the work merged since.
 - **`hold release`** (PR 8.3). Its live acceptance check is done: it released the holds
-  that PR 8.0a's check left in place (`docs/api-notes.md`, "PR 8.3: releasing a hold").
+  that PR 8.0a's check left in place, and the check's case was then closed
+  (`docs/api-notes.md`, "PR 8.3: releasing a hold").
 - **Holds on sites, OneDrives and teams** (the rest of PR 8.2). Gated on the live checks
   PR 8.0b and PR 8.0c.
 - **Document readers** (PR 7.2). The command that writes one document out of an export

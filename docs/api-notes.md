@@ -1196,6 +1196,8 @@ hold with no query, one mailbox each):
   request, which ended the wait. (Observed)
 - After the second release, the case held no hold, custodian or data source, and the close
   notice named `case close`. (Observed)
+- `case close --yes --expect-digest <digest> --wait` then closed the check's case: the wait
+  ended with the case reading `closed` within a minute of the request. (Observed)
 - The release plan of a hold placed before hold lists recorded a query digest read query
   `changed`, with its warning. (Observed) This is the designed behaviour: such a list
   records no query, so a hold with one cannot be shown to match it (`docs/SPEC.md` section

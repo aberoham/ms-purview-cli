@@ -606,24 +606,6 @@ pub fn unreadable_for(intended: &Intended, items: &[Value]) -> bool {
     })
 }
 
-/// Whether a user source in `items` could hold the listed OneDrive
-/// `intended` without being a site source: one whose `includedSources`
-/// names `site` and whose `siteWebUrl` is the OneDrive's URL, or cannot
-/// be read as one. Adding the OneDrive as a site could then add it twice.
-pub fn onedrive_in_user_source(intended: &Intended, items: &[Value]) -> bool {
-    let Intended::OneDrive { url, .. } = intended else {
-        return false;
-    };
-    items.iter().any(|item| {
-        let included = item["includedSources"].as_str().unwrap_or_default();
-        included.split(',').any(|part| part.trim() == "site")
-            && item["siteWebUrl"]
-                .as_str()
-                .and_then(SiteUrl::from_graph)
-                .is_none_or(|found| found.same(url))
-    })
-}
-
 /// Whether `intended` is among `items`, by the same rule as `differences`.
 pub fn is_present(intended: &Intended, items: &[Value]) -> bool {
     items.iter().any(|item| matches(intended, &present(item).0))
@@ -846,48 +828,6 @@ mod tests {
         assert!(unreadable_for(&mailbox, std::slice::from_ref(&unscoped)));
         unscoped["id"] = json!(SAM);
         assert!(!unreadable_for(&mailbox, std::slice::from_ref(&unscoped)));
-    }
-
-    #[test]
-    fn a_user_source_with_the_users_site_may_hold_a_listed_onedrive() {
-        let drive = "https://contoso-my.sharepoint.example/personal/alex_contoso_example";
-        let onedrive = Intended::OneDrive {
-            id: ALEX.into(),
-            url: site(drive),
-        };
-        let mut user = json!({"@odata.type": "#microsoft.graph.security.userSource",
-                              "id": ALEX, "includedSources": "mailbox, site",
-                              "siteWebUrl": format!("{drive}/")});
-        assert!(onedrive_in_user_source(
-            &onedrive,
-            std::slice::from_ref(&user)
-        ));
-        user["siteWebUrl"] = json!("not a url");
-        assert!(onedrive_in_user_source(
-            &onedrive,
-            std::slice::from_ref(&user)
-        ));
-        user["siteWebUrl"] =
-            json!("https://contoso-my.sharepoint.example/personal/sam_contoso_example");
-        assert!(!onedrive_in_user_source(
-            &onedrive,
-            std::slice::from_ref(&user)
-        ));
-        user["siteWebUrl"] = json!(drive);
-        user["includedSources"] = json!("mailbox");
-        assert!(!onedrive_in_user_source(
-            &onedrive,
-            std::slice::from_ref(&user)
-        ));
-        let mailbox = Intended::Mailbox {
-            id: ALEX.into(),
-            mail: "alex@contoso.example".into(),
-        };
-        user["includedSources"] = json!("site");
-        assert!(!onedrive_in_user_source(
-            &mailbox,
-            std::slice::from_ref(&user)
-        ));
     }
 
     #[test]

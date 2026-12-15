@@ -806,6 +806,74 @@ async fn the_source_check_compares_the_hold_list_with_the_sources_read() {
     );
 }
 
+#[tokio::test]
+async fn an_id_a_plan_would_show_otherwise_is_refused_before_any_request() {
+    // Joined from pieces, so that this file passes the public-data lint.
+    let token = ["ey", "Jcanary.def.ghi"].concat();
+    for args in [
+        vec!["--json", "hold", "get", CASE, "--hold-id", token.as_str()],
+        vec![
+            "--json",
+            "hold",
+            "release",
+            CASE,
+            "--hold-id",
+            token.as_str(),
+            "--dry-run",
+        ],
+        vec![
+            "--json",
+            "review-set",
+            "get",
+            CASE,
+            "--review-set-id",
+            token.as_str(),
+        ],
+    ] {
+        let harness = signed_in().await;
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{args:?}: {}", run.stdout());
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(message.contains("a token-shaped word"), "{message}");
+        assert!(!message.contains("canary"), "{message}");
+        assert!(
+            harness.graph.received_requests().await.unwrap().is_empty(),
+            "{args:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_subsite_read_back_leaves_a_listed_site_unread_not_absent() {
+    let harness = signed_in().await;
+    let list =
+        format!("[[purview-hold-sources v1: mailbox {ALEX} alex@contoso.example; site {SITE}]]");
+    let mut record = hold(HOLD_A, "Weekly");
+    record["description"] = json!(format!("Hold. {MARKER} {list}"));
+    let mut cases = vec![("https://contoso.sharepoint.example/sites/Legal", "absent")];
+    cases.push((
+        "https://contoso.sharepoint.example/sites/orders/sub",
+        "unread",
+    ));
+    for (url, state) in cases {
+        harness.graph.reset().await;
+        mount_hold(
+            &harness,
+            vec![record.clone()],
+            record.clone(),
+            page(vec![user_source("u1", "alex@contoso.example")]),
+            page(vec![site_source("s1", url)]),
+        )
+        .await;
+        let run = harness
+            .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        let listed = &run.json()["results"]["sourceCheck"]["listed"];
+        assert_eq!(listed[1]["state"], state, "{url}: {listed}");
+    }
+}
+
 /// A canary for each key whose text the tenant sets, so a test can show
 /// each is wrapped.
 fn canary(key: &str) -> String {

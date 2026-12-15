@@ -1360,18 +1360,73 @@ async fn source_add_refuses_while_an_unreadable_source_could_be_the_listed_one()
 
 #[tokio::test]
 async fn source_add_refuses_a_onedrive_a_user_source_may_hold_already() {
-    let listed = list(&format!(
+    // The OneDrive listed as a OneDrive, and the same URL listed as a site.
+    let as_onedrive = list(&format!(
         "mailbox {ALEX_ID} {ALEX}; onedrive {ALEX_ID} {ALEX_DRIVE}"
     ));
-    let mut with_site = user_source(ALEX_ID, ALEX);
-    with_site["includedSources"] = json!("mailbox,site");
-    let mut unreadable_site = with_site.clone();
-    with_site["siteWebUrl"] = json!(format!("{ALEX_DRIVE}/"));
-    unreadable_site["siteWebUrl"] = json!("canary");
-    for (approval, holder) in [
-        ("--dry-run", with_site.clone()),
-        ("--dry-run", unreadable_site),
-        ("--yes", with_site),
+    let as_site = list(&format!("mailbox {ALEX_ID} {ALEX}; site {ALEX_DRIVE}"));
+    let mut covers = user_source(ALEX_ID, ALEX);
+    covers["includedSources"] = json!("mailbox,site");
+    covers["siteWebUrl"] = json!(format!("{ALEX_DRIVE}/"));
+    // Includes the user's site, with a siteWebUrl that cannot be read or
+    // is not a OneDrive URL.
+    let mut unreadable_url = covers.clone();
+    unreadable_url["siteWebUrl"] = json!("canary");
+    let mut not_onedrive = covers.clone();
+    not_onedrive["siteWebUrl"] = json!(SITE);
+    // The OneDrive's URL, with no includedSources to read.
+    let mut unscoped = covers.clone();
+    unscoped["id"] = json!(SAM_ID);
+    unscoped["email"] = json!(SAM);
+    unscoped.as_object_mut().unwrap().remove("includedSources");
+    let onedrive: &[&str] = &["--person", ALEX, "--onedrive"];
+    let site: &[&str] = &["--site", ALEX_DRIVE];
+    for (listed, flags, approval, holder, code) in [
+        (
+            &as_onedrive,
+            onedrive,
+            "--dry-run",
+            covers.clone(),
+            "SourceRefused",
+        ),
+        (
+            &as_onedrive,
+            onedrive,
+            "--yes",
+            covers.clone(),
+            "SourceRefused",
+        ),
+        (&as_site, site, "--dry-run", covers.clone(), "SourceRefused"),
+        (&as_site, site, "--yes", covers, "SourceRefused"),
+        (
+            &as_onedrive,
+            onedrive,
+            "--dry-run",
+            unreadable_url.clone(),
+            "SourcesUnverified",
+        ),
+        (
+            &as_onedrive,
+            onedrive,
+            "--yes",
+            unreadable_url,
+            "SourcesUnverified",
+        ),
+        (
+            &as_onedrive,
+            onedrive,
+            "--dry-run",
+            not_onedrive,
+            "SourcesUnverified",
+        ),
+        (
+            &as_onedrive,
+            onedrive,
+            "--dry-run",
+            unscoped.clone(),
+            "SourcesUnverified",
+        ),
+        (&as_site, site, "--yes", unscoped, "SourcesUnverified"),
     ] {
         let harness = signed_in().await;
         get(
@@ -1383,7 +1438,7 @@ async fn source_add_refuses_a_onedrive_a_user_source_may_hold_already() {
         get(
             &harness,
             &format!("{CASES}/{CASE}/searches/{SEARCH}"),
-            search_record(Some(&listed)),
+            search_record(Some(listed)),
         )
         .await;
         person(&harness, ALEX, ALEX_ID, Some(ALEX_DRIVE)).await;
@@ -1408,32 +1463,15 @@ async fn source_add_refuses_a_onedrive_a_user_source_may_hold_already() {
             json_response(200, json!({"id": "x"})),
         )
         .await;
-        let run = harness
-            .run(&[
-                "search",
-                "source",
-                "add",
-                CASE,
-                SEARCH,
-                "--person",
-                ALEX,
-                "--onedrive",
-                "--json",
-                approval,
-            ])
-            .await;
-        assert_eq!(run.outcome.exit_code, 1, "{approval}: {}", run.stdout());
+        let mut args = vec!["search", "source", "add", CASE, SEARCH];
+        args.extend(flags);
+        args.extend(["--json", approval]);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{args:?}: {}", run.stdout());
         let error = &run.json()["error"];
-        assert_eq!(error["code"], "SourceRefused", "{error}");
-        assert!(
-            error["message"]
-                .as_str()
-                .unwrap()
-                .contains("may be held by a user source"),
-            "{error}"
-        );
+        assert_eq!(error["code"], code, "{args:?}: {error}");
         assert!(!error.to_string().contains("canary"), "{error}");
-        assert!(writes(&harness).await.is_empty(), "{approval}");
+        assert!(writes(&harness).await.is_empty(), "{args:?}");
     }
 }
 
@@ -1826,6 +1864,63 @@ async fn an_unclear_site_add_says_a_duplicate_is_refused() {
         ),
         "{text}"
     );
+}
+
+/// After the send, and after an unclear outcome, a read holding a source
+/// that cannot be read and could be the listed one shows it `unread`,
+/// never `absent`.
+#[tokio::test]
+async fn a_read_after_the_send_with_an_unreadable_source_is_unread() {
+    let unreadable = json!({"id": "x", "site": {"webUrl": SITE}, "holdStatus": "0"});
+    let alex = user_source(ALEX_ID, ALEX);
+    for unclear in [false, true] {
+        let harness = signed_in().await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}"),
+            graph_fixture("case-get.json", &harness.graph.uri()),
+        )
+        .await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}/searches/{SEARCH}"),
+            search_record(Some(&alex_and_site())),
+        )
+        .await;
+        // The plan and the read after approval see Alex alone; the read
+        // after the send also sees the unreadable entry.
+        get_n_then(
+            &harness,
+            &sources_path(SEARCH),
+            2,
+            page(vec![alex.clone()]),
+            page(vec![alex.clone(), unreadable.clone()]),
+        )
+        .await;
+        let answer = if unclear {
+            ResponseTemplate::new(503)
+        } else {
+            json_response(200, json!({"id": "x"}))
+        };
+        post(&harness, &sources_path(SEARCH), answer).await;
+        let run = harness
+            .run(&[
+                "search", "source", "add", CASE, SEARCH, "--site", SITE, "--json", "--yes",
+            ])
+            .await;
+        let text = run.json().to_string();
+        assert!(!text.contains("absent"), "{text}");
+        if unclear {
+            assert_eq!(run.json()["error"]["code"], "WriteOutcomeUnknown", "{text}");
+            assert!(
+                text.contains("holds one that cannot be read and could be site #1"),
+                "{text}"
+            );
+        } else {
+            assert_eq!(run.outcome.exit_code, 4, "{text}");
+            assert_eq!(run.json()["results"]["result"]["readBack"], "unread");
+        }
+    }
 }
 
 #[tokio::test]

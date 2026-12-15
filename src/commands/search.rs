@@ -828,7 +828,7 @@ fn unread_source(
     search: SearchId,
     items: &[Value],
 ) -> Result<()> {
-    if crate::sources::unreadable_for(&list.sources()[index], items) {
+    if source_unreadable(&list.sources()[index], items) {
         return Err(PurviewError::SourcesUnverified(format!(
             "search {search} has an additional source that cannot be read and could be {} of \
              the intended list, so whether it is missing is unknown; nothing was sent. Check \
@@ -1368,8 +1368,42 @@ async fn sources_to_add_to(
 /// Refuses a mailbox whose user already has a user source of another
 /// shape on the search: Graph refuses a second user source for the same
 /// mailbox (Observed), and the existing one does not match the list.
+/// How the user sources among `items` stand towards `source`'s URL when
+/// it is a OneDrive's: a listed OneDrive, or a listed site whose path is
+/// `/personal/<one segment>`, which a user source's `siteWebUrl` may hold
+/// as well, whatever the list calls it.
+fn onedrive_holder(source: &Intended, items: &[Value]) -> crate::holds::OneDriveHolder {
+    match source {
+        Intended::OneDrive { url, .. } | Intended::Site { url } if url.is_onedrive() => {
+            crate::holds::onedrive_holder(url, items)
+        }
+        _ => crate::holds::OneDriveHolder::None,
+    }
+}
+
+/// Whether a complete read of a search's additional sources leaves the
+/// listed `source` neither present nor absent: an entry that could be it
+/// cannot be read (`sources::unreadable_for`), or a user source may hold
+/// its OneDrive URL but cannot be read to tell.
+fn source_unreadable(source: &Intended, items: &[Value]) -> bool {
+    crate::sources::unreadable_for(source, items)
+        || onedrive_holder(source, items) == crate::holds::OneDriveHolder::Unread
+}
+
+/// What a complete read shows of a listed source: `present`, `unread`
+/// when it cannot tell, else `absent`.
+fn read_back(source: &Intended, items: &[Value]) -> &'static str {
+    if crate::sources::is_present(source, items) {
+        "present"
+    } else if source_unreadable(source, items) {
+        "unread"
+    } else {
+        "absent"
+    }
+}
+
 fn conflicting_user_source(list: &IntendedList, index: usize, items: &[Value]) -> Result<()> {
-    if crate::sources::onedrive_in_user_source(&list.sources()[index], items) {
+    if onedrive_holder(&list.sources()[index], items) == crate::holds::OneDriveHolder::Covers {
         return Err(PurviewError::SourceRefused(format!(
             "{} may be held by a user source on the search already (one that includes the \
              user's site), so adding it would add it twice; nothing was sent. Create a new search",
@@ -1615,11 +1649,9 @@ impl WriteCommand for SourceAdd {
         .await
         .ok();
         let source = &list.sources()[index];
-        let read_back = match &read {
-            Some(items) if crate::sources::is_present(source, items) => "present",
-            Some(_) => "absent",
-            None => "unread",
-        };
+        let read_back = read
+            .as_deref()
+            .map_or("unread", |items| read_back(source, items));
         let mut reasons = Vec::new();
         if read_back != "present" {
             reasons.push(json!({
@@ -1643,9 +1675,17 @@ impl WriteCommand for SourceAdd {
         let Some((case, search, list, index)) = self.planned.clone() else {
             return Ok(Reconciled::default());
         };
-        let note = match additional_sources(preflight.graph, case, search, preflight.log).await {
-            Ok(items) if crate::sources::is_present(&list.sources()[index], &items) => format!(
+        let source = &list.sources()[index];
+        let read = additional_sources(preflight.graph, case, search, preflight.log).await;
+        let note = match read.as_deref().map(|items| read_back(source, items)) {
+            Ok("present") => format!(
                 "A complete read shows {} present on search {search}.",
+                list.label(index)
+            ),
+            Ok("unread") => format!(
+                "A complete read of search {search}'s sources holds one that cannot be read and \
+                 could be {}, so whether it was added is unknown; do not send it again before \
+                 checking the search in the Purview portal.",
                 list.label(index)
             ),
             Ok(_) => format!(

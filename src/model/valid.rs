@@ -70,7 +70,8 @@ impl HoldKey {
         HoldId::parse(text).map(Self::Id).ok_or_else(|| {
             PurviewError::message(
                 "--hold-id is not a hold id: an id is 1 to 128 characters with no white space, \
-                 control or invisible character, none of / \\ ? # % { }, and no leading -; \
+                 control or invisible character, none of / \\ ? # % { }, no leading -, and \
+                 nothing a plan would show otherwise, such as a token-shaped word; \
                  'purview hold list <case>' lists the ids",
             )
         })
@@ -108,8 +109,9 @@ impl ReviewSetKey {
         ReviewSetId::parse(text).map(Self::Id).ok_or_else(|| {
             PurviewError::message(
                 "--review-set-id is not a review set id: an id is 1 to 128 characters with no \
-                 white space, control or invisible character, none of / \\ ? # % { }, and no \
-                 leading -; 'purview review-set list <case>' lists the ids",
+                 white space, control or invisible character, none of / \\ ? # % { }, no \
+                 leading -, and nothing a plan would show otherwise, such as a token-shaped \
+                 word; 'purview review-set list <case>' lists the ids",
             )
         })
     }

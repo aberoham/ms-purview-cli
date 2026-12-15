@@ -796,13 +796,18 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   the source now present, refuses with `SearchChanged`. An entry of the additional sources
   that is not an object, has no `@odata.type` or one of another type, is unreadable in the
   same way for every listed source, and so is the listed user's source with no readable
-  `includedSources`. A listed OneDrive that a user source may hold already
-  (`sources::onedrive_in_user_source`: its `includedSources` names `site` and its
-  `siteWebUrl` is that OneDrive's URL or cannot be read) is refused with `SourceRefused`,
-  in the plan and after approval, since adding it as a site could hold it twice.
-  Its result is Graph's answer with `readBack`; exit 4 when the read does not show the
-  source. After an unclear outcome it reads the sources and says whether the source is
-  present.
+  `includedSources`. A listed OneDrive, or a listed site whose path is
+  `/personal/<one segment>`, is compared with the user sources by the checks a hold's
+  source check uses (`holds::onedrive_holder`): a user source whose `includedSources`
+  holds `site` and whose `siteWebUrl` is that URL already covers it (`SourceRefused`,
+  since adding it as a site could hold it twice); one whose `includedSources` is missing
+  or unreadable with that `siteWebUrl`, or that holds `site` with a `siteWebUrl` that is
+  not a OneDrive URL, may hold it and leaves it unverified (`SourcesUnverified`). Both
+  apply in the plan and after approval.
+  Its result is Graph's answer with `readBack` (`present`, `absent`, or `unread` when a
+  source that could be it cannot be read by the same checks, or the read failed); exit 4
+  when the read does not show the source present. After an unclear outcome it reads the
+  sources and says whether the source is present, absent or cannot be told.
 
 #### Actions on a search
 
@@ -2305,7 +2310,10 @@ command uses the id alone: every later read, the recheck and the write.
 `HoldId::parse` is tightened in PR 8.1: non-empty, not `.` or `..` (refused today, and
 still refused), at most 128 characters, and no white
 space, control or invisible character, `/`, `\`, `?`, `#`, `%`, `{` or `}`, and no leading
-`-`, so that an id can never read as an option. Settled after PR 8.0a (maintainer, 14
+`-`, so that an id can never read as an option. It must also be shown as it is
+(`commands::shown_as_sent`), since plans and preflights name a hold by its id: a
+token-shaped id would be shown redacted. `ReviewSetId::parse` follows the same rules.
+Settled after PR 8.0a (maintainer, 14
 December 2026): the hold id bound from a create's `201` answer must be a hyphenated GUID,
 the form observed (Observed, PR 8.0a; `HoldId::is_hyphenated_guid`). Any other id is
 treated like an unreadable answer: no source is sent, nothing is read back, the command
@@ -2487,7 +2495,8 @@ Places one hold policy and adds every named source to it under one approval.
   is a segment boundary. The same rule applies on read-back: a hold's site source whose
   `site.webUrl` names neither a site's root nor a OneDrive (`/personal/<one segment>`)
   leaves the hold's scope unestablished (`hold get` `scope: null`, `hold release` and
-  `hold source add` `HoldScopeUnverified`). Any other
+  `hold source add` `HoldScopeUnverified`), and leaves a listed site or OneDrive `unread`,
+  never `absent`, in the source check. Any other
   path, a subsite's included, is refused
   (`SourceRefused`, naming `--site #N`), because selecting a subsite places the hold on the
   parent site instead (Docs, above), so the plan would name a narrower location than the one

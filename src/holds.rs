@@ -400,10 +400,7 @@ fn held(kind: Kind, position: usize, item: &Value) -> Result<Held, String> {
                     at()
                 ));
             };
-            // The rule placement uses: a site's root or a OneDrive. A
-            // subsite's hold is placed on its parent site (Docs), so the
-            // URL read back would name less than is held.
-            if !url.is_site_root() && !url.is_onedrive() {
+            if !holdable_site(&url) {
                 return Err(format!(
                     "{} has a site.webUrl that names neither a site's root nor a OneDrive",
                     at()
@@ -413,6 +410,13 @@ fn held(kind: Kind, position: usize, item: &Value) -> Result<Held, String> {
             Ok(Held::Site { id, web_url })
         }
     }
+}
+
+/// Whether a site source's URL is one a hold can name: a site's root or a
+/// OneDrive, the rule placement uses. A subsite's hold is placed on its
+/// parent site (Docs), so a subsite URL read back names less than is held.
+fn holdable_site(url: &SiteUrl) -> bool {
+    url.is_site_root() || url.is_onedrive()
 }
 
 /// A source list as read: its entries when read to its last page, else
@@ -691,7 +695,8 @@ fn typed_as_other(intended: &Intended, kind: Kind, item: &Value) -> bool {
 /// untyped), gives the field the check compares for the listed source's
 /// kind in a readable form: a user
 /// source's `email` for a mailbox or team, a site source's `site.webUrl`
-/// in `SiteUrl` form for a OneDrive or site. One that does not could be
+/// in `SiteUrl` form and naming a site's root or a OneDrive
+/// (`holdable_site`) for a OneDrive or site. One that does not could be
 /// the listed source, so the listed source is not shown absent. Whether a
 /// read site source carries `site.webUrl` without `$expand=site` is Not
 /// checked (PR 8.0b).
@@ -712,7 +717,7 @@ fn names_anything(intended: &Intended, kind: Kind, item: &Value) -> bool {
             .get("site")
             .and_then(|site| text(site, "webUrl"))
             .and_then(SiteUrl::from_graph)
-            .is_some(),
+            .is_some_and(|url| holdable_site(&url)),
         _ => true,
     }
 }
@@ -776,6 +781,44 @@ fn same_address(intended: &Intended, kind: Kind, item: &Value) -> bool {
         && item.is_object()
         && type_agrees(item, kind)
         && names(intended, kind, item)
+}
+
+/// How a list's user sources stand towards one OneDrive URL, for a
+/// search's additional sources (`commands/search.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneDriveHolder {
+    /// No user source names or may hold it.
+    None,
+    /// A user source includes `site` with that `siteWebUrl`
+    /// (`covers_onedrive`).
+    Covers,
+    /// A user source may hold it but cannot be read to tell
+    /// (`may_cover_onedrive`, `may_hold_onedrive`).
+    Unread,
+}
+
+/// How the user sources among `items` stand towards the OneDrive at
+/// `url`, by the checks a hold's source check uses for a listed OneDrive.
+/// Only entries typed as user sources are judged: an untyped entry in a
+/// search's list is unreadable on its own (`sources::unreadable_for`).
+pub fn onedrive_holder(url: &SiteUrl, items: &[Value]) -> OneDriveHolder {
+    let intended = Intended::OneDrive {
+        id: String::new(),
+        url: url.clone(),
+    };
+    let users = items
+        .iter()
+        .filter(|item| item.get("@odata.type").is_some() && type_agrees(item, Kind::User));
+    let mut found = OneDriveHolder::None;
+    for item in users {
+        if covers_onedrive(&intended, item) {
+            return OneDriveHolder::Covers;
+        }
+        if may_cover_onedrive(&intended, item) || may_hold_onedrive(&intended, item) {
+            found = OneDriveHolder::Unread;
+        }
+    }
+    found
 }
 
 /// Whether `item` is a user source that already covers the listed

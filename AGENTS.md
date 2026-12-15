@@ -211,8 +211,12 @@ run with `python3`.
   read shows missing, refused with `SourcesUnverified` in the plan and the
   recheck while an additional source that could be it cannot be read
   (`sources::unreadable_for`, which counts any entry of no known type),
-  and with `SourceRefused` for a listed OneDrive that a user source
-  including the user's site may hold (`sources::onedrive_in_user_source`).
+  and, for a listed OneDrive or a listed site with a `/personal/` path,
+  by `holds::onedrive_holder` (the hold source check's
+  `covers_onedrive`, `may_cover_onedrive` and `may_hold_onedrive`):
+  `SourceRefused` when a user source covers it, `SourcesUnverified`
+  when one may hold it. `applied` and `reconcile` give `unread`, never
+  `absent`, by the same checks (`read_back`).
   Two mailbox or team entries with one address are a repeat in a
   search's list as in a hold's (`Intended::same_mail`). A
   `<case>` or `<search>` that is an id is used as given, with no read; a
@@ -912,7 +916,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   read, each a `GET`, the directory reads `Groups`, `Group`, `Users` and `User` among them),
   `HoldId` (opaque, 1 to 128 characters, no white space, control or
   invisible character, `/ \ ? # % { }`, no leading `-`, never `.` or
-  `..`, nothing trimmed; opaque for reads, while a create's answer must
+  `..`, nothing trimmed, and shown as it is (`commands::shown_as_sent`);
+  opaque for reads, while a create's answer must
   also pass `is_hyphenated_guid`, the form observed in PR 8.0a),
   `ReviewSetId` (the same rules, opaque), `LegalHold`, `ReviewSets`,
   `ReviewSet` and `ReviewSetQueries` among the reads, `WriteRoute` with

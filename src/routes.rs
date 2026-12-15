@@ -52,7 +52,10 @@ pub struct ReviewSetId(String);
 /// Whether `text` can stand as one opaque path segment: 1 to `max`
 /// characters with no white space, control or invisible character, none of
 /// `/ \ ? # % { }`, no leading `-`, and neither `.` nor `..`, which a path
-/// reads as navigation. Nothing is trimmed.
+/// reads as navigation. Nothing is trimmed. The id must also be shown as
+/// it is (`commands::shown_as_sent`), since a plan and its preflight name
+/// the hold or review set by it: a token-shaped id would be shown
+/// redacted.
 fn is_opaque_segment(text: &str, max: usize) -> bool {
     let refused = |c: char| {
         c.is_whitespace()
@@ -61,7 +64,10 @@ fn is_opaque_segment(text: &str, max: usize) -> bool {
             || matches!(c, '/' | '\\' | '?' | '#' | '%' | '{' | '}')
     };
     let fits = !text.is_empty() && text.chars().count() <= max;
-    fits && !text.starts_with('-') && !text.chars().any(refused) && !matches!(text, "." | "..")
+    fits && !text.starts_with('-')
+        && !text.chars().any(refused)
+        && !matches!(text, "." | "..")
+        && crate::commands::shown_as_sent(text)
 }
 
 impl CaseId {
@@ -743,6 +749,16 @@ mod tests {
 
     fn base() -> Url {
         crate::origin::graph_base()
+    }
+
+    #[test]
+    fn an_id_a_plan_would_show_otherwise_is_refused() {
+        // Joined from pieces, so that this file passes the public-data lint.
+        let token = ["ey", "Jabc.def.ghi"].concat();
+        assert!(HoldId::parse(&token).is_none());
+        assert!(ReviewSetId::parse(&token).is_none());
+        assert!(HoldId::parse("hold:1+2").is_some());
+        assert!(ReviewSetId::parse("00000000-0000-4000-8000-000000000041").is_some());
     }
 
     #[test]

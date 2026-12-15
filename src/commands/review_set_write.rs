@@ -1308,6 +1308,7 @@ impl WriteCommand for ReviewSetAdd {
             action: ADD_ACTION,
             evidence_of: None,
             add: Some(check.clone()),
+            export_echo: None,
             list_hint: "",
             no_wait: self.flags.no_wait,
             no_download: self.flags.no_download,

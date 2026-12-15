@@ -388,6 +388,7 @@ impl WriteCommand for Estimate {
             action: "estimateStatistics",
             evidence_of: Some(EvidenceOf::Estimate),
             add: None,
+            export_echo: None,
             list_hint: "--action estimate",
             no_wait: self.flags.no_wait,
             no_download: self.flags.no_download,

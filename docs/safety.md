@@ -534,6 +534,19 @@ and `--max-size` are refused with it, before sign-in. The plan says that
 `export index`, `export read` and `export attachment` do not read PST parts,
 and `case close` counts a `PSTs.*` part as message content.
 
+`export create --include-partially-indexed` sends `exportCriteria:
+searchHits,partiallyIndexed`, and `--advanced-indexing`, valid only with it,
+adds `advancedIndexing` to `additionalOptions`; without them the body is
+unchanged. With the flag the size limit compares the latest estimate's
+`indexedItemsSize` plus `unindexedItemsSize`, before the plan and again
+after approval, and an estimate without `unindexedItemsSize` refuses with
+`VolumeUnchecked` unless `--allow-large`. The default item limit counts
+indexed items only, so the plan warns that it may be low and names
+`--max-items`, and that what partially indexed items add to the report is
+not yet observed. After the export, the operation must echo the criteria and
+options sent, compared as sets, before any file is fetched; otherwise the
+command exits 1 with `UnexpectedLocation` and downloads nothing.
+
 `export index` and `export read` refuse a part of a PST export with
 `PstPart`, from its entry names, and a report of one from the report's
 `Target path` column, before they write anything. `export attachment`
@@ -654,7 +667,9 @@ description, removes no single hold source, and creates, adds to and exports no 
 set. Whether Graph needs `Content-Length: 0` on the release, as it did on the close of a
 case, has not been checked live; the release sends it. Phase 9's `export create --format` is built in report-only mode and
 described above; the live check that would let it download a PST export's other parts
-(PR 9.0) has not been done.
+(PR 9.0) has not been done. `export create --include-partially-indexed` and
+`--advanced-indexing` (PR 9.8) are built and described above; their live check has not
+been done.
 
 ### Holds (phase 8)
 

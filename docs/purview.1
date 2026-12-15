@@ -224,6 +224,7 @@
 .Op Fl -max-items Ar N
 .Op Fl -max-size Ar SIZE
 .Op Fl -format Cm msg | pst
+.Op Fl -include-partially-indexed Op Fl -advanced-indexing
 .Ar CASE Ar SEARCH
 .Nm
 .Cm export index
@@ -2074,6 +2075,42 @@ Refused with
 .Fl -max-items
 or
 .Fl -max-size .
+.It Fl -include-partially-indexed
+Send
+.Li exportCriteria: searchHits,partiallyIndexed
+in place of
+.Li searchHits ;
+the size compared adds the estimate's
+.Li unindexedItemsSize ,
+and an estimate without it fails with
+.Li VolumeUnchecked
+unless
+.Fl -allow-large .
+The plan shows the criteria, the
+.Li additionalOptions
+and the
+.Li exportLocation ,
+and warns that what partially indexed items add to the report rows is not
+checked.
+The default item limit counts the estimate's indexed items only, so it may be
+low;
+.Fl -max-items
+replaces it.
+After the export, its operation must echo the
+.Li exportCriteria
+and
+.Li additionalOptions
+sent, each compared as a set, or the command exits 1 with
+.Li UnexpectedLocation
+and downloads nothing.
+.It Fl -advanced-indexing
+Add
+.Li advancedIndexing
+to the
+.Li additionalOptions
+sent.
+Requires
+.Fl -include-partially-indexed .
 .El
 .It Cm export index Ar ITEMS_ZIP ...
 Local command.

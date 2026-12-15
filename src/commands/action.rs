@@ -1035,6 +1035,9 @@ pub struct ActionRun {
     /// The weaker operation check of an add to a review set, and what it
     /// sent (`docs/SPEC.md` section 3.5, "Sending and after").
     pub add: Option<super::review_set_write::AddCheck>,
+    /// The options an export of partially indexed items sent, which its
+    /// operation must echo; `None` for every other run.
+    pub export_echo: Option<ExportEcho>,
     /// The command that lists the operation, after the case id.
     pub list_hint: &'static str,
     pub no_wait: bool,
@@ -1045,6 +1048,70 @@ pub struct ActionRun {
     /// An export's check between its report part and its items parts;
     /// `None` for an estimate or item report.
     pub gate: Option<ItemsGate>,
+}
+
+/// The `exportCriteria` and `additionalOptions` an export of partially
+/// indexed items sent (`export create --include-partially-indexed`,
+/// `docs/SPEC.md` section 3.5), which the finished operation must echo,
+/// each compared as a set through `wire::option_set`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportEcho {
+    pub criteria: &'static str,
+    pub additional: String,
+}
+
+/// The `additionalOptions` values that Graph returns on a read only with
+/// `Prefer: include-unknown-enum-members`, which the tool does not send
+/// (Docs, "ediscoverySearch: exportResult": the values from
+/// `htmlTranscripts` on).
+const UNKNOWN_ENUM_OPTIONS: [&str; 8] = [
+    "htmlTranscripts",
+    "advancedIndexing",
+    "allItemsInFolder",
+    "includeFolderAndPath",
+    "condensePaths",
+    "friendlyName",
+    "splitSource",
+    "includeReport",
+];
+
+/// The sentinel Graph returns in place of such a value (Docs).
+const UNKNOWN_FUTURE_VALUE: &str = "unknownFutureValue";
+
+impl ExportEcho {
+    /// Whether `raw`, an export operation, echoes what was sent. Its
+    /// `exportCriteria` must be the set sent. Its `additionalOptions` must
+    /// be the set sent, or that set with the values of
+    /// `UNKNOWN_ENUM_OPTIONS` replaced by `unknownFutureValue`, as Graph
+    /// reads them without the `Prefer` header (Derived from the Docs; Not
+    /// checked). A property that is not a string is not the one sent.
+    pub fn echoed(&self, raw: &Value) -> bool {
+        use crate::model::wire::option_set;
+        let sent_criteria = option_set(Some(&json!(self.criteria)));
+        let sent = option_set(Some(&json!(self.additional))).unwrap_or_default();
+        let (Some(criteria), Some(additional)) = (
+            option_set(raw.get("exportCriteria")),
+            option_set(raw.get("additionalOptions")),
+        ) else {
+            return false;
+        };
+        if sent_criteria != Some(criteria) {
+            return false;
+        }
+        if additional == sent {
+            return true;
+        }
+        let mut masked: std::collections::BTreeSet<String> = sent
+            .iter()
+            .filter(|value| !UNKNOWN_ENUM_OPTIONS.contains(&value.as_str()))
+            .cloned()
+            .collect();
+        if masked.len() == sent.len() {
+            return false;
+        }
+        masked.insert(UNKNOWN_FUTURE_VALUE.to_owned());
+        additional == masked
+    }
 }
 
 /// What `export create` checks after downloading its report part and
@@ -1682,6 +1749,19 @@ impl ActionRun {
                 self.noun
             )));
         }
+        // An export of partially indexed items must echo the options sent:
+        // otherwise its report may not hold what the plan asked for.
+        if let Some(echo) = &self.export_echo {
+            if !echo.echoed(&record.raw) {
+                return Err(PurviewError::UnexpectedLocation(format!(
+                    "operation {operation} of case {case}, which the {label}'s Location header \
+                     named, does not echo the exportCriteria ({}) and additionalOptions ({}) \
+                     sent, so it may not include the partially indexed items asked for; \
+                     nothing was downloaded. {hint}",
+                    echo.criteria, echo.additional
+                )));
+            }
+        }
         // An add's review set and search cannot be read back (Observed, PR
         // 10.0), so the check is the weaker one the maintainer chose: the
         // account, the time, the options sent, and any relationship Graph
@@ -2125,6 +2205,67 @@ mod or_terms_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_echo_is_compared_as_sets_and_allows_only_the_unknown_enum_sentinel() {
+        let echo = ExportEcho {
+            criteria: "searchHits,partiallyIndexed",
+            additional: "teamsAndYammerConversations,includeReport,advancedIndexing".into(),
+        };
+        let raw = |criteria: Value, additional: Value| json!({"exportCriteria": criteria, "additionalOptions": additional});
+        let sent = "teamsAndYammerConversations,includeReport,advancedIndexing";
+        for (criteria, additional, expected) in [
+            (json!("searchHits,partiallyIndexed"), json!(sent), true),
+            (
+                json!("partiallyIndexed, searchHits"),
+                json!("advancedIndexing,teamsAndYammerConversations,includeReport"),
+                true,
+            ),
+            (
+                json!("searchHits,partiallyIndexed"),
+                json!("teamsAndYammerConversations,unknownFutureValue"),
+                true,
+            ),
+            (
+                json!("searchHits,partiallyIndexed"),
+                json!("teamsAndYammerConversations,includeReport,unknownFutureValue"),
+                false,
+            ),
+            (json!("searchHits"), json!(sent), false),
+            (Value::Null, json!(sent), false),
+            (
+                json!(["searchHits", "partiallyIndexed"]),
+                json!(sent),
+                false,
+            ),
+            (
+                json!("searchHits,partiallyIndexed"),
+                json!("teamsAndYammerConversations,includeReport"),
+                false,
+            ),
+            (
+                json!("searchHits,partiallyIndexed"),
+                json!("unknownFutureValue"),
+                false,
+            ),
+            (json!("searchHits,partiallyIndexed"), Value::Null, false),
+        ] {
+            assert_eq!(
+                echo.echoed(&raw(criteria.clone(), additional.clone())),
+                expected,
+                "{criteria} {additional}"
+            );
+        }
+        // Nothing sent that Graph hides: the sentinel is no echo.
+        let plain = ExportEcho {
+            criteria: "searchHits,partiallyIndexed",
+            additional: "teamsAndYammerConversations".into(),
+        };
+        assert!(!plain.echoed(&raw(
+            json!("searchHits,partiallyIndexed"),
+            json!("unknownFutureValue")
+        )));
+    }
 
     #[test]
     fn a_pst_part_is_content_and_no_items_never_fetches_it() {

@@ -21,14 +21,14 @@ use serde_json::{json, Value};
 
 use super::action::{
     active_operations, check_search, resume_check, started_since, ActionRun, Active, Checked,
-    Finished, ItemsGate, Sent, EXPORT_ACTIONS,
+    ExportEcho, Finished, ItemsGate, Sent, EXPORT_ACTIONS,
 };
 use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, WriteResponse};
 use crate::kql::GuardConfig;
 use crate::model::requests::{
-    ExportFormat, ExportOptions, ExportReportRequest, ExportResultRequest, ResponsiveLocations,
-    SearchHits, TeamsConversations,
+    ExportFormat, ExportOptions, ExportReportRequest, ExportResultRequest, PartiallyIndexed,
+    ResponsiveLocations, SearchHits, TeamsConversations,
 };
 use crate::model::valid::{CaseKey, SearchKey, SearchRef};
 use crate::model::wire::{Action, OperationRecord, OperationStatus, Source};
@@ -58,6 +58,19 @@ const PST_WARNING: &str = "Mail is delivered as .pst files in PSTs.* parts. expo
                            export read and export attachment do not read PST parts; open them \
                            in a mail client, or export again with --format msg to read items \
                            here.";
+/// The plan's warning for `export create --include-partially-indexed`
+/// (`docs/SPEC.md` section 3.5).
+const PARTIALLY_INDEXED_WARNING: &str =
+    "The export includes the search's partially indexed items (exportCriteria \
+     searchHits,partiallyIndexed). What they add to the report's rows and the items parts, with \
+     advanced indexing on or off, is Not checked.";
+/// The plan's warning when the default item limit applies to an export of
+/// partially indexed items (Derived: the limit is set from the estimate's
+/// `indexedItemCount`, which does not count them).
+const LOW_DEFAULT_WARNING: &str =
+    "The default item limit is set from the latest estimate's indexedItemCount, which does not \
+     count partially indexed items, so it may be low and leave the items parts not downloaded; \
+     --max-items replaces it.";
 /// The rows per estimated item seen in item reports with Teams context on
 /// (`docs/SPEC.md` section 6.6; Observed, one tenant).
 const ROWS_PER_ITEM: (u64, u64) = (10, 37);
@@ -127,6 +140,9 @@ pub struct ReportFlags {
     pub max_size: Option<u64>,
     /// `--format`, which `export create` alone has; `msg` for `report`.
     pub format: ExportFormat,
+    /// `--include-partially-indexed` and `--advanced-indexing`, which
+    /// `export create` alone has; `Excluded` for `report`.
+    pub partially_indexed: PartiallyIndexed,
     pub timing: Timing,
     pub out: Option<PathBuf>,
 }
@@ -270,6 +286,20 @@ impl Report {
 
     fn teams_context(&self) -> bool {
         self.flags.teams_context
+    }
+
+    /// Whether the export asks for partially indexed items, so that the
+    /// size compared adds the estimate's `unindexedItemsSize`.
+    fn unindexed(&self) -> bool {
+        self.flags.collect == Collect::Export && self.flags.partially_indexed.included()
+    }
+
+    /// An export's `exportCriteria` and `additionalOptions`.
+    fn export_options(&self) -> ExportOptions {
+        ExportOptions {
+            teams_context: self.teams_context(),
+            partially_indexed: self.flags.partially_indexed,
+        }
     }
 
     /// Whether only the export's report part may be downloaded: `export
@@ -703,7 +733,8 @@ fn unknown_verdict(
     }
 }
 
-/// `size` in an export's result: the latest estimate's indexed size, the
+/// `size` in an export's result: the latest estimate's indexed size (with
+/// `--include-partially-indexed`, plus its `unindexedItemsSize`), the
 /// factor the plan scaled it by and the scaled size, and, once every items
 /// part was downloaded, their total bytes and its ratio to the estimate,
 /// so that the factors can be tuned (`docs/SPEC.md` section 3.5). The
@@ -776,18 +807,25 @@ fn every_file_downloaded(record: &OperationRecord, files: &[Value]) -> bool {
 }
 
 /// The stderr line for `size`, once the items parts were downloaded.
-fn size_line(operation: &OperationId, size: &Value) -> Option<String> {
+/// `unindexed` says that the estimate's size includes its partially
+/// indexed items (`--include-partially-indexed`).
+fn size_line(operation: &OperationId, size: &Value, unindexed: bool) -> Option<String> {
+    let what = if unindexed {
+        "indexed and partially indexed size"
+    } else {
+        "indexed size"
+    };
     let downloaded = size["downloadedSize"].as_u64()?;
     let factor = size["sizeFactor"].as_f64().unwrap_or(1.0);
     let compared = match (size["estimatedSize"].as_u64(), size["ratio"].as_f64()) {
         (Some(estimated), Some(ratio)) => format!(
-            ", {ratio} times the latest estimate's indexed size ({}); the plan scaled the \
-             estimate by {factor}",
+            ", {ratio} times the latest estimate's {what} ({}); the plan scaled the estimate \
+             by {factor}",
             size_text(estimated)
         ),
         (Some(estimated), None) if size["estimatePartial"] == true => format!(
-            "; the latest estimate only partly succeeded, so its indexed size ({}) is a lower \
-             bound and no ratio is given",
+            "; the latest estimate only partly succeeded, so its {what} ({}) is a lower bound \
+             and no ratio is given",
             size_text(estimated)
         ),
         _ => "; the latest estimate gave no size above zero to compare it with".into(),
@@ -887,21 +925,45 @@ fn items_gate(
     }
 }
 
+/// What an export plan's warnings need to know about the run.
+#[derive(Debug, Clone, Copy)]
+struct ExportRun {
+    /// The Teams context choice.
+    teams_context: bool,
+    /// As for `row_warning`.
+    growth: bool,
+    /// This export's content parts are never downloaded by the command
+    /// (`--format pst`), so the content download is a later `purview
+    /// download`.
+    report_only: bool,
+    /// This run downloads the report part (not under `--no-download` or
+    /// `--no-wait`).
+    downloads: bool,
+    /// The estimate's size includes its partially indexed items
+    /// (`--include-partially-indexed`), while its count does not.
+    unindexed: bool,
+}
+
 /// The warnings of an export's plan (`docs/SPEC.md` section 3.5): the
 /// estimate undercounts, and the download is large and holds content.
-/// `teams_context` is the choice; `growth` is as for `row_warning`;
-/// `report_only` says that this export's content parts are never
-/// downloaded by the command (`--format pst`), so the content download is a
-/// later `purview download`; `downloads` says whether this run downloads
-/// the report part (not under `--no-download` or `--no-wait`).
-fn export_warnings(
-    basis: &Basis,
-    teams_context: bool,
-    growth: bool,
-    report_only: bool,
-    downloads: bool,
-) -> Vec<String> {
+fn export_warnings(basis: &Basis, run: ExportRun) -> Vec<String> {
+    let ExportRun {
+        teams_context,
+        growth,
+        report_only,
+        downloads,
+        unindexed,
+    } = run;
     let counted = match basis {
+        Basis::Sized {
+            items: Some(items),
+            size,
+            ..
+        } if unindexed => format!(
+            "; the latest estimate counted {} indexed items ({} with its partially indexed items)",
+            grouped(*items),
+            size_text(*size)
+        ),
         Basis::Sized {
             items: Some(items),
             size,
@@ -909,6 +971,10 @@ fn export_warnings(
         } => format!(
             "; the latest estimate counted {} items ({})",
             grouped(*items),
+            size_text(*size)
+        ),
+        Basis::Sized { size, .. } if unindexed => format!(
+            "; the latest estimate found {} with its partially indexed items",
             size_text(*size)
         ),
         Basis::Sized { size, .. } => format!("; the latest estimate found {}", size_text(*size)),
@@ -1085,7 +1151,14 @@ impl WriteCommand for Report {
                 active_operations(preflight.graph, case, &EXPORT_ACTIONS, preflight.log).await?
             }
         };
-        let basis = latest_estimate(preflight.graph, case, &search, false, preflight.log).await?;
+        let basis = latest_estimate(
+            preflight.graph,
+            case,
+            &search,
+            self.unindexed(),
+            preflight.log,
+        )
+        .await?;
         let limit = self.volume.unwrap_or_default().max_export_size;
         let (size_block, size_warning, size_line) = size_check(
             &basis,
@@ -1162,14 +1235,20 @@ impl WriteCommand for Report {
             Collect::Report => warnings.push(row_warning(&basis, growth)),
             Collect::Export => warnings.extend(export_warnings(
                 &basis,
-                teams_context,
-                growth,
-                self.report_only(),
-                self.downloads(),
+                ExportRun {
+                    teams_context,
+                    growth,
+                    report_only: self.report_only(),
+                    downloads: self.downloads(),
+                    unindexed: self.unindexed(),
+                },
             )),
         }
         if self.report_only() {
             warnings.push(PST_WARNING.into());
+        }
+        if self.unindexed() {
+            warnings.push(PARTIALLY_INDEXED_WARNING.into());
         }
         warnings.push(EXPIRY_WARNING.into());
         let report_only = self.report_only();
@@ -1186,6 +1265,11 @@ impl WriteCommand for Report {
                     .export_items_per_estimated_item,
             )
         });
+        // The default item limit counts indexed items only (Derived).
+        if self.unindexed() && self.gate.is_some() && !report_only && self.flags.max_items.is_none()
+        {
+            warnings.push(LOW_DEFAULT_WARNING.into());
+        }
         if !teams_context && collect == Collect::Export {
             warnings.push(
                 "Teams context is off: the export asks for Teams hits without the messages around \
@@ -1218,13 +1302,8 @@ impl WriteCommand for Report {
                 serde_json::to_value(ExportResultRequest {
                     display_name: &display_name,
                     description: description.as_deref(),
-                    export_criteria: SearchHits,
+                    options: self.export_options(),
                     export_location: ResponsiveLocations,
-                    additional_options: if teams_context {
-                        ExportOptions::TeamsAndReport
-                    } else {
-                        ExportOptions::ReportOnly
-                    },
                     export_format: self.flags.format,
                 })?,
                 WriteRoute::ExportResult(case, search.id),
@@ -1287,13 +1366,14 @@ impl WriteCommand for Report {
         };
         let teams_line = match (collect, teams_context) {
             (Collect::Report, true) => {
-                "Teams context: on (additionalOptions teamsAndYammerConversations)"
+                "Teams context: on (additionalOptions teamsAndYammerConversations)".to_owned()
             }
-            (Collect::Export, true) => {
-                "Teams context: on (additionalOptions teamsAndYammerConversations,includeReport)"
-            }
-            (Collect::Report, false) => "Teams context: off (no additionalOptions)",
-            (Collect::Export, false) => "Teams context: off (additionalOptions includeReport)",
+            (Collect::Report, false) => "Teams context: off (no additionalOptions)".to_owned(),
+            (Collect::Export, on) => format!(
+                "Teams context: {} (additionalOptions {})",
+                if on { "on" } else { "off" },
+                self.export_options().additional()
+            ),
         };
         self.planned = Some((case, search.id, preflight.clock.now() - CLOCK_SKEW));
         self.shown = Some(Shown {
@@ -1331,8 +1411,18 @@ impl WriteCommand for Report {
                     self.report_only()
                         .then(|| Value::String("export format: pst (exportFormat pst)".into())),
                 )
+                .chain(self.unindexed().then(|| {
+                    let options = self.export_options();
+                    Value::String(format!(
+                        "partially indexed items: included (exportCriteria {}; additionalOptions \
+                         {}; exportLocation responsiveLocations); the size compared is the \
+                         latest estimate's indexedItemsSize plus unindexedItemsSize",
+                        options.criteria(),
+                        options.additional()
+                    ))
+                }))
                 .chain([
-                    Value::String(teams_line.into()),
+                    Value::String(teams_line),
                     Value::String(if active.is_empty() {
                         "item reports or exports not yet finished in the case: none".into()
                     } else {
@@ -1407,14 +1497,20 @@ impl WriteCommand for Report {
         if again.sources != shown.sources {
             return Err(changed("its sources are not the ones shown"));
         }
-        let basis = latest_estimate(preflight.graph, case, &again.search, false, preflight.log)
-            .await
-            .map_err(|error| {
-                error.context(format!(
-                    "reading the latest estimate of search {search} again after approval; \
+        let basis = latest_estimate(
+            preflight.graph,
+            case,
+            &again.search,
+            self.unindexed(),
+            preflight.log,
+        )
+        .await
+        .map_err(|error| {
+            error.context(format!(
+                "reading the latest estimate of search {search} again after approval; \
                      nothing was sent"
-                ))
-            })?;
+            ))
+        })?;
         let limit = self.volume.unwrap_or_default().max_export_size;
         if let (Some(blocked), _, _) = size_check(
             &basis,
@@ -1479,6 +1575,13 @@ impl WriteCommand for Report {
             },
             evidence_of: Some(EvidenceOf::Report),
             add: None,
+            export_echo: self.unindexed().then(|| {
+                let options = self.export_options();
+                ExportEcho {
+                    criteria: options.criteria(),
+                    additional: options.additional(),
+                }
+            }),
             list_hint: match collect {
                 Collect::Report => "--action report --resolve",
                 Collect::Export => "--action export --resolve",
@@ -1545,7 +1648,7 @@ impl WriteCommand for Report {
                 complete,
                 &finished.files,
             );
-            if let Some(line) = size_line(&finished.operation, &size) {
+            if let Some(line) = size_line(&finished.operation, &size, self.unindexed()) {
                 let _ = writeln!(after.session.env.stderr, "{line}");
             }
             result["items"] = items;
@@ -1832,6 +1935,7 @@ mod tests {
         let line = size_line(
             &OperationId::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001").unwrap(),
             &size,
+            false,
         )
         .unwrap();
         assert!(

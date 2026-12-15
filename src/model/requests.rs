@@ -256,28 +256,79 @@ pub struct ExportResultRequest<'a> {
     pub display_name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<&'a str>,
-    pub export_criteria: SearchHits,
+    /// `exportCriteria` and `additionalOptions`, from one value so that
+    /// `advancedIndexing` is never sent without `partiallyIndexed`.
+    #[serde(flatten)]
+    pub options: ExportOptions,
     pub export_location: ResponsiveLocations,
-    pub additional_options: ExportOptions,
     pub export_format: ExportFormat,
 }
 
-/// An export's `additionalOptions`: the report always, and the
-/// conversation around each Teams hit unless `--no-teams-context`.
+/// Whether an export includes the search's partially indexed items
+/// (`--include-partially-indexed`), and with them advanced indexing
+/// (`--advanced-indexing`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PartiallyIndexed {
+    /// `exportCriteria: searchHits`.
+    #[default]
+    Excluded,
+    /// `exportCriteria: searchHits,partiallyIndexed` (Docs).
+    Included,
+    /// `searchHits,partiallyIndexed`, and `advancedIndexing` added to
+    /// `additionalOptions`, which needs `partiallyIndexed` (Docs).
+    WithAdvancedIndexing,
+}
+
+impl PartiallyIndexed {
+    /// Whether partially indexed items are asked for.
+    pub fn included(self) -> bool {
+        self != Self::Excluded
+    }
+}
+
+/// An export's `exportCriteria` and `additionalOptions`: the search's hits,
+/// with its partially indexed items when asked; the report always, the
+/// conversation around each Teams hit unless `--no-teams-context`, and
+/// advanced indexing when asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExportOptions {
-    /// `teamsAndYammerConversations,includeReport` (Observed).
-    TeamsAndReport,
-    /// `includeReport` (Observed, in field use of v0.7.1).
-    ReportOnly,
+pub struct ExportOptions {
+    pub teams_context: bool,
+    pub partially_indexed: PartiallyIndexed,
+}
+
+impl ExportOptions {
+    /// `exportCriteria` as sent.
+    pub fn criteria(self) -> &'static str {
+        if self.partially_indexed.included() {
+            "searchHits,partiallyIndexed"
+        } else {
+            "searchHits"
+        }
+    }
+
+    /// `additionalOptions` as sent: `teamsAndYammerConversations,
+    /// includeReport` (Observed) or `includeReport` (Observed, in field use
+    /// of v0.7.1), then `,advancedIndexing` under `--advanced-indexing`.
+    pub fn additional(self) -> String {
+        let mut options = String::from(if self.teams_context {
+            "teamsAndYammerConversations,includeReport"
+        } else {
+            "includeReport"
+        });
+        if self.partially_indexed == PartiallyIndexed::WithAdvancedIndexing {
+            options.push_str(",advancedIndexing");
+        }
+        options
+    }
 }
 
 impl Serialize for ExportOptions {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(match self {
-            Self::TeamsAndReport => "teamsAndYammerConversations,includeReport",
-            Self::ReportOnly => "includeReport",
-        })
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("exportCriteria", self.criteria())?;
+        map.serialize_entry("additionalOptions", &self.additional())?;
+        map.end()
     }
 }
 
@@ -374,9 +425,11 @@ mod tests {
         let body = serde_json::to_value(ExportResultRequest {
             display_name: "export 2026-03-14 0930Z",
             description: None,
-            export_criteria: SearchHits,
+            options: ExportOptions {
+                teams_context: true,
+                partially_indexed: PartiallyIndexed::Excluded,
+            },
             export_location: ResponsiveLocations,
-            additional_options: ExportOptions::TeamsAndReport,
             export_format: ExportFormat::Msg,
         })
         .unwrap();
@@ -393,9 +446,11 @@ mod tests {
         let body = serde_json::to_value(ExportResultRequest {
             display_name: "n",
             description: Some("why"),
-            export_criteria: SearchHits,
+            options: ExportOptions {
+                teams_context: false,
+                partially_indexed: PartiallyIndexed::Excluded,
+            },
             export_location: ResponsiveLocations,
-            additional_options: ExportOptions::ReportOnly,
             export_format: ExportFormat::Msg,
         })
         .unwrap();
@@ -409,9 +464,11 @@ mod tests {
             serde_json::to_value(ExportResultRequest {
                 display_name: "n",
                 description: None,
-                export_criteria: SearchHits,
+                options: ExportOptions {
+                    teams_context: false,
+                    partially_indexed: PartiallyIndexed::Excluded,
+                },
                 export_location: ResponsiveLocations,
-                additional_options: ExportOptions::ReportOnly,
                 export_format: format,
             })
             .unwrap()
@@ -429,6 +486,53 @@ mod tests {
                 "exportFormat": "pst",
             })
         );
+    }
+
+    #[test]
+    fn partially_indexed_items_and_advanced_indexing_change_only_their_two_values() {
+        let body = |teams_context, partially_indexed| {
+            serde_json::to_string(&ExportResultRequest {
+                display_name: "n",
+                description: None,
+                options: ExportOptions {
+                    teams_context,
+                    partially_indexed,
+                },
+                export_location: ResponsiveLocations,
+                export_format: ExportFormat::Msg,
+            })
+            .unwrap()
+        };
+        // Without the flags, the same keys and values as before them. The
+        // struct puts `additionalOptions` before `exportLocation`; the plan
+        // sends the body through `serde_json::to_value`, which sorts the
+        // keys, so the bytes sent are unchanged (tests/exports.rs).
+        assert_eq!(
+            body(true, PartiallyIndexed::Excluded),
+            "{\"displayName\":\"n\",\"exportCriteria\":\"searchHits\",\
+             \"additionalOptions\":\"teamsAndYammerConversations,includeReport\",\
+             \"exportLocation\":\"responsiveLocations\",\"exportFormat\":\"msg\"}"
+        );
+        let value = |teams_context, partially_indexed| -> serde_json::Value {
+            serde_json::from_str(&body(teams_context, partially_indexed)).unwrap()
+        };
+        let included = value(true, PartiallyIndexed::Included);
+        assert_eq!(included["exportCriteria"], "searchHits,partiallyIndexed");
+        assert_eq!(
+            included["additionalOptions"],
+            "teamsAndYammerConversations,includeReport"
+        );
+        let advanced = value(false, PartiallyIndexed::WithAdvancedIndexing);
+        assert_eq!(advanced["exportCriteria"], "searchHits,partiallyIndexed");
+        assert_eq!(
+            advanced["additionalOptions"],
+            "includeReport,advancedIndexing"
+        );
+        assert_eq!(
+            value(true, PartiallyIndexed::WithAdvancedIndexing)["additionalOptions"],
+            "teamsAndYammerConversations,includeReport,advancedIndexing"
+        );
+        assert_eq!(advanced.as_object().unwrap().len(), 5);
     }
 
     #[test]

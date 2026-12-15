@@ -829,12 +829,18 @@ const NAMED: &str = "canary-named@contoso.example";
 
 /// A site URL whose path holds a canary: a scope field must be a usable
 /// site URL for the scope to be established.
+/// A mailbox address whose local part holds a canary: a scope field must
+/// be a usable address for the scope to be established.
+fn canary_address(key: &str) -> String {
+    format!("{}@contoso.example", canary(key))
+}
+
 fn canary_url(key: &str) -> String {
     format!("https://contoso.sharepoint.example/sites/{}", canary(key))
 }
 
 fn canary_sources() -> (Value, Value) {
-    let mut user = user_source("u1", &canary("email"));
+    let mut user = user_source("u1", &canary_address("email"));
     user["includedSources"] = json!("mailbox,site");
     user["siteWebUrl"] = json!(canary_url("siteWebUrl"));
     (user, site_source("s1", &canary_url("webUrl")))
@@ -1780,4 +1786,73 @@ async fn a_source_url_that_is_not_a_site_url_leaves_the_scope_unverified() {
             assert_eq!(results["effective"], false, "{bad}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_host_only_onedrive_or_an_unusable_address_leaves_the_scope_unverified() {
+    let harness = signed_in().await;
+    let root = "https://contoso-my.sharepoint.example/";
+    let mut host_only = user_source("u1", "alex@contoso.example");
+    host_only["includedSources"] = json!("mailbox,site");
+    host_only["siteWebUrl"] = json!(root);
+    let mut cases = vec![(
+        host_only,
+        "user source #1 has a siteWebUrl that is not a site URL",
+    )];
+    for bad in [
+        "canary-no-at",
+        "@contoso.example",
+        "canary@",
+        "canary@a@contoso.example",
+        "canary @contoso.example",
+        "canary@contoso.example\u{200b}",
+        "canary\t@contoso.example",
+    ] {
+        cases.push((
+            user_source("u1", bad),
+            "user source #1 has an email that is not a usable mailbox address",
+        ));
+    }
+    for (user, reason) in cases {
+        harness.graph.reset().await;
+        mount_hold(
+            &harness,
+            vec![hold(HOLD_A, "Weekly")],
+            hold(HOLD_A, "Weekly"),
+            page(vec![user.clone()]),
+            page(vec![]),
+        )
+        .await;
+        let run = harness
+            .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        let results = &run.json()["results"];
+        assert_eq!(results["scope"], Value::Null, "{user}");
+        let found = results["scopeReason"].as_str().unwrap();
+        assert!(found.starts_with(reason), "{user}: {found}");
+        assert!(
+            !found.contains("canary") && !found.contains("contoso"),
+            "{found}"
+        );
+        assert_eq!(results["effective"], false);
+    }
+    // A site source may be a root site.
+    harness.graph.reset().await;
+    mount_hold(
+        &harness,
+        vec![hold(HOLD_A, "Weekly")],
+        hold(HOLD_A, "Weekly"),
+        page(vec![]),
+        page(vec![site_source(
+            "s1",
+            "https://contoso.sharepoint.example/",
+        )]),
+    )
+    .await;
+    let run = harness
+        .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(run.json()["results"]["scope"].is_object());
 }

@@ -896,7 +896,8 @@ async fn tenant_text_in_the_dry_run_plan_is_wrapped() {
     ));
     record["contentQuery"] = json!(canary("contentQuery"));
     record["errors"] = json!([canary("errors")]);
-    let mut user = user_source(&canary("email"), "applied");
+    // Scope fields must be usable, so the address is a canary at a domain.
+    let mut user = user_source(&format!("{}@contoso.example", canary("email")), "applied");
     user["includedSources"] = json!("mailbox,site");
     // Scope fields must be usable site URLs, so the canaries sit in
     // their paths.
@@ -1511,5 +1512,32 @@ async fn a_source_url_that_is_not_a_site_url_refuses_the_release() {
             assert!(!run.stderr().contains("canary"), "{}", run.stderr());
             assert!(writes(&harness).await.is_empty());
         }
+    }
+}
+
+#[tokio::test]
+async fn a_host_only_onedrive_or_an_unusable_address_refuses_the_release() {
+    let mut host_only = user_source(ALEX, "applied");
+    host_only["includedSources"] = json!("mailbox,site");
+    host_only["siteWebUrl"] = json!("https://contoso-my.sharepoint.example/");
+    for user in [
+        host_only,
+        user_source("canary-no-at", "applied"),
+        user_source("canary@a@contoso.example", "applied"),
+    ] {
+        let harness = signed_in().await;
+        ready(
+            &harness,
+            policy(),
+            Vec::new(),
+            vec![user.clone()],
+            ResponseTemplate::new(204),
+        )
+        .await;
+        let run = harness.run(&release(&["--json", "--dry-run"])).await;
+        assert_eq!(run.outcome.exit_code, 1, "{user}: {}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "HoldScopeUnverified", "{user}");
+        assert!(!run.stdout().contains("canary"), "{}", run.stdout());
+        assert!(writes(&harness).await.is_empty());
     }
 }

@@ -543,11 +543,7 @@ fn unreadable_lookup(what: &str, count: usize) -> PurviewError {
 /// Refuses text for the tenant that holds a control or invisible
 /// character. `what` names where the text came from.
 pub fn check_sent_text(what: &str, value: &str) -> Result<()> {
-    if value.chars().any(|character| {
-        character.is_control()
-            || crate::kql::lexer::is_hidden(character)
-            || matches!(character, '\u{2028}' | '\u{2029}')
-    }) {
+    if value.chars().any(crate::kql::lexer::is_unsendable) {
         return Err(PurviewError::message(format!(
             "{what} contains a control or invisible character, such as a tab, a line break or a \
              zero-width space; type it again without one"

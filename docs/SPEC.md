@@ -661,7 +661,14 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   with no path is refused too, and a hold source whose URL fails them leaves the hold's
   scope unestablished (`HoldScopeUnverified`). Escapes of unreserved characters are
   decoded and other escapes upper-cased once, at parse time (RFC 3986 section 6.2.2), so
-  one location has one form in the plan, the body, the list and each comparison. Compared in one form (`sources::SiteUrl`: lower-case host,
+  one location has one form in the plan, the body, the list and each comparison. A control
+  or invisible character, as written or percent-encoded (`%00` to `%1F`, `%7F`, an escaped
+  zero-width space), and an `@` before the host are refused, since URL parsing removes the
+  first and the plan could not show it; a host alone is written `https://<host>/`, the form
+  the plan shows. A list an earlier release wrote in another form of the same URLs still
+  reads: `find` compares each entry as written now. A hold's scope also needs each user
+  source's `email` to be a usable address (one `@`, text on each side, no white space or
+  hidden character) and its `siteWebUrl` to be below its host. Compared in one form (`sources::SiteUrl`: lower-case host,
   the path as `url` encodes it, a trailing slash removed, compared without regard to case,
   Assumption). A search with any source must have at least one `--person` or `--team`, because a site
   source adds to the tenant-wide mailbox scope and only a mailbox source replaces it

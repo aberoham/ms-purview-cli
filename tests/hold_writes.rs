@@ -3492,6 +3492,9 @@ fn unusable_drives() -> Vec<String> {
         [ALEX_DRIVE, "\\", ".."].concat(),
         [ALEX_DRIVE, "%", "g1"].concat(),
         ALEX_DRIVE.replace("https://", "https:/"),
+        // URL parsing strips the tab, which would leave `..`.
+        format!("{ALEX_DRIVE}/.\t./sam"),
+        format!("{ALEX_DRIVE}%09"),
     ]
 }
 
@@ -3576,4 +3579,81 @@ async fn a_site_with_an_escaped_unreserved_character_is_one_site_in_one_form() {
         .as_str()
         .unwrap()
         .contains(&format!("site {SITE}]]")));
+}
+
+#[tokio::test]
+async fn an_accepted_site_url_is_shown_in_the_plan_exactly_as_sent() {
+    let host = "https://contoso.sharepoint.example";
+    for (given, sent) in [
+        ("/sites/orders", "/sites/orders"),
+        ("/sites/%6Frders", "/sites/orders"),
+        ("/SITES/Orders/", "/SITES/Orders"),
+        ("/sites/a%c3%a9", "/sites/a%C3%A9"),
+        ("/sites/a%20b", "/sites/a%20b"),
+        ("/sites/a%25b", "/sites/a%25b"),
+        ("/sites/a%22b", "/sites/a%22b"),
+        ("/sites/a%3fb", "/sites/a%3Fb"),
+        ("/teams/a%2Db", "/teams/a-b"),
+        ("", "/"),
+        ("/", "/"),
+    ] {
+        let site = format!("{host}{given}");
+        let expected = format!("{host}{sent}");
+        let harness = signed_in().await;
+        ready(&harness, json_response(201, policy("", "pending"))).await;
+        let run = harness
+            .run(&create(&["--site", &site, "--json", "--dry-run"]))
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{given}: {}", run.stdout());
+        let plan = &run.json()["results"]["plan"];
+        assert_eq!(
+            plan["requests"][2]["body"]["site"]["webUrl"],
+            json!(expected),
+            "{given}"
+        );
+        let description = plan["body"]["description"].as_str().unwrap();
+        assert!(
+            description.contains(&format!("site {expected}]]")),
+            "{given}: {description}"
+        );
+        // The plan for a person shows the same text.
+        let human = harness.run(&create(&["--site", &site, "--dry-run"])).await;
+        assert_eq!(human.outcome.exit_code, 0, "{given}");
+        assert!(
+            human
+                .stdout()
+                .contains(&format!("{{\"site\":{{\"webUrl\":\"{expected}\"}}}}")),
+            "{given}: {}",
+            human.stdout()
+        );
+        assert!(
+            human.stdout().contains(&format!("site {expected}]]")),
+            "{given}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_site_with_a_hidden_character_as_written_or_encoded_is_refused_before_sign_in() {
+    for hidden in ["\t", "\u{200b}", "%09", "%00", "%7F", "%E2%80%8B"] {
+        let site = format!("{SITE}{hidden}x");
+        for (args, flag) in [
+            (create(&["--site", &site, "--json", "--yes"]), "--site #1"),
+            (add_kind(&["--site", &site]), "--site"),
+        ] {
+            let harness = signed_in().await;
+            let run = harness.run(&args).await;
+            assert_eq!(run.outcome.exit_code, 1, "{hidden:?}: {}", run.stdout());
+            let error = &run.json()["error"];
+            assert_eq!(error["code"], "SourceRefused", "{hidden:?}: {error}");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("{flag} is not a site URL")),
+                "{error}"
+            );
+            assert!(graph_requests(&harness).await.is_empty());
+        }
+    }
 }

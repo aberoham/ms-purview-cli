@@ -23,7 +23,8 @@ const MARKER: &str = "[[purview-sources";
 
 /// A SharePoint site or OneDrive URL in the one form the tool compares:
 /// `https`, a lower-case host, the path as `url` encodes it with any
-/// trailing `/` removed, and no user information, port, query or fragment.
+/// trailing `/` removed (a host alone keeps `/`), and no user information,
+/// port, query or fragment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteUrl(String);
 
@@ -47,7 +48,16 @@ fn raw_parts(text: &str) -> Option<(&str, &str)> {
         .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
         .map(|_| &text[scheme.len()..])?;
     let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
-    if authority.is_empty() || text.contains('\\') {
+    // URL parsing strips tabs and line breaks anywhere, so `/.\t./` would
+    // become `/../`; every control or invisible character is refused.
+    // User information is refused before parsing too: an empty one, an
+    // `@` straight after the scheme, parses away and the parsed URL no
+    // longer shows it.
+    if authority.is_empty()
+        || authority.contains('@')
+        || text.contains('\\')
+        || text.chars().any(crate::kql::lexer::is_unsendable)
+    {
         return None;
     }
     let dot_segment = path.split('/').any(|segment| {
@@ -63,15 +73,19 @@ fn raw_parts(text: &str) -> Option<(&str, &str)> {
 /// `path` with each percent escape of an unreserved character (a letter,
 /// a digit, `-`, `.`, `_` or `~`) decoded and every other escape in upper
 /// case, so that one location has one form (RFC 3986 section 6.2.2);
-/// `None` for a `%` not followed by two hex digits.
+/// `None` for a `%` not followed by two hex digits, or for a path whose
+/// decoded text holds a control or invisible character (`%09`, `%00`,
+/// `%7F`, `%E2%80%8B`), which a plan cannot show as sent.
 fn escaped(path: &str) -> Option<String> {
     let bytes = path.as_bytes();
     let mut out = String::with_capacity(path.len());
+    let mut decoded: Vec<u8> = Vec::with_capacity(path.len());
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at] != b'%' {
             let next = path[at..].chars().next()?;
             out.push(next);
+            decoded.extend_from_slice(&bytes[at..at + next.len_utf8()]);
             at += next.len_utf8();
             continue;
         }
@@ -80,6 +94,7 @@ fn escaped(path: &str) -> Option<String> {
         if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
+        decoded.push(value);
         if value.is_ascii_alphanumeric() || matches!(value, b'-' | b'.' | b'_' | b'~') {
             out.push(char::from(value));
         } else {
@@ -87,6 +102,12 @@ fn escaped(path: &str) -> Option<String> {
             out.push_str(&hex.to_ascii_uppercase());
         }
         at += 3;
+    }
+    if String::from_utf8_lossy(&decoded)
+        .chars()
+        .any(crate::kql::lexer::is_unsendable)
+    {
+        return None;
     }
     Some(out)
 }
@@ -135,7 +156,12 @@ impl SiteUrl {
             url::Host::Domain(host) => host.to_ascii_lowercase(),
             _ => return None,
         };
-        let path = escaped(url.path().trim_end_matches('/'))?;
+        // A host alone keeps its `/`, the form URL redaction shows, so that
+        // a plan shows the URL its body sends.
+        let path = match escaped(url.path().trim_end_matches('/'))? {
+            path if path.is_empty() => "/".to_owned(),
+            path => path,
+        };
         let canonical = format!("https://{host}{path}");
         // The list is split on `; ` and ends at `]]`.
         if canonical.contains([';', '[', ']']) || canonical.chars().any(char::is_whitespace) {
@@ -144,9 +170,10 @@ impl SiteUrl {
         Some(Self(canonical))
     }
 
-    /// Whether the URL is a host alone, with an empty path.
+    /// Whether the URL is a host alone, whose path is `/`.
     pub fn is_host_root(&self) -> bool {
-        !self.0["https://".len()..].contains('/')
+        let rest = &self.0["https://".len()..];
+        rest.find('/').is_none_or(|at| at + 1 == rest.len())
     }
 
     pub fn as_str(&self) -> &str {
@@ -390,9 +417,19 @@ pub fn find(description: Option<&str>) -> Found {
         return Found::Malformed;
     };
     let sources: Option<Vec<Intended>> = entries.split("; ").map(Intended::decode).collect();
-    match sources.and_then(IntendedList::new) {
+    // Each entry is compared in the form the tool writes now, so that a
+    // list an earlier release wrote with another form of a URL's escapes
+    // still reads; the order must still be the send order.
+    let read = sources.as_ref().map(|sources| {
+        sources
+            .iter()
+            .map(Intended::encode)
+            .collect::<Vec<_>>()
+            .join("; ")
+    });
+    match (sources.and_then(IntendedList::new), read) {
         // Only the list's own form is accepted: entries in send order.
-        Some(list) if list.render() == format!("{LIST_START} {entries}{LIST_END}") => {
+        (Some(list), Some(read)) if list.render() == format!("{LIST_START} {read}{LIST_END}") => {
             Found::One(list)
         }
         _ => Found::Malformed,
@@ -844,5 +881,90 @@ mod tests {
         assert!(!SiteUrl::from_graph(drive).unwrap().is_host_root());
         // Graph's own form may still hold a space, which is encoded.
         assert!(SiteUrl::from_graph("https://contoso.sharepoint.example/sites/a b").is_some());
+    }
+
+    #[test]
+    fn hidden_characters_are_refused_as_written_and_percent_encoded() {
+        let drive = "https://contoso-my.sharepoint.example/personal/alex";
+        // URL parsing strips tabs and line breaks, so `.\t.` would become
+        // `..` and move to another user's OneDrive.
+        for hidden in [
+            "\t", "\n", "\r", "\u{0}", "\u{7f}", "\u{200b}", "\u{2028}", "\u{85}",
+        ] {
+            let text = format!("{drive}/.{hidden}./sam");
+            assert!(SiteUrl::from_graph(&text).is_none(), "{text:?}");
+            assert!(SiteUrl::parse(&text).is_none(), "{text:?}");
+            let text = format!("https://contoso.sharepoint.example/sites/a{hidden}b");
+            assert!(SiteUrl::from_graph(&text).is_none(), "{text:?}");
+        }
+        for escape in [
+            "%09",
+            "%0a",
+            "%0D",
+            "%00",
+            "%1F",
+            "%7f",
+            "%E2%80%8B",
+            "%C2%85",
+            "%e2%80%a8",
+        ] {
+            let text = format!("https://contoso.sharepoint.example/sites/or{escape}ders");
+            assert!(SiteUrl::parse(&text).is_none(), "{text}");
+            assert!(SiteUrl::from_graph(&text).is_none(), "{text}");
+        }
+        // Escapes of printable text are kept as sent.
+        for escape in ["%20", "%C3%A9", "%25", "%22", "%3F", "%23"] {
+            let text = format!("https://contoso.sharepoint.example/sites/or{escape}ders");
+            assert_eq!(SiteUrl::parse(&text).unwrap().as_str(), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_search_list_written_with_another_form_of_escapes_still_reads() {
+        for (old, now) in [
+            (
+                "https://contoso.sharepoint.example/sites/a%c3%a9",
+                "https://contoso.sharepoint.example/sites/a%C3%A9",
+            ),
+            (
+                "https://contoso.sharepoint.example/sites/%6Frders",
+                "https://contoso.sharepoint.example/sites/orders",
+            ),
+            (
+                "https://contoso.sharepoint.example",
+                "https://contoso.sharepoint.example/",
+            ),
+        ] {
+            let description = format!(
+                "Search. {LIST_START} mailbox {ALEX} alex@contoso.example; site {old}{LIST_END}"
+            );
+            let Found::One(list) = find(Some(&description)) else {
+                panic!("{old}: not read");
+            };
+            assert!(list.render().contains(&format!("site {now}]]")), "{old}");
+        }
+        let description = format!(
+            "{LIST_START} site https://contoso.sharepoint.example/sites/a%c3%a9; mailbox {ALEX} \
+             alex@contoso.example{LIST_END}"
+        );
+        assert_eq!(find(Some(&description)), Found::Malformed);
+    }
+
+    #[test]
+    fn control_characters_and_user_information_are_refused_before_parsing() {
+        let host = "contoso.sharepoint.example";
+        // Joined from pieces, so that this file passes the public-data lint.
+        let scheme = ["https", "://"].concat();
+        for bad in [
+            format!("{scheme}{host}/sites/a/.\t./b"),
+            format!("{scheme}{host}/sites/a/..\u{1}"),
+            format!("{scheme}\t/{host}/sites/a"),
+            format!("{scheme}@{host}/sites/a"),
+            format!("{scheme}alex@{host}/sites/a"),
+            format!("{scheme}:@{host}/sites/a"),
+        ] {
+            assert!(SiteUrl::parse(&bad).is_none(), "{bad:?}");
+            assert!(SiteUrl::from_graph(&bad).is_none(), "{bad:?}");
+        }
     }
 }

@@ -198,12 +198,22 @@ pub fn find(description: Option<&str>) -> HoldFound {
         None => None,
     };
     let sources: Option<Vec<Intended>> = parts.into_iter().map(Intended::decode).collect();
+    // Each entry is compared in the form the tool writes now (see
+    // `sources::find`); the order must still be the send order.
+    let read = sources.as_ref().map(|sources| {
+        query
+            .iter()
+            .map(|digest| format!("{QUERY_ENTRY}{digest}"))
+            .chain(sources.iter().map(Intended::encode))
+            .collect::<Vec<_>>()
+            .join("; ")
+    });
     let list = sources
         .and_then(HoldList::new)
         .map(|list| HoldList { query, ..list });
-    match list {
+    match (list, read) {
         // Only the list's own form is accepted: entries in send order.
-        Some(list) if list.entries() == entries => HoldFound::One(list),
+        (Some(list), Some(read)) if list.entries() == read => HoldFound::One(list),
         _ => HoldFound::Malformed,
     }
 }
@@ -314,6 +324,16 @@ impl Held {
 }
 
 /// A string under `key` that holds more than white space.
+/// Whether `email` is usable as a mailbox address: one `@` with text on
+/// each side, and no white space, control or invisible character.
+fn usable_address(email: &str) -> bool {
+    email.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+    }) && !email
+        .chars()
+        .any(|c| c.is_whitespace() || crate::kql::lexer::is_unsendable(c))
+}
+
 fn text<'a>(item: &'a Value, key: &str) -> Option<&'a str> {
     item.get(key)?
         .as_str()
@@ -360,9 +380,17 @@ fn held(kind: Kind, position: usize, item: &Value) -> Result<Held, String> {
         .to_owned();
     match kind {
         Kind::User => {
-            let email = text(item, "email")
-                .ok_or_else(|| format!("{} has no email", at()))?
-                .to_owned();
+            let email = text(item, "email").ok_or_else(|| format!("{} has no email", at()))?;
+            // The raw value is kept, for the subject and the release's
+            // digest; one that is not a usable address leaves the scope
+            // unestablished.
+            if !usable_address(email) {
+                return Err(format!(
+                    "{} has an email that is not a usable mailbox address",
+                    at()
+                ));
+            }
+            let email = email.to_owned();
             let included = included_sources(item).ok_or_else(|| {
                 format!(
                     "{} has an includedSources that is missing or holds a value other than \
@@ -373,7 +401,10 @@ fn held(kind: Kind, position: usize, item: &Value) -> Result<Held, String> {
             let site_web_url = if included.contains("site") {
                 let url = text(item, "siteWebUrl")
                     .ok_or_else(|| format!("{} includes site but has no siteWebUrl", at()))?;
-                if SiteUrl::from_graph(url).is_none() {
+                // A user's OneDrive is below its host; a host alone would
+                // be a root site, which a user source does not hold. A site
+                // source may still be a root site.
+                if SiteUrl::from_graph(url).is_none_or(|url| url.is_host_root()) {
                     return Err(format!(
                         "{} has a siteWebUrl that is not a site URL of the allowed form",
                         at()
@@ -691,8 +722,12 @@ fn typed_as_other(intended: &Intended, kind: Kind, item: &Value) -> bool {
 /// read site source carries `site.webUrl` without `$expand=site` is Not
 /// checked (PR 8.0b).
 fn names_anything(intended: &Intended, kind: Kind, item: &Value) -> bool {
-    // A source typed as the other kind is judged by `typed_as_other`.
-    if !item.is_object() || !type_agrees(item, kind) {
+    // An entry that is not an object could be anything, the listed source
+    // included; one typed as the other kind is judged by `typed_as_other`.
+    if !item.is_object() {
+        return false;
+    }
+    if !type_agrees(item, kind) {
         return true;
     }
     match (intended, kind) {
@@ -1514,5 +1549,52 @@ mod tests {
         let nameless = [json!({"id": "u1", "includedSources": "mailbox"})];
         let check = source_check(&list, None, Some(&nameless), Some(&[]));
         assert_eq!(check["listed"][0]["state"], "unread");
+        // An entry that is not an object could be the listed source.
+        for odd in [json!("s1"), json!(null), json!(7), json!([SITE])] {
+            let sites = [odd];
+            let check = source_check(&list, None, Some(std::slice::from_ref(&alex)), Some(&sites));
+            assert_eq!(check["listed"][1]["state"], "unread", "{}", sites[0]);
+            let users = [sites[0].clone()];
+            let check = source_check(&list, None, Some(&users), Some(&[]));
+            assert_eq!(check["listed"][0]["state"], "unread", "{}", users[0]);
+        }
+    }
+
+    #[test]
+    fn a_hold_list_written_with_another_form_of_escapes_still_reads() {
+        // An earlier release wrote URLs as typed after parsing: lower-case
+        // escapes, escaped unreserved characters, and a host alone with no
+        // `/`. Each reads as the list in the form written now.
+        let digest = "0".repeat(64);
+        for (old, now) in [
+            (
+                "https://contoso.sharepoint.example/sites/a%c3%a9",
+                "https://contoso.sharepoint.example/sites/a%C3%A9",
+            ),
+            (
+                "https://contoso.sharepoint.example/sites/%6Frders",
+                "https://contoso.sharepoint.example/sites/orders",
+            ),
+            (
+                "https://contoso.sharepoint.example",
+                "https://contoso.sharepoint.example/",
+            ),
+        ] {
+            let description = format!(
+                "Hold. [[purview-hold-sources v1: query sha256:{digest}; mailbox {ALEX} \
+                 alex@contoso.example; site {old}]]"
+            );
+            let HoldFound::One(list) = find(Some(&description)) else {
+                panic!("{old}: not read");
+            };
+            assert_eq!(list.query.as_deref(), Some(digest.as_str()));
+            assert!(list.render().contains(&format!("site {now}]]")), "{old}");
+        }
+        // Entries out of send order stay malformed, in any form.
+        let description = format!(
+            "[[purview-hold-sources v1: site https://contoso.sharepoint.example/sites/a%c3%a9; \
+             mailbox {ALEX} alex@contoso.example]]"
+        );
+        assert_eq!(find(Some(&description)), HoldFound::Malformed);
     }
 }

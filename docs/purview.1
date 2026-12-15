@@ -2541,6 +2541,7 @@ term; adjacent words have none between them.
 Repeatable.
 Read only the named zip entry
 .Pq such as Pa Exchange/Items/<id>.msg .
+The name is matched exactly, as given, with no white space trimmed.
 .It Fl -immutable-id Ar ID
 Repeatable.
 Read only items whose report row has this Immutable ID.
@@ -2597,7 +2598,22 @@ alone; the result and a warning say which.
 The result's
 .Li path
 can therefore end in an extension the sender chose, such as
-.Pa .exe .
+.Pa .exe ,
+except the shortcuts, themes and search or library descriptions that a
+folder view acts on merely by showing them
+.Pq Li .lnk , .pif , .url , .website , .scf , .desktop , .webloc , .inetloc , .library-ms , .searchConnector-ms , .search-ms , .theme , .themepack No and Li .deskthemepack ,
+compared in any case after trailing dots and white space are removed: such
+a file is written with no extension, its bytes unchanged, with
+.Li extensionKept
+false,
+.Li activeKind
+true and a warning, because a file browser can act on it, such as by
+sending an authentication attempt to another computer, before anything
+opens it.
+A kind recognised from the bytes keeps its extension, so a text
+.Pa .url
+is written as
+.Pa .txt .
 Files are created with mode 0600 on Unix, take the permissions of
 .Fl -out
 on Windows, so choose a private directory there, and never replace existing
@@ -2635,6 +2651,7 @@ Required.
 Zip entry name of the
 .Pa .msg
 item.
+It is matched exactly, as given, with no white space trimmed.
 .It Fl -index Ar N
 Zero-based index in the record's
 .Li attachments
@@ -2679,6 +2696,15 @@ one such as
 or a longer one), the file is named
 .Pa <32 hex>
 alone and the result says so.
+An entry whose last extension, in any case and after trailing dots and
+white space are removed, is one of the shortcuts, themes and search or
+library descriptions that a folder view acts on merely by showing them, as for
+.Cm export attachment ,
+is also written as
+.Pa <32 hex>
+alone, its bytes unchanged, with
+.Li activeKind
+true and a warning.
 The file is marked as downloaded from elsewhere, as a browser marks a
 download: on Windows a
 .Li Zone.Identifier
@@ -2717,6 +2743,7 @@ Accepts:
 .It Fl -entry Ar ENTRY
 Required.
 Zip entry name of the document.
+It is matched exactly, as given, with no white space trimmed.
 .It Fl -max-entry-bytes Ar SIZE
 Maximum document size to read; the document is held in memory.
 Default:

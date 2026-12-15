@@ -565,7 +565,24 @@ the extension of a kind recognised from the bytes (an image, a PDF or
 plain text, so that script source is written as `.txt`), else the last
 extension of the attachment's name under the same rule, with a warning
 that it may not match the content, else none (`extensionKept: false`).
-The result's `path` can therefore end in an extension the sender chose.
+The result's `path` can therefore end in an extension the sender chose,
+except the fourteen kinds a folder view acts on merely by showing them:
+`.lnk`, `.pif`, `.url`, `.website`, `.scf`, `.desktop`, `.webloc`,
+`.inetloc`, `.library-ms`, `.searchConnector-ms`, `.search-ms`, `.theme`,
+`.themepack` and `.deskthemepack`, compared in any case after trailing
+dots and white space are removed. Windows Explorer resolves a `.lnk`'s or
+`.pif`'s icon path, or the icon file a `.url`, `.website` or `.scf` names,
+on display, and reads the wallpaper and brand image paths of a theme to
+draw its thumbnail (Docs: CVE-2024-21320 and CVE-2024-38030); either can
+send an authentication attempt to another computer with no click
+(Assumption for all but the themes). Finder treats `.webloc` and
+`.inetloc` the same way (Assumption), and the origin marker does not stop
+it. Both commands write such a file with no extension, its bytes
+unchanged, with `extensionKept: false`, `activeKind: true` and a fixed
+warning that names the kind only as a shortcut, a theme or a search or
+library description. A kind recognised from an
+attachment's bytes keeps its extension, so a text `.url` is still written
+as `.txt`.
 The caution names the kinds that act when a file browser merely shows them
 or when they are opened (shortcuts such as `.url`, `.lnk`, `.scf`,
 `.library-ms` and `.searchConnector-ms`, scripts and HTML applications

@@ -10,7 +10,10 @@
 //! extension is that of a kind `kind_of` recognises from the bytes (an
 //! image, a PDF or plain text), else the last extension of the
 //! attachment's name when it is 1 to 16 ASCII letters and digits, as
-//! `export document` names a file, else none (`extensionKept: false`). It
+//! `export document` names a file, else none (`extensionKept: false`). A
+//! name whose extension is a shortcut's, a theme's or a search or library
+//! description's (`untrusted_file::acts_when_shown_in_folder`) gives none
+//! either, since a folder view acts on those merely by showing them. It
 //! is created new, never replacing a file, and marked as coming from
 //! elsewhere where the platform has a marker
 //! (`untrusted_file::mark_origin`); a marker that cannot be set is a
@@ -32,8 +35,8 @@ use crate::commands::Produced;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
 use crate::export::untrusted_file::{
-    self, acts_when_shown, mark_origin, origin_mark_warning, type_acts_when_opened,
-    ACTIVE_KIND_WARNING,
+    self, acts_when_shown, acts_when_shown_in_folder, last_extension, mark_origin,
+    origin_mark_warning, type_acts_when_opened, ACTIVE_KIND_WARNING, FOLDER_KIND_WARNING,
 };
 use crate::msg::{AttachmentData, AttachmentError, MsgError};
 use crate::output::{sanitize, OutputFormat, OutputOptions};
@@ -142,37 +145,45 @@ const NAME_EXTENSION_MAX: usize = 16;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Extensions {
     /// From the kind found, else from the name when it passes the narrow
-    /// rule, else `None`.
+    /// rule and is not a folder kind, else `None`.
     written: Option<String>,
     /// What follows the last dot of the attachment's name, lower-cased,
     /// after trailing dots and white space, which Windows drops from a
     /// file name; for warnings only.
     own: Option<String>,
+    /// Whether the file has no extension because the extension it would
+    /// have, or the attachment's own, is a kind a folder view acts on
+    /// merely by showing it.
+    folder_kind: bool,
 }
 
 impl Extensions {
     fn of(kind: Option<Kind>, name: Option<&str>) -> Self {
-        let last = |name: &'_ str| -> Option<String> {
-            name.rsplit_once('.')
-                .map(|(_, extension)| extension.to_owned())
-                .filter(|extension| !extension.is_empty())
-        };
         // The written extension comes from the name as given, so that
         // `setup.exe. ` gets none; the trimmed name serves only `own`.
-        let from_name = name.and_then(last).filter(|extension| {
-            extension.len() <= NAME_EXTENSION_MAX
-                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        });
-        let own = name
-            .map(|name| name.trim_end_matches(|c: char| c == '.' || c.is_whitespace()))
-            .and_then(last);
-        let written = match kind {
-            Some(kind) => Some(kind.extension().to_owned()),
+        let from_name = name
+            .and_then(|name| name.rsplit_once('.'))
+            .map(|(_, extension)| extension)
+            .filter(|extension| {
+                (1..=NAME_EXTENSION_MAX).contains(&extension.len())
+                    && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            });
+        let own = name.and_then(last_extension);
+        let candidate = match kind {
+            Some(kind) => Some(kind.extension()),
             None => from_name,
         };
+        // A recognised kind's extension is never a folder kind, so text
+        // named `.url` is still written as `.txt`.
+        let folder_kind = match candidate {
+            Some(extension) => acts_when_shown_in_folder(extension),
+            None => own.as_deref().is_some_and(acts_when_shown_in_folder),
+        };
+        let written = candidate.filter(|_| !folder_kind).map(str::to_owned);
         Self {
             written,
-            own: own.map(|extension| extension.to_ascii_lowercase()),
+            own,
+            folder_kind,
         }
     }
 
@@ -314,6 +325,7 @@ fn warnings(
 ) -> Vec<String> {
     let mut warnings = Vec::new();
     match (kind, &extensions.written) {
+        _ if extensions.folder_kind => warnings.push(FOLDER_KIND_WARNING.to_owned()),
         (Some(_), _) => {}
         (None, Some(_)) => warnings.push(
             "the attachment's kind was not recognised from its bytes, so the file has the \
@@ -348,7 +360,8 @@ fn read_attachment(
     };
     // A `.pst` entry is refused in any zip, a mixed one included, before
     // the zip is read.
-    if crate::export::index::is_pst_entry(&request.entry) {
+    // Trimmed for this test alone, so that `x.pst ` is refused too.
+    if crate::export::index::is_pst_entry(untrusted_file::trim_name_end(&request.entry)) {
         return Err(crate::export::index::pst_entry());
     }
     // Opened as `export index` and `export read` open a part, so that the
@@ -541,6 +554,42 @@ mod tests {
             Some("a".repeat(16))
         );
         assert_eq!(extensions(None, None), (None, None));
+    }
+
+    #[test]
+    fn a_folder_kind_is_written_with_no_extension_and_says_so() {
+        for name in [
+            "Report.lnk",
+            "Report.LNK",
+            "go.url",
+            "x.url. ",
+            "places.webloc",
+            "a.inetloc",
+            "s.scf",
+            "x.library-ms",
+            "find.searchConnector-ms",
+            "app.desktop",
+            "Dark.ThemePack",
+            "t.theme",
+            "d.deskthemepack",
+            "old.pif",
+            "site.website",
+            "q.search-ms",
+        ] {
+            let found = Extensions::of(None, Some(name));
+            assert_eq!(found.written, None, "{name}");
+            assert!(found.folder_kind, "{name}");
+            assert!(found.active(), "{name}");
+            let shown = warnings(None, &found, true, &serde_json::Value::Null);
+            assert_eq!(shown, [FOLDER_KIND_WARNING, ACTIVE_KIND_WARNING], "{name}");
+        }
+        // A recognised kind's extension is kept: text named `.url` is `.txt`,
+        // still flagged by its own extension, with no folder-kind warning.
+        let text = Extensions::of(Some(Kind::Text), Some("go.url"));
+        assert_eq!(text.written.as_deref(), Some("txt"));
+        assert!(!text.folder_kind && text.active());
+        assert!(!Extensions::of(None, Some("plan.docx")).folder_kind);
+        assert!(!Extensions::of(None, None).folder_kind);
     }
 
     #[test]

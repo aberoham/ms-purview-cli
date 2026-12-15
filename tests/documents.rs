@@ -668,19 +668,26 @@ async fn export_document_marks_the_file_and_warns_about_kinds_that_act() {
         (document(2, "LNK"), b"L\0\0\0".to_vec()),
         (document(3, "docx"), b"PK".to_vec()),
         (odd_document(4, ".old.url"), b"[InternetShortcut]".to_vec()),
+        (document(6, "webloc"), b"bplist00\xd1\x01\x02".to_vec()),
+        (document(7, "theme"), b"[Theme]\r\n".to_vec()),
     ];
     let zip = write(&harness, PART, &entries);
     let out = harness.root.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
 
+    // A shortcut is written with no extension, its bytes unchanged.
     let run = document_run(&harness, &zip, &document(2, "LNK"), &out).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     let results = &run.json()["results"];
     assert_eq!(results["activeKind"], true);
-    assert_eq!(results["extensionKept"], true);
+    assert_eq!(results["extensionKept"], false);
     assert!(run.stderr().contains("can act when shown or opened"));
+    assert!(run.stderr().contains(FOLDER_WARNING), "{}", run.stderr());
+    assert!(!run.stderr().contains("32 hexadecimal digits alone"));
     assert!(results["caution"].as_str().unwrap().contains(".library-ms"));
-    let written = out.join(format!("{:032x}.LNK", 2));
+    let written = out.join(format!("{:032x}", 2));
+    assert_eq!(results["path"], written.to_string_lossy().as_ref());
+    assert_eq!(std::fs::read(&written).unwrap(), b"L\0\0\0");
     if cfg!(any(windows, target_os = "macos")) {
         assert_eq!(results["originMark"]["set"], true, "{results}");
     } else {
@@ -713,15 +720,152 @@ async fn export_document_marks_the_file_and_warns_about_kinds_that_act() {
     let run = document_run(&harness, &zip, &document(3, "docx"), &out).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert_eq!(run.json()["results"]["activeKind"], false);
+    assert_eq!(run.json()["results"]["extensionKept"], true);
     assert!(!run.stderr().contains("can act when shown or opened"));
+    assert!(!run.stderr().contains(FOLDER_WARNING));
     assert!(run.stderr().contains(".searchConnector-ms"));
 
-    // The last extension counts even when the file is named without it.
-    let run = document_run(&harness, &zip, &odd_document(4, ".old.url"), &out).await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
-    assert_eq!(run.json()["results"]["activeKind"], true);
-    assert_eq!(run.json()["results"]["extensionKept"], false);
+    // The last extension counts even when the file is named without it,
+    // and a Finder location and a theme act as a shortcut does.
+    for (n, entry) in [
+        (4, odd_document(4, ".old.url")),
+        (6, document(6, "webloc")),
+        (7, document(7, "theme")),
+    ] {
+        let run = document_run(&harness, &zip, &entry, &out).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+        let results = &run.json()["results"];
+        assert_eq!(results["activeKind"], true, "{n}");
+        assert_eq!(results["extensionKept"], false, "{n}");
+        assert!(
+            run.stderr().contains(FOLDER_WARNING),
+            "{n}: {}",
+            run.stderr()
+        );
+        let written = out.join(format!("{n:032x}"));
+        assert_eq!(results["path"], written.to_string_lossy().as_ref());
+    }
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 5);
+
+    // The last extension counts after a trailing dot too. Such an entry
+    // has a zip of its own: on Windows a zip holding it is refused whole.
+    let entry = odd_document(5, ".url.");
+    let zip = write(
+        &harness,
+        "Items.2.001.export.zip",
+        &[(entry.clone(), b"[InternetShortcut]".to_vec())],
+    );
+    let run = document_run(&harness, &zip, &entry, &out).await;
+    #[cfg(windows)]
+    assert_hostile(&run);
+    #[cfg(not(windows))]
+    {
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+        let results = &run.json()["results"];
+        assert_eq!(results["activeKind"], true);
+        assert_eq!(results["extensionKept"], false);
+        assert!(run.stderr().contains(FOLDER_WARNING), "{}", run.stderr());
+        let written = out.join(format!("{:032x}", 5));
+        assert_eq!(results["path"], written.to_string_lossy().as_ref());
+    }
 }
+
+/// On Windows the zip reader refuses an entry name that ends in a dot or a
+/// space (`enclosed_name`, which Windows would change), so a zip holding
+/// one is refused whole with `HostileZip` before any entry is read
+/// (Observed in CI).
+#[cfg(windows)]
+fn assert_hostile(run: &Run) {
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(
+        run.json()["error"]["code"],
+        "HostileZip",
+        "{}",
+        run.stdout()
+    );
+}
+
+#[tokio::test]
+async fn an_entry_is_matched_exactly_as_given_and_never_trimmed() {
+    let harness = Harness::new().await;
+    let plain = odd_document(8, ".docx");
+    let spaced = format!("{plain} ");
+    // A zip without the spaced entry, on every platform: white space given
+    // around the name is never trimmed away to reach it.
+    let zip = write(&harness, PART, &[(plain.clone(), b"plain bytes".to_vec())]);
+    let out = harness.root.path().join("padded");
+    std::fs::create_dir_all(&out).unwrap();
+    let run = document_run(&harness, &zip, &spaced, &out).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert!(run.stdout().contains("no entry with the name given"));
+    let run = document_run(&harness, &zip, &format!(" {plain}"), &out).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert!(run.stdout().contains("--entry must name a document"));
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    for padded in [spaced.clone(), format!(" {plain}")] {
+        let run = harness
+            .run(&["export", "read", &zip, "--entry", &padded])
+            .await;
+        assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+        assert!(lines(&run).is_empty());
+    }
+    let run = document_run(&harness, &zip, &plain, &out).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+
+    // Both entries in one zip: each name reaches its own entry. On Windows
+    // the zip is refused whole.
+    let zip = write(
+        &harness,
+        "Items.2.001.export.zip",
+        &[
+            (spaced.clone(), b"spaced bytes".to_vec()),
+            (plain.clone(), b"plain bytes".to_vec()),
+        ],
+    );
+    #[cfg(windows)]
+    {
+        let out = harness.root.path().join("refused");
+        std::fs::create_dir_all(&out).unwrap();
+        assert_hostile(&document_run(&harness, &zip, &plain, &out).await);
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    }
+    #[cfg(not(windows))]
+    {
+        for (entry, folder, name, bytes) in [
+            (
+                &plain,
+                "plain",
+                format!("{:032x}.docx", 8),
+                &b"plain bytes"[..],
+            ),
+            (
+                &spaced,
+                "spaced",
+                format!("{:032x}", 8),
+                &b"spaced bytes"[..],
+            ),
+        ] {
+            let out = harness.root.path().join(folder);
+            std::fs::create_dir_all(&out).unwrap();
+            let run = document_run(&harness, &zip, entry, &out).await;
+            assert_eq!(run.outcome.exit_code, 0, "{folder}: {}", run.stdout());
+            assert_eq!(std::fs::read(out.join(&name)).unwrap(), bytes, "{folder}");
+        }
+        // export read selects the entry given, and only that one.
+        for entry in [&spaced, &plain] {
+            let run = harness
+                .run(&["export", "read", &zip, "--entry", entry])
+                .await;
+            assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+            let records = lines(&run);
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert_eq!(records[0]["entry"], entry.as_str());
+        }
+    }
+}
+
+/// What `export document` says of a shortcut written with no extension.
+const FOLDER_WARNING: &str = "acts when a folder view merely shows it";
 
 #[tokio::test]
 async fn odd_document_entries_never_make_a_part_a_report_or_a_pst_export() {

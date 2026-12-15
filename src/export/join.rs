@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::export::untrusted_file::{acts_when_shown_in_folder, last_extension};
 use crate::report::items::ItemRow;
 
 /// The entry names an export's items zip holds for its items:
@@ -51,14 +52,16 @@ fn document_parts(name: &str) -> Option<(&str, &str)> {
 /// The local file name `export document` gives a document entry, and
 /// whether it kept the extension: `<32 hex>.<extension>` when what follows
 /// the digits is a dot and 1 to `DOCUMENT_EXTENSION_MAX` ASCII letters and
-/// digits, else `<32 hex>` alone, so that the name holds nothing the
-/// file's owner could shape beyond that. `None` for an entry that is not a
-/// document's.
+/// digits that are not a kind a folder view acts on merely by showing it
+/// (`untrusted_file::acts_when_shown_in_folder`), else `<32 hex>` alone, so
+/// that the name holds nothing the file's owner could shape beyond that.
+/// `None` for an entry that is not a document's.
 pub fn document_file_name(name: &str) -> Option<(String, bool)> {
     let (stem, tail) = document_parts(name)?;
     let kept = tail.strip_prefix('.').is_some_and(|extension| {
         (1..=DOCUMENT_EXTENSION_MAX).contains(&extension.len())
             && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            && !acts_when_shown_in_folder(extension)
     });
     Some(match kept {
         true => (format!("{stem}{tail}"), true),
@@ -67,11 +70,12 @@ pub fn document_file_name(name: &str) -> Option<(String, bool)> {
 }
 
 /// The extension a document entry gives, lower-cased: what follows the
-/// last dot after its digits, when there is one. For warnings only.
+/// last dot after its digits, once trailing dots and white space are
+/// trimmed as Windows trims a file name, when there is one. For warnings
+/// only.
 pub fn document_extension(name: &str) -> Option<String> {
     let (_, tail) = document_parts(name)?;
-    let (_, extension) = tail.rsplit_once('.')?;
-    (!extension.is_empty()).then(|| extension.to_ascii_lowercase())
+    last_extension(tail)
 }
 
 /// Whether `part` is the name the service gives the part of a PST export
@@ -251,6 +255,10 @@ mod tests {
             ".".to_owned(),
             ".old.zip".to_owned(),
             ".library-ms".to_owned(),
+            ".LNK".to_owned(),
+            ".url".to_owned(),
+            ".webloc".to_owned(),
+            ".url. ".to_owned(),
             "~1".to_owned(),
             format!(".{}", "x".repeat(DOCUMENT_EXTENSION_MAX + 1)),
         ] {
@@ -262,6 +270,14 @@ mod tests {
             Some("zip".to_owned())
         );
         assert_eq!(document_extension(&format!("SharePoint/Items/{hex}")), None);
+        assert_eq!(
+            document_extension(&format!("SharePoint/Items/{hex}.url. ")),
+            Some("url".to_owned())
+        );
+        assert_eq!(
+            document_extension(&format!("SharePoint/Items/{hex}.lnk.")),
+            Some("lnk".to_owned())
+        );
     }
 
     #[test]

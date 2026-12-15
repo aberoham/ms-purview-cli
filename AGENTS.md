@@ -542,8 +542,10 @@ run with `python3`.
   document's entry, so a user's `.zip` passes) and `refuse_pst_part`
   (whose `.msg` and `.pst` name tests skip documents) all use it.
   `document_file_name` keeps the narrow rule for `export document`'s file
-  name: `<hex>.<extension>` for a dot and 1 to 16 ASCII letters and digits,
-  else `<hex>` alone. A document's
+  name: `<hex>.<extension>` for a dot and 1 to 16 ASCII letters and digits
+  that `untrusted_file::acts_when_shown_in_folder` does not name, else
+  `<hex>` alone; `document_extension` is the entry's last extension after
+  `untrusted_file::last_extension` trims trailing dots and white space. A document's
   record, in `export index` and `export read`, adds `document`
   (`export::index::document_fields`, from `report::items::DocumentFields`
   on `ItemRow`, whose columns are never reported missing); a mail item's
@@ -559,20 +561,29 @@ run with `python3`.
   `--max-entry-bytes`, is written whatever its kind with
   `attachment::write_new` into `attachment::checked_out`'s `--out`, named
   by `join::document_file_name` (`extensionKept`), never the row's file
-  name, then marked by `export::untrusted_file::mark_origin`, and the
+  name, then marked by `export::untrusted_file::mark_origin`; an entry
+  whose last extension is a folder kind gets `FOLDER_KIND_WARNING` in
+  place of the narrow rule's warning, and the
   result gives `sha256`, `originMark`, `activeKind`, `caution`, `warnings`
   and, for bytes starting `%PDF-`, `activeContent`.
   `src/export/untrusted_file.rs` is the one place for a file written out
   of an export: `mark_origin` (Windows `Zone.Identifier` stream with
   `ZoneId=3`, macOS `com.apple.quarantine` through `libc::setxattr`, Linux
   nothing; a failure is reported, never fatal), `acts_when_shown` (the
-  extensions that act when shown or opened), `type_acts_when_opened`
+  extensions that act when shown or opened), `acts_when_shown_in_folder`
+  (the fourteen of them a folder view acts on merely by showing them:
+  `FOLDER_KINDS`, the shortcuts `lnk`, `pif`, `url`, `website`, `scf`,
+  `desktop`, `webloc` and `inetloc`, the search and library descriptions
+  `library-ms`, `searchconnector-ms` and `search-ms`, and the themes
+  `theme`, `themepack` and `deskthemepack`, in any case after `trim_name_end`;
+  both commands write such a file with no extension, the maintainer's
+  decision of 15 December 2026), `last_extension`, `type_acts_when_opened`
   (declared types of programs, installers, shortcuts, scripts and
   macro-enabled add-ins, case and parameters ignored), `caution` (the text every
   such file carries, by where it came from, with a PDF's markers),
-  `origin_mark_warning` and the fixed texts `ACTIVE_KINDS_TEXT` and
-  `ACTIVE_KIND_WARNING`. `export document` and `export attachment` share
-  it.
+  `origin_mark_warning` and the fixed texts `ACTIVE_KINDS_TEXT`,
+  `ACTIVE_KIND_WARNING` and `FOLDER_KIND_WARNING`. `export document` and
+  `export attachment` share it.
   `src/export/attachment.rs` is `export attachment`: local, one
   attachment of one `.msg` (`msg::attachment`, by its index in the order
   `parse_msg` lists them) written into an existing `--out` directory that
@@ -581,7 +592,11 @@ run with `python3`.
   attachment's name, with the extension `Extensions::of` chooses: the one
   of a kind `kind_of` recognises from the bytes (an image, a PDF or
   plain text), else the attachment's own last extension when it is 1 to
-  16 ASCII letters and digits, else none (`extensionKept: false`). It is
+  16 ASCII letters and digits, else none (`extensionKept: false`); a
+  folder kind (`acts_when_shown_in_folder`, on that extension or, when
+  none is written, on the own one) is written with none and
+  `FOLDER_KIND_WARNING`, while a recognised kind's extension, such as
+  `.txt` for a text `.url`, is kept. It is
   created new at 0600 on Unix (on Windows it takes `--out`'s permissions;
   no ACL is set), never replaces one, and is marked by
   `untrusted_file::mark_origin`; `activeKind` is set when the extension

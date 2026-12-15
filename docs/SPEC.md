@@ -1580,8 +1580,9 @@ Settled in PR 7.2 (documents):
   (`.old.zip`) or a long one is still a document, listed and joined, so that its report
   row never stays unjoined (Assumption: not observed either way). Neither the report-file
   test nor the PST test judges such an entry. Only `export document`'s file name keeps
-  the narrow rule (`join::document_file_name`: a dot and 1 to 16 ASCII letters and digits,
-  else the digits alone). A document's row is joined as a mail item's is, its `Target path`
+  the narrow rule (`join::document_file_name`: a dot and 1 to 16 ASCII letters and digits
+  that are not one of the kinds a folder view acts on merely by showing them, else the
+  digits alone). A document's row is joined as a mail item's is, its `Target path`
   assumed to be `<part>\SharePoint\Items\<id>.<extension>` (Assumption, by analogy
   with mail; PR 7.0 did not record it).
 - A document's record has every field above, and `document`: `fileName`,
@@ -1622,7 +1623,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--max-entry-bytes SIZE` | default 64 MiB per `.msg` |
 | `--jobs N` | parse threads, 1 to 16, default 4 |
 | `--report <Reports-…zip \| Items_N_*.csv>` | join each item to its report row, as `export index` does |
-| `--entry NAME`, `--immutable-id ID` (repeatable) | read only these items |
+| `--entry NAME`, `--immutable-id ID` (repeatable) | read only these items; an entry is matched exactly, as given |
 | `--jsonl` (default), `--json [--force-buffer]` | as for `parse items`: `--json` is refused above 10,000 items unless `--force-buffer` |
 | filters | as for `parse items` |
 | `--include-copilot` | read Copilot conversations too; left out and counted by default (see `parse items`) |
@@ -3908,8 +3909,8 @@ of them has an attachment.
 #### `purview export attachment <items.zip> --entry <entry> [--index N] --out <dir>` (local)
 
 Writes one attachment of one `.msg` into `--out`, an existing directory that is not a link
-(on Windows, not a reparse point), with no sign-in. `--entry` is matched exactly against the
-zip's entry names, and `--index` is the attachment's place in the record's `attachments`,
+(on Windows, not a reparse point), with no sign-in. `--entry` is matched exactly, as given and with no white space
+trimmed, against the zip's entry names, and `--index` is the attachment's place in the record's `attachments`,
 from 0, needed when there is more than one. The entry is read under the limits of `export
 read`, `--max-entry-bytes` included. Every kind of attachment is written, as the `.msg`
 holds it, with no refusal by kind; an embedded message and an attachment with no data are
@@ -3925,7 +3926,22 @@ carriage return and form feed), so that other text, script source among it (a `#
 included), is written as `.txt`; else the last extension of the attachment's name, as the
 sender gave it, when it is 1 to 16 ASCII letters and digits (the rule `export document`
 applies to an entry), with a warning that it may not match the content; else none, with
-`extensionKept: false` and a warning. No other part of the attachment's name is used. The
+`extensionKept: false` and a warning. The fourteen kinds a folder view acts on merely by
+showing them, `.lnk`, `.pif`, `.url`, `.website`, `.scf`, `.desktop`, `.webloc`, `.inetloc`, `.library-ms`,
+`.searchConnector-ms`, `.search-ms`, `.theme`, `.themepack` and `.deskthemepack` (`untrusted_file::acts_when_shown_in_folder`, compared in any case
+after trailing dots and white space are removed), are written with no extension, the
+bytes unchanged, with `extensionKept: false`, `activeKind: true` and a fixed warning that
+names the kind only as a shortcut, a theme or a search or library description, in place
+of the narrow rule's warning: the maintainer's decision of 15 December 2026, since Windows
+Explorer resolves a `.lnk`'s or `.pif`'s icon path, or the icon file a `.url`, `.website`
+or `.scf` names, when a folder merely shows it, and reads the wallpaper and brand image
+paths of a `.theme`, `.themepack` or `.deskthemepack` to draw its thumbnail (Docs:
+CVE-2024-21320 and CVE-2024-38030), which can send an authentication attempt to another
+computer with no click (Assumption for all but the themes), Finder treats `.webloc` and `.inetloc` the same way (Assumption),
+and the origin marker does not stop it. The check applies to the extension the name would
+give and, when no extension is written, to the name's own last extension; a kind
+recognised from the bytes keeps its extension, so a text `.url` is still written as
+`.txt`. No other part of the attachment's name is used. The
 file is created new with mode 0600 on Unix and, on Windows, with the permissions `--out`
 gives it (no ACL is set, as for `config.json`, so the directory should be private), an
 existing file is never replaced, and it is then marked as downloaded from elsewhere as
@@ -3951,7 +3967,8 @@ parameters, is one of `application/x-msdownload`, `application/x-msdos-program`,
 `application/x-python-code` and `application/vnd.ms-excel.addin.macroEnabled.12`
 (`untrusted_file::type_acts_when_opened`; a nameless program declared as one is flagged):
 a `.url` whose bytes are text is written as `.txt`
-and still flagged, and so is a `.library-ms`, whose extension is not kept. Warnings are
+and still flagged, and a binary `.lnk` or a `.library-ms` is written with no extension and
+flagged. Warnings are
 fixed text and never repeat the attachment's name, extension or declared type.
 `activeContent` lists the PDF names `/JavaScript`, `/JS`, `/OpenAction`,
 `/AA`, `/Launch`, `/EmbeddedFile` and `/EmbeddedFiles` found in the uncompressed bytes; a
@@ -3966,14 +3983,23 @@ not a link (on Windows, not a reparse point), with no sign-in; named by the main
 15 December 2026 (section 12.8). `--entry` must be a document entry (section 3.5, `export
 index`, "Settled in PR 7.2"), else it is refused before the zip is opened; the zip is
 then opened as `export attachment` opens it, a part of a PST export refused with
-`PstPart` before any entry is read, and the entry matched exactly. It is read under
+`PstPart` before any entry is read, and the entry matched exactly, as given and with no
+white space trimmed. On Windows a zip holding an entry whose name ends in a dot or a space
+is refused whole with `HostileZip` before any entry is read, since the zip reader's
+`enclosed_name` refuses such a name there (Observed in CI); the rule is unchanged and
+applies to every local command that opens the zip. It is read under
 `--max-entry-bytes`, default 64 MiB, and held in memory; a larger one is `entryTooLarge`,
 with a hint to raise the flag. Its bytes are written as the export holds them: documents
 are Office files, PDFs, archives and whatever else a OneDrive holds, so no kind is
 refused, as for `export attachment`. The file is the entry's own name, `<32 hex
 digits>.<extension>`, when the extension is 1 to 16 ASCII letters and digits, else `<32
 hex digits>` alone with `extensionKept: false` and a warning; never the document's `File
-name`. It is created new with mode 0600 on Unix and, on Windows, with the permissions
+name`. An entry whose last extension, in any case and after trailing dots and white space
+are removed, is one of the fourteen kinds a folder view acts on merely by showing them
+(as for `export attachment`: `.lnk`, `.pif`, `.url`, `.website`, `.scf`, `.desktop`, `.webloc`, `.inetloc`, `.library-ms`,
+`.searchConnector-ms`, `.search-ms`, `.theme`, `.themepack` and `.deskthemepack`) is written as `<32 hex digits>` alone, its bytes
+unchanged, with `extensionKept: false`, `activeKind: true` and the same fixed warning in
+place of the narrow rule's. It is created new with mode 0600 on Unix and, on Windows, with the permissions
 `--out` gives it, as for `export attachment`, and an existing file is never replaced. It
 is then marked as downloaded from elsewhere (`export::untrusted_file::mark_origin`): on
 Windows a `Zone.Identifier` alternate data stream, `[ZoneTransfer]` and `ZoneId=3`, which
@@ -3998,7 +4024,8 @@ files, Office add-ins and web queries: `.html`, `.htm`, `.mht`, `.mhtml`, `.xhtm
 `.svg`, `.chm`, `.one`,
 `.onepkg`, `.xll`, `.xla`, `.xlam`, `.wll`, `.ppa`, `.ppam`, `.xlsb` and `.iqy`).
 `activeKind` is true, with a fixed warning, when the entry's
-last extension is one of them (`untrusted_file::acts_when_shown`). The list, the marker
+last extension, after trailing dots and white space are removed, is one of them
+(`untrusted_file::acts_when_shown`). The list, the marker
 and the caution are in one module, which `export attachment` shares. Whether `sha256`
 equals the row's `Native SHA 256` has not been observed. Messages never repeat `--entry`.
 
@@ -7821,6 +7848,11 @@ the check.
   2026), as `export document` does, with its origin marker, caution and warnings; the
   extension comes from the kind found, else from the attachment's name under the narrow
   rule, else none (section 4.11). Built.
+- **Shortcuts and themes written with no extension** (the maintainer's decision of 15
+  December 2026): `export attachment` and `export document` write shortcuts, themes and
+  search or library descriptions (`untrusted_file::FOLDER_KINDS`, fourteen kinds) with no
+  extension,
+  since a folder view acts on them merely by showing them (section 4.11). Built.
 - **Review sets, all of phase 10**: `review-set create` and `review-set add` (PR 10.2,
   with the weaker check of section 12.6, question 8; built, its live acceptance check
   not yet run), `review-set export`

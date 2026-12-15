@@ -202,6 +202,9 @@ mod tests {
             "sent<=2025-01-01",
             "Sent>=2025-01-01",
             "a1aa AND\tb2bb\nOR c3cc",
+            "a1aa NEAR(n=1) b2bb",
+            "\"a1aa b2bb\" NEAR(n=50) c3cc",
+            "(a1aa NEAR(n=3) b2bb) AND kind:email",
         ] {
             assert!(analyse(kql, &GuardConfig::default()).is_ok(), "{kql}");
         }
@@ -224,6 +227,12 @@ mod tests {
             "orders-api near retention",
             "orders-api ONEAR retention",
             "orders-api NEAR(3) retention",
+            "orders-api NEAR(n=0) retention",
+            "orders-api NEAR(n=51) retention",
+            "orders-api ONEAR(n=3) retention",
+            "orders-api NEAR(n=3) retention NEAR(n=3) svc2",
+            "svc2 AND orders-api NEAR(n=3) retention",
+            "participants:alex@contoso.example NEAR(n=3) retention",
             // Prefix operators.
             "-retention",
             "+retention",
@@ -395,6 +404,115 @@ mod tests {
         assert!(!verdict(
             "(participants:alex@contoso.example OR kind:email) AND \"retention\""
         ));
+    }
+
+    /// A NEAR pair is read as the AND of its operands (it matches a
+    /// subset of what that AND matches; Derived, `docs/api-notes.md`).
+    #[test]
+    fn a_near_pair_is_narrowed_as_the_and_of_its_operands() {
+        for (near, and) in [
+            ("orders-api NEAR(n=5) retention", "orders-api AND retention"),
+            ("retention NEAR(n=5) orders-api", "retention AND orders-api"),
+            ("retention NEAR(n=5) meeting", "retention AND meeting"),
+            (
+                "\"stock report\" NEAR(n=5) svc2",
+                "\"stock report\" AND svc2",
+            ),
+            (
+                "NOT (orders-api NEAR(n=5) svc2)",
+                "NOT (orders-api AND svc2)",
+            ),
+            (
+                "(retention NEAR(n=5) meeting) OR svc2",
+                "(retention AND meeting) OR svc2",
+            ),
+            (
+                "(retention NEAR(n=5) meeting) AND participants:alex@contoso.example",
+                "(retention AND meeting) AND participants:alex@contoso.example",
+            ),
+        ] {
+            let config = GuardConfig::default();
+            let (near, and) = (
+                analyse(near, &config).unwrap(),
+                analyse(and, &config).unwrap(),
+            );
+            assert_eq!(near.narrowed, and.narrowed, "{}", near.kql);
+            assert_eq!(near.unnarrowed_at, and.unnarrowed_at, "{}", near.kql);
+            assert_eq!(near.leaves.len(), and.leaves.len(), "{}", near.kql);
+            assert_eq!(near.near.len(), 1, "{}", near.kql);
+            assert!(and.near.is_empty());
+        }
+        // The participants warning reads it as the AND too.
+        let config = GuardConfig::default();
+        let (a, b) = (
+            "participants:alex@contoso.example",
+            "participants:sam@contoso.example",
+        );
+        assert!(guard::participants_warning(
+            &format!("{a} AND {b} AND (meeting NEAR(n=3) notes)"),
+            &config
+        )
+        .is_some());
+        assert!(guard::participants_warning(
+            &format!("{a} AND {b} AND (svc2 NEAR(n=3) notes)"),
+            &config
+        )
+        .is_none());
+    }
+
+    /// NEAR is accepted only on a search with named sources: no other
+    /// override admits it, and the refusal names the column only.
+    #[test]
+    fn near_needs_a_search_with_named_sources() {
+        let config = GuardConfig::default();
+        let kql = "Brindlewick NEAR(n=4) \"orders-api\"";
+        let named = enforce(kql, &config, Override::Named).unwrap();
+        assert_eq!(named.near.len(), 1);
+        for allow in [
+            Override::None,
+            Override::AllowGeneric {
+                reason: "legal hold review",
+            },
+        ] {
+            let error = enforce(kql, &config, allow).unwrap_err();
+            assert_eq!(error.metadata(), ("NearNeedsNamedSources", 0));
+            let message = error.to_string();
+            assert!(message.contains("column 13"), "{message}");
+            for word in ["Brindlewick", "orders-api"] {
+                assert!(!message.contains(word), "{message}");
+            }
+        }
+        // A query that is not understood stays KqlNotUnderstood, and one
+        // without NEAR is unchanged.
+        assert!(matches!(
+            enforce("a NEAR(n=0) b", &config, Override::Named),
+            Err(PurviewError::KqlNotUnderstood { .. })
+        ));
+        assert!(enforce("orders-api", &config, Override::None).is_ok());
+        // The plan names the operands by column and the distance.
+        let lines = guard::near_lines(&named.near);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with(
+                "NEAR(n=4) at column 13: this pair matches only items where the operands at \
+                 columns 1 and 23 are at most 4 words apart"
+            ),
+            "{}",
+            lines[0]
+        );
+        assert!(!lines[0].contains("Brindlewick"));
+        let negated = guard::near_lines_of("svc2 AND NOT (a1aa NEAR(n=2) b2bb)");
+        assert!(negated[0].starts_with("NEAR(n=2) at column 20, under NOT: this pair"));
+        let twice = guard::near_lines_of("svc2 AND NOT NOT (a1aa NEAR(n=2) b2bb)");
+        assert!(twice[0].starts_with("NEAR(n=2) at column 24: this pair"));
+        // A pair in one branch of an OR is described as the pair alone.
+        let branch = guard::near_lines_of("svc2 OR (a1aa NEAR(n=2) b2bb)");
+        assert!(branch[0].contains("this pair matches only items"));
+        assert!(guard::near_lines_of("not ( kql").is_empty());
+        assert!(guard::near_lines_of("orders-api").is_empty());
+        // The JSON of a query without NEAR has no near key.
+        let plain = serde_json::to_value(analyse("orders-api", &config).unwrap()).unwrap();
+        assert!(plain.get("near").is_none());
     }
 
     #[test]

@@ -625,7 +625,11 @@ fn query_texts(node: &crate::kql::parser::Node, texts: &mut Vec<String>) {
         }
         Node::Not { .. } => {}
         Node::Group { inner, .. } => query_texts(inner, texts),
-        Node::And(children) | Node::Or(children) => {
+        Node::And(children)
+        | Node::Or(children)
+        | Node::Near {
+            operands: children, ..
+        } => {
             for child in children {
                 query_texts(child, texts);
             }
@@ -915,6 +919,7 @@ impl WriteCommand for SearchCreate {
         ));
         warnings.extend(super::action::copilot_warning(&self.kql));
         warnings.extend(self.participants.clone());
+        warnings.extend(crate::kql::guard::near_lines_of(&self.kql));
         warnings.extend(own_name_warnings(&self.kql, &self.terms, &names));
         warnings.extend(super::action::channel_warning(&self.kql, list.as_ref()));
         if !crate::kql::parser::parse(&self.kql)

@@ -6,11 +6,16 @@
 //! or_expr = and_expr { "OR" and_expr }
 //! and_expr= unary { "AND" unary }
 //! unary   = "NOT" unary | primary
-//! primary = "(" or_expr ")" | restriction | phrase | word
+//! primary = "(" or_expr ")" | near | restriction | phrase | word
+//! near    = operand "NEAR(n=" N ")" operand
+//! operand = phrase | word        (a word without *)
 //! ```
 //!
 //! Two operands with no operator between them (juxtaposition) are
-//! refused, as is nesting deeper than `MAX_DEPTH`.
+//! refused, as is nesting deeper than `MAX_DEPTH`. A `NEAR` pair stands
+//! alone: it is the whole query or the whole of a group, so that how KQL
+//! orders `NEAR` against `AND`, `OR` and `NOT` never matters; a chain of
+//! two `NEAR`s is refused.
 
 use super::lexer::{tokens, Comparison, KindValue, KqlError, Restriction, Token, TokenKind};
 
@@ -22,10 +27,26 @@ pub const MAX_DEPTH: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Node {
     Leaf(Leaf),
-    Not { column: usize, inner: Box<Node> },
+    Not {
+        column: usize,
+        inner: Box<Node>,
+    },
     And(Vec<Node>),
     Or(Vec<Node>),
-    Group { column: usize, inner: Box<Node> },
+    Group {
+        column: usize,
+        inner: Box<Node>,
+    },
+    /// `a NEAR(n=N) b`: `operands` are the two leaves, each a word or a
+    /// phrase, and `column` is that of `NEAR`. It matches a subset of
+    /// what the AND of its operands matches (Derived from the counts in
+    /// `docs/api-notes.md`, issue 127), so every rule of the guard reads
+    /// it as that AND.
+    Near {
+        column: usize,
+        within: u8,
+        operands: Vec<Node>,
+    },
 }
 
 impl Node {
@@ -33,7 +54,11 @@ impl Node {
         match self {
             Self::Leaf(leaf) => leaf.column,
             Self::Not { column, .. } | Self::Group { column, .. } => *column,
-            Self::And(children) | Self::Or(children) => children.first().map_or(1, Node::column),
+            Self::And(children)
+            | Self::Or(children)
+            | Self::Near {
+                operands: children, ..
+            } => children.first().map_or(1, Node::column),
         }
     }
 }
@@ -93,6 +118,7 @@ impl Parser {
                     children.push(self.unary(depth)?);
                 }
                 None | Some(TokenKind::Or | TokenKind::RightParen) => break,
+                Some(TokenKind::Near(_)) => return Err(near_without_left(self.column())),
                 Some(_) => {
                     return Err(KqlError::new(
                         self.column(),
@@ -149,6 +175,7 @@ impl Parser {
             }
             TokenKind::Phrase(text) => LeafKind::Phrase(text),
             TokenKind::Word(text) => LeafKind::Word(text),
+            TokenKind::Near(_) => return Err(near_without_left(column)),
             TokenKind::Restriction(restriction) => LeafKind::Restriction(restriction),
             TokenKind::RightParen => {
                 return Err(KqlError::new(
@@ -164,8 +191,99 @@ impl Parser {
             }
             TokenKind::Not => unreachable!("unary reads NOT"),
         };
-        Ok(Node::Leaf(Leaf { column, kind }))
+        let leaf = Leaf { column, kind };
+        let operand = matches!(leaf.kind, LeafKind::Phrase(_) | LeafKind::Word(_));
+        if let (true, Some(&TokenKind::Near(within))) = (operand, self.peek_kind()) {
+            return self.near(leaf, within);
+        }
+        Ok(Node::Leaf(leaf))
     }
+
+    /// The rest of a `NEAR` pair whose left operand, `left`, has been read;
+    /// `NEAR(n=within)` is the next token.
+    fn near(&mut self, left: Leaf, within: u8) -> Result<Node, KqlError> {
+        let column = self.column();
+        let before = self
+            .position
+            .checked_sub(2)
+            .and_then(|index| self.tokens.get(index));
+        if before.is_some_and(|token| token.kind != TokenKind::LeftParen) {
+            return Err(near_in_parentheses(column));
+        }
+        operand(&left)?;
+        self.position += 1;
+        let Some(token) = self.peek().cloned() else {
+            return Err(KqlError::new(
+                column,
+                "NEAR(n=N) needs a word or a quoted phrase on its right; the query ends here",
+            ));
+        };
+        let kind =
+            match token.kind {
+                TokenKind::Phrase(text) => LeafKind::Phrase(text),
+                TokenKind::Word(text) => LeafKind::Word(text),
+                _ => return Err(KqlError::new(
+                    token.column,
+                    "NEAR(n=N) needs a word or a quoted phrase on its right, not a restriction, \
+                     an operator or a parenthesis",
+                )),
+            };
+        let right = Leaf {
+            column: token.column,
+            kind,
+        };
+        operand(&right)?;
+        self.position += 1;
+        match self.peek_kind() {
+            None | Some(TokenKind::RightParen) => {}
+            Some(TokenKind::Near(_)) => {
+                return Err(KqlError::new(
+                    self.column(),
+                    "NEAR joins two operands only; join a third with AND, each NEAR pair in its \
+                     own parentheses",
+                ))
+            }
+            Some(_) => return Err(near_in_parentheses(column)),
+        }
+        Ok(Node::Near {
+            column,
+            within,
+            operands: vec![Node::Leaf(left), Node::Leaf(right)],
+        })
+    }
+}
+
+/// Refuses an operand of `NEAR` that is a word with a `*`: the live check
+/// used two quoted terms, and a prefix inside `NEAR` is Not checked
+/// (issue 127).
+fn operand(leaf: &Leaf) -> Result<(), KqlError> {
+    match &leaf.kind {
+        LeafKind::Word(text) if text.ends_with('*') => Err(KqlError::new(
+            leaf.column,
+            "a word with a * beside NEAR is not supported: a prefix search inside NEAR has not \
+             been checked against the service",
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The refusal for a `NEAR` with no word or phrase straight before it.
+fn near_without_left(column: usize) -> KqlError {
+    KqlError::new(
+        column,
+        "NEAR(n=N) needs a word or a quoted phrase on its left, not a restriction, a group, an \
+         operator or the start of the query",
+    )
+}
+
+/// The refusal for a `NEAR` pair joined to the rest of the query without
+/// parentheses of its own.
+fn near_in_parentheses(column: usize) -> KqlError {
+    KqlError::new(
+        column,
+        "a NEAR pair joined with AND, OR or NOT needs parentheses of its own, as in ( … \
+         NEAR(n=N) … ) AND …; how KQL orders NEAR against those operators is not checked",
+    )
 }
 
 fn deeper(depth: usize, column: usize) -> Result<usize, KqlError> {
@@ -251,7 +369,11 @@ pub fn has_item_class(node: &Node) -> bool {
         }) => true,
         Node::Leaf(_) => false,
         Node::Not { inner, .. } | Node::Group { inner, .. } => has_item_class(inner),
-        Node::And(children) | Node::Or(children) => children.iter().any(has_item_class),
+        Node::And(children)
+        | Node::Or(children)
+        | Node::Near {
+            operands: children, ..
+        } => children.iter().any(has_item_class),
     }
 }
 
@@ -298,7 +420,11 @@ pub fn relies_on_keywords(node: &Node) -> bool {
         }) => true,
         Node::Leaf(_) => false,
         Node::Not { inner, .. } | Node::Group { inner, .. } => relies_on_keywords(inner),
-        Node::And(children) | Node::Or(children) => children.iter().any(relies_on_keywords),
+        Node::And(children)
+        | Node::Or(children)
+        | Node::Near {
+            operands: children, ..
+        } => children.iter().any(relies_on_keywords),
     }
 }
 
@@ -312,7 +438,11 @@ pub fn has_address_restriction(node: &Node) -> bool {
         }) => true,
         Node::Leaf(_) => false,
         Node::Not { inner, .. } | Node::Group { inner, .. } => has_address_restriction(inner),
-        Node::And(children) | Node::Or(children) => children.iter().any(has_address_restriction),
+        Node::And(children)
+        | Node::Or(children)
+        | Node::Near {
+            operands: children, ..
+        } => children.iter().any(has_address_restriction),
     }
 }
 
@@ -340,11 +470,63 @@ fn every_match(node: &Node, negated: bool, holds: &dyn Fn(&Restriction, bool) ->
         Node::Leaf(_) => false,
         Node::Not { inner, .. } => every_match(inner, !negated, holds),
         Node::Group { inner, .. } => every_match(inner, negated, holds),
-        Node::And(children) if negated => all(children, true),
+        Node::And(children)
+        | Node::Near {
+            operands: children, ..
+        } if negated => all(children, true),
         Node::Or(children) if negated => any(children, true),
-        Node::And(children) => any(children, false),
+        Node::And(children)
+        | Node::Near {
+            operands: children, ..
+        } => any(children, false),
         Node::Or(children) => all(children, false),
     }
+}
+
+/// One `NEAR` pair of a query, by columns only: a plan names its operands
+/// by where they start, never by their text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NearPair {
+    /// The column of `NEAR`.
+    pub column: usize,
+    pub within: u8,
+    /// The columns of the two operands.
+    pub operands: [usize; 2],
+    /// Under an odd number of `NOT`s, so that what it matches is left out.
+    pub excluded: bool,
+}
+
+/// Every `NEAR` pair in `node`, left to right.
+pub fn near_pairs(node: &Node) -> Vec<NearPair> {
+    fn walk(node: &Node, excluded: bool, out: &mut Vec<NearPair>) {
+        match node {
+            Node::Leaf(_) => {}
+            Node::Not { inner, .. } => walk(inner, !excluded, out),
+            Node::Group { inner, .. } => walk(inner, excluded, out),
+            Node::And(children) | Node::Or(children) => {
+                for child in children {
+                    walk(child, excluded, out);
+                }
+            }
+            Node::Near {
+                column,
+                within,
+                operands,
+            } => out.push(NearPair {
+                column: *column,
+                within: *within,
+                operands: [
+                    operands.first().map_or(*column, Node::column),
+                    operands.get(1).map_or(*column, Node::column),
+                ],
+                excluded,
+            }),
+        }
+    }
+    let mut out = Vec::new();
+    walk(node, false, &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -445,6 +627,95 @@ mod tests {
             column,
             kind: LeafKind::Word(text.into()),
         })
+    }
+
+    #[test]
+    fn a_near_pair_is_a_node_of_two_leaves() {
+        let phrase = |column, text: &str| {
+            Node::Leaf(Leaf {
+                column,
+                kind: LeafKind::Phrase(text.into()),
+            })
+        };
+        assert_eq!(
+            parse("\"a1aa\" NEAR(n=10) b2bb").unwrap(),
+            Node::Near {
+                column: 8,
+                within: 10,
+                operands: vec![phrase(1, "a1aa"), word(19, "b2bb")],
+            }
+        );
+        let node = parse("NOT (a1aa NEAR(n=3) b2bb) AND (c3cc NEAR(n=50) \"d4dd e5ee\")").unwrap();
+        assert_eq!(
+            near_pairs(&node),
+            [
+                NearPair {
+                    column: 11,
+                    within: 3,
+                    operands: [6, 21],
+                    excluded: true,
+                },
+                NearPair {
+                    column: 37,
+                    within: 50,
+                    operands: [32, 48],
+                    excluded: false,
+                },
+            ]
+        );
+        assert!(near_pairs(&parse("a1aa AND b2bb").unwrap()).is_empty());
+        // Two NOTs cancel.
+        let twice = parse("NOT NOT (a1aa NEAR(n=3) b2bb)").unwrap();
+        assert!(!near_pairs(&twice)[0].excluded);
+        // The predicates read a pair as the AND of its operands.
+        let pair = parse("a1aa NEAR(n=3) b2bb").unwrap();
+        assert!(relies_on_keywords(&pair));
+        assert!(!has_address_restriction(&pair));
+        assert!(!has_end_date(&pair));
+    }
+
+    #[test]
+    fn a_near_pair_stands_alone_and_joins_two_words_or_phrases() {
+        for (query, column, says) in [
+            ("NEAR(n=3) b", 1, "on its left"),
+            ("a NEAR(n=3)", 3, "on its right"),
+            ("(a) NEAR(n=3) b", 5, "on its left"),
+            ("kind:email NEAR(n=3) b", 12, "on its left"),
+            ("subject:svc2 NEAR(n=3) b", 14, "on its left"),
+            ("a AND NEAR(n=3) b", 7, "on its left"),
+            ("a NEAR(n=3) kind:email", 13, "on its right"),
+            ("a NEAR(n=3) (b)", 13, "on its right"),
+            ("a NEAR(n=3) NOT b", 13, "on its right"),
+            ("a NEAR(n=3) AND b", 13, "on its right"),
+            ("a NEAR(n=3) NEAR(n=3) b", 13, "on its right"),
+            ("a NEAR(n=3) b NEAR(n=3) c", 15, "two operands only"),
+            ("(a NEAR(n=3) b NEAR(n=3) c)", 16, "two operands only"),
+            ("x AND a NEAR(n=3) b", 9, "parentheses of its own"),
+            ("a NEAR(n=3) b AND x", 3, "parentheses of its own"),
+            ("a NEAR(n=3) b OR x", 3, "parentheses of its own"),
+            ("x OR a NEAR(n=3) b", 8, "parentheses of its own"),
+            ("NOT a NEAR(n=3) b", 7, "parentheses of its own"),
+            ("(x AND a NEAR(n=3) b)", 10, "parentheses of its own"),
+            ("a* NEAR(n=3) b", 1, "a word with a *"),
+            ("a NEAR(n=3) b*", 13, "a word with a *"),
+            ("a NEAR(n=3) b c", 3, "parentheses of its own"),
+        ] {
+            let error = parse(query).expect_err(query);
+            assert_eq!(error.column, column, "{query}: {error:?}");
+            assert!(error.reason.contains(says), "{query}: {}", error.reason);
+        }
+        for query in [
+            "a NEAR(n=3) b",
+            "\"a b\" NEAR(n=3) \"c d\"",
+            "(a NEAR(n=3) b)",
+            "((a NEAR(n=3) b))",
+            "NOT (a NEAR(n=3) b)",
+            "(a NEAR(n=3) b) AND (c NEAR(n=3) d)",
+            "x OR (a NEAR(n=3) b)",
+            "(a NEAR(n=3) b) AND participants:alex@contoso.example",
+        ] {
+            assert!(parse(query).is_ok(), "{query}");
+        }
     }
 
     #[test]

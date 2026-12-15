@@ -279,6 +279,13 @@ pub enum PurviewError {
     #[error("{0}")]
     GenericQuery(String),
 
+    /// A query with `NEAR(n=N)` for a search over every mailbox: `NEAR`
+    /// is accepted only on a search with named sources (`docs/SPEC.md`
+    /// section 6.3). No override accepts it. The message names the column
+    /// of `NEAR`, never the query's text.
+    #[error("{0}")]
+    NearNeedsNamedSources(String),
+
     /// `case create` found cases with the display name it would use. The
     /// message lists each match's id and status, never the name.
     #[error("{0}")]
@@ -606,6 +613,7 @@ impl PurviewError {
                 ("KqlNotUnderstood", 0)
             }
             Self::GenericQuery(_) => ("GenericQuery", 0),
+            Self::NearNeedsNamedSources(_) => ("NearNeedsNamedSources", 0),
             Self::CaseNameInUse(_) => ("CaseNameInUse", 0),
             Self::SearchNameInUse(_) => ("SearchNameInUse", 0),
             Self::HoldNameInUse { status, .. } => ("HoldNameInUse", *status),

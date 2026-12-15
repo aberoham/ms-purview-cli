@@ -287,7 +287,13 @@ override flag: it reports what the guard would decide.
 Output (settled in PR 1.6). The table has the columns `COLUMN`, `FIELD`, `VALUE`, `NEGATED`,
 `CLASS` and `RULE`, between a `kql:` line and a `verdict:` line; `--plain` prints the rows
 only. JSON `results` is `{"kql", "narrowed", "unnarrowedAt"?, "leaves": [{"column", "field",
-"value", "quoted", "negated", "class", "rule", "reason", "tokens"?}]}`. A query that is not
+"value", "quoted", "negated", "class", "rule", "reason", "tokens"?}], "near"?: [{"column",
+"within", "operands", "excluded"}]}`; `near` lists each `NEAR(n=N)` pair by the column of
+`NEAR`, its distance, its operands' columns and whether it is under an odd number of
+`NOT`s, and is absent from a query without one
+(settled in the NEAR PR, #127). With a pair, the table adds a `note:` line for each, as
+the plans word it, and one saying that `NEAR` is accepted only on a search with named
+sources. A query that is not
 narrowed prints the same report, then fails: in a table the report is on stdout and
 `Error: …` on stderr; under `--json` one document holds `{"analysis": …, "error": …}`,
 whatever `--results-only` says, as exit 3 does for a plan. The error names the column of a
@@ -1950,11 +1956,11 @@ surname and address does not see text that names the person by forename alone.
 - `matchedFields`, `weakFields` and `matchCategory` hold fixed names, not tenant text, so
   they are not in `UNTRUSTED_KEYS`; a record replaced for a secret keeps all three.
 
-Settled in the proximity PR (#127, the local half). The query guard refuses `NEAR` and
-`ONEAR`, and whether Graph accepts them, and how it counts them, is unverified
-(Assumption: nothing about them has been checked against the service), so a rule of
-"a topic within N words of the name" cannot be searched for. In field use, such a rule
-counted over an approved export cut topic matches by about an order of magnitude against
+Settled in the proximity PR (#127, the local half). When it was built the query guard
+refused `NEAR` and `ONEAR`, since nothing about them had been checked against the
+service. The NEAR PR has since built `NEAR(n=N)` on searches with named sources
+(section 6.3); `ONEAR` is still refused. In field use, a rule of "a topic within N words
+of the name" counted over an approved export cut topic matches by about an order of magnitude against
 "the topic anywhere in the body" (Observed, one mailbox). `--near` and `--within` measure
 that cut locally, before anyone relies on it.
 - `--near TERM` (repeatable) and `--within N` go together, and both need `--match` or
@@ -1980,8 +1986,8 @@ that cut locally, before anyone relies on it.
   counts the records with `nearMatched` not `null` and a term in the body, so it equals
   the `bodyMatched` category's total unless a body match came from an item whose text
   was not read. The exit code does not change.
-- Graph's `NEAR` is not built into the guard; the live check the issue proposes is not
-  done, and nothing here says how Purview counts proximity.
+- `--near` is the tool's own measure, and nothing here says how Purview counts the words
+  of its `NEAR(n=N)` (section 6.3).
 
 Settled in PR 7.2 (documents; section 4.11, "Documents"):
 - A document entry (`export index`, "Settled in PR 7.2") gets a record of its metadata
@@ -2350,6 +2356,9 @@ Places one hold policy and adds every named source to it under one approval.
     until #34 observes what the restriction does in a search: a hold that clears what it
     was meant to keep cannot be undone, and a search can be rerun (settled in this
     design's review; `docs/api-notes.md`, #34).
+  - `NEAR(n=N)` is refused in a hold's query the same way (`HoldQueryRefused`, naming
+    the column of `NEAR`): its live check covered a search only (settled in the NEAR PR,
+    #127).
   - A hold with any `--site` or `--with-onedrive` source, and so every hold with a
     `--team`, takes only `--term` and `--kql` as query flags; `--participant`,
     `--exclude-from`, `--kind`, `--since` and `--until` are refused before sign-in
@@ -4053,7 +4062,8 @@ does not show.
 - **Terms.** A term is a word, a phrase, or either ending in `*`, which makes its last word
   a prefix. From `--match-query`, the words, phrases and `subject:` values that are under
   an even number of `NOT`s, in the order the query writes them; restrictions are not
-  terms. Terms that fold to the same words are one, shown as first given, `--match`
+  terms. Each operand of a `NEAR(n=N)` pair is a term, and a miss is decided as for the
+  `AND` of the two; the distance is not measured (`--near` measures one). Terms that fold to the same words are one, shown as first given, `--match`
   first.
 - **Words.** Text and terms are decomposed (Unicode NFD), then folded as the guard folds
   words (lower case, every combining mark removed in any script, final sigma read as
@@ -4174,9 +4184,9 @@ that is not a letter or a digit, so `Pat's` is two words. A phrase occupies all 
 and a prefix (`word*`) the one word it begins; the two occurrences must not share a word,
 so `--match "orders api" --near api` needs another `api`. Each string of `body` is
 measured on its own, so a pair never runs from the text into a link target. Weak terms
-take no part. This is the tool's own definition of near; it is not Purview's `NEAR`,
-which the query guard refuses and whose acceptance and counting by Graph are unverified
-(Assumption). Like the categories, `nearMatched` is
+take no part. This is the tool's own definition of near; it is not Purview's
+`NEAR(n=N)`, which Graph accepts in a named search's query (Observed) and whose way of
+counting words is Not checked (section 6.3). Like the categories, `nearMatched` is
 computed in the parse worker on each item alone, so it is the same for every `--jobs`.
 A record with no text body read has `nearMatched` `null`: what its text says is unknown.
 `matchSummary.near.bodyMatched` counts the other records with a term in `body`, and
@@ -5216,7 +5226,9 @@ query      = or_expr EOF
 or_expr    = and_expr { "OR" and_expr }
 and_expr   = unary { "AND" unary }
 unary      = "NOT" unary | primary
-primary    = "(" or_expr ")" | restriction | phrase | word
+primary    = "(" or_expr ")" | near | restriction | phrase | word
+near       = operand "NEAR(n=" N ")" operand          (no spaces; N from 1 to 50)
+operand    = phrase | word                             (a word without *)
 restriction= addr_prop ":" ( address | '"' address '"' )
            | "subject" ":" ( phrase | word )
            | "kind" ":" ( "email" | "microsoftteams" | "im" )
@@ -5235,12 +5247,46 @@ class      = "IPM.SkypeTeams.Message.Copilot*"
   property, the prefix search, the negation and the classes; that the restriction changes what
   a search collects is not yet Observed, #34, `docs/api-notes.md`). It never narrows a query,
   and a plan says what the query asks for, never that the items are left out.
-- `NEAR` and `ONEAR` are refused in any case, and `and`, `or` and `not` in any case but
-  upper, when unquoted, because KQL might read them as operators. As an unquoted
-  `subject:` value, all five are refused.
+- `ONEAR` is refused in any case (not yet checked against the service), `NEAR` in any
+  form but `NEAR(n=N)`, and `and`, `or` and `not` in any case but upper, when unquoted,
+  because KQL might read them as operators. As an unquoted `subject:` value, all five
+  are refused.
+- `NEAR(n=N)` (settled in the NEAR PR, #127, after its live check, `docs/api-notes.md`,
+  "Issue 127"): upper case, the distance written straight after it as `(n=N)` with no
+  spaces, `N` a whole number from 1 to 50 with no leading zero, read as ASCII digits; a
+  refusal never repeats what the parentheses held, and the lexer passes over them so
+  that a refused `NEAR(…)` or `ONEAR(…)` is one construct. Each operand is a word
+  without `*` or a quoted phrase, never a restriction, a group or a `NOT` (the live check
+  used two quoted terms; that a word written without quotes, or a phrase of several
+  words, behaves the same is an Assumption, and a prefix is refused as Not checked). A
+  pair stands alone: it is the whole query or the whole of a group, so `(a
+  NEAR(n=3) b) AND c` and `NOT (a NEAR(n=3) b)` are read and `a NEAR(n=3) b AND c`, `c
+  OR a NEAR(n=3) b` and `NOT a NEAR(n=3) b` are refused, because how KQL orders `NEAR`
+  against `AND`, `OR` and `NOT` is Not checked; that a pair in parentheses of its own
+  joined to the rest of a query reads as written is an Assumption. A chain, `a NEAR(n=3) b NEAR(n=3) c`, is
+  refused. Every rule of the guard (the verdict, the participants warning, the end-date
+  and Teams predicates, `--match-query`'s terms) reads a pair as the `AND` of its two
+  operands: in the live check it counted less than that `AND` counted (Observed, one
+  mailbox), so it matched a subset of it (Derived), and a pair cannot match an item that
+  lacks either operand (Derived). A search with OneDrive, site or team sources was not
+  tried with `NEAR` (Not checked); it is accepted as any named search is.
+- `NEAR` is accepted only on a search with named sources: `guard::enforce` refuses a
+  query holding a pair with `NearNeedsNamedSources`, naming the column of `NEAR`, for
+  every override but `Override::Named`, before the verdict, so `--allow-generic` never
+  admits it. That covers `search create` without `--person` or `--team`, and `estimate`,
+  `report`, `export create` and `review-set add` on a search the action preflight does
+  not show to be named. `hold create` refuses it with `HoldQueryRefused`: `NEAR` in a
+  hold's query is Not checked, and items a hold does not keep can be deleted. The plans
+  of `search create`, `estimate`, `report`, `export create` and `review-set add` give one
+  line per pair, by columns and never by its words: "NEAR(n=10) at column 9: this pair
+  matches only items where the operands at columns 1 and 20 are at most 10 words apart;
+  how Purview counts the words is not checked, and the query is sent as written", with
+  ", under NOT" after the column for a pair under an odd number of `NOT`s. The line
+  describes the pair, not the query, which may match other items through another
+  branch.
 - Juxtaposition (two operands with no operator between them) is refused, because KQL's
   implicit operator is easy to misread.
-- Refused outright: prefix `+` or `-`, `NEAR`, `ONEAR`, `property:(…)`, ranges `..`,
+- Refused outright: prefix `+` or `-`, `ONEAR`, `NEAR` but as above, `property:(…)`, ranges `..`,
   properties not listed above, `=`, `<`, `>`, wildcards inside a word, and `*` in an address.
 - Property names are case-insensitive. Values keep their case. `kind:` values are compared
   ignoring case.
@@ -5381,6 +5427,7 @@ must also match a narrowing leaf:
 | generic phrase or word, `from:`/`to:`/`cc:`/`bcc:`, `kind:`, `itemclass:`, `sent`, `date` | false |
 | `NOT x` | false |
 | `a AND b AND …` | true if any child is narrowed |
+| `a NEAR(n=N) b` | as `a AND b` |
 | `a OR b OR …` | true only if every child is narrowed |
 | parentheses | same as the inner node |
 
@@ -6293,7 +6340,7 @@ tests/fixtures/exchanges/          estimate-flow, report-flow, export-flow, toke
 
 - **KQL** (one table for builder and raw forms):
   - every grammar production, and every refused construct (juxtaposition, lowercase
-    operators, `NEAR`, `-x`, `property:(…)`, `body:`, wildcard inside a word, `*` in an
+    operators, `ONEAR`, every refused form of `NEAR`, `-x`, `property:(…)`, `body:`, wildcard inside a word, `*` in an
     address, unbalanced quotes and parentheses);
   - every classification rule, including `RETENTION` (generic), `PagerDuty` (specific),
     `"2025 contract"` (generic), `"follow-up meeting"` (generic) and `"orders-api migration"`
@@ -7858,9 +7905,11 @@ the check.
   not yet run), `review-set export`
   (PR 10.3, gated on the rest of PR 10.0), and saved queries and tags (PR 10.4, gated on
   its own design and live check).
-- **`NEAR` and `ONEAR` in search queries** (issue #127). Gated on a live check of whether
-  Graph's `contentQuery` accepts them and what it counts; the grammar and guard change of
-  that issue follow it. The local half, `export read --near`, is built.
+- **`NEAR` and `ONEAR` in search queries** (issue #127). `NEAR(n=N)` is built, on
+  searches with named sources only, after a live check showed Graph accepting it in a
+  named search and its estimate counting less than the `AND` of its operands (Observed;
+  that it is a subset is Derived; `docs/api-notes.md`, "Issue 127"; section 6.3). `ONEAR` is still refused: it is
+  gated on its own live check. The local half, `export read --near`, is built.
 - **A stable Teams conversation key** (issue #85). Gated on observing which fields the
   item report and the `.msg` items fill for group chats, chats with a topic and channel
   posts; one-to-one chats are recorded in that issue.

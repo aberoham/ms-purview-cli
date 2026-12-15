@@ -834,6 +834,7 @@ impl ReviewSetAdd {
             &checked.query,
             &guard,
         ));
+        warnings.extend(crate::kql::guard::near_lines_of(&checked.query));
         warnings.extend(super::action::channel_warning(
             &checked.query,
             checked.sources.as_ref(),

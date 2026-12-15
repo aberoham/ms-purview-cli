@@ -30,6 +30,11 @@ pub enum TokenKind {
     And,
     Or,
     Not,
+    /// `NEAR(n=N)`, with `N` from 1 to `MAX_NEAR`: the two operands on
+    /// either side must be at most `N` words apart (Observed: Graph accepts
+    /// it in a search's `contentQuery`, `docs/api-notes.md`, issue 127; how
+    /// Purview counts the words is Not checked).
+    Near(u8),
     /// A quoted phrase, without its quotes.
     Phrase(String),
     /// An unquoted word, with its trailing `*` if it has one.
@@ -192,12 +197,19 @@ fn is_delimiter(character: Option<char>) -> bool {
 /// classes of Microsoft 365 Copilot conversations.
 pub const COPILOT_CLASS: &str = "IPM.SkypeTeams.Message.Copilot*";
 
+/// The largest distance `NEAR(n=N)` takes, as `export read --within` does.
+pub const MAX_NEAR: u8 = 50;
+
 /// The words KQL could read as operators, compared ignoring case.
 const OPERATOR_WORDS: &[&str] = &["and", "or", "not", "near", "onear"];
 
 struct Lexer {
     chars: Vec<char>,
     position: usize,
+    /// Where reading resumes after a refused construct that holds a
+    /// parenthesis of its own, such as `NEAR(n=0)`, so that its inside is
+    /// not read as more constructs.
+    resume: Option<usize>,
 }
 
 impl Lexer {
@@ -333,11 +345,21 @@ impl Lexer {
                 ("AND", true) => Ok(TokenKind::And),
                 ("OR", true) => Ok(TokenKind::Or),
                 ("NOT", true) => Ok(TokenKind::Not),
-                _ if word.eq_ignore_ascii_case("near") || word.eq_ignore_ascii_case("onear") => {
+                ("NEAR", true) => self.near(column),
+                _ if text.len() == word.len()
+                    && (word.eq_ignore_ascii_case("near")
+                        || word.eq_ignore_ascii_case("onear")) =>
+                {
+                    self.skip_distance();
                     Err(KqlError::new(
                         column,
-                        "NEAR and ONEAR are not supported, in any case; quote the word to \
-                         search for it",
+                        if word.eq_ignore_ascii_case("onear") {
+                            "ONEAR is not supported: it has not been checked against the service; \
+                             use NEAR(n=N), or quote the word to search for it"
+                        } else {
+                            "NEAR must be upper case, written NEAR(n=N); quote the word to search \
+                             for it"
+                        },
                     ))
                 }
                 _ if text.len() != word.len() => Err(KqlError::new(
@@ -352,6 +374,72 @@ impl Lexer {
             };
         }
         Ok(TokenKind::Word(text))
+    }
+
+    /// The distance of a `NEAR` read at `column`: exactly `(n=N)` straight
+    /// after it, `N` a whole number from 1 to `MAX_NEAR` with no leading
+    /// zero, then a space, a parenthesis or the end. A refusal never
+    /// repeats what was written in the parentheses.
+    fn near(&mut self, column: usize) -> Result<TokenKind, KqlError> {
+        let refused = |reason: &str| Err(KqlError::new(column, reason));
+        if self.peek() != Some('(') {
+            self.skip_distance();
+            return refused(
+                "NEAR needs its distance straight after it, as NEAR(n=N) with N from 1 to 50 \
+                 and no spaces; quote the word to search for it",
+            );
+        }
+        let start = self.position + 1;
+        self.skip_distance();
+        let end = self.position;
+        let closed = end > start && self.chars.get(end - 1) == Some(&')');
+        let inner: String = if closed {
+            self.chars[start..end - 1].iter().collect()
+        } else {
+            String::new()
+        };
+        let within = inner
+            .strip_prefix("n=")
+            .filter(|digits| {
+                (1..=2).contains(&digits.len())
+                    && digits.bytes().all(|byte| byte.is_ascii_digit())
+                    && !digits.starts_with('0')
+            })
+            .and_then(|digits| digits.parse::<u8>().ok())
+            .filter(|within| (1..=MAX_NEAR).contains(within));
+        let Some(within) = within.filter(|_| closed && is_delimiter(self.peek())) else {
+            self.resume = Some(self.position);
+            return refused(
+                "NEAR takes its distance as (n=N) straight after it, N a whole number from 1 to \
+                 50 written without spaces or a leading zero",
+            );
+        };
+        Ok(TokenKind::Near(within))
+    }
+
+    /// Passes over a parenthesis after an operator word, straight after it
+    /// or after spaces, through its `)` or up to the next space, and marks
+    /// where reading resumes, so that a refused `NEAR(…)`, `NEAR (…)` or
+    /// `ONEAR(…)` is reported once.
+    fn skip_distance(&mut self) {
+        let mut at = self.position;
+        while self.chars.get(at).copied().is_some_and(is_space) {
+            at += 1;
+        }
+        if self.chars.get(at) != Some(&'(') {
+            return;
+        }
+        self.position = at + 1;
+        while let Some(character) = self.peek() {
+            if is_space(character) || character == '(' {
+                break;
+            }
+            self.position += 1;
+            if character == ')' {
+                break;
+            }
+        }
+        self.resume = Some(self.position);
     }
 
     /// The rest of a word whose characters before any `*` are `word` and
@@ -657,6 +745,7 @@ pub fn tokens(query: &str) -> Result<Vec<Token>, KqlError> {
     let mut lexer = Lexer {
         chars: query.chars().collect(),
         position: 0,
+        resume: None,
     };
     // Every refused construct is reported, not only the first, so that a
     // long query needs one round trip (#72). After one, the lexer carries
@@ -669,11 +758,16 @@ pub fn tokens(query: &str) -> Result<Vec<Token>, KqlError> {
             lexer.position += 1;
         }
         let start = lexer.position;
+        lexer.resume = None;
         match lexer.next_token() {
             Ok(Some(token)) => tokens.push(token),
             Ok(None) => break,
             Err(error) => {
                 refused.push(error);
+                if let Some(resume) = lexer.resume.filter(|&resume| resume > start) {
+                    lexer.position = resume;
+                    continue;
+                }
                 let mut quoted = false;
                 let mut at = start;
                 while let Some(&character) = lexer.chars.get(at) {
@@ -987,6 +1081,78 @@ mod tests {
         }
         let deep = "subject:".repeat(200_000);
         assert_eq!(refused(&deep).column, 9);
+    }
+
+    #[test]
+    fn near_is_one_token_with_its_distance() {
+        assert_eq!(
+            kinds("\"stock\" NEAR(n=10) svc2 AND (a1aa NEAR(n=1) b2bb)"),
+            [
+                TokenKind::Phrase("stock".into()),
+                TokenKind::Near(10),
+                TokenKind::Word("svc2".into()),
+                TokenKind::And,
+                TokenKind::LeftParen,
+                TokenKind::Word("a1aa".into()),
+                TokenKind::Near(1),
+                TokenKind::Word("b2bb".into()),
+                TokenKind::RightParen,
+            ]
+        );
+        assert_eq!(kinds("a NEAR(n=50) b")[1], TokenKind::Near(MAX_NEAR));
+        // Quoted, the word is text.
+        assert_eq!(kinds("\"NEAR\"")[0], TokenKind::Phrase("NEAR".into()));
+    }
+
+    /// Each refused form of NEAR or ONEAR is one error at the column of
+    /// the operator word, whatever its parentheses hold, and the reason
+    /// never repeats what they hold.
+    #[test]
+    fn every_refused_near_form_is_one_error_at_its_word() {
+        for (query, says) in [
+            ("a NEAR(n=0) b", "from 1 to 50"),
+            ("a NEAR(n=51) b", "from 1 to 50"),
+            ("a NEAR(n=99) b", "from 1 to 50"),
+            ("a NEAR(n=100) b", "from 1 to 50"),
+            ("a NEAR(n=05) b", "leading zero"),
+            ("a NEAR(n= 3) b", "without spaces"),
+            ("a NEAR(n=3 ) b", "without spaces"),
+            ("a NEAR(3) b", "(n=N)"),
+            ("a NEAR(N=3) b", "(n=N)"),
+            ("a NEAR(n=3.5) b", "(n=N)"),
+            ("a NEAR(n=-3) b", "(n=N)"),
+            ("a NEAR(n=3 b", "(n=N)"),
+            ("a NEAR() b", "(n=N)"),
+            ("a NEAR(n=3)x b", "(n=N)"),
+            ("a NEAR(n=3)\"x\" b", "(n=N)"),
+            ("a NEAR b", "straight after it"),
+            ("a NEAR (n=3) b", "no spaces"),
+            ("a near (n=3) b", "upper case"),
+            ("a ONEAR (n=3) b", "not been checked"),
+            ("a near(n=3) b", "upper case"),
+            ("a Near b", "upper case"),
+            ("a nEAR(n=3) b", "upper case"),
+            ("a ONEAR(n=3) b", "not been checked"),
+            ("a ONEAR b", "not been checked"),
+            ("a onear(n=3) b", "not been checked"),
+        ] {
+            let error = refused(query);
+            assert_eq!(
+                (error.column, error.others.len()),
+                (3, 0),
+                "{query}: {error:?}"
+            );
+            assert!(error.reason.contains(says), "{query}: {}", error.reason);
+            for value in ["99", "100", "05", "3.5", "N=3", "-3"] {
+                assert!(!error.reason.contains(value), "{query}: {}", error.reason);
+            }
+        }
+        // A refused NEAR among other refused constructs is counted once.
+        let error = refused("kind:sms AND a NEAR(n=0) b AND kind:fax");
+        let mut columns = vec![error.column];
+        columns.extend(error.others.iter().map(|(column, _)| *column));
+        assert_eq!(columns, [6, 16, 37], "{error:?}");
+        assert!(refused("NEAR*").reason.contains("with a *"));
     }
 
     #[test]

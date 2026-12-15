@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::classify::{classify, Class, TermClass, TermLists};
 use super::lexer::{KqlError, Restriction};
-use super::parser::{parse, LeafKind, Node};
+use super::parser::{near_pairs, parse, LeafKind, NearPair, Node};
 use crate::error::{PurviewError, Result};
 
 /// `guard` in `config.json`.
@@ -175,6 +175,44 @@ pub struct Analysis {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unnarrowed_at: Option<usize>,
     pub leaves: Vec<LeafReport>,
+    /// Each `NEAR(n=N)` pair, by columns; absent from the JSON when the
+    /// query has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub near: Vec<NearPair>,
+}
+
+/// Where a query with `NEAR` is accepted, for `purview kql`'s report.
+pub const NEAR_SCOPE: &str = "NEAR(n=N) is accepted only on a search with named sources \
+    (search create with --person or --team, and an estimate, report, export or review-set \
+    add of such a search); it is refused for a search over every mailbox and in a hold's \
+    query";
+
+/// The plan lines for `pairs`: what each `NEAR` pair matches, with its
+/// operands named by column, never by their text.
+pub fn near_lines(pairs: &[NearPair]) -> Vec<String> {
+    pairs
+        .iter()
+        .map(|pair| {
+            format!(
+                "NEAR(n={within}) at column {column}{under}: this pair matches only items where \
+                 the operands at columns {left} and {right} are at most {within} words apart; \
+                 how Purview counts the words is not checked, and the query is sent as written",
+                within = pair.within,
+                column = pair.column,
+                under = if pair.excluded { ", under NOT" } else { "" },
+                left = pair.operands[0],
+                right = pair.operands[1],
+            )
+        })
+        .collect()
+}
+
+/// `near_lines` for the pairs of `kql`; empty for a query that does not
+/// parse, which the guard refuses before any plan.
+pub fn near_lines_of(kql: &str) -> Vec<String> {
+    parse(kql)
+        .map(|root| near_lines(&near_pairs(&root)))
+        .unwrap_or_default()
 }
 
 /// One leaf of the query, as `purview kql` reports it.
@@ -273,7 +311,10 @@ impl Classified<'_> {
                 }
                 Some(all)
             }
-            Node::And(children) => {
+            Node::And(children)
+            | Node::Near {
+                operands: children, ..
+            } => {
                 let mut all = vec![Branch::default()];
                 for child in children {
                     let next = self.branches(child)?;
@@ -318,7 +359,10 @@ impl Classified<'_> {
                     .is_some_and(|class| class.class == Class::Specific),
             },
             Node::Not { .. } => false,
-            Node::And(children) => children.iter().any(|child| self.narrowed(child)),
+            Node::And(children)
+            | Node::Near {
+                operands: children, ..
+            } => children.iter().any(|child| self.narrowed(child)),
             Node::Or(children) => children.iter().all(|child| self.narrowed(child)),
             Node::Group { inner, .. } => self.narrowed(inner),
         }
@@ -334,7 +378,10 @@ impl Classified<'_> {
         }
         match node {
             Node::Or(children) => children.iter().find_map(|child| self.unnarrowed_at(child)),
-            Node::And(children) => children
+            Node::And(children)
+            | Node::Near {
+                operands: children, ..
+            } => children
                 .iter()
                 .find(|child| could_narrow(child))
                 .and_then(|child| self.unnarrowed_at(child))
@@ -360,7 +407,11 @@ impl Classified<'_> {
                 out,
             ),
             Node::Group { inner, .. } => self.leaves(inner, polarity, out),
-            Node::And(children) | Node::Or(children) => {
+            Node::And(children)
+            | Node::Or(children)
+            | Node::Near {
+                operands: children, ..
+            } => {
                 for child in children {
                     self.leaves(child, polarity, out);
                 }
@@ -501,7 +552,11 @@ fn could_narrow(node: &Node) -> bool {
         ),
         Node::Not { .. } => false,
         Node::Group { inner, .. } => could_narrow(inner),
-        Node::And(children) | Node::Or(children) => children.iter().any(could_narrow),
+        Node::And(children)
+        | Node::Or(children)
+        | Node::Near {
+            operands: children, ..
+        } => children.iter().any(could_narrow),
     }
 }
 
@@ -609,6 +664,7 @@ pub fn analyse(kql: &str, config: &GuardConfig) -> Result<Analysis> {
         narrowed: classified.narrowed(&root),
         unnarrowed_at: classified.unnarrowed_at(&root),
         leaves,
+        near: near_pairs(&root),
     })
 }
 
@@ -654,6 +710,14 @@ pub fn enforce(kql: &str, config: &GuardConfig, allow: Override<'_>) -> Result<A
         }
     }
     let analysis = analyse(kql, config)?;
+    if let (Some(pair), false) = (analysis.near.first(), allow == Override::Named) {
+        return Err(PurviewError::NearNeedsNamedSources(format!(
+            "the query holds NEAR(n=N) at column {}, which is accepted only on a search with \
+             named sources (search create with --person or --team); a search over every \
+             mailbox may not use it, and --allow-generic does not change that; nothing was sent",
+            pair.column
+        )));
+    }
     match (analysis.narrowed, allow) {
         (true, _) | (false, Override::AllowGeneric { .. } | Override::Named) => Ok(analysis),
         (false, Override::None) => Err(generic_query(&analysis)),

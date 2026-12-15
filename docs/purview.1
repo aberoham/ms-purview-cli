@@ -950,7 +950,9 @@ With them it keeps what the query matches: the query is parsed as for
 .Cm search create ,
 a web address is refused, the generic-query refusal does not apply, and
 .Li itemclass:\&
-is refused
+and
+.Li NEAR(n=N)
+are refused
 .Pq Li HoldQueryRefused .
 Microsoft clears content that does not match every seven to fourteen days,
 except in a location where more than five holds apply, and always keeps
@@ -1521,6 +1523,22 @@ Checks the query through the guard before sign-in
 .Pq see Sx THE GUARD
 and refuses a name already used in the case
 .Pq Li SearchNameInUse .
+A
+.Fl -kql
+query may hold
+.Li NEAR(n=N)
+only with
+.Fl -person
+or
+.Fl -team ;
+without them it is refused with
+.Li NearNeedsNamedSources ,
+which
+.Fl -allow-generic
+does not override.
+The plan has a line for each
+.Li NEAR
+pair, naming its operands by column.
 This is a write command; see
 .Sx WRITE SAFETY .
 It also takes
@@ -2462,6 +2480,13 @@ by the words and phrases of
 .Ar KQL ,
 such as the search's
 .Li contentQuery .
+Each operand of a
+.Li NEAR(n=N)
+pair is a term of its own; the distance is not measured, which
+.Fl -near
+and
+.Fl -within
+do.
 .It Fl -match-weak Ar TERM
 Repeatable; requires
 .Fl -match
@@ -2529,8 +2554,8 @@ term within
 .Ar N
 words.
 This distance is the tool's own; it is not Purview's
-.Li NEAR ,
-which the query guard refuses and whose handling by Graph is unverified.
+.Li NEAR(n=N) ,
+whose way of counting words is not checked.
 .It Fl -within Ar N
 With
 .Fl -near ,
@@ -3244,6 +3269,16 @@ verdict, and any rule-7 or Teams
 .Li participants\&:
 warnings
 .Pq see Sx THE GUARD .
+A query with
+.Li NEAR(n=N)
+gets a
+.Li note:\&
+line for each pair and one saying it is accepted only on a search with named
+sources; under
+.Fl -json
+the pairs are listed under
+.Li near ,
+by columns.
 Exits 0 if narrowed, or 1 with
 .Li GenericQuery
 or
@@ -3930,6 +3965,11 @@ or a positive
 restriction on a full address.
 .Li AND
 is narrowed if any child is narrowed;
+a
+.Li NEAR
+pair as the
+.Li AND
+of its two operands;
 .Li OR
 is narrowed only if every child is narrowed;
 .Li NOT , from\&: , to\&: , cc\&: , bcc\&: , kind\&: , itemclass\&: , sent
@@ -3960,14 +4000,44 @@ and the same with
 which is kept as written;
 a full address in quotes after an address property, read as the unquoted
 address;
-non-empty quoted phrases without wildcards; and words with an optional single
+non-empty quoted phrases without wildcards; words with an optional single
 trailing
-.Li * .
+.Li * ;
+and
+.Li a NEAR(n=N) b ,
+upper case with no spaces,
+.Ar N
+a whole number from 1 to 50 with no leading zero, joining two words without
+.Li *
+or quoted phrases, as the whole query or the whole of a group in parentheses,
+so that how KQL orders
+.Li NEAR
+against
+.Li AND , OR
+and
+.Li NOT
+never matters.
+A
+.Li NEAR
+pair is accepted only on a search with named sources: a search over every
+tenant mailbox, or an action on one, fails with
+.Li NearNeedsNamedSources ,
+which no override accepts, and
+.Cm hold create
+and
+.Cm hold source add
+refuse it.
+How Purview counts the words is not checked.
 Juxtaposition without an operator, lowercase operator words, unquoted
 .Li near
 or
 .Li onear
-in any case, prefix
+in any case other than
+.Li NEAR(n=N) ,
+.Li ONEAR ,
+a chain of two
+.Li NEAR Ns s ,
+prefix
 .Li +
 or
 .Li - ,
@@ -4092,6 +4162,16 @@ and for
 when a query word or phrase under no
 .Li NOT
 matches a named person's own name.
+.It
+The plans of
+.Cm search create , estimate , report , export create
+and
+.Cm review-set add
+give a line for each
+.Li NEAR(n=N)
+pair: the columns of its operands and that they must be at most
+.Ar N
+words apart.
 .It
 The plan of
 .Cm estimate
@@ -4992,11 +5072,15 @@ instead.
 .It Li HoldQueryRefused
 .Cm hold create :
 the query holds
-.Li itemclass:\& ,
+.Li itemclass:\&
+or
+.Li NEAR(n=N) ,
 which a hold's query may not hold.
 .Cm hold source add :
 the hold's query holds
 .Li itemclass:\&
+or
+.Li NEAR(n=N) ,
 or cannot be parsed, so no source is added under it.
 .It Li HoldScopeUnverified
 .Cm hold source add
@@ -5023,6 +5107,16 @@ A downloaded file was verified and published, but
 could not be updated; check directory permissions or disk space and rerun
 .Cm download
 to record it.
+.It Li NearNeedsNamedSources
+The query holds
+.Li NEAR(n=N)
+and the search covers every tenant mailbox;
+.Li NEAR
+is accepted only on a search made with
+.Fl -person
+or
+.Fl -team .
+No override accepts it.
 .It Li NoAccountClaim
 The sign-in ID token was missing or unreadable, or its
 .Li preferred_username , upn ,

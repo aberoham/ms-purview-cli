@@ -198,7 +198,11 @@ pub fn or_terms_warning(query: &str) -> Option<String> {
             ),
             Node::Not { .. } => false,
             Node::Group { inner, .. } => has_text(inner),
-            Node::And(children) | Node::Or(children) => children.iter().any(has_text),
+            Node::And(children)
+            | Node::Or(children)
+            | Node::Near {
+                operands: children, ..
+            } => children.iter().any(has_text),
         }
     }
     // The alternatives with text of the OR at `node`, an OR in brackets
@@ -213,7 +217,8 @@ pub fn or_terms_warning(query: &str) -> Option<String> {
     // The most alternatives that any one OR of the query has.
     fn widest(node: &Node) -> usize {
         match node {
-            Node::Leaf(_) | Node::Not { .. } => 0,
+            // A NEAR pair holds two operands and no OR.
+            Node::Leaf(_) | Node::Not { .. } | Node::Near { .. } => 0,
             Node::Group { inner, .. } => widest(inner),
             Node::And(children) => children.iter().map(widest).max().unwrap_or(0),
             Node::Or(children) => children

@@ -236,10 +236,11 @@ auth status --verbose` logs the request on standard error.
   names are unique across the tenant, and the plan can check only the case's
   own holds. Nothing was created and no source was sent; pass another
   `--name`, or keep the default name, which holds the case and the time.
-- **`HoldQueryRefused`**: on `hold create`, the query holds `itemclass:`,
-  which a hold's query may not hold; remove it, or place the hold without a
-  query. On `hold source add`, the existing hold's query holds `itemclass:` or
-  cannot be parsed, so no source is added under it. Nothing was sent.
+- **`HoldQueryRefused`**: on `hold create`, the query holds `itemclass:` or
+  `NEAR(n=N)`, which a hold's query may not hold; remove it, or place the
+  hold without a query. On `hold source add`, the existing hold's query
+  holds `itemclass:` or `NEAR(n=N)`, or cannot be parsed, so no source is
+  added under it. Nothing was sent.
 - **`HoldChanged`** (`hold create`): after approval the case was no longer
   active, its hold list could not be read in full, or the directory no longer
   gave a `--person` as planned. Nothing was sent; run the command again.
@@ -529,7 +530,13 @@ create`):
   - `KqlNotUnderstood`: the query uses a construct the guard's parser does
     not accept, or contains a URL; up to 10 problems are numbered with column
     positions. Rewrite the query using supported KQL (see `docs/safety.md`);
-    no override bypasses this error.
+    no override bypasses this error. `NEAR` is read only as `NEAR(n=N)` in
+    upper case, `N` from 1 to 50 with no spaces, between two words or
+    phrases, alone or in parentheses of its own; `ONEAR` is refused.
+- **`NearNeedsNamedSources`**: the query holds `NEAR(n=N)` and the search
+  covers every mailbox. `NEAR` is accepted only on a search with named
+  sources: create the search with `--person` or `--team`. `--allow-generic`
+  does not override this. Nothing was sent.
 - **`CaseNameInUse` and `SearchNameInUse`**: a case (in any status) or a
   search in the case already has the planned display name; the message lists
   each matching id. Choose another `--topic` or `--name`, or pass

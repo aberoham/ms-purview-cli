@@ -7550,10 +7550,11 @@ answers.
     Settled (maintainer, 14 December 2026): a separate issue, raised only if PR 9.0 shows
     that transcripts matter.
 
-### 12.6 Open questions for phase 10 (review sets; the writes designed, not built)
+### 12.6 Questions for phase 10 (review sets; the writes designed, not built)
 
-Each is a decision the design makes provisionally; the maintainer settles it before the PR
-that needs it.
+Each was a decision the design made provisionally. The maintainer settled questions 1 to
+4 and 6 to 8 on 15 December 2026; each answer follows its question. Question 5 is still
+open, and is settled before PR 10.3.
 
 1. `review-set create` requires `--name`. Should it have a `naming.review_set_name`
    template instead, as searches and holds do?

@@ -7194,8 +7194,8 @@ only.
   canonical route built from the header is an Assumption that the acceptance check
   confirms. PR 10.0 also found the operation's `reviewSet` and `search` unreadable in
   every way tried, and the maintainer chose the weaker operation check of section 3.5 on
-  15 December 2026 (section 12.6, question 8). So no live check now blocks PR 10.2; it
-  can be built once the maintainer has settled questions 1 to 4 and 6 of section 12.6.
+  15 December 2026 (section 12.6, question 8), and settled questions 1 to 4 and 6 of
+  section 12.6 as designed the same day. So PR 10.2 can be built now.
   Its acceptance is two live adds made by the tool and verified, in a case made for the
   check: one with `--no-teams-context` and one with `--teams-context` on a search that
   includes Teams items. Together they settle the remaining Assumptions: the `search` body
@@ -7557,19 +7557,24 @@ that needs it.
 
 1. `review-set create` requires `--name`. Should it have a `naming.review_set_name`
    template instead, as searches and holds do?
+   Settled (maintainer, 15 December 2026): as designed. `--name` stays required.
 2. `review-set add` asks for the review set's name typed at a terminal, or `--yes`,
    because an add cannot be undone. Is that the right approval, or is the ordinary
    `Apply? [y/N]` enough?
+   Settled (maintainer, 15 December 2026): as designed. The name is typed, or `--yes`.
 3. `itemsToInclude` is `searchHits` unless `--include-partially-indexed` is given. Is that
    the right default for a review set?
+   Settled (maintainer, 15 December 2026): as designed.
 4. `--teams-context` maps to `messageConversationExpansion` (Assumption until PR 10.2's
    acceptance check). Is
    the required choice between the two flags right for review sets, as it is for `report`?
+   Settled (maintainer, 15 December 2026): as designed. One of the two flags is required.
 5. `review-set export` downloads only its summary and load files until PR 10.0 shows the
    layout and a count to compare the content with. Is a report-only export useful until
    then?
 6. Any review set in an active case may be added to or exported, whoever made it, as for
    holds (section 3.5, "Whose hold"). Keep that?
+   Settled (maintainer, 15 December 2026): as designed.
 7. Should PR 10.4 (saved queries and tags) be built at all, and when?
    Settled (maintainer, 15 December 2026): yes, in v1.0 (section 12.8).
 8. If PR 10.0 finds that an add's `reviewSet` or `search`, or an export's `reviewSet`,
@@ -7619,8 +7624,8 @@ the check.
   the file new at 0600 and never replaces one (named by the maintainer, 15 December 2026).
   The layout was observed in PR 7.0 (`docs/api-notes.md`).
 - **Review sets, all of phase 10**: `review-set create` and `review-set add` (PR 10.2,
-  with the weaker check of section 12.6, question 8; no live check blocks it, but
-  questions 1 to 4 and 6 of section 12.6 are settled first), `review-set export`
+  with the weaker check of section 12.6, question 8; buildable now, its design
+  questions settled), `review-set export`
   (PR 10.3, gated on the rest of PR 10.0), and saved queries and tags (PR 10.4, gated on
   its own design and live check).
 - **`NEAR` and `ONEAR` in search queries** (issue #127). Gated on a live check of whether

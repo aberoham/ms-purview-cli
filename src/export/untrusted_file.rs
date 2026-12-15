@@ -12,8 +12,8 @@
 //! no common marker, so nothing is set there. A marker that cannot be set
 //! is reported and never undoes the file.
 //!
-//! Shortcuts and search or library descriptions act when a folder view
-//! merely shows them, which the marker does not stop, so both commands
+//! Shortcuts, themes and search or library descriptions act when a folder
+//! view merely shows them, which the marker does not stop, so both commands
 //! write a file of those kinds (`acts_when_shown_in_folder`) with no
 //! extension and say so (`FOLDER_KIND_WARNING`).
 
@@ -21,9 +21,9 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-/// The extensions of kinds that can act when opened, beside the shortcuts
-/// and search or library descriptions of `FOLDER_KINDS`, which act when a
-/// folder view merely shows them: scripts, programs, disk images and
+/// The extensions of kinds that can act when opened, beside the shortcuts,
+/// themes and search or library descriptions of `FOLDER_KINDS`, which act
+/// when a folder view merely shows them: scripts, programs, disk images and
 /// Office files that can hold macros, and the web pages, help files,
 /// OneNote files, Office add-ins, databases, remote desktop and registry
 /// files and web queries that render or run code when opened. Lower case,
@@ -61,7 +61,6 @@ const ACTIVE_KINDS: &[&str] = &[
     "exe",
     "com",
     "scr",
-    "pif",
     "cpl",
     "msi",
     "msix",
@@ -126,37 +125,50 @@ const ACTIVE_KINDS: &[&str] = &[
     "iqy",
 ];
 
-/// The extensions of shortcuts and search or library descriptions, which a
-/// folder view reads merely to show them: Windows Explorer resolves a
-/// `.lnk`'s icon path, or the icon file a `.url` or `.scf` names, on
-/// display, which can send an authentication attempt to another computer
-/// with no click (Assumption), and Finder reads a `.webloc` or `.inetloc`
-/// the same way (Assumption). The origin marker does not stop it, so a file
-/// of these kinds is written with no extension. Lower case, without the
-/// dot.
+/// The extensions of shortcuts, themes and search or library descriptions,
+/// which a folder view reads merely to show them: Windows Explorer
+/// resolves a `.lnk`'s or `.pif`'s icon path, or the icon file a `.url`,
+/// `.website` or `.scf` names, on display, and reads the wallpaper and
+/// brand image paths of a `.theme`, `.themepack` or `.deskthemepack` to
+/// draw its thumbnail (Docs: CVE-2024-21320 and CVE-2024-38030), either of
+/// which can send an authentication attempt to another computer with no
+/// click (Assumption for all but the themes); Finder reads a `.webloc` or
+/// `.inetloc` the same way (Assumption). The origin marker does not stop
+/// it, so a file of these kinds is written with no extension. Lower case,
+/// without the dot.
 const FOLDER_KINDS: &[&str] = &[
+    // Shortcuts.
     "lnk",
+    "pif",
     "url",
+    "website",
     "scf",
-    "library-ms",
-    "searchconnector-ms",
     "desktop",
     "webloc",
     "inetloc",
+    // Search and library descriptions.
+    "library-ms",
+    "searchconnector-ms",
+    "search-ms",
+    // Themes, whose thumbnails read the images they name.
+    "theme",
+    "themepack",
+    "deskthemepack",
 ];
 
 /// The warning for a file written with no extension because its extension
 /// is one of `FOLDER_KINDS`. Fixed text: the extension is the sender's or
 /// the file owner's and is not repeated.
 pub const FOLDER_KIND_WARNING: &str =
-    "the file is written with no extension: by its extension it is a shortcut or a search or \
-     library description, a kind that acts when a folder view merely shows it, even before \
-     anything opens it";
+    "the file is written with no extension: by its extension it is a shortcut, a theme or a \
+     search or library description, a kind that acts when a folder view merely shows it, even \
+     before anything opens it";
 
 /// The caution every written file carries about these kinds.
 pub const ACTIVE_KINDS_TEXT: &str =
-    "some kinds act when a file browser merely shows them or when they are opened: shortcuts \
-     and search or library files (.url, .lnk, .scf, .library-ms, .searchConnector-ms), \
+    "some kinds act when a file browser merely shows them or when they are opened: shortcuts, \
+     themes and search or library files (.url, .lnk, .scf, .theme, .library-ms, \
+     .searchConnector-ms), \
      scripts and HTML applications (.hta, .js, .ps1, .sh, .py), programs, installers and disk \
      images (.exe, .msi, .cab, .iso), Office files that can hold macros (.doc, .xls, .docm, \
      .xlsm, .mdb), registry and remote desktop files (.reg, .rdp), and web pages, help files, \
@@ -374,14 +386,32 @@ mod tests {
             "webloc \t",
             "searchConnector-ms",
             "INETLOC",
+            "PIF",
+            "Website",
+            "search-MS",
+            "Theme",
+            "ThemePack",
+            "deskthemepack.",
         ] {
             assert!(acts_when_shown_in_folder(kind), "{kind:?}");
         }
-        for plain in ["txt", "exe", "html", "lnk2", "ur", "", ".", "desktop.ini"] {
+        for plain in [
+            "txt",
+            "exe",
+            "html",
+            "lnk2",
+            "ur",
+            "",
+            ".",
+            "desktop.ini",
+            "themes",
+            "web",
+        ] {
             assert!(!acts_when_shown_in_folder(plain), "{plain:?}");
         }
         // The warning names the kinds generically, never an extension.
         assert!(!FOLDER_KIND_WARNING.contains(".lnk"));
+        assert_eq!(FOLDER_KINDS.len(), 14);
     }
 
     #[test]

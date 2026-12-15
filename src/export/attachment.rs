@@ -11,7 +11,7 @@
 //! image, a PDF or plain text), else the last extension of the
 //! attachment's name when it is 1 to 16 ASCII letters and digits, as
 //! `export document` names a file, else none (`extensionKept: false`). A
-//! name whose extension is a shortcut's or a search or library
+//! name whose extension is a shortcut's, a theme's or a search or library
 //! description's (`untrusted_file::acts_when_shown_in_folder`) gives none
 //! either, since a folder view acts on those merely by showing them. It
 //! is created new, never replacing a file, and marked as coming from
@@ -569,6 +569,12 @@ mod tests {
             "x.library-ms",
             "find.searchConnector-ms",
             "app.desktop",
+            "Dark.ThemePack",
+            "t.theme",
+            "d.deskthemepack",
+            "old.pif",
+            "site.website",
+            "q.search-ms",
         ] {
             let found = Extensions::of(None, Some(name));
             assert_eq!(found.written, None, "{name}");

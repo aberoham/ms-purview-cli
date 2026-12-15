@@ -2599,9 +2599,9 @@ The result's
 .Li path
 can therefore end in an extension the sender chose, such as
 .Pa .exe ,
-except the shortcuts and search or library descriptions that a folder view
-acts on merely by showing them
-.Pq Li .lnk , .url , .scf , .library-ms , .searchConnector-ms , .desktop , .webloc No and Li .inetloc ,
+except the shortcuts, themes and search or library descriptions that a
+folder view acts on merely by showing them
+.Pq Li .lnk , .pif , .url , .website , .scf , .desktop , .webloc , .inetloc , .library-ms , .searchConnector-ms , .search-ms , .theme , .themepack No and Li .deskthemepack ,
 compared in any case after trailing dots and white space are removed: such
 a file is written with no extension, its bytes unchanged, with
 .Li extensionKept
@@ -2697,8 +2697,8 @@ or a longer one), the file is named
 .Pa <32 hex>
 alone and the result says so.
 An entry whose last extension, in any case and after trailing dots and
-white space are removed, is one of the shortcuts and search or library
-descriptions that a folder view acts on merely by showing them, as for
+white space are removed, is one of the shortcuts, themes and search or
+library descriptions that a folder view acts on merely by showing them, as for
 .Cm export attachment ,
 is also written as
 .Pa <32 hex>

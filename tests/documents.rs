@@ -670,6 +670,7 @@ async fn export_document_marks_the_file_and_warns_about_kinds_that_act() {
         (odd_document(4, ".old.url"), b"[InternetShortcut]".to_vec()),
         (odd_document(5, ".url."), b"[InternetShortcut]".to_vec()),
         (document(6, "webloc"), b"bplist00\xd1\x01\x02".to_vec()),
+        (document(7, "theme"), b"[Theme]\r\n".to_vec()),
     ];
     let zip = write(&harness, PART, &entries);
     let out = harness.root.path().join("out");
@@ -728,11 +729,12 @@ async fn export_document_marks_the_file_and_warns_about_kinds_that_act() {
     // The last extension counts even when the file is named without it,
     // and after a trailing dot too (the command
     // trims white space from --entry, so a trailing space cannot be named),
-    // and a Finder location is a shortcut as well.
+    // and a Finder location and a theme act as a shortcut does.
     for (n, entry) in [
         (4, odd_document(4, ".old.url")),
         (5, odd_document(5, ".url.")),
         (6, document(6, "webloc")),
+        (7, document(7, "theme")),
     ] {
         let run = document_run(&harness, &zip, &entry, &out).await;
         assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
@@ -747,7 +749,7 @@ async fn export_document_marks_the_file_and_warns_about_kinds_that_act() {
         let written = out.join(format!("{n:032x}"));
         assert_eq!(results["path"], written.to_string_lossy().as_ref());
     }
-    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 5);
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 6);
 }
 
 #[tokio::test]

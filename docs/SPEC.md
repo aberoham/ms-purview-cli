@@ -3926,16 +3926,18 @@ carriage return and form feed), so that other text, script source among it (a `#
 included), is written as `.txt`; else the last extension of the attachment's name, as the
 sender gave it, when it is 1 to 16 ASCII letters and digits (the rule `export document`
 applies to an entry), with a warning that it may not match the content; else none, with
-`extensionKept: false` and a warning. The eight kinds a folder view acts on merely by
-showing them, `.lnk`, `.url`, `.scf`, `.library-ms`, `.searchConnector-ms`, `.desktop`,
-`.webloc` and `.inetloc` (`untrusted_file::acts_when_shown_in_folder`, compared in any case
+`extensionKept: false` and a warning. The fourteen kinds a folder view acts on merely by
+showing them, `.lnk`, `.pif`, `.url`, `.website`, `.scf`, `.desktop`, `.webloc`, `.inetloc`, `.library-ms`,
+`.searchConnector-ms`, `.search-ms`, `.theme`, `.themepack` and `.deskthemepack` (`untrusted_file::acts_when_shown_in_folder`, compared in any case
 after trailing dots and white space are removed), are written with no extension, the
 bytes unchanged, with `extensionKept: false`, `activeKind: true` and a fixed warning that
-names the kind only as a shortcut or a search or library description, in place of the
-narrow rule's warning: the maintainer's decision of 15 December 2026, since Windows
-Explorer resolves a `.lnk`'s icon path, or the icon file a `.url` or `.scf` names, when a
-folder merely shows it, which can send an authentication attempt to another computer with
-no click (Assumption), Finder treats `.webloc` and `.inetloc` the same way (Assumption),
+names the kind only as a shortcut, a theme or a search or library description, in place
+of the narrow rule's warning: the maintainer's decision of 15 December 2026, since Windows
+Explorer resolves a `.lnk`'s or `.pif`'s icon path, or the icon file a `.url`, `.website`
+or `.scf` names, when a folder merely shows it, and reads the wallpaper and brand image
+paths of a `.theme`, `.themepack` or `.deskthemepack` to draw its thumbnail (Docs:
+CVE-2024-21320 and CVE-2024-38030), which can send an authentication attempt to another
+computer with no click (Assumption for all but the themes), Finder treats `.webloc` and `.inetloc` the same way (Assumption),
 and the origin marker does not stop it. The check applies to the extension the name would
 give and, when no extension is written, to the name's own last extension; a kind
 recognised from the bytes keeps its extension, so a text `.url` is still written as
@@ -3990,9 +3992,9 @@ refused, as for `export attachment`. The file is the entry's own name, `<32 hex
 digits>.<extension>`, when the extension is 1 to 16 ASCII letters and digits, else `<32
 hex digits>` alone with `extensionKept: false` and a warning; never the document's `File
 name`. An entry whose last extension, in any case and after trailing dots and white space
-are removed, is one of the eight kinds a folder view acts on merely by showing them (as
-for `export attachment`: `.lnk`, `.url`, `.scf`, `.library-ms`, `.searchConnector-ms`,
-`.desktop`, `.webloc` and `.inetloc`) is written as `<32 hex digits>` alone, its bytes
+are removed, is one of the fourteen kinds a folder view acts on merely by showing them
+(as for `export attachment`: `.lnk`, `.pif`, `.url`, `.website`, `.scf`, `.desktop`, `.webloc`, `.inetloc`, `.library-ms`,
+`.searchConnector-ms`, `.search-ms`, `.theme`, `.themepack` and `.deskthemepack`) is written as `<32 hex digits>` alone, its bytes
 unchanged, with `extensionKept: false`, `activeKind: true` and the same fixed warning in
 place of the narrow rule's. It is created new with mode 0600 on Unix and, on Windows, with the permissions
 `--out` gives it, as for `export attachment`, and an existing file is never replaced. It
@@ -7843,9 +7845,10 @@ the check.
   2026), as `export document` does, with its origin marker, caution and warnings; the
   extension comes from the kind found, else from the attachment's name under the narrow
   rule, else none (section 4.11). Built.
-- **Shortcuts written with no extension** (the maintainer's decision of 15 December 2026):
-  `export attachment` and `export document` write `.lnk`, `.url`, `.scf`, `.library-ms`,
-  `.searchConnector-ms`, `.desktop`, `.webloc` and `.inetloc` files with no extension,
+- **Shortcuts and themes written with no extension** (the maintainer's decision of 15
+  December 2026): `export attachment` and `export document` write shortcuts, themes and
+  search or library descriptions (`untrusted_file::FOLDER_KINDS`, fourteen kinds) with no
+  extension,
   since a folder view acts on them merely by showing them (section 4.11). Built.
 - **Review sets, all of phase 10**: `review-set create` and `review-set add` (PR 10.2,
   with the weaker check of section 12.6, question 8; built, its live acceptance check

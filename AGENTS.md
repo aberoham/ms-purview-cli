@@ -571,9 +571,11 @@ run with `python3`.
   `ZoneId=3`, macOS `com.apple.quarantine` through `libc::setxattr`, Linux
   nothing; a failure is reported, never fatal), `acts_when_shown` (the
   extensions that act when shown or opened), `acts_when_shown_in_folder`
-  (the eight of them a folder view acts on merely by showing them:
-  `FOLDER_KINDS`, `lnk`, `url`, `scf`, `library-ms`, `searchconnector-ms`,
-  `desktop`, `webloc` and `inetloc`, in any case after `trim_name_end`;
+  (the fourteen of them a folder view acts on merely by showing them:
+  `FOLDER_KINDS`, the shortcuts `lnk`, `pif`, `url`, `website`, `scf`,
+  `desktop`, `webloc` and `inetloc`, the search and library descriptions
+  `library-ms`, `searchconnector-ms` and `search-ms`, and the themes
+  `theme`, `themepack` and `deskthemepack`, in any case after `trim_name_end`;
   both commands write such a file with no extension, the maintainer's
   decision of 15 December 2026), `last_extension`, `type_acts_when_opened`
   (declared types of programs, installers, shortcuts, scripts and

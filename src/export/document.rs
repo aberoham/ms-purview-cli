@@ -8,7 +8,7 @@
 //! observed a dot and the file's extension (Observed, PR 7.0). The file is
 //! named from the entry alone, never from the document's own name in the
 //! report: `<32 hex>.<extension>` when the extension is 1 to 16 ASCII
-//! letters and digits and not a shortcut's or a search or library
+//! letters and digits and not a shortcut's, a theme's or a search or library
 //! description's (`untrusted_file::acts_when_shown_in_folder`), which a
 //! folder view acts on merely by showing them, else `<32 hex>` alone,
 //! which the result says (`extensionKept`). It is created new in an existing directory that is

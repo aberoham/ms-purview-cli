@@ -2541,9 +2541,10 @@ of an image (PNG, JPEG, GIF, BMP, WebP, TIFF), a PDF or UTF-8 text when its \
 bytes show one (script source is written as .txt), \
 else the last extension of the attachment's name when it is 1 to 16 \
 letters and digits, else none; the result and a warning say which. \
-Shortcuts and search or library descriptions (.lnk, .url, .scf, \
-.library-ms, .searchConnector-ms, .desktop, .webloc, .inetloc, in any case, \
-after trailing dots and white space are removed) are written with no \
+Shortcuts, themes and search or library descriptions (.lnk, .pif, .url, \
+.website, .scf, .desktop, .webloc, .inetloc, .library-ms, \
+.searchConnector-ms, .search-ms, .theme, .themepack, .deskthemepack, in any \
+case, after trailing dots and white space are removed) are written with no \
 extension and a warning, because a file browser acts on them merely by \
 showing them; a kind recognised from the bytes keeps its extension, so a \
 text .url is written as .txt. --entry is matched exactly as given. It \
@@ -2554,8 +2555,8 @@ stream with ZoneId=3 on Windows, the com.apple.quarantine attribute on \
 macOS, nothing on Linux; a marker that cannot be set is a warning, and the \
 file is kept. Nothing of the attachment is printed. No attachment is safe \
 to open as such: it can carry macros, scripts or a program, and some kinds \
-(.lnk, .url, .scf, .library-ms, .searchConnector-ms, .desktop, .webloc, \
-.inetloc) act when a file browser merely shows them. Look at the file raw first ('file', \
+(shortcuts, themes and search or library descriptions, as above) act when \
+a file browser merely shows them. Look at the file raw first ('file', \
 'xxd | head', 'strings'), and open it only in a viewer you trust with \
 macros and scripts off; activeKind flags such a kind, by the extension \
 written, the attachment's own or its declared type, and for a PDF the result's \
@@ -2578,22 +2579,23 @@ part of a PST export with PstPart before any entry is read.
 
 The document's bytes are written as the export holds them, in a file named \
 from the entry (<32 hex digits>.<extension>, or the digits alone when the \
-extension is not 1 to 16 letters and digits, or is a shortcut's or a search \
-or library description's: .lnk, .url, .scf, .library-ms, .searchConnector-ms, \
-.desktop, .webloc or .inetloc, in any case, after trailing dots and white \
-space are removed, which a file browser acts on merely by showing them and \
-which also get a warning), never from the document's own name, and never \
-replaces an existing file. --entry is matched exactly as given. On Unix it is created with mode \
-0600; on Windows it takes the permissions of --out, so choose a private \
-directory. The file is marked as downloaded from the internet: a \
+extension is not 1 to 16 letters and digits, or is a shortcut's, a theme's \
+or a search or library description's: .lnk, .pif, .url, .website, .scf, \
+.desktop, .webloc, .inetloc, .library-ms, .searchConnector-ms, .search-ms, \
+.theme, .themepack or .deskthemepack, in any case, after trailing dots and \
+white space are removed, which a file browser acts on merely by showing \
+them and which also get a warning), never from the document's own name, \
+and never replaces an existing file. --entry is matched exactly as given. \
+On Unix it is created with mode 0600; on Windows it takes the permissions \
+of --out, so choose a private directory. The file is marked as downloaded from the internet: a \
 Zone.Identifier stream with ZoneId=3 on Windows, the com.apple.quarantine \
 attribute on macOS, nothing on Linux; a marker that cannot be set is a \
 warning, and the file is kept. \
 Nothing of the document is printed; the result gives its size and SHA-256. \
 A document is not safe to open as such: it can carry macros, scripts or a \
-program, and some kinds (.lnk, .url, .scf, .library-ms, .searchConnector-ms, \
-.desktop, .webloc, .inetloc) act when a file browser merely shows them. Look at the file raw first \
-('file', 'xxd | head', 'strings'), and open it only in a viewer you trust \
+program, and some kinds (shortcuts, themes and search or library \
+descriptions, as above) act when a file browser merely shows them. Look at \
+the file raw first ('file', 'xxd | head', 'strings'), and open it only in a viewer you trust \
 with macros and scripts off; activeKind flags such a kind, and for a PDF \
 the result's activeContent names the markers found.",
         after_help = "\

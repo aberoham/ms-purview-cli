@@ -737,9 +737,10 @@ extension of its own name when that is 1 to 16 letters and digits, with a
 warning that it may not match the content, or gets none
 (`extensionKept: false`). So the result's `path` can end in an extension
 the sender chose, such as `.exe`: never open the file by that name. A
-shortcut or a search or library description (`.lnk`, `.url`, `.scf`,
-`.library-ms`, `.searchConnector-ms`, `.desktop`, `.webloc`, `.inetloc`)
-is written with no extension and a warning, because a file browser acts
+shortcut, a theme or a search or library description (`.lnk`, `.pif`,
+`.url`, `.website`, `.scf`, `.desktop`, `.webloc`, `.inetloc`,
+`.library-ms`, `.searchConnector-ms`, `.search-ms`, `.theme`, `.themepack`,
+`.deskthemepack`) is written with no extension and a warning, because a file browser acts
 on those merely by showing them; text named `.url` is still written as
 `.txt`. Never add the extension back. An
 `rtfOnly` item's text is not decoded yet.
@@ -802,9 +803,9 @@ or a web query (`.iqy`): inspect it only from a terminal and
 do not browse the folder in Explorer or Finder. A document whose entry has
 no extension, a dotted one or a long one is still listed and joined; its
 file is named by the 32 hexadecimal digits alone (`extensionKept: false`),
-and `fileExtension` in its record says what it was. So is a shortcut or a
-search or library description, as for `export attachment`, with a warning;
-never add the extension back.
+and `fileExtension` in its record says what it was. So is a shortcut, a
+theme or a search or library description, as for `export attachment`,
+with a warning; never add the extension back.
 
 **Hand over summaries and references, not message text.** Give the
 requester:

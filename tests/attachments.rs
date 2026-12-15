@@ -269,7 +269,7 @@ fn case(attachment: Props, suffix: &'static str, kind: Option<&'static str>, act
     }
 }
 
-/// A shortcut or a search or library description whose bytes are not
+/// A shortcut, a theme or a search or library description whose bytes are not
 /// recognised: written with no extension, flagged, and said so.
 fn folder_case(attachment: Props) -> Case {
     Case {
@@ -373,6 +373,8 @@ async fn export_attachment_writes_every_kind_and_warns() {
         // A shortcut named with a trailing dot and space, and a binary
         // property list named as a Finder location, have no extension.
         folder_case(attachment("x.url. ", b"\0\x01 shortcut bytes")),
+        // A theme pack is a cabinet file, not recognised by its bytes.
+        folder_case(attachment("Dark.ThemePack", b"MSCF\0\0\0\0 cabinet bytes")),
         folder_case(attachment(
             "Places.WEBLOC",
             b"bplist00\xd1\x01\x02SURL\x08\x0b",
@@ -491,7 +493,7 @@ async fn export_attachment_writes_every_kind_and_warns() {
         }
         // The sender's name is never repeated outside attachmentName.
         assert!(!stderr.contains("find."), "{index}: {stderr}");
-        for name in ["Report", "Places", "WEBLOC", "x.url"] {
+        for name in ["Report", "Places", "WEBLOC", "x.url", "Dark", "ThemePack"] {
             assert!(!stderr.contains(name), "{index}: {stderr}");
         }
         assert!(results["caution"].as_str().unwrap().contains(".library-ms"));

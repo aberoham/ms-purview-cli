@@ -1027,9 +1027,9 @@ async fn the_pst_refusal_names_every_msg_reader_and_export_create_format_msg() {
         assert_eq!(error["code"], "PstPart", "{command}");
         assert_eq!(
             error["message"],
-            "an items zip or report given belongs to a PST export: export index, export read \
-             and export attachment read exports of .msg items only. Make one with purview \
-             export create --format msg, the default",
+            "an items zip or report given belongs to a PST export: export index, export read, \
+             export attachment and export document read exports of .msg items only. Make one \
+             with purview export create --format msg, the default",
             "{command}"
         );
     }

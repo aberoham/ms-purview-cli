@@ -182,7 +182,8 @@ pub struct DocumentFields {
     pub file_extension: Option<String>,
     /// `Original path`: where the file was.
     pub original_path: Option<String>,
-    /// `SPO document link`: the file's address in SharePoint or OneDrive.
+    /// `SPO document link`: the file's address in SharePoint or OneDrive,
+    /// with no query or fragment (`link_without_query`).
     pub document_link: Option<String>,
     /// `Doc authors`, as the report gives them.
     pub authors: Option<String>,
@@ -196,6 +197,24 @@ pub struct DocumentFields {
     pub native_sha256: Option<String>,
 }
 
+/// A document's link as a record gives it: scheme, host and path, with any
+/// user information, query and fragment removed, as every URL in free text
+/// is shown. The output's own redaction would keep the query options it
+/// keeps for Graph's links. A value that is not one web address is kept
+/// as given, and its URLs are redacted as free text on output.
+fn link_without_query(link: &str) -> String {
+    match url::Url::parse(link) {
+        Ok(mut parsed) if matches!(parsed.scheme(), "http" | "https") => {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            parsed.to_string()
+        }
+        _ => link.to_owned(),
+    }
+}
+
 impl DocumentFields {
     fn read(record: &csv::ByteRecord, columns: &[Option<usize>; 9]) -> Self {
         let get = |at: usize| byte_field(record, columns[at]);
@@ -206,7 +225,7 @@ impl DocumentFields {
             file_name: get(0),
             file_extension: get(1),
             original_path: get(2),
-            document_link: get(3),
+            document_link: get(3).map(|link| link_without_query(&link)),
             authors: get(4),
             created: get(8).or_else(|| get(5)).as_deref().and_then(parse_date),
             modified: get(6).as_deref().and_then(parse_date),
@@ -866,6 +885,19 @@ mod tests {
 
     fn one(line: &str) -> ItemRow {
         rows(&format!("{HEADER}\n{line}\n")).remove(0)
+    }
+
+    #[test]
+    fn a_document_link_keeps_scheme_host_and_path_only() {
+        assert_eq!(
+            link_without_query("https://user:pw@contoso.sharepoint.example/a%20b.docx?$filter=x#f"),
+            "https://contoso.sharepoint.example/a%20b.docx"
+        );
+        assert_eq!(link_without_query("not a link ?x=1"), "not a link ?x=1");
+        assert_eq!(
+            link_without_query("ftp://contoso.example/a?b"),
+            "ftp://contoso.example/a?b"
+        );
     }
 
     #[test]

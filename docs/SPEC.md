@@ -1171,7 +1171,9 @@ made by the tool, and the rule that lifts report-only mode is still designed.
   zip that holds any `.msg` and `export attachment` today reads whatever entry it is given.
   The `.pst` `--entry` refusal has its own `PstPart` message, saying that the entry given is
   a PST file, which `export attachment` does not read, since the zip may be a `.msg` export's.
-  The refusals name no file. No reader parses a PST, and none decompresses a `.pst` entry.
+  The refusals name no file. No reader parses a PST, and none decompresses a PST export's
+  `.pst` entry; `export document` (PR 7.2) writes out a user's own `.pst` document
+  (`SharePoint/Items/<32 hex>.pst`) as it writes any document, without parsing it.
   The zip refusals read only entry names; the report refusal of `export index` and `export
   read` reads the report's `Target path` column (`export/index.rs`), as today.
 - **Out of scope here.** `--include-partially-indexed` and `--advanced-indexing` (issue #60)
@@ -1596,8 +1598,9 @@ Settled in PR 7.2 (documents):
   every URL printed. The summary adds `(N documents)` after the count listed when there
   are any.
 - A zip whose entries include report files or a `.zip` is still refused, but a document's
-  own entry is not judged: a user's `.zip` or `.csv` in OneDrive made PR 7.0's part look
-  like a report package (Observed). Likewise a document whose name ends in `.pst` does not
+  own entry is not judged: a user's `.zip` in OneDrive made PR 7.0's part look like a
+  report package (Observed; a document's `.csv` name could not have matched the report
+  names, Derived from the code). Likewise a document whose name ends in `.pst` does not
   make a zip without `.msg` entries a part of a PST export; a manifest that lists a
   `PSTs.*.zip` part still does. `export read` shares both checks.
 
@@ -3506,9 +3509,13 @@ of megabytes compressed and about eleven times larger uncompressed (Observed). A
 export with several thousand items stayed far below the export entry limit (Observed).
 
 Entry names must pass `zip`'s `enclosed_name()`. A name that fails is `HostileZip`. Entries
-are never extracted to disk, with one designed exception (section 4.12, question 2, not
-built): a deflated `.pst` is decompressed into a temporary file under these limits, with the built-in
-cap on one `.pst` in place of the per-entry byte limit. Report
+are never extracted to disk, with two exceptions. `export attachment` and `export document`
+(PR 7.2) each write one thing the person names into `--out`: an attachment's data, or one
+document entry's bytes, read under the per-entry limit and the ratio, and written to a
+file named from the entry, never from the zip's or the tenant's names (section 4.11). The
+second is designed (section 4.12, question 2, not built): a deflated `.pst` is
+decompressed into a temporary file under these limits, with the built-in cap on one `.pst`
+in place of the per-entry byte limit. Report
 zips are recognised by `Locations-*.csv`,
 `Statistics-*.csv`, `Summary-*.csv`, `Settings-*.csv` and `Items_(\d+)_.*\.csv`. Items files
 are read in numeric order of N. A large report was split into several items files of about

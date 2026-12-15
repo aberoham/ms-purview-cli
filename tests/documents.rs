@@ -88,7 +88,7 @@ fn document_row(n: u32, extension: &str) -> String {
          Plan {n}.{extension},,,,SharePoint,False,L2,\
          {PART}\\SharePoint\\Items\\{n:032x}.{extension},Successful,Plan {n}.{extension},\
          {extension},/personal/alex_contoso_example/Documents/Plan {n}.{extension},\
-         {DRIVE}/Documents/Plan%20{n}.{extension}?web=1,\"Alex Example;Sam Example\",\
+         {DRIVE}/Documents/Plan%20{n}.{extension}?web=1&$filter=CANARY{n}#frag,\"Alex Example;Sam Example\",\
          2026-06-0{n} 10:00:00Z,2026-06-1{n} 11:30:00Z,{sha}\n"
     )
 }
@@ -163,13 +163,13 @@ async fn export_index_lists_and_joins_documents_beside_mail() {
         fields["originalPath"],
         "/personal/alex_contoso_example/Documents/Plan 3.zip"
     );
-    // The link keeps its scheme, host and path, as every URL printed.
-    let link = fields["documentLink"].as_str().unwrap();
-    assert!(
-        link.starts_with(&format!("{DRIVE}/Documents/Plan%203.zip")),
-        "{link}"
+    // The link keeps its scheme, host and path only: no query, not even
+    // one the output's own redaction would keep, and no fragment.
+    assert_eq!(
+        fields["documentLink"],
+        format!("{DRIVE}/Documents/Plan%203.zip")
     );
-    assert!(!link.contains("web=1"), "{link}");
+    assert!(!run.stdout().contains("CANARY"), "{}", run.stdout());
     assert_eq!(fields["authors"], "Alex Example;Sam Example");
     assert_eq!(fields["created"], "2026-06-03T10:00:00Z");
     assert_eq!(fields["modified"], "2026-06-13T11:30:00Z");
@@ -296,6 +296,7 @@ async fn export_read_writes_document_records_with_metadata_only() {
     assert_eq!(pdf["size"], 32);
     assert_eq!(pdf["error"], Value::Null);
     assert_eq!(pdf["document"]["fileName"], "Plan 2.pdf");
+    assert!(!run.stdout().contains("CANARY"), "{}", run.stdout());
     // Nothing of the document is read: no body, subject or sender.
     for key in ["body", "subject", "from", "attachments"] {
         assert_eq!(pdf.get(key), None, "{key}");
@@ -377,9 +378,36 @@ async fn export_read_selects_filters_and_marks_documents_and_never_drops_them_as
         .run(&["export", "read", &zip, "--report", &mail_only(&harness)])
         .await;
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
-    assert!(run
-        .stderr()
-        .contains("incomplete: ItemsUnjoined: 2 items read have no row in the report"));
+    assert!(
+        run.stderr().contains(
+            "incomplete: ItemsUnjoined: 2 entries have no row in the report: 0 items read and \
+             2 documents"
+        ),
+        "{}",
+        run.stderr()
+    );
+    // A document-only part with one unjoined document says so in its
+    // outcome too.
+    let only = write(
+        &harness,
+        "Items.1.009.export.zip",
+        &[(document(2, "pdf"), b"%PDF-1.7".to_vec())],
+    );
+    let run = harness
+        .run(&[
+            "--json",
+            "export",
+            "read",
+            &only,
+            "--report",
+            &mail_only(&harness),
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4);
+    assert_eq!(
+        run.json()["outcome"]["reasons"][0]["message"],
+        "1 entry has no row in the report: 0 items read and 1 document"
+    );
 }
 
 /// A report with mail item 1's row alone.

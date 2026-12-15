@@ -430,9 +430,9 @@ fn ends_with_ascii(name: &str, suffix: &str) -> bool {
 /// The refusal of a zip or report of a PST export. It names no file.
 pub(crate) fn pst_export() -> PurviewError {
     PurviewError::PstPart(
-        "an items zip or report given belongs to a PST export: export index, export read and \
-         export attachment read exports of .msg items only. Make one with purview export \
-         create --format msg, the default"
+        "an items zip or report given belongs to a PST export: export index, export read, \
+         export attachment and export document read exports of .msg items only. Make one \
+         with purview export create --format msg, the default"
             .to_owned(),
     )
 }
@@ -440,10 +440,9 @@ pub(crate) fn pst_export() -> PurviewError {
 /// Whether a zip's entries include report files (`Items_N_*.csv`,
 /// `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv`) or a zip,
 /// as a report, an estimate or a whole export package would. A document's
-/// entry (`is_document_entry`) is a user's own file, such as a `.zip` or
-/// `.csv` in their OneDrive, and is not judged: its name is 32 hexadecimal
-/// digits and an extension, which no report file's name is (Observed,
-/// PR 7.0).
+/// entry (`is_document_entry`) is a user's own file and is not judged: a
+/// user's `.zip` in OneDrive made a part look like a package (Observed, PR
+/// 7.0).
 fn holds_report_files(names: &[String]) -> bool {
     names
         .iter()

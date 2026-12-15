@@ -466,7 +466,7 @@ run with `python3`.
   document entry (`SharePoint/Items/`, 32 hex digits, a dot and 1 to 16
   ASCII letters and digits); `export index`, `export read`, `export
   document`, `refuse_report_files` (which does not judge a document's
-  entry, so a user's `.zip` or `.csv` passes) and `refuse_pst_part`
+  entry, so a user's `.zip` passes) and `refuse_pst_part`
   (whose `.pst` name test skips documents) all use it. A document's
   record, in `export index` and `export read`, adds `document`
   (`export::index::document_fields`, from `report::items::DocumentFields`

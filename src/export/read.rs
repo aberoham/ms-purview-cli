@@ -264,6 +264,8 @@ struct Walked {
     /// Items with a report row, and without one, of those read.
     joined: usize,
     unjoined: usize,
+    /// Documents with no report row, of `unjoined`.
+    unjoined_documents: usize,
     /// Items left out by the filters.
     filtered: usize,
     /// Copilot conversations left out by their row's class, unread.
@@ -788,7 +790,10 @@ fn read_zips(
             }
             match &row {
                 Some(Some(_)) => walked.joined += 1,
-                Some(None) => walked.unjoined += 1,
+                Some(None) => {
+                    walked.unjoined += 1;
+                    walked.unjoined_documents += usize::from(document);
+                }
                 None => {}
             }
             // No permit, or one left over once the output has stopped,
@@ -1205,8 +1210,6 @@ fn class_label(class: Option<&str>) -> &'static str {
         "IPM.Appointment",
         "IPM.SkypeTeams.Message",
         "IPM.SkypeTeams.SystemMessage",
-        // A document's row (Observed, PR 7.0).
-        "IPM.File",
     ];
     match class {
         None => "(none)",
@@ -1786,12 +1789,34 @@ fn reasons(tally: &Tally) -> Vec<Value> {
         "item has an error",
         "items have an error",
     );
-    add(
-        "ItemsUnjoined",
-        walked.unjoined,
-        "item read has no row in the report",
-        "items read have no row in the report",
+    // Documents are listed, not read, so with any of them the count is of
+    // entries; a mail-only run keeps its wording.
+    let split = format!(
+        "no row in the report: {} {} read and {} {}",
+        walked.unjoined - walked.unjoined_documents,
+        if walked.unjoined - walked.unjoined_documents == 1 {
+            "item"
+        } else {
+            "items"
+        },
+        walked.unjoined_documents,
+        if walked.unjoined_documents == 1 {
+            "document"
+        } else {
+            "documents"
+        },
     );
+    let (one, many) = match walked.unjoined_documents {
+        0 => (
+            "item read has no row in the report".to_owned(),
+            "items read have no row in the report".to_owned(),
+        ),
+        _ => (
+            format!("entry has {split}"),
+            format!("entries have {split}"),
+        ),
+    };
+    add("ItemsUnjoined", walked.unjoined, &one, &many);
     add(
         "SelectionUnmatched",
         walked.unmatched,

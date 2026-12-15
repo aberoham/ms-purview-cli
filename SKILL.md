@@ -235,7 +235,9 @@ release rule above is met:
   get` before anything else; never run the release again blindly.
 
 You may read holds: `purview hold list <case>` lists a case's hold
-policies, and `purview hold get <case> --hold-id <id>` shows one with its
+policies, each read by its id for its status and query (the case's list gives
+neither, Observed); a row with `?` and `(unread)` could not be read, and the command
+exits 4. `purview hold get <case> --hold-id <id>` shows one with its
 sources, `scope` (what it covers, as read), `sourceCheck` and `effective`.
 `effective` is the policy's own report, not proof that every location is
 held; a hold can take up to 24 hours to apply (Docs). `--hold-id` matches ids

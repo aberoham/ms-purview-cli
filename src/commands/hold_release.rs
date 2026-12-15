@@ -340,9 +340,11 @@ fn keeps(query: Option<&Value>) -> &'static str {
     }
 }
 
-/// The case's other holds as one plain preflight line: how many, and the
-/// ids of those that do not read `Success` and enabled. An id that cannot
-/// be used in a path is counted, never shown.
+/// The case's other holds as one plain preflight line: how many, and
+/// their ids. No status is given: the list answer gives every hold
+/// `status: null` (Observed, `docs/api-notes.md`), and what a status
+/// reads would not show that a hold replaces this one anyway. An id that
+/// cannot be used in a path is counted, never shown.
 fn others_line(others: &[Value]) -> String {
     if others.is_empty() {
         return "the case's hold list, read to its last page, shows no other hold".to_owned();
@@ -350,22 +352,15 @@ fn others_line(others: &[Value]) -> String {
     let mut shown = Vec::new();
     let mut hidden = 0;
     for other in others {
-        let success = other["status"]
-            .as_str()
-            .is_some_and(|status| status.eq_ignore_ascii_case("success"));
-        if success && other["isEnabled"] == Value::Bool(true) {
-            continue;
-        }
         match other["id"].as_str().and_then(HoldId::parse) {
             Some(id) => shown.push(id.to_string()),
             None => hidden += 1,
         }
     }
     let mut line = format!(
-        "the case holds {} other hold{}; {} do not read Success and enabled",
+        "the case holds {} other hold{}",
         others.len(),
         if others.len() == 1 { "" } else { "s" },
-        shown.len() + hidden
     );
     if !shown.is_empty() {
         line.push_str(&format!(": {}", shown.join(", ")));

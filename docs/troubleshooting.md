@@ -216,7 +216,7 @@ auth status --verbose` logs the request on standard error.
 - **`AmbiguousHold`, `HoldNotFound` and `HoldPrecheckFailed`** (`hold get`):
   a `<hold>` matched several hold policies, by name or by one policy's id and
   another's name, or none; `--hold-id` matches ids only, never a name. The
-  message lists ids, statuses and creation dates. Pass one id with
+  message lists ids and creation dates. Pass one id with
   `--hold-id`; `purview hold list <case>` lists them. `HoldPrecheckFailed`,
   which `hold create` and `hold source add` also give, means a later page of the case's hold list failed, the list stopped
   early, or it holds an entry with no usable id (or, for `<hold>` and for

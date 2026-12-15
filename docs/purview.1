@@ -820,7 +820,13 @@ Accepts no subcommand-specific flags.
 .It Cm hold list Ar CASE
 List the hold policies in
 .Ar CASE ,
-read to the last page.
+read to the last page, then read each policy by its id.
+The case's hold list gives no hold's status or query, so
+.Li STATUS ,
+.Li ENABLED
+and
+.Li QUERY
+come from the read by id.
 Table columns:
 .Li ID , NAME , STATUS , ENABLED , CREATED , MARKED , QUERY .
 .Li MARKED
@@ -833,9 +839,30 @@ is cut to 80 characters, reads
 when the hold has no query, and reads
 .Li (unreadable)
 when the query is neither text nor null.
-JSON results are Graph's records as they came.
+JSON results are the records the reads by id returned.
 A list that stops before its last page exits 4 with the entries read
 .Pq Li ListIncomplete .
+A policy that cannot be read by its id shows
+.Li STATUS
+and
+.Li ENABLED
+as
+.Li \&?
+and
+.Li QUERY
+as
+.Li (unread) ;
+its JSON entry is the list's, without
+.Li status ,
+.Li contentQuery
+and
+.Li isEnabled ,
+and with
+.Li readError
+.Pq Graph's code and HTTP status .
+Each such policy is a warning by code and status and a
+.Li HoldNotRead
+reason, and the command exits 4.
 Read-only.
 .It Cm hold get Ar CASE Ar HOLD | Fl -hold-id Ar ID
 Show one hold policy with its user and site sources, each read to the last
@@ -1217,10 +1244,7 @@ no longer does what was intended.
 When the case's hold list shows any other hold, the plan always warns with the
 release rule of
 .Cm hold create ,
-whatever that hold's status reads, and lists by id the other holds that do
-not read
-.Li Success
-and enabled.
+whatever that hold's status reads, and lists the other holds by id.
 Tenant text in the plan sits under
 .Li displayName ,
 .Li description ,
@@ -4405,7 +4429,9 @@ an operation could not be read
 .It
 .Cm hold list :
 the hold list could not be read to its last page
-.Pq Li ListIncomplete .
+.Pq Li ListIncomplete ,
+or a hold in it could not be read by its id
+.Pq Li HoldNotRead .
 .It
 .Cm hold create
 and

@@ -561,7 +561,12 @@ async fn the_result_fails_closed_on_the_policy_state() {
 /// and Sam absent.
 async fn ready_to_add(harness: &Harness, record: Value) {
     case(harness).await;
-    get(harness, &holds_path(), page(vec![record.clone()])).await;
+    // The list gives `status` null and `contentQuery` empty (Observed);
+    // only the read by id gives them.
+    let mut listed = record.clone();
+    listed["status"] = Value::Null;
+    listed["contentQuery"] = json!("");
+    get(harness, &holds_path(), page(vec![listed])).await;
     get(harness, &hold_path(""), record).await;
     get(harness, &hold_path("/siteSources"), page(Vec::new())).await;
     person(harness, SAM, SAM_ID).await;

@@ -680,17 +680,23 @@ pub(crate) fn hold_reads(case: CaseId) -> [(&'static str, ReadRoute); 3] {
 /// is a plain identifier, such as `Forbidden`; any other text could hold an
 /// address, so it becomes `GraphError`.
 pub(crate) fn failure_text(error: &PurviewError) -> String {
+    let (code, status) = failure_parts(error);
+    if status == 0 {
+        code
+    } else {
+        format!("{code}, HTTP {status}")
+    }
+}
+
+/// The code and HTTP status `failure_text` shows, apart, for JSON.
+pub(crate) fn failure_parts(error: &PurviewError) -> (String, u16) {
     let (code, status) = error.metadata();
     let code = if crate::error::is_plain_code(code) {
         code
     } else {
         "GraphError"
     };
-    if status == 0 {
-        code.to_owned()
-    } else {
-        format!("{code}, HTTP {status}")
-    }
+    (code.to_owned(), status)
 }
 
 /// The precheck's refusal of `what` that failed. A broken sign-in keeps

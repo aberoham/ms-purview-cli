@@ -1157,6 +1157,16 @@ In field use of v0.9.0, on one consenting mailbox:
 - Within ten minutes the policy read `success` and the source `applied`; a query hold read
   `applied` within about a minute. No retry was sent by this tool. (Observed) So no `hold
   retry` command is built (`docs/SPEC.md` section 12.5, question 4). (Derived)
+- About a day after placement, both holds, the one with no query and the query hold,
+  read `success` on a read by id, with the mailbox `applied` in each. (Observed) So the
+  24 hours of the documented delay are settled for a mailbox: the status and the source
+  reached their final state well within them. (Derived)
+- `GET …/{case}/legalHolds`, the case's hold list, gave every hold `"status": null` and
+  `"contentQuery": ""`, even a query hold whose read by id (`GET …/legalHolds/{id}`) gave
+  `status` `success` and its non-empty `contentQuery`. The other keys were present.
+  (Observed) So a hold's status and query come only from its read by id: `hold list` reads
+  each listed hold by its id, an `AmbiguousHold` message gives no status, and `hold
+  release`'s line about the case's other holds gives their ids alone. (Derived)
 - The read user source's own `id` was not the user's directory object id. (Observed)
   Sources are matched by address. (Derived)
 - A description holding `naming.marker` and a one-entry hold list came back byte for byte.
@@ -1170,7 +1180,28 @@ In field use of v0.9.0, on one consenting mailbox:
   across the tenant (Docs), and one case's hold list cannot show a clash with another case.
   `hold create` reports the 409 as `HoldNameInUse` with a fixed message, drops Graph's
   message, and sends no source request. (Derived)
-- The `DELETE` of a hold is for PR 8.3. (Not checked)
+- The `DELETE` of a hold: see "PR 8.3: releasing a hold" below.
+
+### PR 8.3: releasing a hold
+
+In field use of v0.9.0, on the two holds PR 8.0a's check placed (a query hold, then the
+hold with no query, one mailbox each):
+
+- Each was released with `hold release --yes --expect-digest <digest> --wait`. (Observed)
+- Each `DELETE`, sent with no body, was accepted: the result read `deleteAccepted: true`.
+  The tool sends `Content-Length: 0` and no `Content-Type`, and no `411` came back.
+  (Observed) Whether Graph needs the length on the release, as it does on a case's close,
+  remains Not checked, since a request without it was not sent.
+- Each policy's read by id answered `404` within about three to five minutes of the
+  request, which ended the wait. (Observed)
+- After the second release, the case held no hold, custodian or data source, and the close
+  notice named `case close`. (Observed)
+- `case close --yes --expect-digest <digest> --wait` then closed the check's case: the wait
+  ended with the case reading `closed` within a minute of the request. (Observed)
+- The release plan of a hold placed before hold lists recorded a query digest read query
+  `changed`, with its warning. (Observed) This is the designed behaviour: such a list
+  records no query, so a hold with one cannot be shown to match it (`docs/SPEC.md` section
+  3.5, "Query check"). (Derived)
 
 ### PR 10.0 (partial): a review set, adds and their operations
 

@@ -6,7 +6,7 @@ use std::io::Write;
 
 use serde_json::{json, Value};
 
-use super::case::failure_text;
+use super::case::{failure_parts, failure_text};
 use super::{
     candidates, case_id_quietly, cut, date_text, shown, shown_fields, time_text, warn_unreadable,
     without_graph_message, Produced, Session,
@@ -31,6 +31,10 @@ const ALL_CONTENT: &str = "(all content)";
 /// `null`: the tool cannot tell what it holds, so it never reads as all
 /// content.
 const UNREADABLE: &str = "(unreadable)";
+/// The `QUERY` cell of a listed hold that could not be read by its id:
+/// the list answer's empty `contentQuery` says nothing (Observed), so it
+/// never reads as all content.
+const UNREAD: &str = "(unread)";
 
 /// A hold's `contentQuery` as a human view reads it, from the raw record:
 /// missing, `null` or blank is no query; any other non-string is
@@ -67,23 +71,15 @@ fn marked(hold: &HoldRecord, marker: &str) -> bool {
             .is_some_and(|description| description.contains(marker))
 }
 
-/// A hold status for a diagnostic: the documented spelling, compared
-/// ignoring ASCII case (Derived), else `other` or `?`.
-fn status_text(status: Option<&str>) -> String {
-    match status {
-        None => "?".to_owned(),
-        Some(status) => ["Pending", "Error", "Success"]
-            .into_iter()
-            .find(|known| known.eq_ignore_ascii_case(status))
-            .unwrap_or("other")
-            .to_owned(),
-    }
-}
-
-/// `hold list <case>`: every hold policy, read to the last page. A list
-/// that stops early, or whose later page fails, is exit 4 with
-/// `ListIncomplete` and the pages read; a first page that fails is the
-/// command's error.
+/// `hold list <case>`: every hold policy, read to the last page, then each
+/// read by its id. Graph's list answer gives every hold `status: null`
+/// and an empty `contentQuery`, even a query hold whose read by id gives
+/// both (Observed, `docs/api-notes.md`), so the status, the query and
+/// `isEnabled` come only from the read by id, and JSON gives the record
+/// that read returned. A list that stops early, or whose later page fails,
+/// is exit 4 with `ListIncomplete` and the pages read; a hold that cannot
+/// be read by its id is exit 4 with `HoldNotRead`, shown with an unknown
+/// status and query; a first page that fails is the command's error.
 pub async fn list(session: &mut Session<'_>, case: &CaseKey, marker: &str) -> Result<Produced> {
     let (case, case_notice) = find_case(session, case).await?;
     let (listing, failure) = session
@@ -100,7 +96,6 @@ pub async fn list(session: &mut Session<'_>, case: &CaseKey, marker: &str) -> Re
         Some(error) if error.is_token_unavailable() => return Err(error),
         other => other,
     };
-    write_notice(session, case_notice);
     let gap = match (&failure, listing.stopped) {
         (Some(error), _) => Some(format!("a read failed ({})", failure_text(error))),
         (None, Some(ListStop::RepeatedLink)) => Some("Graph's paging repeated a link".to_owned()),
@@ -109,38 +104,45 @@ pub async fn list(session: &mut Session<'_>, case: &CaseKey, marker: &str) -> Re
         }
         (None, None) => None,
     };
-    let reason =
-        gap.map(|gap| format!("the hold list of case {case} was not read to its last page: {gap}"));
     let total = listing.items.len();
-    let holds: Vec<HoldRecord> = listing
+    let entries: Vec<HoldRecord> = listing
         .items
         .into_iter()
         .filter_map(HoldRecord::from_value)
         .collect();
-    warn_unreadable(&mut session.env.stderr, "hold", total - holds.len());
-    let exit_code = if reason.is_some() { 4 } else { 0 };
-    if let Some(reason) = &reason {
-        let _ = writeln!(session.env.stderr, "warning: {reason}");
+    let unreadable = total - entries.len();
+    // Every read comes before the first line on stderr, so that a broken
+    // sign-in under `--json` leaves it empty.
+    let holds = read_each(session, case, entries).await?;
+    write_notice(session, case_notice);
+    warn_unreadable(&mut session.env.stderr, "hold", unreadable);
+    let mut reasons = Vec::new();
+    if let Some(gap) = gap {
+        reasons.push(json!({
+            "code": "ListIncomplete",
+            "message": format!(
+                "the hold list of case {case} was not read to its last page: {gap}"
+            ),
+        }));
     }
+    for (position, hold) in holds.iter().enumerate() {
+        if let Some(unread) = &hold.unread {
+            reasons.push(json!({
+                "code": "HoldNotRead",
+                "message": unread_reason(position, hold, unread),
+            }));
+        }
+    }
+    for reason in &reasons {
+        let _ = writeln!(
+            session.env.stderr,
+            "warning: {}",
+            reason["message"].as_str().unwrap_or_default()
+        );
+    }
+    let exit_code = if reasons.is_empty() { 0 } else { 4 };
     if session.output.format == OutputFormat::Json {
-        let count = holds.len();
-        let raw: Vec<Value> = holds.into_iter().map(|hold| hold.raw).collect();
-        let mut output = session.output.clone();
-        if exit_code != 0 {
-            output.results_only = false;
-        }
-        let mut document =
-            output.untrusted_json_value(Value::Array(raw), count, &session.env.redactor)?;
-        if let Some(reason) = reason {
-            document["outcome"] = json!({
-                "code": "Incomplete",
-                "reasons": [{"code": "ListIncomplete", "message": reason}],
-            });
-        }
-        return Ok(Produced {
-            exit_code,
-            document: Some(document),
-        });
+        return list_json(session, holds, reasons);
     }
     let rows: Vec<Vec<String>> = holds
         .iter()
@@ -150,6 +152,150 @@ pub async fn list(session: &mut Session<'_>, case: &CaseKey, marker: &str) -> Re
     Ok(Produced {
         exit_code,
         document: None,
+    })
+}
+
+/// A listed hold after its read by id: the record that read returned, or
+/// the list entry with why it was not read.
+struct Listed {
+    record: HoldRecord,
+    unread: Option<Unread>,
+}
+
+/// Why a listed hold was not read by its id: the error's code and HTTP
+/// status (0 when no answer gave one), never Graph's message.
+struct Unread {
+    code: String,
+    status: u16,
+    /// The id could not be used in a request path, so no read was sent.
+    no_usable_id: bool,
+}
+
+/// Reads each listed hold by its id, one at a time (a case has few holds).
+/// An entry whose id `HoldId::parse` refuses is not read. A broken sign-in
+/// is the command's error; any other failure, an answer that is not an
+/// object or that carries another id, leaves the list entry with an
+/// `Unread`.
+async fn read_each(
+    session: &mut Session<'_>,
+    case: CaseId,
+    entries: Vec<HoldRecord>,
+) -> Result<Vec<Listed>> {
+    let mut holds = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(id) = entry.id.as_deref().and_then(HoldId::parse) else {
+            holds.push(Listed {
+                record: entry,
+                unread: Some(Unread {
+                    code: "HoldNotRead".to_owned(),
+                    status: 0,
+                    no_usable_id: true,
+                }),
+            });
+            continue;
+        };
+        let read = read_by_id(&session.graph, case, &id, &mut session.env.stderr).await;
+        holds.push(match read {
+            Ok(record) => Listed {
+                record,
+                unread: None,
+            },
+            Err(error) if error.is_token_unavailable() => return Err(error),
+            Err(error) => {
+                // An answer that is not an object, or that `read_by_id`
+                // refuses for another id, has no code of Graph's, so it is
+                // `HoldNotRead`.
+                let (code, status) = match error {
+                    PurviewError::Message(_) | PurviewError::GraphBodyNotObject { .. } => {
+                        ("HoldNotRead".to_owned(), 0)
+                    }
+                    error => failure_parts(&error),
+                };
+                Listed {
+                    record: entry,
+                    unread: Some(Unread {
+                        code,
+                        status,
+                        no_usable_id: false,
+                    }),
+                }
+            }
+        });
+    }
+    Ok(holds)
+}
+
+/// The `HoldNotRead` reason of a listed hold: by its id only when it is a
+/// hyphenated GUID, the form Graph gives (Observed, PR 8.0a), else by its
+/// position in the list, since an opaque id can hold tenant text such as an
+/// address.
+fn unread_reason(position: usize, hold: &Listed, unread: &Unread) -> String {
+    let unknown = "so its status, query and enabled state are unknown";
+    if unread.no_usable_id {
+        return format!(
+            "hold #{} in the list has no id that can be used in a request path, so it was not \
+             read by its id, {unknown}",
+            position + 1
+        );
+    }
+    let id = hold
+        .record
+        .id
+        .as_deref()
+        .and_then(HoldId::parse)
+        .filter(HoldId::is_hyphenated_guid)
+        .map_or_else(
+            || format!("#{} in the list", position + 1),
+            |id| id.to_string(),
+        );
+    let failure = if unread.status == 0 {
+        unread.code.clone()
+    } else {
+        format!("{}, HTTP {}", unread.code, unread.status)
+    };
+    format!("hold {id} could not be read by its id ({failure}), {unknown}")
+}
+
+/// `hold list`'s JSON: each hold's record as its read by id returned it,
+/// or, for a hold not read, the list entry without `status`, `contentQuery`
+/// and `isEnabled`, which come only from the read by id, with `readError`;
+/// and the
+/// reasons under `outcome`, the envelope whole on exit 4.
+fn list_json(
+    session: &mut Session<'_>,
+    holds: Vec<Listed>,
+    reasons: Vec<Value>,
+) -> Result<Produced> {
+    let count = holds.len();
+    let raw: Vec<Value> = holds
+        .into_iter()
+        .map(|hold| {
+            let mut raw = hold.record.raw;
+            if let (Some(unread), Value::Object(object)) = (hold.unread, &mut raw) {
+                for key in ["status", "contentQuery", "isEnabled"] {
+                    object.remove(key);
+                }
+                object.insert(
+                    "readError".into(),
+                    json!({"code": unread.code, "status": unread.status}),
+                );
+            }
+            raw
+        })
+        .collect();
+    let exit_code = if reasons.is_empty() { 0 } else { 4 };
+    let mut output = session.output.clone();
+    if exit_code != 0 {
+        output.results_only = false;
+    }
+    let mut document =
+        output.untrusted_json_value(Value::Array(raw), count, &session.env.redactor)?;
+    if !reasons.is_empty() {
+        document["outcome"] = json!({"code": "Incomplete", "reasons": reasons});
+    }
+    Ok(Produced {
+        exit_code,
+        document: Some(document),
     })
 }
 
@@ -169,9 +315,23 @@ fn write_notice(session: &mut Session<'_>, notice: Option<String>) {
     }
 }
 
-/// One row of `hold list`. The query is redacted and sanitised before it
-/// is cut, as `search list` does.
-fn list_row(session: &Session<'_>, hold: &HoldRecord, marker: &str) -> Vec<String> {
+/// One row of `hold list`. The status, `ENABLED` and the query come from
+/// the read by id; a hold not read shows `?`, `?` and `(unread)`. The
+/// query is redacted and sanitised before it is cut, as `search list`
+/// does.
+fn list_row(session: &Session<'_>, listed: &Listed, marker: &str) -> Vec<String> {
+    let hold = &listed.record;
+    let read = listed.unread.is_none();
+    let status = hold.status.as_deref().filter(|_| read).unwrap_or("?");
+    let query = if read {
+        match query_shown(hold) {
+            QueryShown::Text(query) => cut(&sanitize(&shown(session, query)), QUERY_WIDTH),
+            QueryShown::AllContent => ALL_CONTENT.to_owned(),
+            QueryShown::Unreadable => UNREADABLE.to_owned(),
+        }
+    } else {
+        UNREAD.to_owned()
+    };
     vec![
         shown(
             session,
@@ -187,16 +347,36 @@ fn list_row(session: &Session<'_>, hold: &HoldRecord, marker: &str) -> Vec<Strin
                 .filter(|name| !name.is_empty())
                 .unwrap_or("?"),
         ),
-        shown(session, hold.status.as_deref().unwrap_or("?")),
-        yes_no(hold.is_enabled).to_owned(),
+        shown(session, status),
+        yes_no(hold.is_enabled.filter(|_| read)).to_owned(),
         date_text(hold.created_date_time),
         yes_no(Some(marked(hold, marker))).to_owned(),
-        match query_shown(hold) {
-            QueryShown::Text(query) => cut(&sanitize(&shown(session, query)), QUERY_WIDTH),
-            QueryShown::AllContent => ALL_CONTENT.to_owned(),
-            QueryShown::Unreadable => UNREADABLE.to_owned(),
-        },
+        query,
     ]
+}
+
+/// The policy `id` read by its id. An answer that is not an object, or
+/// that carries another id or none, is refused with fixed text. Graph's
+/// message is dropped from the error.
+async fn read_by_id(
+    graph: &GraphClient,
+    case: CaseId,
+    id: &HoldId,
+    log: &mut (dyn Write + Send),
+) -> Result<HoldRecord> {
+    let body = graph
+        .get(&ReadRoute::LegalHold(case, id.clone()), &Query::new(), log)
+        .await
+        .map_err(without_graph_message)?;
+    let record = HoldRecord::from_value(body)
+        .ok_or_else(|| PurviewError::message("Graph returned a hold that is not an object"))?;
+    if record.id.as_deref() != Some(id.as_str()) {
+        return Err(PurviewError::message(
+            "Graph answered the read of the hold with another hold, or with no id; nothing more \
+             was read",
+        ));
+    }
+    Ok(record)
 }
 
 /// The hold `key` names in the case, found in the case's hold list read to
@@ -208,7 +388,7 @@ fn list_row(session: &Session<'_>, hold: &HoldRecord, marker: &str) -> Vec<Strin
 /// A first page that fails is Graph's error, as in the case and search
 /// lookups. `--hold-id` matches ids only; `<hold>` one policy's id or one
 /// policy's name. No match is `HoldNotFound`; several are `AmbiguousHold`,
-/// listing ids, statuses and creation dates, never a name. An answer that
+/// listing ids and creation dates, never a name. An answer that
 /// carries another id refuses. From then on the id alone is used. Graph's
 /// own message is dropped from every error here, since it can quote
 /// tenant text. The third value says whether the hold was matched by its
@@ -278,25 +458,16 @@ pub async fn resolve_hold_listed(
                             .as_deref()
                             .and_then(HoldId::parse)
                             .map(|id| id.to_string()),
-                        status_text(hold.status.as_deref()),
+                        // No status: the list answer leaves it `null`
+                        // (Observed, `docs/api-notes.md`).
+                        String::new(),
                         hold.created_date_time,
                     )
                 }))
-            )))
+            )));
         }
     };
-    let body = graph
-        .get(&ReadRoute::LegalHold(case, id.clone()), &Query::new(), log)
-        .await
-        .map_err(without_graph_message)?;
-    let record = HoldRecord::from_value(body)
-        .ok_or_else(|| PurviewError::message("Graph returned a hold that is not an object"))?;
-    if record.id.as_deref() != Some(id.as_str()) {
-        return Err(PurviewError::message(
-            "Graph answered the read of the hold with another hold, or with no id; nothing more \
-             was read",
-        ));
-    }
+    let record = read_by_id(graph, case, &id, log).await?;
     Ok((id, record, by_name, items))
 }
 

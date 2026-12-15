@@ -648,28 +648,31 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
 - **Flags.** `--person ADDRESS` (repeatable) adds that person's mailbox as a
   `userSource` with `includedSources: "mailbox"`, sent by the user's `mail`. `--with-onedrive`
   adds each person's OneDrive as a `siteSource`. `--site URL` (repeatable) adds one
-  SharePoint site: an `https` URL with no user information, port, query or fragment, and no
-  white space, `\`, `;`, `[` or `]`, and whose path as typed has no `.` or `..` segment,
-  plain or percent-encoded (`%2e` in any case), since URL parsing resolves such a segment
-  (`/sites/a/sub/%2e%2e` would become `/sites/a`) and a backslash is a path separator to it;
-  the same check applies to every command-line `--site` (`SiteUrl::parse`: `search create`,
-  `search source add`, `hold create`, `hold source add`). The text must start `https://`
-  (any case, exactly two slashes) with a non-empty host, and a `%` must start two hex
-  digits. Graph's URLs (`SiteUrl::from_graph`: a `mySite`, a `site.webUrl`, a
-  `siteWebUrl`) pass the same checks on the text as Graph gives it, so a directory answer
-  such as `/personal/<user>/../..` is never sent as a OneDrive; a OneDrive that is a host
-  with no path is refused too, and a hold source whose URL fails them leaves the hold's
-  scope unestablished (`HoldScopeUnverified`). Escapes of unreserved characters are
-  decoded and other escapes upper-cased once, at parse time (RFC 3986 section 6.2.2), so
-  one location has one form in the plan, the body, the list and each comparison. A control
-  or invisible character, as written or percent-encoded (`%00` to `%1F`, `%7F`, an escaped
-  zero-width space), and an `@` before the host are refused, since URL parsing removes the
-  first and the plan could not show it; a host alone is written `https://<host>/`, the form
-  the plan shows. A list an earlier release wrote in another form of the same URLs still
-  reads: `find` compares each entry as written now. A hold's scope also needs each user
-  source's `email` to be a usable address (one `@`, text on each side, no white space or
-  hidden character) and its `siteWebUrl` to be below its host. Compared in one form (`sources::SiteUrl`: lower-case host,
-  the path as `url` encodes it, a trailing slash removed, compared without regard to case,
+  SharePoint site. Every site URL, from the command line (`SiteUrl::parse`: `search
+  create`, `search source add`, `hold create`, `hold source add`) or from Graph
+  (`SiteUrl::from_graph`: a `mySite`, a `site.webUrl`, a `siteWebUrl`), passes one
+  allowlist on the text as given, never trimmed: `https://` in any case; a host of ASCII
+  letters, digits, `-` and `.`, with no empty label and a last label that is not all digits
+  (no IP address); then path segments of ASCII letters, digits, `-`, `.`, `_` and `~` only,
+  with no `.` or `..` segment and no empty segment except one final `/`. A port, user
+  information, `%`, query, fragment, white space, control or invisible character or any
+  other character is refused before any URL parsing, so parsing cannot turn an accepted
+  URL into another (`/sites/a/sub/%2e%2e` into `/sites/a`, `.<tab>.` into `..`), and the
+  plan, the request body and the list hold the same text. SharePoint site and OneDrive URLs
+  are ASCII slugs of this form (Observed on one tenant's team site and OneDrive;
+  Assumption beyond); a site whose URL has another form is held or searched in the Purview
+  portal. A OneDrive URL (a `mySite`, a list's `onedrive` entry, a hold user source's
+  `siteWebUrl`) must also be `https://<host>/personal/<one segment>`, with an optional
+  final `/` (Observed on one user's `mySite`; Docs and Assumption beyond). A Graph URL that
+  fails either rule is refused for `--with-onedrive` and `--onedrive` (`SourceRefused`) and
+  leaves a hold's scope unestablished (`HoldScopeUnverified`). A hold's scope also needs
+  each user source's `email` to pass an allowlist (ASCII only, one `@`, a local part of
+  letters, digits and ``.!#$&'*+=?^_`{|}~-``, a domain of letters, digits, `-` and `.` that
+  holds a dot and neither starts nor ends with one); the raw value stays in the release's
+  digest. A list whose entries are not each in the form the tool writes is malformed,
+  with no reading of older forms. Compared in one form (`sources::SiteUrl`: lower-case host,
+  the path as written, a final `/` removed, a host alone as `https://<host>/`, compared
+  without regard to case,
   Assumption). A search with any source must have at least one `--person` or `--team`, because a site
   source adds to the tenant-wide mailbox scope and only a mailbox source replaces it
   (`docs/api-notes.md`, PR 7.0). Each address must be a full address and none may repeat
@@ -2432,9 +2435,8 @@ Places one hold policy and adds every named source to it under one approval.
   be named here, and a hold on their inactive mailbox is placed in the Purview portal. `--site` is checked locally only (the URL form of
   `sources::SiteUrl`); no directory or site read confirms it exists. It must name a site's
   root: in `SiteUrl` form, a path that is empty or exactly two segments whose first is
-  `sites` or `teams` (ignoring ASCII case), and no `%2F` or `%5C`, in any case, anywhere in
-  the path: `SiteUrl` keeps percent escapes as the URL parser leaves them
-  (`src/sources.rs`), so `/sites/a%2Fb` would otherwise count as two segments. Any other
+  `sites` or `teams` (ignoring ASCII case); `SiteUrl` holds no percent escape, so each `/`
+  is a segment boundary. Any other
   path, a subsite's included, is refused
   (`SourceRefused`, naming `--site #N`), because selecting a subsite places the hold on the
   parent site instead (Docs, above), so the plan would name a narrower location than the one
@@ -7352,7 +7354,7 @@ query (PR 8.2, mailbox part): `CreateHold`, `AddHoldUserSource`, `--person`, the
 flags, `hold source add --hold-id --person`. Built ahead of PR 8.0b and 8.0c, whose live
 checks run from that build before it merges (the rest of PR 8.2): `AddHoldSiteSource`,
 `--site`, `--with-onedrive`, `--team`, `hold source add --onedrive|--team|--site`, the
-site-root rule, the `%2F`/`%5C` refusal, the rule that `--team` needs a `--site`, the
+site-root rule, the site URL and OneDrive allowlists, the rule that `--team` needs a `--site`, the
 mail-only query flags and `date>=` and `date<=` refused with a site or OneDrive, and their
 tests. Until those checks pass, nothing here marks PR 8.0b or 8.0c done, and every Graph
 behaviour they decide stays an Assumption. `decide`'s typed prompt text stays as it
@@ -7408,7 +7410,7 @@ is: it already asks for the case name, so making it a parameter is left to PR 8.
   changed or a source removed between approval and that read; `--team` without
   `--site` refused before
   sign-in; a `--site`
-  holding `%2F` or `%5C` in any case refused by `hold create` and `hold source add`; `hold source add` refusing a disabled hold, a hold whose
+  outside the site URL allowlist, a `%2F` among them, refused by `hold create` and `hold source add`; `hold source add` refusing a disabled hold, a hold whose
   query is not the one its list records (a query added, removed or changed), a
   `conflicting` source, and a directory entry changed after approval; the route count in `src/routes.rs`'s
   unit tests (`the_write_routes_are_exactly_the_twelve_posts_and_the_release`,

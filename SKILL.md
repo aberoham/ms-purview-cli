@@ -124,6 +124,10 @@ When the requester names the people, search only them:
 - Each `--person` is looked up in the directory; the search covers their
   mailboxes only. `--with-onedrive` adds each person's OneDrive, looked up
   too. `--site` adds a SharePoint site and needs a `--person` or `--team`.
+  A site URL is accepted only as plain ASCII (`https://`, a host, path
+  segments of letters, digits, `-`, `.`, `_` and `~`), with no `%` escape,
+  port, query or surrounding white space; a site with another URL is added
+  in the Purview portal.
 - Repeat `--team <group-id-or-mail>` for each team.
 - **Leavers.** The lookup does not filter on whether an account is
   enabled, so a disabled user whose directory record still has a mail

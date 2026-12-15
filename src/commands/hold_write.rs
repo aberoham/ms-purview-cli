@@ -255,30 +255,15 @@ fn hold_source(source: &Intended) -> HoldSource<'_> {
 /// Whether a `--site` URL names a site's root, as `hold create` and `hold
 /// source add` require (`docs/SPEC.md` section 3.5): in `SiteUrl` form, a
 /// path that is empty or exactly two segments whose first is `sites` or
-/// `teams` (ignoring ASCII case), and no `%2F` or `%5C`, in any case,
-/// anywhere in the path. `SiteUrl` keeps percent escapes as the URL parser
-/// leaves them, so `/sites/a%2Fb` would otherwise count as two segments. A
+/// `teams` (ignoring ASCII case). `SiteUrl` holds no percent escape, so
+/// each `/` is a segment boundary. A
 /// subsite is refused because a hold on one is placed on its parent site
 /// (Docs), so the plan would name a narrower location than the one held.
 fn site_root(url: &SiteUrl) -> bool {
-    let path = url
-        .as_str()
-        .strip_prefix("https://")
-        .and_then(|rest| rest.find('/').map(|at| &rest[at..]))
-        .unwrap_or("");
-    let lower = path.to_ascii_lowercase();
-    if lower.contains("%2f") || lower.contains("%5c") {
-        return false;
-    }
-    // One leading slash only: `//sites/<name>` keeps its empty segment
-    // and is refused, since the URL is sent with the double slash.
-    let segments: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+    let segments: Vec<&str> = url.path().split('/').skip(1).collect();
     match segments.as_slice() {
         [""] => true,
-        [first, second] => {
-            !second.is_empty()
-                && (first.eq_ignore_ascii_case("sites") || first.eq_ignore_ascii_case("teams"))
-        }
+        [first, _] => first.eq_ignore_ascii_case("sites") || first.eq_ignore_ascii_case("teams"),
         _ => false,
     }
 }
@@ -287,7 +272,7 @@ fn site_root(url: &SiteUrl) -> bool {
 fn not_site_root(flag: &str) -> PurviewError {
     PurviewError::SourceRefused(format!(
         "{flag} does not name a site's root (https://<host>, or https://<host>/sites/<name> or \
-         /teams/<name>, with no %2F or %5C): a hold on a subsite is placed on its parent site \
+         /teams/<name>): a hold on a subsite is placed on its parent site \
          (Docs), and a site under another managed path is placed in the Purview portal; nothing \
          was sent"
     ))
@@ -1481,7 +1466,7 @@ impl AddedSource {
                     .ok_or_else(|| refused("--team is not a group object id or full address"))?,
             )),
             (None, None, Some(site), false) => {
-                let url = SiteUrl::parse(site.trim()).ok_or_else(|| {
+                let url = SiteUrl::parse(&site).ok_or_else(|| {
                     refused(&format!(
                         "--site is not a site URL of the allowed form ({})",
                         crate::sources::SITE_FORM_TEXT

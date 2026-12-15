@@ -198,22 +198,13 @@ pub fn find(description: Option<&str>) -> HoldFound {
         None => None,
     };
     let sources: Option<Vec<Intended>> = parts.into_iter().map(Intended::decode).collect();
-    // Each entry is compared in the form the tool writes now (see
-    // `sources::find`); the order must still be the send order.
-    let read = sources.as_ref().map(|sources| {
-        query
-            .iter()
-            .map(|digest| format!("{QUERY_ENTRY}{digest}"))
-            .chain(sources.iter().map(Intended::encode))
-            .collect::<Vec<_>>()
-            .join("; ")
-    });
     let list = sources
         .and_then(HoldList::new)
         .map(|list| HoldList { query, ..list });
-    match (list, read) {
-        // Only the list's own form is accepted: entries in send order.
-        (Some(list), Some(read)) if list.entries() == read => HoldFound::One(list),
+    match list {
+        // Only the list's own form is accepted: entries in send order, each
+        // as the tool writes it.
+        Some(list) if list.entries() == entries => HoldFound::One(list),
         _ => HoldFound::Malformed,
     }
 }
@@ -323,17 +314,29 @@ impl Held {
     }
 }
 
-/// A string under `key` that holds more than white space.
-/// Whether `email` is usable as a mailbox address: one `@` with text on
-/// each side, and no white space, control or invisible character.
+/// Whether `email` is usable as a mailbox address, by an allowlist: ASCII
+/// only, one `@`, a local part of letters, digits and
+/// ``.!#$&'*+=?^_`{|}~-`` (so no `/`, `%` or `:`), and a domain of
+/// letters, digits, `-` and `.` that holds a dot and neither starts nor
+/// ends with one.
 fn usable_address(email: &str) -> bool {
-    email.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty() && !domain.is_empty() && !domain.contains('@')
-    }) && !email
-        .chars()
-        .any(|c| c.is_whitespace() || crate::kql::lexer::is_unsendable(c))
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    let local_ok = !local.is_empty()
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._!#$&'*+=?^`{|}~-".contains(&b));
+    let domain_ok = domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && domain
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'));
+    local_ok && domain_ok
 }
 
+/// A string under `key` that holds more than white space.
 fn text<'a>(item: &'a Value, key: &str) -> Option<&'a str> {
     item.get(key)?
         .as_str()
@@ -401,12 +404,11 @@ fn held(kind: Kind, position: usize, item: &Value) -> Result<Held, String> {
             let site_web_url = if included.contains("site") {
                 let url = text(item, "siteWebUrl")
                     .ok_or_else(|| format!("{} includes site but has no siteWebUrl", at()))?;
-                // A user's OneDrive is below its host; a host alone would
-                // be a root site, which a user source does not hold. A site
-                // source may still be a root site.
-                if SiteUrl::from_graph(url).is_none_or(|url| url.is_host_root()) {
+                // A user source holds a OneDrive, `/personal/<name>`; any
+                // other site there leaves the scope unestablished.
+                if !SiteUrl::from_graph(url).is_some_and(|url| url.is_onedrive()) {
                     return Err(format!(
-                        "{} has a siteWebUrl that is not a site URL of the allowed form",
+                        "{} has a siteWebUrl that is not a OneDrive URL of the allowed form",
                         at()
                     ));
                 }
@@ -732,7 +734,7 @@ fn names_anything(intended: &Intended, kind: Kind, item: &Value) -> bool {
     }
     match (intended, kind) {
         (Intended::Mailbox { .. } | Intended::Team { .. }, Kind::User) => {
-            text(item, "email").is_some()
+            text(item, "email").is_some_and(usable_address)
         }
         (Intended::OneDrive { .. } | Intended::Site { .. }, Kind::Site) => item
             .get("site")
@@ -753,6 +755,27 @@ fn may_cover_onedrive(intended: &Intended, item: &Value) -> bool {
         && type_agrees(item, Kind::User)
         && included_sources(item).is_none()
         && names(intended, Kind::User, item)
+}
+
+/// Whether `item`, from the user source list, could hold the listed
+/// OneDrive without showing it: an entry that is not an object, or a user
+/// source (typed so, or untyped) whose `includedSources` is missing,
+/// unreadable or holds `site`, with no `siteWebUrl` that is a OneDrive URL
+/// in `SiteUrl` form. Such an entry leaves the OneDrive `unread`, never
+/// `absent`.
+fn may_hold_onedrive(intended: &Intended, item: &Value) -> bool {
+    if !matches!(intended, Intended::OneDrive { .. }) {
+        return false;
+    }
+    if !item.is_object() {
+        return true;
+    }
+    let usable_url = text(item, "siteWebUrl")
+        .and_then(SiteUrl::from_graph)
+        .is_some_and(|url| url.is_onedrive());
+    type_agrees(item, Kind::User)
+        && included_sources(item).is_none_or(|set| set.contains("site"))
+        && !usable_url
 }
 
 /// What the source check reads from one source: its email and included
@@ -838,7 +861,9 @@ fn listed_entry(label: String, intended: &Intended, state: &str, item: Option<&V
 /// either shape. It is `unread` too when a source in either list names it
 /// by address or URL but carries an `@odata.type` other than its list's,
 /// and, for a listed OneDrive, when a user source gives its URL as
-/// `siteWebUrl` with an `includedSources` that cannot be read. It is
+/// `siteWebUrl` with an `includedSources` that cannot be read, or when a
+/// user source could hold it without a readable OneDrive URL
+/// (`may_hold_onedrive`). It is
 /// `unread` too when a source in the listed source's own list does not give
 /// its address or URL in a readable form (`names_anything`).
 ///
@@ -900,16 +925,15 @@ pub fn source_check(
         }
         // A source that names the listed one but carries another type
         // leaves the question open, as an unread list does.
-        let typed_away = lists.iter().any(|(list_kind, list_items)| {
-            list_items
-                .unwrap_or_default()
-                .iter()
-                .any(|item| typed_as_other(intended, *list_kind, item))
-        }) || users
-            .unwrap_or_default()
-            .iter()
-            .any(|item| may_cover_onedrive(intended, item))
-            || items
+        let typed_away =
+            lists.iter().any(|(list_kind, list_items)| {
+                list_items
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|item| typed_as_other(intended, *list_kind, item))
+            }) || users.unwrap_or_default().iter().any(|item| {
+                may_cover_onedrive(intended, item) || may_hold_onedrive(intended, item)
+            }) || items
                 .iter()
                 .any(|item| !names_anything(intended, kind, item));
         let state = if both_read && !typed_away {
@@ -1561,40 +1585,117 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_list_written_with_another_form_of_escapes_still_reads() {
-        // An earlier release wrote URLs as typed after parsing: lower-case
-        // escapes, escaped unreserved characters, and a host alone with no
-        // `/`. Each reads as the list in the form written now.
+    fn a_hold_list_with_a_url_outside_the_allowlist_is_malformed() {
+        // A URL of a form an earlier release wrote (escapes, a host with no
+        // `/`) or not in the form the tool writes makes the list malformed.
         let digest = "0".repeat(64);
-        for (old, now) in [
-            (
-                "https://contoso.sharepoint.example/sites/a%c3%a9",
-                "https://contoso.sharepoint.example/sites/a%C3%A9",
-            ),
-            (
-                "https://contoso.sharepoint.example/sites/%6Frders",
-                "https://contoso.sharepoint.example/sites/orders",
-            ),
-            (
-                "https://contoso.sharepoint.example",
-                "https://contoso.sharepoint.example/",
-            ),
+        for url in [
+            "https://contoso.sharepoint.example/sites/a%C3%A9",
+            "https://contoso.sharepoint.example/sites/%6Frders",
+            "https://contoso.sharepoint.example",
+            "https://contoso.sharepoint.example/sites/a/",
         ] {
             let description = format!(
                 "Hold. [[purview-hold-sources v1: query sha256:{digest}; mailbox {ALEX} \
-                 alex@contoso.example; site {old}]]"
+                 alex@contoso.example; site {url}]]"
             );
-            let HoldFound::One(list) = find(Some(&description)) else {
-                panic!("{old}: not read");
-            };
-            assert_eq!(list.query.as_deref(), Some(digest.as_str()));
-            assert!(list.render().contains(&format!("site {now}]]")), "{old}");
+            assert_eq!(find(Some(&description)), HoldFound::Malformed, "{url}");
         }
-        // Entries out of send order stay malformed, in any form.
         let description = format!(
-            "[[purview-hold-sources v1: site https://contoso.sharepoint.example/sites/a%c3%a9; \
-             mailbox {ALEX} alex@contoso.example]]"
+            "Hold. [[purview-hold-sources v1: query sha256:{digest}; mailbox {ALEX} \
+             alex@contoso.example; site https://contoso.sharepoint.example/]]"
         );
-        assert_eq!(find(Some(&description)), HoldFound::Malformed);
+        assert!(matches!(find(Some(&description)), HoldFound::One(_)));
+    }
+
+    #[test]
+    fn a_mailbox_address_must_pass_the_allowlist() {
+        for good in [
+            "alex@contoso.example",
+            "a.b+c_d-e@sub.contoso.example",
+            "o'neil@contoso.example",
+        ] {
+            assert!(usable_address(good), "{good}");
+        }
+        for bad in [
+            "",
+            "alex",
+            "@contoso.example",
+            "alex@",
+            "alex@contoso",
+            "alex@.contoso.example",
+            "alex@contoso.example.",
+            "a@b@contoso.example",
+            "a/b@contoso.example",
+            "a%b@contoso.example",
+            "a:b@contoso.example",
+            "a b@contoso.example",
+            "alex@contoso_x.example",
+            "al\u{e9}x@contoso.example",
+            "alex@contoso.example\t",
+            " alex@contoso.example",
+        ] {
+            assert!(!usable_address(bad), "{bad:?}");
+        }
+        // A user source whose address fails the allowlist leaves a listed
+        // mailbox unread, never absent.
+        let list = HoldList::new(vec![mailbox()]).unwrap();
+        for email in ["a/b@contoso.example", "alex@contoso"] {
+            let users = [json!({"id": "u2", "email": email, "includedSources": "mailbox"})];
+            let check = source_check(&list, None, Some(&users), Some(&[]));
+            assert_eq!(check["listed"][0]["state"], "unread", "{email}");
+        }
+        let users = [json!({"id": "u2", "email": "sam@contoso.example",
+                            "includedSources": "mailbox"})];
+        let check = source_check(&list, None, Some(&users), Some(&[]));
+        assert_eq!(check["listed"][0]["state"], "absent");
+    }
+
+    #[test]
+    fn a_user_source_that_could_hold_a_listed_onedrive_leaves_it_unread() {
+        let drive = "https://contoso-my.sharepoint.example/personal/alex";
+        let other = "https://contoso-my.sharepoint.example/personal/sam";
+        let list = HoldList::new(vec![
+            mailbox(),
+            Intended::OneDrive {
+                id: ALEX.into(),
+                url: site(drive),
+            },
+        ])
+        .unwrap();
+        let alex = json!({"id": "u1", "email": "alex@contoso.example",
+                          "includedSources": "mailbox", "holdStatus": "applied"});
+        let state = |extra: Value| {
+            let users = [alex.clone(), extra];
+            source_check(&list, None, Some(&users), Some(&[]))["listed"][1]["state"].clone()
+        };
+        for unclear in [
+            json!("u2"),
+            json!(null),
+            json!({"id": "u2", "email": "sam@contoso.example"}),
+            json!({"id": "u2", "email": "sam@contoso.example", "includedSources": "odd"}),
+            json!({"id": "u2", "email": "sam@contoso.example",
+                   "includedSources": "mailbox,site"}),
+            json!({"id": "u2", "email": "sam@contoso.example", "includedSources": "site",
+                   "siteWebUrl": "not a url"}),
+            json!({"id": "u2", "email": "sam@contoso.example", "includedSources": "site",
+                   "siteWebUrl": "https://contoso-my.sharepoint.example/sites/x"}),
+            json!({"@odata.type": "#microsoft.graph.security.userSource",
+                   "id": "u2", "includedSources": "site"}),
+        ] {
+            assert_eq!(state(unclear.clone()), "unread", "{unclear}");
+        }
+        // A user source that gives another OneDrive, or holds the mailbox
+        // alone, or is typed as a site source, does not hold this one.
+        for clear in [
+            json!({"id": "u2", "email": "sam@contoso.example", "includedSources": "site",
+                   "siteWebUrl": other}),
+            json!({"id": "u2", "email": "sam@contoso.example", "includedSources": "mailbox"}),
+        ] {
+            assert_eq!(state(clear.clone()), "absent", "{clear}");
+        }
+        let users = [alex.clone()];
+        let check = source_check(&list, None, Some(&users), Some(&[]));
+        assert_eq!(check["listed"][1]["state"], "absent");
     }
 }

@@ -2936,22 +2936,22 @@ async fn source_flags_of_a_site_hold_are_refused_before_sign_in() {
         (
             vec!["--site".into(), percent("%2F")],
             "SourceRefused",
-            "--site #1 does not name",
+            "--site #1 is not a site URL of the allowed form",
         ),
         (
             vec!["--site".into(), percent("%2f")],
             "SourceRefused",
-            "--site #1 does not name",
+            "--site #1 is not a site URL of the allowed form",
         ),
         (
             vec!["--site".into(), percent("%5C")],
             "SourceRefused",
-            "--site #1 does not name",
+            "--site #1 is not a site URL of the allowed form",
         ),
         (
             vec!["--site".into(), percent("%5c")],
             "SourceRefused",
-            "--site #1 does not name",
+            "--site #1 is not a site URL of the allowed form",
         ),
     ];
     for (flags, code, wording) in cases {
@@ -3203,18 +3203,18 @@ async fn hold_source_add_sends_a_site_a_onedrive_or_a_team_from_the_list() {
 
 #[tokio::test]
 async fn hold_source_add_refuses_a_site_that_is_no_root_or_not_listed_or_a_moved_onedrive() {
-    for site in [
-        format!("{SITE}/sub"),
-        ["https://contoso.sharepoint.example/sites/a", "%2", "Fb"].concat(),
+    for (site, wording) in [
+        (format!("{SITE}/sub"), "--site does not name a site's root"),
+        (
+            ["https://contoso.sharepoint.example/sites/a", "%2", "Fb"].concat(),
+            "--site is not a site URL of the allowed form",
+        ),
     ] {
         let harness = signed_in().await;
         let run = harness.run(&add_kind(&["--site", &site])).await;
         assert_eq!(run.outcome.exit_code, 1, "{site}");
         let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
-        assert!(
-            message.contains("--site does not name a site's root"),
-            "{message}"
-        );
+        assert!(message.contains(wording), "{message}");
         assert!(graph_requests(&harness).await.is_empty(), "{site}");
     }
     // A site the list does not hold.
@@ -3401,7 +3401,7 @@ async fn a_site_with_a_dot_segment_is_refused_by_both_hold_commands_before_sign_
                 message.contains("is not a site URL of the allowed form"),
                 "{message}"
             );
-            assert!(message.contains("'..' path segment"), "{message}");
+            assert!(message.contains("no '.' or '..' segment"), "{message}");
             assert!(message.starts_with(if args[1] == "create" {
                 "--site #1"
             } else {
@@ -3417,12 +3417,12 @@ async fn a_site_with_a_dot_segment_is_refused_by_both_hold_commands_before_sign_
 }
 
 #[tokio::test]
-async fn a_site_path_with_a_double_slash_is_no_root_in_both_hold_commands() {
-    // URL parsing keeps `//`, and the URL is sent as parsed, so the empty
-    // segment counts and the path is not a site's root.
+async fn a_site_path_with_an_empty_segment_is_refused_by_both_hold_commands() {
+    // An empty segment is outside the allowed form, wherever it is.
     for site in [
         "https://contoso.sharepoint.example//sites/orders",
         "https://contoso.sharepoint.example/sites//orders",
+        "https://contoso.sharepoint.example/sites/orders//",
     ] {
         for (args, flag) in [
             (create(&["--site", site, "--json", "--yes"]), "--site #1"),
@@ -3435,7 +3435,7 @@ async fn a_site_path_with_a_double_slash_is_no_root_in_both_hold_commands() {
             assert_eq!(error["code"], "SourceRefused", "{site}");
             let message = error["message"].as_str().unwrap();
             assert!(
-                message.starts_with(&format!("{flag} does not name a site's root")),
+                message.starts_with(&format!("{flag} is not a site URL of the allowed form")),
                 "{site}: {message}"
             );
             assert!(graph_requests(&harness).await.is_empty(), "{site}");
@@ -3546,39 +3546,29 @@ async fn a_onedrive_the_directory_gives_in_an_unusable_form_is_refused_by_both_h
 }
 
 #[tokio::test]
-async fn a_site_with_an_escaped_unreserved_character_is_one_site_in_one_form() {
-    // `%6F` is `o`: the two name one site, so the second repeats the first.
-    let escaped = SITE.replace("orders", "%6Frders");
-    let harness = signed_in().await;
-    let run = harness
-        .run(&create(&[
-            "--site", SITE, "--site", &escaped, "--json", "--yes",
-        ]))
-        .await;
-    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
-    let error = &run.json()["error"];
-    assert_eq!(error["code"], "SourceRefused");
-    assert!(error["message"]
-        .as_str()
-        .unwrap()
-        .contains("--site #2 repeats --site #1"));
-    assert!(graph_requests(&harness).await.is_empty());
-    // Given alone, it is sent and listed in the decoded form.
-    let harness = signed_in().await;
-    ready(&harness, json_response(201, policy("", "pending"))).await;
-    let run = harness
-        .run(&create(&["--site", &escaped, "--json", "--dry-run"]))
-        .await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
-    let plan = &run.json()["results"]["plan"];
-    assert_eq!(
-        plan["requests"][2]["body"],
-        json!({"site": {"webUrl": SITE}})
-    );
-    assert!(plan["body"]["description"]
-        .as_str()
-        .unwrap()
-        .contains(&format!("site {SITE}]]")));
+async fn a_site_given_twice_in_another_case_or_with_an_escape_is_refused() {
+    // Sites are compared without regard to case, so the second repeats the
+    // first; a percent escape is outside the allowed form.
+    for (second, wording) in [
+        (SITE.to_ascii_uppercase(), "--site #2 repeats --site #1"),
+        (
+            SITE.replace("orders", "%6Frders"),
+            "--site #2 is not a site URL of the allowed form",
+        ),
+    ] {
+        let harness = signed_in().await;
+        let run = harness
+            .run(&create(&[
+                "--site", SITE, "--site", &second, "--json", "--yes",
+            ]))
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "SourceRefused");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(wording), "{message}");
+        assert!(graph_requests(&harness).await.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -3586,14 +3576,9 @@ async fn an_accepted_site_url_is_shown_in_the_plan_exactly_as_sent() {
     let host = "https://contoso.sharepoint.example";
     for (given, sent) in [
         ("/sites/orders", "/sites/orders"),
-        ("/sites/%6Frders", "/sites/orders"),
         ("/SITES/Orders/", "/SITES/Orders"),
-        ("/sites/a%c3%a9", "/sites/a%C3%A9"),
-        ("/sites/a%20b", "/sites/a%20b"),
-        ("/sites/a%25b", "/sites/a%25b"),
-        ("/sites/a%22b", "/sites/a%22b"),
-        ("/sites/a%3fb", "/sites/a%3Fb"),
-        ("/teams/a%2Db", "/teams/a-b"),
+        ("/sites/a.b_c~d-1", "/sites/a.b_c~d-1"),
+        ("/teams/...", "/teams/..."),
         ("", "/"),
         ("/", "/"),
     ] {
@@ -3635,8 +3620,17 @@ async fn an_accepted_site_url_is_shown_in_the_plan_exactly_as_sent() {
 
 #[tokio::test]
 async fn a_site_with_a_hidden_character_as_written_or_encoded_is_refused_before_sign_in() {
-    for hidden in ["\t", "\u{200b}", "%09", "%00", "%7F", "%E2%80%8B"] {
-        let site = format!("{SITE}{hidden}x");
+    let mut sites: Vec<String> = ["\t", "\u{200b}", "%09", "%00", "%7F", "%E2%80%8B"]
+        .iter()
+        .map(|hidden| format!("{SITE}{hidden}x"))
+        .collect();
+    // White space or a line break at either end is refused, never trimmed.
+    for edge in [" ", "\t", "\n", "\u{a0}"] {
+        sites.push(format!("{edge}{SITE}"));
+        sites.push(format!("{SITE}{edge}"));
+    }
+    for site in sites {
+        let hidden = &site;
         for (args, flag) in [
             (create(&["--site", &site, "--json", "--yes"]), "--site #1"),
             (add_kind(&["--site", &site]), "--site"),

@@ -712,8 +712,8 @@ The hold is then read by its id, and an answer with another id is refused.
 - Every person and team is named with `--person` or `--team` and looked up in the
   directory before the plan, as for `search create`; a `--site` URL is checked for its form
   only, and must name a site's root, not a subsite, because Microsoft places a hold on a
-  subsite on its parent site instead; an encoded path separator (`%2F` or `%5C`) in it is
-  refused. A refusal names the flag and its position, never the
+  subsite on its parent site instead; a URL outside the allowed form (ASCII letters,
+  digits, `-`, `.`, `_` and `~` in the path, no `%`, port, query or fragment) is refused. A refusal names the flag and its position, never the
   address or URL. A hold that names a `--team` must name at least one `--site` too, since
   the team's channel files are in its SharePoint site; the tool does not check that the
   site is the team's, and the plan says so.

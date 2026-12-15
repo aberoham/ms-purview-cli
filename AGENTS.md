@@ -256,8 +256,8 @@ run with `python3`.
   (`PersonReads::hold`, with `--with-onedrive` the user's `mySite`),
   `--team` (`find_team`; the group mailbox only, and only with a `--site`,
   never looked up) and `--site` (`checked_hold_sites`: `checked_sites`,
-  then `site_root`, an empty path or `/sites/<name>` or `/teams/<name>`, and
-  no `%2F` or `%5C`, refused as `SourceRefused` naming `--site #N`). Each
+  then `site_root`, an empty path or `/sites/<name>` or `/teams/<name>`,
+  refused as `SourceRefused` naming `--site #N`). Each
   listed source is one request (`hold_source`): mailboxes `AddHoldUserSource`,
   OneDrives and sites `AddHoldSiteSource` in the form
   `model::requests::HOLD_SITE_FORM` (the object `{"site": {"webUrl"}}`,
@@ -426,13 +426,17 @@ run with `python3`.
   sha256:<hex>` entry, and `render`), `query_state` (`sourceCheck.query`),
   `placement_problems` (the exit-4 reasons of a hold's result), `subject`
   (what `hold source add` compares after approval), `scope` (each source's kind from its collection;
-  `@odata.type` optional but never another type; a user source's `email`,
-  `includedSources` as a set of `mailbox` and `site`, and `siteWebUrl`
-  when it includes `site`; a site source's `site.webUrl`), `not_effective`
+  `@odata.type` optional but never another type; a user source's `email`
+  under `usable_address`'s allowlist, `includedSources` as a set of
+  `mailbox` and `site`, and `siteWebUrl`, a OneDrive URL, when it includes
+  `site`; a site source's `site.webUrl` in `SiteUrl` form), `not_effective`
   (fixed reasons, failing closed; `holdStatus` matched exactly) and
   `source_check` (`present`, `conflicting`, including a listed OneDrive
   that a user source's `siteWebUrl` covers, `absent` only when both lists
-  were read, `unread`, and the sources the list does not hold). Reasons name sources by kind and position only.
+  were read, `unread` (also when an entry of the list does not give its
+  address or URL in the allowed form, or, for a listed OneDrive, a user
+  source could hold it without a OneDrive URL, `may_hold_onedrive`), and
+  the sources the list does not hold). Reasons name sources by kind and position only.
 - `src/commands/record.rs` is `case record`, read-only: the case
   (`resolve_case`), its searches and each one's three source lists, the
   operations (`operation::resolve`, as `operation list --resolve`), and the
@@ -876,7 +880,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   encode a name. Group reads withhold the filter, the skip token and all
   group keys, including GUIDs.
 - `src/sources.rs` is a search's named sources: `SiteUrl` (the one form
-  a site or OneDrive URL is compared in), `Intended` and `IntendedList`
+  a site or OneDrive URL is compared in, and its allowlist, applied to the
+  text as given by `parse` and `from_graph` alike: `https://`, an ASCII
+  host, path segments of `[A-Za-z0-9-._~]`, no dot or empty segment, no
+  `%`, port, query or fragment; `is_onedrive`, `/personal/<one segment>`),
+  `Intended` and `IntendedList`
   (people’s mailboxes, teams, OneDrives, then sites; at least one person or team, no repeats), the list as written
   into a description (`render`, `find`, `Found`) and the comparison with
   a search's `additionalSources` (`differences`, `is_present`), which

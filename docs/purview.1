@@ -970,11 +970,7 @@ or
 .Li /sites/<name>
 or
 .Li /teams/<name>
-below it, with no
-.Li %2F
-or
-.Li %5C
-in the path; a subsite, or a site under another managed path, is refused
+below it; a subsite, or a site under another managed path, is refused
 .Pq Li SourceRefused ,
 since a hold on a subsite is placed on its parent site (Docs).
 A
@@ -1752,29 +1748,41 @@ OneDrive, as a
 .Li siteSource
 whose URL is read from the user's
 .Li mySite ;
-a person without one is refused.
+a person without one, or whose
+.Li mySite
+is not
+.Li https://<host>/personal/<name>
+under the
+.Fl -site
+rule, is refused.
 .It Fl -site Ar URL
 Repeatable.
 Also search this SharePoint site, an
 .Li https
-URL, written
+URL of one allowed form, checked as given and never trimmed:
 .Li https://
-and a host, with no user information, port, query, fragment, backslash or
-.Li %
-that does not start two hex digits, no control or invisible character,
-written or percent-encoded, and no
+in any case, a host of ASCII letters, digits,
+.Li -
+and
 .Li \&.
-or
-.Li \&..
-path segment, plain or percent-encoded
-.Pq Li %2e ,
-any case ;
-URL parsing would resolve such a segment into another URL.
-Escapes of letters, digits,
+with no empty label and a last label that is not all digits, then path
+segments of ASCII letters, digits,
 .Li - , \&. , _
 and
 .Li ~
-are decoded, and other escapes put in upper case, so one site has one form.
+only, with no
+.Li \&.
+or
+.Li \&..
+segment and no empty segment except one final
+.Li / .
+A port, user information,
+.Li % ,
+query, fragment, white space, control character or any other character is
+refused, so the URL is sent, listed and shown in the plan as written, with
+the host in lower case and a final
+.Li /
+removed.
 The same rule applies to every
 .Fl -site .
 Needs at least one

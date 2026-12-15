@@ -1502,10 +1502,10 @@ async fn a_source_url_that_is_not_a_site_url_refuses_the_release() {
                 "siteWebUrl"
             };
             assert!(
-                error["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains(&format!("has a {field} that is not a site URL")),
+                error["message"].as_str().unwrap().contains(&format!(
+                    "has a {field} that is not a {} URL",
+                    if site_source { "site" } else { "OneDrive" }
+                )),
                 "{error}"
             );
             assert!(!run.stdout().contains("canary"), "{}", run.stdout());

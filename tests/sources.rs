@@ -2323,7 +2323,7 @@ async fn a_site_with_a_dot_segment_is_refused_by_both_search_commands_before_sig
             assert_eq!(error["code"], "SourceRefused", "{site}: {error}");
             let message = error["message"].as_str().unwrap();
             assert!(message.starts_with(flag), "{message}");
-            assert!(message.contains("'..' path segment"), "{message}");
+            assert!(message.contains("no '.' or '..' segment"), "{message}");
             assert!(!message.contains("sharepoint"), "{message}");
         }
     }
@@ -2339,6 +2339,14 @@ async fn a_onedrive_the_directory_gives_in_an_unusable_form_is_refused() {
         [ALEX_DRIVE, "/", "%2e%2E"].concat(),
         [ALEX_DRIVE, "\\", ".."].concat(),
         [ALEX_DRIVE, "%", "g1"].concat(),
+        [ALEX_DRIVE, "%", "2Fx"].concat(),
+        format!("{ALEX_DRIVE}/x"),
+        format!("{host}/personal"),
+        format!("{host}/personal/"),
+        format!("{host}/sites/alex"),
+        format!("{ALEX_DRIVE} "),
+        format!(" {ALEX_DRIVE}"),
+        format!("{ALEX_DRIVE}\u{200b}"),
     ] {
         let harness = signed_in().await;
         ready(&harness).await;

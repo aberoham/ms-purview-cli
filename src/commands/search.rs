@@ -362,7 +362,7 @@ pub fn checked_sites(sites: &[String]) -> Result<Vec<SiteUrl>> {
     let mut checked: Vec<SiteUrl> = Vec::new();
     for (index, site) in sites.iter().enumerate() {
         let flag = format!("--site #{}", index + 1);
-        let url = SiteUrl::parse(site.trim()).ok_or_else(|| {
+        let url = SiteUrl::parse(site).ok_or_else(|| {
             PurviewError::SourceRefused(format!(
                 "{flag} is not a site URL of the allowed form ({}); nothing was sent",
                 crate::sources::SITE_FORM_TEXT
@@ -1217,7 +1217,7 @@ impl SourceAdd {
             },
             (None, Some(value), None, false) => RepairSource::Team(team_key(value)
                 .ok_or_else(|| refused("--team #1 is not a group object id or full address"))?),
-            (None, None, Some(value), false) => RepairSource::Site(SiteUrl::parse(value.trim())
+            (None, None, Some(value), false) => RepairSource::Site(SiteUrl::parse(value)
                 .ok_or_else(|| refused(&format!("--site is not a site URL of the allowed form ({})", crate::sources::SITE_FORM_TEXT)))?),
             _ => return Err(refused("give exactly one of --person (with --onedrive for their OneDrive), --team and --site")),
         };

@@ -839,10 +839,18 @@ fn canary_url(key: &str) -> String {
     format!("https://contoso.sharepoint.example/sites/{}", canary(key))
 }
 
+/// A OneDrive URL holding a canary, for a user source's `siteWebUrl`.
+fn canary_drive(key: &str) -> String {
+    format!(
+        "https://contoso-my.sharepoint.example/personal/{}",
+        canary(key)
+    )
+}
+
 fn canary_sources() -> (Value, Value) {
     let mut user = user_source("u1", &canary_address("email"));
     user["includedSources"] = json!("mailbox,site");
-    user["siteWebUrl"] = json!(canary_url("siteWebUrl"));
+    user["siteWebUrl"] = json!(canary_drive("siteWebUrl"));
     (user, site_source("s1", &canary_url("webUrl")))
 }
 
@@ -1754,7 +1762,7 @@ async fn a_source_url_that_is_not_a_site_url_leaves_the_scope_unverified() {
             (
                 vec![user],
                 vec![],
-                "user source #1 has a siteWebUrl that is not a site URL",
+                "user source #1 has a siteWebUrl that is not a OneDrive URL",
             ),
             (
                 vec![],
@@ -1797,9 +1805,26 @@ async fn a_host_only_onedrive_or_an_unusable_address_leaves_the_scope_unverified
     host_only["siteWebUrl"] = json!(root);
     let mut cases = vec![(
         host_only,
-        "user source #1 has a siteWebUrl that is not a site URL",
+        "user source #1 has a siteWebUrl that is not a OneDrive URL",
     )];
+    // A siteWebUrl that is a site but not one segment below /personal/.
+    for path in ["/sites/canary", "/personal/canary/x", "/personal"] {
+        let mut user = user_source("u1", "alex@contoso.example");
+        user["includedSources"] = json!("mailbox,site");
+        user["siteWebUrl"] = json!(format!("https://contoso-my.sharepoint.example{path}"));
+        cases.push((
+            user,
+            "user source #1 has a siteWebUrl that is not a OneDrive URL",
+        ));
+    }
     for bad in [
+        "canary/x@contoso.example",
+        "canary%x@contoso.example",
+        "canary:x@contoso.example",
+        "canary@contoso",
+        "canary@contoso.example.",
+        "canary@.contoso.example",
+        "canary\u{e9}@contoso.example",
         "canary-no-at",
         "@contoso.example",
         "canary@",

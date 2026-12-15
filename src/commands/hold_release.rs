@@ -144,16 +144,18 @@ async fn release_case(preflight: &mut Preflight<'_>, key: &CaseKey) -> Result<Ca
 }
 
 /// Refuses a policy whose subject would not pin what the plan showed:
-/// `isEnabled` that is not a boolean, or a `displayName` that is neither a
-/// string nor `null`. Either would read the same in a later answer that
+/// `isEnabled` that is not a boolean, or a `displayName` that is missing
+/// or neither a string nor `null`. Either would read the same in a later answer that
 /// changed it, so the digest and the recheck could not tell. A disabled
 /// hold, a name that shows as nothing and a query that cannot be read are
 /// kept: the plan shows them, and the query check warns.
 fn readable_policy(record: &HoldRecord) -> Result<()> {
     let enabled = matches!(record.raw.get("isEnabled"), Some(Value::Bool(_)));
+    // A missing key is refused too: with it the hold's name was never
+    // read, and the prompt would fall back to the id unseen.
     let named = matches!(
         record.raw.get("displayName"),
-        None | Some(Value::Null | Value::String(_))
+        Some(Value::Null | Value::String(_))
     );
     if enabled && named {
         return Ok(());
@@ -231,6 +233,14 @@ async fn read_hold(preflight: &mut Preflight<'_>, case: CaseId, hold: &HoldId) -
 /// a description that cannot be read or a malformed list, and
 /// `unrecorded` for a description with no hold list.
 fn query_check(record: &HoldRecord) -> &'static str {
+    // A query that cannot be read is `unreadable` whatever the description
+    // holds, so a hold with no list still gets the warning.
+    if !matches!(
+        record.raw.get("contentQuery"),
+        None | Some(Value::Null | Value::String(_))
+    ) {
+        return "unreadable";
+    }
     let description = match record.raw.get("description") {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) => Some(text.as_str()),
@@ -579,7 +589,8 @@ impl WriteCommand for HoldRelease {
                 "Hold {hold}: the policy no longer reads by its id. That does not show that each \
                  mailbox and site has left the hold."
             ),
-            Err(error) if error.is_token_unavailable() => return Err(error),
+            // A broken sign-in too: this note keeps the hold get command,
+            // which the runner's generic note would lose.
             Err(error) => format!(
                 "Reading hold {hold} failed ({}), so whether it was released is unknown; check it \
                  with '{check}'.",

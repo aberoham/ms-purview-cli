@@ -264,7 +264,7 @@ run with `python3`.
   sections 3.5 and 6.10, PR 8.3), `HoldRelease`: `plan` needs an active
   case (`release_case`: a failed case read is `HoldPrecheckFailed`, at the
   recheck too), refuses a policy whose `isEnabled` is not a boolean or whose
-  `displayName` is neither a string nor `null` (`readable_policy`), finds the hold by `--hold-id` with
+  `displayName` is missing or neither a string nor `null` (`readable_policy`), finds the hold by `--hold-id` with
   `hold::resolve_hold_listed` (which also returns the case's hold list),
   reads both source lists to their last pages (`HoldPrecheckFailed` by
   code and status for any failure, a broken sign-in kept) and

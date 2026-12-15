@@ -282,22 +282,24 @@ impl Poller<'_> {
             let Ok(read) = read else {
                 return Ok(GoneEnd::TimedOut { present });
             };
+            // A read that ended after the deadline does not count, whatever
+            // it says, as in `wait`: the deadline covers the whole wait. One
+            // that returned the policy still shows it read at the end.
+            if self.clock.elapsed() >= deadline {
+                return Ok(GoneEnd::TimedOut {
+                    present: read.is_ok(),
+                });
+            }
             let waited = self.clock.elapsed().saturating_sub(started);
             let mut asked: Option<Duration> = None;
             match read {
                 Ok(_) => {
                     present = true;
-                    if self.clock.elapsed() >= deadline {
-                        return Ok(GoneEnd::TimedOut { present });
-                    }
                     progress(waited, log);
                 }
                 Err(error) if error.graph_status() == Some(404) => return Ok(GoneEnd::Gone),
                 Err(error) if error.is_transient_graph_failure() => {
                     present = false;
-                    if self.clock.elapsed() >= deadline {
-                        return Ok(GoneEnd::TimedOut { present });
-                    }
                     asked = error.retry_after();
                     // The code and status only: Graph's message can quote
                     // the record's text.

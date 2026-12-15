@@ -1248,3 +1248,193 @@ async fn the_plan_says_what_the_hold_keeps() {
         assert_eq!(state["contentQuery"], query, "{query}");
     }
 }
+
+#[tokio::test]
+async fn a_policy_read_without_its_name_is_refused_and_a_null_name_is_confirmed_by_id() {
+    let mut unnamed = policy();
+    unnamed.as_object_mut().unwrap().remove("displayName");
+    // At the plan.
+    let harness = signed_in().await;
+    ready(
+        &harness,
+        unnamed.clone(),
+        Vec::new(),
+        vec![user_source(ALEX, "applied")],
+        ResponseTemplate::new(204),
+    )
+    .await;
+    let run = harness.run(&release(&["--json", "--dry-run"])).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "HoldPrecheckFailed");
+    assert!(
+        error["message"].as_str().unwrap().contains("displayName"),
+        "{error}"
+    );
+    // At the recheck.
+    let harness = signed_in().await;
+    get_first(&harness, &hold_path(""), json_response(200, policy()), 1, 1).await;
+    ready(
+        &harness,
+        unnamed,
+        Vec::new(),
+        vec![user_source(ALEX, "applied")],
+        ResponseTemplate::new(204),
+    )
+    .await;
+    let (run, _) = at_a_terminal(&harness, &[], &[HOLD_NAME]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "HoldPrecheckFailed");
+    assert!(writes(&harness).await.is_empty());
+    // An explicit null is read, and is confirmed by the hold's id.
+    let harness = signed_in().await;
+    let mut null_name = policy();
+    null_name["displayName"] = Value::Null;
+    ready(
+        &harness,
+        null_name,
+        Vec::new(),
+        vec![user_source(ALEX, "applied")],
+        ResponseTemplate::new(204),
+    )
+    .await;
+    let (run, _) = at_a_terminal(&harness, &[], &[HOLD]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(writes(&harness).await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_unreadable_query_without_a_hold_list_reads_unreadable_and_warns() {
+    let harness = signed_in().await;
+    let mut record = policy();
+    record["description"] = json!("Placed in the portal.");
+    record["contentQuery"] = json!({"not": "text"});
+    ready(
+        &harness,
+        record,
+        Vec::new(),
+        vec![user_source(ALEX, "applied")],
+        ResponseTemplate::new(204),
+    )
+    .await;
+    let run = harness.run(&release(&["--json", "--dry-run"])).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let plan = &run.json()["results"]["plan"];
+    assert_eq!(plan["preflight"][1]["query"], "unreadable");
+    assert!(plan["warnings"]
+        .to_string()
+        .contains("Check what it holds before releasing it"));
+}
+
+#[tokio::test]
+async fn a_broken_sign_in_after_an_unclear_outcome_keeps_the_hold_get_command() {
+    let harness = signed_in().await;
+    let digest = {
+        let dry = signed_in().await;
+        standard(&dry).await;
+        dry_run_digest(&dry).await
+    };
+    // The plan's and the recheck's reads find the policy; the read after
+    // the unclear request answers 401, and the identity platform, which
+    // answers nothing, cannot refresh the token.
+    get_first(&harness, &hold_path(""), json_response(200, policy()), 2, 1).await;
+    get_first(
+        &harness,
+        &hold_path(""),
+        json_response(
+            401,
+            json!({"error": {"code": "InvalidAuthenticationToken", "message": "x"}}),
+        ),
+        100,
+        2,
+    )
+    .await;
+    ready(
+        &harness,
+        policy(),
+        Vec::new(),
+        vec![user_source(ALEX, "applied")],
+        json_response(
+            503,
+            json!({"error": {"code": "ServiceUnavailable", "message": "x"}}),
+        ),
+    )
+    .await;
+    let run = harness
+        .run(&release(&["--json", "--yes", "--expect-digest", &digest]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "WriteOutcomeUnknown");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("is unknown"), "{message}");
+    assert!(
+        message.contains(&format!("hold get {CASE} --hold-id={HOLD}")),
+        "{message}"
+    );
+    assert!(!message.contains("may have created"), "{message}");
+    assert_eq!(writes(&harness).await.len(), 1);
+}
+
+/// Answers `status` after moving the test clock five seconds on, so the
+/// read ends after a one-second deadline.
+struct SlowAnswer {
+    status: u16,
+    body: Value,
+    clock: Arc<ms_purview_cli::env::ManualClock>,
+}
+
+impl wiremock::Respond for SlowAnswer {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        self.clock.advance(std::time::Duration::from_secs(5));
+        json_response(self.status, self.body.clone())
+    }
+}
+
+#[tokio::test]
+async fn a_wait_read_that_ends_after_the_deadline_does_not_count() {
+    let error = |code: &str| json!({"error": {"code": code, "message": "x"}});
+    for (status, body, still) in [
+        (404u16, error("NotFound"), false),
+        (403, error("Forbidden"), false),
+        (200, policy(), true),
+    ] {
+        let harness = signed_in().await;
+        let digest = {
+            let dry = signed_in().await;
+            standard(&dry).await;
+            dry_run_digest(&dry).await
+        };
+        get_first(&harness, &hold_path(""), json_response(200, policy()), 2, 1).await;
+        Mock::given(method("GET"))
+            .and(path(hold_path("")))
+            .respond_with(SlowAnswer {
+                status,
+                body,
+                clock: harness.clock.clone(),
+            })
+            .with_priority(2)
+            .mount(&harness.graph)
+            .await;
+        standard(&harness).await;
+        let run = harness
+            .run(&release(&[
+                "--json",
+                "--yes",
+                "--expect-digest",
+                &digest,
+                "--wait",
+                "--wait-timeout",
+                "1s",
+            ]))
+            .await;
+        assert_eq!(run.outcome.exit_code, 5, "{status}: {}", run.stdout());
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert_eq!(
+            message.contains("still read by its id"),
+            still,
+            "{status}: {message}"
+        );
+        assert_eq!(writes(&harness).await.len(), 1, "{status}");
+    }
+}

@@ -1241,15 +1241,24 @@ is Observed for an export made by the tool.
   `unindexedItemsSize`. A fixed warning says that what partially indexed items add to the
   report's rows and the items parts, with advanced indexing on or off, is Not checked. The
   export warning names the indexed item count and the size with partially indexed items.
-- **After the export.** The operation must echo the `exportCriteria` and
-  `additionalOptions` sent, each compared as a set through `wire::option_set`, before any
-  file is fetched (`action::ExportEcho`); anything else is `UnexpectedLocation`, exit 1,
-  with nothing downloaded. Values from `htmlTranscripts` on, `includeReport` and
-  `advancedIndexing` among them, are returned only with `Prefer:
-  include-unknown-enum-members` (Docs), which the tool does not send, so an
-  `additionalOptions` that is the set sent with those values replaced by one
-  `unknownFutureValue` is accepted too (Derived from the Docs; Not checked). An export
-  without the flag is not held to its echo, as before. `--no-wait` and `operation get
+- **After the export.** Before any file is fetched, the operation must echo the
+  `exportCriteria`, `exportLocation` and `additionalOptions` sent, each a string compared
+  as a set through `wire::option_set`, which keeps every member of a list (`none`, `0` and
+  an empty member included), so `searchHits,partiallyIndexed,none` is not the criteria
+  sent (`action::ExportEcho`). A criteria or location that differs, or is absent or not a
+  string, is `UnexpectedLocation`, exit 1, with nothing downloaded, and so is any
+  `additionalOptions` but the two below. The set sent is `verified`. Values from
+  `htmlTranscripts` on, `includeReport` and `advancedIndexing` among them, are returned
+  only with `Prefer: include-unknown-enum-members` (Docs), which the tool does not send:
+  its effect on this route is not observed. An `additionalOptions` that is the set sent
+  with those values replaced by one `unknownFutureValue` (Derived from the Docs; Not
+  checked) cannot show which were applied, since `includeReport` alone and
+  `includeReport,advancedIndexing` read back the same. Such an export is `unverified`: it
+  downloads its report part only, through the gate `ItemsGate::options_unverified`, and
+  when it lists other parts exits 4 with `ItemsNotDownloaded`, whose message says the
+  options are unverified and gives `purview download <case> <op>`. The result's
+  `optionsEcho` is `verified` or `unverified`. An export without the flag is not held to
+  its echo, as before, and has no `optionsEcho`. `--no-wait` and `operation get
   --check` do not know what was sent and check no echo.
 - **Live check (PR 9.8, not done).** On a small named search over a consenting mailbox
   whose estimate has partially indexed items: whether Graph accepts the body with and
@@ -2947,8 +2956,11 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   - have a `createdDateTime` no earlier than five minutes before the end of the recheck,
     the window `started_since` uses;
   - echo the `itemsToInclude` and `additionalDataOptions` sent, each compared as a set of
-    the comma-separated values. A property absent, `null`, empty, `none` or `0` counts as
-    the empty set, on either side: an add sent with no `additionalDataOptions` echoed
+    the comma-separated values. A property absent or `null`, or a whole value that is
+    empty, `none` or `0`, counts as the empty set, on either side; inside a list every
+    member counts, so `messageConversationExpansion,none` is not
+    `messageConversationExpansion` (PR 9.8 made this strict; before, the add check dropped
+    `none` and `0` from a list too): an add sent with no `additionalDataOptions` echoed
     `"0"`, a string (Observed, PR 10.2), and `exportReport` echoed `additionalOptions:
     none` (Observed, PR 2.5). An add sent with `messageConversationExpansion` echoed it,
     and `itemsToInclude` echoed `searchHits` (Observed, PR 10.2);
@@ -7525,7 +7537,9 @@ pending its live check).**
   any request; the size compared with and without the flag, and an estimate without
   `unindexedItemsSize`; the recheck's `VolumeUnchecked`, `TooLarge` and `SearchChanged`;
   the low-default warning only where the default limit applies; the echo accepted as a set
-  and with `unknownFutureValue`, and refused otherwise, with nothing downloaded.
+  and with `unknownFutureValue` as unverified, downloading the report part only (exit 4,
+  `ItemsNotDownloaded`), and refused otherwise, `exportLocation` and a `none` member
+  included, with nothing downloaded.
 - Live check, not done: the list under "Live check" in section 3.5, recorded in
   `docs/api-notes.md` as ratios and shapes only.
 

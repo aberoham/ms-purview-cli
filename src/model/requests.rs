@@ -230,9 +230,13 @@ impl Serialize for SearchHits {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ResponsiveLocations;
 
+impl ResponsiveLocations {
+    pub const VALUE: &'static str = "responsiveLocations";
+}
+
 impl Serialize for ResponsiveLocations {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str("responsiveLocations")
+        serializer.serialize_str(Self::VALUE)
     }
 }
 

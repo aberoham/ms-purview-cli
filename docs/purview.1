@@ -2097,12 +2097,27 @@ low;
 .Fl -max-items
 replaces it.
 After the export, its operation must echo the
-.Li exportCriteria
+.Li exportCriteria ,
+.Li exportLocation
 and
 .Li additionalOptions
-sent, each compared as a set, or the command exits 1 with
+sent, each compared as a set that keeps every member, or the command exits 1
+with
 .Li UnexpectedLocation
 and downloads nothing.
+An
+.Li additionalOptions
+that reads back with
+.Li unknownFutureValue
+in place of values sent cannot show which options ran: the command downloads
+the report part only, exits 4 with
+.Li ItemsNotDownloaded
+and the
+.Cm download
+command, and sets
+.Li optionsEcho
+to
+.Li unverified .
 .It Fl -advanced-indexing
 Add
 .Li advancedIndexing

@@ -2388,11 +2388,18 @@ impl Setup {
     /// an unindexed size, and the operation echoes `criteria` and
     /// `additional`.
     async fn ready_partial(&self, criteria: Value, additional: Value) {
+        self.ready_echo(criteria, json!("responsiveLocations"), additional)
+            .await;
+    }
+
+    /// `ready_partial` with the `exportLocation` echoed too.
+    async fn ready_echo(&self, criteria: Value, location: Value, additional: Value) {
         self.preflight(json!({"value": []}), estimate_with(GIB, Some(GIB)))
             .await;
         self.accept().await;
         let mut record = self.succeeded();
         record["exportCriteria"] = criteria;
+        record["exportLocation"] = location;
         record["additionalOptions"] = additional;
         self.get(&operation_path(), record).await;
         self.serve().await;
@@ -2598,6 +2605,7 @@ async fn the_recheck_compares_the_unindexed_size_too() {
 #[tokio::test]
 async fn an_export_of_partially_indexed_items_must_echo_what_was_sent() {
     let sent_criteria = json!("searchHits,partiallyIndexed");
+    let location = json!("responsiveLocations");
     let sent_options = json!("teamsAndYammerConversations,includeReport,advancedIndexing");
     let flags = [
         "--json",
@@ -2605,22 +2613,22 @@ async fn an_export_of_partially_indexed_items_must_echo_what_was_sent() {
         "--include-partially-indexed",
         "--advanced-indexing",
     ];
-    for (criteria, additional) in [
-        (sent_criteria.clone(), sent_options.clone()),
+    for (criteria, echoed_location, additional) in [
+        (
+            sent_criteria.clone(),
+            location.clone(),
+            sent_options.clone(),
+        ),
         // Another order and spacing is the same set.
         (
             json!("partiallyIndexed, searchHits"),
+            json!(" responsiveLocations"),
             json!("advancedIndexing,includeReport,teamsAndYammerConversations"),
-        ),
-        // Values read without the Prefer header (Derived from the Docs).
-        (
-            sent_criteria.clone(),
-            json!("teamsAndYammerConversations,unknownFutureValue"),
         ),
     ] {
         let setup = Setup::new().await;
         setup
-            .ready_partial(criteria.clone(), additional.clone())
+            .ready_echo(criteria.clone(), echoed_location, additional.clone())
             .await;
         let run = setup.run(&flags).await;
         assert_eq!(
@@ -2632,23 +2640,47 @@ async fn an_export_of_partially_indexed_items_must_echo_what_was_sent() {
         let body = setup.post_body().await;
         assert_eq!(body["exportCriteria"], sent_criteria);
         assert_eq!(body["additionalOptions"], sent_options);
+        assert_eq!(run.json()["results"]["result"]["optionsEcho"], "verified");
         assert_eq!(setup.downloads().await.len(), 2);
     }
-    for (criteria, additional) in [
-        (json!("searchHits"), sent_options.clone()),
-        (Value::Null, sent_options.clone()),
+    for (criteria, echoed_location, additional) in [
+        (json!("searchHits"), location.clone(), sent_options.clone()),
+        (Value::Null, location.clone(), sent_options.clone()),
+        (
+            json!("searchHits,partiallyIndexed,none"),
+            location.clone(),
+            sent_options.clone(),
+        ),
         (
             sent_criteria.clone(),
+            json!("allLocations"),
+            sent_options.clone(),
+        ),
+        (sent_criteria.clone(), Value::Null, sent_options.clone()),
+        (
+            sent_criteria.clone(),
+            location.clone(),
             json!("teamsAndYammerConversations,includeReport"),
         ),
-        (sent_criteria.clone(), json!(["includeReport"])),
+        (
+            sent_criteria.clone(),
+            location.clone(),
+            json!(["includeReport"]),
+        ),
     ] {
         let setup = Setup::new().await;
         setup
-            .ready_partial(criteria.clone(), additional.clone())
+            .ready_echo(
+                criteria.clone(),
+                echoed_location.clone(),
+                additional.clone(),
+            )
             .await;
         let run = setup.run(&flags).await;
-        assert_eq!(run.outcome.exit_code, 1, "{criteria} {additional}");
+        assert_eq!(
+            run.outcome.exit_code, 1,
+            "{criteria} {echoed_location} {additional}"
+        );
         let error = &run.json()["error"];
         assert_eq!(error["code"], "UnexpectedLocation", "{error}");
         assert!(
@@ -2664,6 +2696,46 @@ async fn an_export_of_partially_indexed_items_must_echo_what_was_sent() {
         .await;
     let run = setup.run(&["--json", "--yes"]).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert!(run.json()["results"]["result"].get("optionsEcho").is_none());
+}
+
+#[tokio::test]
+async fn an_echo_hidden_behind_unknown_future_value_downloads_the_report_part_only() {
+    // includeReport with or without advancedIndexing reads back the same,
+    // so which options the export ran with cannot be told.
+    for flags in [
+        &["--include-partially-indexed"][..],
+        &["--include-partially-indexed", "--advanced-indexing"][..],
+    ] {
+        let setup = Setup::new().await;
+        setup
+            .ready_partial(
+                json!("searchHits,partiallyIndexed"),
+                json!("teamsAndYammerConversations,unknownFutureValue"),
+            )
+            .await;
+        let mut argv = vec!["--json", "--yes", "--max-items", "1000"];
+        argv.extend_from_slice(flags);
+        let run = setup.run(&argv).await;
+        assert_eq!(run.outcome.exit_code, 4, "{flags:?} {}", run.stdout());
+        let document = run.json();
+        let reason = &document["outcome"]["reasons"][0];
+        assert_eq!(reason["code"], "ItemsNotDownloaded", "{document}");
+        let message = reason["message"].as_str().unwrap();
+        assert!(
+            message.contains("read back as unknownFutureValue"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("download {CASE} {OP}")),
+            "{message}"
+        );
+        let result = &document["results"]["result"];
+        assert_eq!(result["optionsEcho"], "unverified");
+        assert_eq!(result["items"]["itemsDownloaded"], false);
+        assert_eq!(setup.downloaded_keys().await, ["report"]);
+        assert!(!run.stdout().contains(CANARY));
+    }
 }
 
 /// The body sent with both flags and Teams context, keys sorted as the

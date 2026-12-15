@@ -1579,6 +1579,7 @@ impl WriteCommand for Report {
                 let options = self.export_options();
                 ExportEcho {
                     criteria: options.criteria(),
+                    location: ResponsiveLocations::VALUE,
                     additional: options.additional(),
                 }
             }),
@@ -1639,6 +1640,9 @@ impl WriteCommand for Report {
                     .map(|files| files.failed_locations_of(EvidenceOf::Report)),
                 "files": finished.files,
         });
+        if let Some(echo) = finished.options_echo {
+            result["optionsEcho"] = json!(echo.as_str());
+        }
         if let Some(items) = finished.items.take() {
             let complete = items["itemsDownloaded"] == true
                 && every_file_downloaded(&finished.record, &finished.files);

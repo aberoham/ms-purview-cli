@@ -1495,6 +1495,16 @@ mod tests {
             Some(&json!("searchHits,partiallyIndexed")),
             Some(&json!("messageConversationExpansion,linkedFiles"))
         ));
+        // `none` or `0` inside a list is a value of its own, not nothing.
+        assert!(!on.echoed(
+            Some(&json!("searchHits,partiallyIndexed")),
+            Some(&json!("messageConversationExpansion,none"))
+        ));
+        assert!(!on.echoed(
+            Some(&json!("searchHits,partiallyIndexed,0")),
+            Some(&json!("messageConversationExpansion"))
+        ));
+        assert!(!off.echoed(Some(&json!("searchHits,")), None));
     }
 
     #[test]

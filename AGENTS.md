@@ -532,9 +532,15 @@ run with `python3`.
   `LOW_DEFAULT_WARNING`; and `ActionRun::export_echo`
   (`action::ExportEcho`) makes `after_send` refuse with
   `UnexpectedLocation`, before any download, an operation whose
-  `exportCriteria` or `additionalOptions` is not the set sent, accepting
-  only `unknownFutureValue` in place of the values Graph hides without
-  `Prefer: include-unknown-enum-members` (Derived from the Docs).
+  `exportCriteria`, `exportLocation` or `additionalOptions` is not the set
+  sent (`wire::option_set` keeps every member of a list, `none` and `0`
+  included; only a whole value `none`, `0` or empty is the empty set). An
+  `additionalOptions` with `unknownFutureValue` in place of the values Graph
+  hides without `Prefer: include-unknown-enum-members` (Derived from the
+  Docs) is `Echo::Unverified`: the gate becomes
+  `ItemsGate::options_unverified`, so only the report part is downloaded
+  and other parts give `ItemsNotDownloaded`; the result's `optionsEcho`
+  says which.
   `commands/parse.rs` is `parse locations|failures|coverage|
   summary|items|profile`, local (`coverage` reads several estimates of one
   query through `report::estimate::coverage`, where only a row with the status `Succeeded`, in a run whose collection

@@ -1279,6 +1279,19 @@ The grant covers a reviewed pull request from a branch of this repository
 only. It does not cover a pull request from a fork, a push to `main`, a
 tag or a release.
 
+## Build directories and disk space
+
+A target directory with debug and test builds takes gigabytes, and every
+worktree has its own. Remove them as soon as they are not needed:
+
+- A worktree made for a pull request runs `cargo clean` as its last step,
+  once its commits are made and its checks have passed, and before its
+  final report. A builder resumed later rebuilds what it needs.
+- The checkout that keeps a release binary for live checks removes only
+  its debug and test builds, with `cargo clean --profile dev`.
+- Once a pull request is merged or closed, remove its worktree with
+  `git worktree remove`, which removes its target directory too.
+
 ## Verification
 
 Run these through rustup, so `rust-toolchain.toml` picks the same Rust

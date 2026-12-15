@@ -66,8 +66,9 @@
 .Ar HOLD | Fl -hold-id Ar ID
 .Nm
 .Cm hold create
-.Fl -person Ar ADDRESS
+.Fl -person Ar ADDRESS | Fl -team Ar TEAM | Fl -site Ar URL
 .No ...
+.Op Fl -with-onedrive
 .Op Fl -name Ar NAME
 .Op Fl -description Ar TEXT
 .Op Fl -requester Ar TEXT
@@ -86,7 +87,7 @@
 .Nm
 .Cm hold source add
 .Fl -hold-id Ar ID
-.Fl -person Ar ADDRESS
+.Fl -person Ar ADDRESS Oo Fl -onedrive Oc | Fl -team Ar TEAM | Fl -site Ar URL
 .Op Fl -expect-digest Ar SHA256
 .Ar CASE
 .Nm
@@ -429,8 +430,8 @@ one request that deletes one hold policy
 .Nm
 places a hold only through
 .Cm hold create ,
-which adds each requested mailbox under the one approved plan, and adds a
-mailbox to an existing hold only through
+which adds each requested source under the one approved plan, and adds a
+source to an existing hold only through
 .Cm hold source add ,
 and releases a hold only through
 .Cm hold release ,
@@ -937,15 +938,53 @@ up to 24 hours to apply (Docs).
 .It Cm hold create Ar CASE
 Place one preservation hold policy in the active
 .Ar CASE ,
-then add each
+then add each named source to it, one POST each, under one approval: each
 .Fl -person Ns 's
-mailbox to it, one POST each, under one approval.
-Each address is looked up in the directory as for
+mailbox, with
+.Fl -with-onedrive
+their OneDrive too
+.Pq from Li mySite ,
+each
+.Fl -team Ns 's
+group mailbox, and each
+.Fl -site .
+Mailboxes, the person's or the team's, go to the hold's user sources with
+their address; OneDrives and sites go to its site sources as
+.Li {"site": {"webUrl": ...}} ,
+the shape of the
+.Dq Create siteSource
+example (Docs).
+In field use Graph accepted a site, a OneDrive and a team's group mailbox on a
+hold in these forms and read each back present; whether each source reaches
+applied, and how a query hold applies to a site, is not yet checked.
+The plan warns of it, and the result exits 4 when a source does not read
+present.
+Each address and team is looked up in the directory as for
 .Cm search create ;
 an address that names no user is refused by its position, and a hold on an
 inactive mailbox is placed in the Purview portal.
-Sites, OneDrives and teams are not offered.
-Without query flags the hold keeps all content in the mailboxes, including
+A
+.Fl -site
+is checked for its form only, and must name a site's root:
+.Li https://<host> ,
+or
+.Li /sites/<name>
+or
+.Li /teams/<name>
+below it; a subsite, or a site under another managed path, is refused
+.Pq Li SourceRefused ,
+since a hold on a subsite is placed on its parent site (Docs).
+A hold whose site source reads back with a URL that is neither a site's root
+nor a OneDrive has no established scope.
+A
+.Fl -team
+needs at least one
+.Fl -site ,
+since the team's files are in its SharePoint site; the tool does not check
+that the site is the team's.
+At least one source of any kind is needed: a site alone holds that site and
+nothing else.
+Without query flags the hold keeps all content in its sources, including
 items users delete, until it is released.
 With them it keeps what the query matches: the query is parsed as for
 .Cm search create ,
@@ -959,6 +998,32 @@ Microsoft clears content that does not match every seven to fourteen days,
 except in a location where more than five holds apply, and always keeps
 partially indexed items.
 A query that relies on keywords gets a stronger warning.
+A hold with a
+.Fl -site
+or
+.Fl -with-onedrive
+source takes only
+.Fl -term
+and
+.Fl -kql :
+.Fl -participant ,
+.Fl -exclude-from ,
+.Fl -kind ,
+.Fl -since
+and
+.Fl -until
+build mail-only restrictions, which do not select files, and are refused, and
+so are
+.Li date>=
+and
+.Li date<=
+in
+.Fl -kql
+.Pq Li HoldQueryRefused ,
+until a live comparison shows that each selects files.
+Such a plan warns that mail-only restrictions in
+.Fl -kql
+keep no file.
 .Pp
 The case's hold list is read to its last page first; a hold in the case with
 the name is refused
@@ -998,7 +1063,8 @@ After approval the case, its hold list and each person are read again before
 the create is sent: a hold in the case that has the name by then is
 .Li HoldNameInUse ;
 a case no longer active, a hold list that cannot be read in full, or a person
-the directory no longer gives with the planned id and address is
+or team the directory no longer gives with the planned id, address and
+OneDrive is
 .Li HoldChanged .
 .Pp
 The hold id is taken from the create's answer, never from its
@@ -1027,7 +1093,7 @@ read, with
 .Pq the Cm hold get No command, as the signed-in account
 and one
 .Li sourceOutcomes
-entry per mailbox
+entry per source
 .Pq Li source , sent , status , code , readBack , holdStatus ,
 with
 .Li holdStatus
@@ -1066,7 +1132,7 @@ With
 cannot add to the hold, since it works only from that list: when the hold
 reads enabled and no
 .Li QueryChanged
-is given, a missing mailbox is added in the Purview portal; with
+is given, a missing source is added in the Purview portal; with
 .Li QueryChanged ,
 the release rule below applies.
 A hold may take up to 24 hours to apply;
@@ -1109,7 +1175,7 @@ shows holding no source may be removed in the Purview portal without a
 replacement.
 The result advises
 .Cm hold source add
-only when a complete read shows a listed mailbox absent from an enabled hold
+only when a complete read shows a listed source absent from an enabled hold
 that still holds its list and query.
 This is a write command; see
 .Sx WRITE SAFETY .
@@ -1117,7 +1183,17 @@ Approval at a terminal needs the case's display name typed.
 Accepts:
 .Bl -tag -width Ds -compact
 .It Fl -person Ar ADDRESS
-Hold this person's mailbox; repeatable, at least one.
+Hold this person's mailbox; repeatable.
+.It Fl -team Ar TEAM
+Hold this team's group mailbox, by group object id or address; repeatable;
+needs a
+.Fl -site .
+.It Fl -with-onedrive
+Also hold each
+.Fl -person Ns 's
+OneDrive.
+.It Fl -site Ar URL
+Hold this SharePoint site, a site's root; repeatable.
 .It Fl -name Ar NAME
 The hold's display name.
 .It Fl -description Ar TEXT
@@ -1136,21 +1212,38 @@ and
 Send only if the plan's digest is this one.
 .El
 .It Cm hold source add Ar CASE
-Add the mailbox of
-.Fl -person Ar ADDRESS
-to the hold
+Add one source of the hold's list to the hold
 .Fl -hold-id Ar ID ,
-which matches an id only.
+which matches an id only: the mailbox of
+.Fl -person Ar ADDRESS ,
+with
+.Fl -onedrive
+their OneDrive, the group mailbox of
+.Fl -team Ar TEAM ,
+or
+.Fl -site Ar URL ,
+which gets the form and site-root checks of
+.Cm hold create
+only.
 The hold must hold one hold list in its description
 .Pq else Li SourcesUnverified ,
 be enabled with the query its list records
 .Pq else Li HoldNotAddable ,
 and have a scope that can be established
 .Pq else Li HoldScopeUnverified .
-The person must be in the list with the same directory id and address, and a
-complete read must show the mailbox absent; a source present already, or one
-with the address but other included sources, is refused
+The person, OneDrive or team must be in the list with the same directory id
+and address or URL, a site with the same URL, and a complete read must show
+the source absent; a source present already, or one covered by a user source
+in another shape
+.Pq the address with other included sources, or the OneDrive as its Li siteWebUrl ,
+is refused
 .Pq Li SourceRefused .
+On a hold with a site or OneDrive source, a query holding
+.Li date>=
+or
+.Li date<=
+is refused
+.Pq Li HoldQueryRefused .
 The plan shows the hold's status,
 .Li isEnabled ,
 .Li errors ,
@@ -1172,7 +1265,8 @@ or
 changed, when any source's kind, id or scope fields
 .Pq address, included sources, site address
 changed or a source was added or removed, when the person's source no longer
-reads absent, or when the directory no longer gives the listed id and address.
+reads absent, or when the directory no longer gives the listed id and address
+or URL.
 The hold's
 .Li status ,
 .Li errors
@@ -1195,7 +1289,15 @@ Accepts:
 .It Fl -hold-id Ar ID
 The hold's id.
 .It Fl -person Ar ADDRESS
-The person whose mailbox to add.
+The person whose mailbox, or with
+.Fl -onedrive
+whose OneDrive, to add.
+.It Fl -onedrive
+Add the person's OneDrive instead of their mailbox.
+.It Fl -team Ar TEAM
+The team, by group object id or address, whose group mailbox to add.
+.It Fl -site Ar URL
+The site to add, a site's root.
 .It Fl -expect-digest Ar SHA256
 Send only if the plan's digest is this one.
 .El
@@ -1594,6 +1696,19 @@ Each address is looked up in the directory by
 then as a sign-in name, which needs the delegated permission
 .Li User.Read.All ;
 an alias is not looked up.
+The address, and the
+.Li mail
+the directory gives for the person or a team, must be ASCII with one
+.Li @ ,
+a local part of letters, digits and
+.Li .!#$&'*+=?^_`{|}~-
+and a domain of letters, digits,
+.Li -
+and
+.Li \&.
+with at least two labels and no leading, trailing or doubled dot in either
+part; another is refused
+.Pq Li SourceRefused .
 A disabled user whose record still has a mail address is found
 .Pq the lookup does not filter on Li accountEnabled , No Derived .
 A person whose account was deleted is not found, and the refusal says so.
@@ -1649,12 +1764,46 @@ OneDrive, as a
 .Li siteSource
 whose URL is read from the user's
 .Li mySite ;
-a person without one is refused.
+a person without one, or whose
+.Li mySite
+is not
+.Li https://<host>/personal/<name>
+under the
+.Fl -site
+rule, is refused.
 .It Fl -site Ar URL
 Repeatable.
 Also search this SharePoint site, an
 .Li https
-URL with no user information, port, query, or fragment.
+URL of one allowed form, checked as given and never trimmed:
+.Li https://
+in any case, a host of ASCII letters, digits,
+.Li -
+and
+.Li \&.
+with no empty label and a last label that is not all digits, then path
+segments of ASCII letters, digits,
+.Li - , \&. , _
+and
+.Li ~
+only, with no
+.Li \&.
+or
+.Li \&..
+segment and no empty segment except one final
+.Li / .
+A port, user information,
+.Li % ,
+query, fragment, white space, control character or any other character is
+refused, and so is a URL that does not read back unchanged: one whose host
+URL parsing reads as an IP address, or one with a token-shaped segment that
+a plan would show redacted.
+The URL is sent, listed and shown in the plan as written, with the host in
+lower case and a final
+.Li /
+removed.
+The same rule applies to every
+.Fl -site .
 Needs at least one
 .Fl -person
 or
@@ -3626,6 +3775,20 @@ or
 .Fl -only-copilot .
 The built query passes through the same parser as
 .Fl -kql .
+.Cm search create
+and
+.Cm hold create
+refuse a value of any of these flags, or the built query, that a plan would
+not show as it is sent: a token-shaped word, which the plan shows redacted,
+or a non-breaking or other special space, which it shows as a plain space.
+The refusal names the flag and its position, never the value.
+A web address in a query is refused too, since the plan would show it
+redacted.
+Names and descriptions sent, from a flag or rendered from the
+.Cm naming
+settings, are refused for a token-shaped word or a special space, but may
+hold a web address: the plan shows it with its query redacted, and the
+request sends it as typed.
 .Bl -tag -width Ds
 .It Fl -term Ar TEXT
 Repeatable.
@@ -3909,8 +4072,8 @@ and
 .Nm
 places a hold only through
 .Cm hold create ,
-which adds each requested mailbox under the one approved plan, and adds a
-mailbox to an existing hold only through
+which adds each requested source under the one approved plan, and adds a
+source to an existing hold only through
 .Cm hold source add ,
 and releases a hold only through
 .Cm hold release ,
@@ -5619,7 +5782,8 @@ deleting or reopening cases are not supported;
 .Cm hold create
 and
 .Cm hold source add
-place holds on named people's mailboxes only,
+place holds on named sources only
+.Pq people's mailboxes and OneDrives, teams' group mailboxes, sites ,
 .Cm hold release
 releases one named hold policy,
 .Cm review-set create

@@ -21,63 +21,154 @@ pub const LIST_END: &str = "]]";
 /// What marks text as holding a list, of any version.
 const MARKER: &str = "[[purview-sources";
 
-/// A SharePoint site or OneDrive URL in the one form the tool compares:
-/// `https`, a lower-case host, the path as `url` encodes it with any
-/// trailing `/` removed, and no user information, port, query or fragment.
+/// A SharePoint site or OneDrive URL in the one form the tool compares and
+/// sends: `https://`, a lower-case host, and the path as written with any
+/// trailing `/` removed (a host alone keeps `/`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteUrl(String);
 
+/// The form a site URL must have, for the refusals that name the flag.
+pub const SITE_FORM_TEXT: &str = "https:// and a host of letters, digits, '-' and '.', then \
+     path segments of letters, digits, '-', '.', '_' and '~' only, with no '.' or '..' \
+     segment, no empty segment but a final '/', no port, '%', query or fragment, and nothing \
+     a plan would show differently, such as a token-shaped segment";
+
+/// Whether `host` is a host name the allowlist accepts: labels of ASCII
+/// letters, digits and `-`, none empty, the last not all digits (so that
+/// no IP address passes).
+fn allowed_host(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.iter().all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) && labels
+        .last()
+        .is_some_and(|last| !last.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `segment` is a path segment the allowlist accepts: one or more
+/// of RFC 3986's unreserved characters, and not `.` or `..`.
+fn allowed_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+}
+
+/// Whether `canonical` is one URL whose every reading is the same text:
+/// `url` parses it with a domain host (not, say, `0xc0000201`, which it
+/// reads as an IPv4 address) and serialises it unchanged, and the
+/// Redactor's URL display, which every plan and record goes through,
+/// changes nothing (a path segment shaped like a token, such as
+/// `eyJa.b.c`, would be shown as redacted while the URL was sent).
+/// Secrets registered after sign-in cannot be checked here; output still
+/// redacts them.
+fn shown_as_sent(canonical: &str) -> bool {
+    let Ok(url) = url::Url::parse(canonical) else {
+        return false;
+    };
+    matches!(url.host(), Some(url::Host::Domain(_)))
+        && url.as_str() == canonical
+        && shown_unchanged(canonical)
+}
+
+/// Whether the display every plan, record and preflight uses
+/// (`redact::shown`, with a fresh Redactor) leaves `text` unchanged.
+fn shown_unchanged(text: &str) -> bool {
+    crate::redact::shown(text, &crate::redact::Redactor::new()) == text
+}
+
 impl SiteUrl {
-    /// A URL from the command line: also refused when it holds white
-    /// space, a control character, `;`, `[` or `]`, so that it can be
-    /// written into the intended list as typed.
+    /// A URL from the command line or the list, in the allowed form, or
+    /// `None`. The check is an allowlist on the text as written, before
+    /// any URL parsing: `https://` in any case, a host that
+    /// `allowed_host` accepts, then path segments that `allowed_segment`
+    /// accepts, with one trailing `/` allowed. No port, user
+    /// information, percent-escape, query, fragment or other character
+    /// passes, so what is sent, written into a list and shown in a plan
+    /// is the same text. SharePoint site and OneDrive URLs are ASCII
+    /// slugs of this form (Observed on one tenant's team site and
+    /// OneDrive; Assumption beyond), and one of another form is refused,
+    /// as is one that `shown_as_sent` refuses.
     pub fn parse(text: &str) -> Option<Self> {
-        // A port, even the default one that URL parsing drops, is refused
-        // as typed.
         let scheme = "https://";
-        let authority = text
+        let rest = text
             .get(..scheme.len())
             .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
-            .map(|_| text[scheme.len()..].split('/').next().unwrap_or_default());
-        if authority.is_some_and(|authority| authority.contains(':')) {
+            .map(|_| &text[scheme.len()..])?;
+        let (host, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
+        if !allowed_host(host) {
             return None;
         }
-        if text
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ';' | '[' | ']'))
-        {
+        let path = path.strip_suffix('/').unwrap_or(path);
+        if !path.is_empty() && !path[1..].split('/').all(allowed_segment) {
             return None;
         }
-        if text.contains(['?', '#']) {
-            return None;
-        }
-        Self::from_graph(text)
+        let path = if path.is_empty() { "/" } else { path };
+        let canonical = format!("https://{}{path}", host.to_ascii_lowercase());
+        shown_as_sent(&canonical).then_some(Self(canonical))
     }
 
-    /// A URL as Graph gives it (a `webUrl` or a user's `mySite`), in the
-    /// same form; `None` when it is not of the allowed form.
+    /// A URL as Graph gives it (a `webUrl`, a `siteWebUrl` or a user's
+    /// `mySite`), by the same allowlist as `parse`, and shown unchanged as
+    /// given; one that fails either leaves the source unestablished.
     pub fn from_graph(text: &str) -> Option<Self> {
-        let url = url::Url::parse(text.trim()).ok()?;
-        if url.scheme() != "https"
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.port().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return None;
-        }
-        let host = match url.host()? {
-            url::Host::Domain(host) => host.to_ascii_lowercase(),
-            _ => return None,
+        // The raw value is kept and shown too (a hold's scope, a release's
+        // preflight), so it must also be shown exactly as Graph gave it:
+        // `/sites/groups/` reads as a group directory path, whose last,
+        // empty segment the display withholds. A root site's `webUrl` is
+        // documented without its final `/` (Docs), which the display adds,
+        // so a host alone is compared with that `/` added; the raw value
+        // is kept as Graph gave it.
+        let url = Self::parse(text)?;
+        let host_alone = url.path() == "/" && !text["https://".len()..].contains('/');
+        let shown = if host_alone {
+            format!("{text}/")
+        } else {
+            text.to_owned()
         };
-        let path = url.path().trim_end_matches('/');
-        let canonical = format!("https://{host}{path}");
-        // The list is split on `; ` and ends at `]]`.
-        if canonical.contains([';', '[', ']']) || canonical.chars().any(char::is_whitespace) {
-            return None;
+        shown_unchanged(&shown).then_some(url)
+    }
+
+    /// Whether the URL is a OneDrive's: a path of exactly `/personal/`
+    /// (ignoring ASCII case, as `same` does) and one segment (Observed on one user's `mySite`; Docs and
+    /// Assumption beyond).
+    pub fn is_onedrive(&self) -> bool {
+        let rest = &self.0["https://".len()..];
+        let path = rest.find('/').map_or("", |at| &rest[at..]);
+        let prefix = "/personal/";
+        path.get(..prefix.len())
+            .filter(|found| found.eq_ignore_ascii_case(prefix))
+            .map(|_| &path[prefix.len()..])
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+    }
+
+    /// Whether the URL names a site's root, as a hold's site source must
+    /// (`docs/SPEC.md` section 3.5): a path that is empty or exactly two
+    /// segments whose first is `sites` or `teams` (ignoring ASCII case).
+    /// A `SiteUrl` holds no percent escape, so each `/` is a segment
+    /// boundary. A subsite is refused because a hold on one is placed on
+    /// its parent site (Docs), so the plan, or a hold's scope read back,
+    /// would name a narrower location than the one held.
+    pub fn is_site_root(&self) -> bool {
+        let segments: Vec<&str> = self.path().split('/').skip(1).collect();
+        match segments.as_slice() {
+            [""] => true,
+            [first, _] => {
+                first.eq_ignore_ascii_case("sites") || first.eq_ignore_ascii_case("teams")
+            }
+            _ => false,
         }
-        Some(Self(canonical))
+    }
+
+    /// The path, `/` for a host alone.
+    pub fn path(&self) -> &str {
+        let rest = &self.0["https://".len()..];
+        &rest[rest.find('/').unwrap_or(rest.len())..]
     }
 
     pub fn as_str(&self) -> &str {
@@ -166,7 +257,7 @@ impl Intended {
             }),
             ["onedrive", id, url] => Some(Self::OneDrive {
                 id: object_id(id)?,
-                url: SiteUrl::parse(url)?,
+                url: SiteUrl::parse(url).filter(SiteUrl::is_onedrive)?,
             }),
             ["site", url] => Some(Self::Site {
                 url: SiteUrl::parse(url)?,
@@ -183,6 +274,24 @@ impl Intended {
             | (Self::Team { id: a, .. }, Self::Team { id: b, .. }) => a == b,
             (Self::Mailbox { .. }, _) | (_, Self::Mailbox { .. }) => false,
             _ => self.url().zip(other.url()).is_some_and(|(a, b)| a.same(b)),
+        }
+    }
+
+    /// Whether this entry and `other` are mailbox or team entries giving
+    /// one address, ignoring ASCII case: a user source is matched by its
+    /// address too, so such a list would read one source as both present
+    /// and absent.
+    pub fn same_mail(&self, other: &Intended) -> bool {
+        self.mail()
+            .zip(other.mail())
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
+
+    /// The address of a mailbox or team entry.
+    pub(crate) fn mail(&self) -> Option<&str> {
+        match self {
+            Self::Mailbox { mail, .. } | Self::Team { mail, .. } => Some(mail),
+            Self::OneDrive { .. } | Self::Site { .. } => None,
         }
     }
 
@@ -212,12 +321,34 @@ pub fn object_id(text: &str) -> Option<String> {
         .map(|id| id.hyphenated().to_string())
 }
 
-/// A mail address the list can hold: a full address with no `;`, `[` or
-/// `]`.
+/// A mail address the tool may place or list: a full address that
+/// `usable_address` accepts, so that nothing is placed that a hold's
+/// read-back would refuse.
 pub fn mail_address(text: &str) -> Option<String> {
     let text = text.trim();
-    (crate::kql::classify::is_full_address(text) && !text.contains([';', '[', ']']))
-        .then(|| text.to_owned())
+    (crate::kql::classify::is_full_address(text) && usable_address(text)).then(|| text.to_owned())
+}
+
+/// Whether `email` is a mailbox address of the allowed form: ASCII only,
+/// one `@`, a local part of letters, digits and
+/// ``.!#$&'*+=?^_`{|}~-`` (so no `/`, `%` or `:`), and a domain of
+/// letters, digits, `-` and `.` with at least two labels; neither part has
+/// a leading, trailing or doubled dot. An address the Redactor would
+/// change, such as one shaped like a token, is refused too, so that a plan
+/// shows the address it sends.
+pub fn usable_address(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    let parts = |text: &str, allowed: &dyn Fn(u8) -> bool| {
+        text.split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(allowed))
+    };
+    parts(local, &|b| {
+        b.is_ascii_alphanumeric() || b"!#$&'*+=?^_`{|}~-".contains(&b)
+    }) && domain.contains('.')
+        && parts(domain, &|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !crate::redact::Redactor::new().recognises(email)
 }
 
 /// The sources a search is meant to have, in the order they are sent:
@@ -228,16 +359,18 @@ pub struct IntendedList(Vec<Intended>);
 impl IntendedList {
     /// The list in send order. `None` when it holds no mailbox, since a
     /// search with sites alone still searches every mailbox (Observed,
-    /// PR 7.0), or when two entries name one source.
+    /// PR 7.0), or when two entries name one source or give one address
+    /// (`Intended::same_mail`), the hold list's rule.
     pub fn new(mut sources: Vec<Intended>) -> Option<Self> {
         sources.sort_by_key(Intended::rank);
         let has_mailbox = sources
             .iter()
             .any(|source| matches!(source, Intended::Mailbox { .. } | Intended::Team { .. }));
-        let repeated = sources
-            .iter()
-            .enumerate()
-            .any(|(index, a)| sources[index + 1..].iter().any(|b| a.same(b)));
+        let repeated = sources.iter().enumerate().any(|(index, a)| {
+            sources[index + 1..]
+                .iter()
+                .any(|b| a.same(b) || a.same_mail(b))
+        });
         (has_mailbox && !repeated).then_some(Self(sources))
     }
 
@@ -322,7 +455,8 @@ pub fn find(description: Option<&str>) -> Found {
     };
     let sources: Option<Vec<Intended>> = entries.split("; ").map(Intended::decode).collect();
     match sources.and_then(IntendedList::new) {
-        // Only the list's own form is accepted: entries in send order.
+        // Only the list's own form is accepted: entries in send order, each
+        // as the tool writes it.
         Some(list) if list.render() == format!("{LIST_START} {entries}{LIST_END}") => {
             Found::One(list)
         }
@@ -459,6 +593,29 @@ pub fn user_source_present(id: &str, items: &[Value]) -> bool {
         .any(|item| matches!(present(item).0, Present::User { id: Some(found), .. } if found == id))
 }
 
+/// Whether a source in `items` could be `intended` but cannot be read to
+/// tell, so that `intended` is neither present nor absent: an entry that
+/// is not an object, or has no `@odata.type` or one of another type (it
+/// may name any source); a site source whose URL `SiteUrl::from_graph`
+/// refuses, for a listed OneDrive or site; a user source with no readable
+/// id, or the listed user's with no readable `includedSources`, for a
+/// listed mailbox or team.
+pub fn unreadable_for(intended: &Intended, items: &[Value]) -> bool {
+    items.iter().any(|item| match (intended, present(item).0) {
+        (_, Present::Other) => true,
+        (Intended::OneDrive { .. } | Intended::Site { .. }, Present::Site { url }) => url.is_none(),
+        (
+            Intended::Mailbox { id, .. } | Intended::Team { id, .. },
+            Present::User {
+                id: found,
+                included,
+                ..
+            },
+        ) => found.is_none() || (found.as_deref() == Some(id.as_str()) && included.is_none()),
+        _ => false,
+    })
+}
+
 /// Whether `intended` is among `items`, by the same rule as `differences`.
 pub fn is_present(intended: &Intended, items: &[Value]) -> bool {
     items.iter().any(|item| matches(intended, &present(item).0))
@@ -516,31 +673,305 @@ mod tests {
             "https://contoso.sharepoint.example/sites/Orders"
         );
         assert!(a.same(&site("https://contoso.sharepoint.example/sites/orders")));
-        for bad in [
-            "http://contoso.sharepoint.example/sites/a",
-            "https://user@contoso.sharepoint.example/sites/a",
-            "https://contoso.sharepoint.example:8443/sites/a",
-            "https://contoso.sharepoint.example:443/sites/a",
-            "HTTPS://contoso.sharepoint.example:443/sites/a",
-            "https://contoso.sharepoint.example/sites/a?x=1",
-            "https://contoso.sharepoint.example/sites/a#b",
-            "https://contoso.sharepoint.example/sites/a b",
-            "https://contoso.sharepoint.example/sites/a;b",
-            "https://contoso.sharepoint.example/sites/]]",
-            "contoso.sharepoint.example/sites/a",
-        ] {
-            assert!(SiteUrl::parse(bad).is_none(), "{bad}");
-        }
-        // An address literal is not a site; joined so the lint passes.
-        let literal = ["https", ":", "/", "/192.0.2.1/sites/a"].concat();
-        assert!(SiteUrl::parse(&literal).is_none());
-        // Graph's own form may hold a space, which is encoded.
         assert_eq!(
-            SiteUrl::from_graph("https://contoso.sharepoint.example/sites/a b/")
+            SiteUrl::parse("HTTPS://contoso.sharepoint.example/sites/a")
                 .unwrap()
                 .as_str(),
-            "https://contoso.sharepoint.example/sites/a%20b"
+            "https://contoso.sharepoint.example/sites/a"
         );
+        // A host alone keeps its `/`, with or without one written.
+        for root in [
+            "https://contoso.sharepoint.example",
+            "https://contoso.sharepoint.example/",
+        ] {
+            assert_eq!(site(root).as_str(), "https://contoso.sharepoint.example/");
+            assert_eq!(site(root).path(), "/");
+        }
+        // Every unreserved character is kept as written, dots inside a
+        // segment included.
+        for good in ["/sites/a.b", "/sites/...", "/sites/.a", "/sites/A-z_0~9"] {
+            let text = format!("https://contoso.sharepoint.example{good}");
+            assert_eq!(site(&text).as_str(), text, "{text}");
+            assert_eq!(SiteUrl::from_graph(&text), SiteUrl::parse(&text));
+        }
+    }
+
+    #[test]
+    fn anything_outside_the_allowlist_is_refused_by_both_readers() {
+        let host = "contoso.sharepoint.example";
+        // Joined from pieces, so that this file passes the public-data lint.
+        let scheme = ["https", "://"].concat();
+        let mut bad: Vec<String> = [
+            "http://contoso.sharepoint.example/sites/a",
+            "contoso.sharepoint.example/sites/a",
+            "https://",
+            &["https:", "///sites/a"].concat(),
+            "https:/contoso.sharepoint.example/sites/a",
+            "https://contoso.sharepoint.example\\sites\\a",
+        ]
+        .iter()
+        .map(|text| (*text).to_owned())
+        .collect();
+        for tail in [
+            // Ports, user information and other hosts.
+            ":8443/sites/a",
+            ":443/sites/a",
+            ":/sites/a",
+            "./sites/a",
+            "../sites/a",
+            "-x..y/sites/a",
+            // Queries, fragments and characters outside the unreserved set.
+            "/sites/a?x=1",
+            "/sites/a#b",
+            "/sites/a b",
+            "/sites/a;b",
+            "/sites/]]",
+            "/sites/a\\b",
+            "/sites/a:b",
+            "/sites/a@b",
+            "/sites/a+b",
+            "/sites/caf\u{e9}",
+            // Percent escapes of any kind.
+            "/sites/%6Frders",
+            "/sites/a%20b",
+            "/sites/a%2Fb",
+            "/sites/a%2eb",
+            "/sites/a%",
+            "/sites/a%zz",
+            // Dot segments and empty segments.
+            "/sites/a/.",
+            "/sites/a/..",
+            "/sites/a/../",
+            "/./sites/a",
+            "//sites/a",
+            "/sites//a",
+            "/sites/a//",
+            "//",
+        ] {
+            bad.push(format!("{scheme}{host}{tail}"));
+        }
+        for prefix in ["@", "alex@", ":@", "\t/"] {
+            bad.push(format!("{scheme}{prefix}{host}/sites/a"));
+        }
+        // An address literal is not a site.
+        bad.push(format!("{scheme}192.0.2.1/sites/a"));
+        bad.push(format!("{scheme}[2001:db8::1]/sites/a"));
+        // Hidden characters, anywhere, and white space at either end: the
+        // text is checked as given, never trimmed.
+        for hidden in [
+            "\t", "\n", "\r", "\u{0}", "\u{7f}", "\u{200b}", "\u{2028}", "\u{85}", " ",
+        ] {
+            bad.push(format!("{scheme}{host}/personal/.{hidden}./sam"));
+            bad.push(format!("{scheme}{host}/sites/a{hidden}"));
+            bad.push(format!("{hidden}{scheme}{host}/sites/a"));
+        }
+        for text in &bad {
+            assert!(SiteUrl::parse(text).is_none(), "{text:?}");
+            assert!(SiteUrl::from_graph(text).is_none(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_url_that_parses_or_shows_as_another_is_refused() {
+        // Joined from pieces, so that this file passes the public-data lint.
+        let scheme = ["https", "://"].concat();
+        let token = ["ey", "Jabc.def.ghi"].concat();
+        for bad in [
+            // `url` reads these hosts as IPv4 addresses.
+            format!("{scheme}0xc0000201/sites/a"),
+            format!("{scheme}0x7f.1/sites/a"),
+            format!("{scheme}1.0x2/sites/a"),
+            // A token-shaped part is shown redacted while it is sent.
+            format!("{scheme}contoso.sharepoint.example/sites/{token}"),
+            format!("{scheme}contoso.sharepoint.example/personal/{token}"),
+        ] {
+            assert!(SiteUrl::parse(&bad).is_none(), "{bad}");
+            assert!(SiteUrl::from_graph(&bad).is_none(), "{bad}");
+        }
+        // A host is sent in lower case, which is no longer token-shaped,
+        // so it is shown as sent.
+        let host = format!("{scheme}{token}.example/sites/a");
+        assert_eq!(site(&host).as_str(), host.to_ascii_lowercase());
+        // One dot short of a token, the same text passes.
+        let text = format!("{scheme}contoso.sharepoint.example/sites/eyJabc.def");
+        assert_eq!(site(&text).as_str(), text);
+    }
+
+    #[test]
+    fn an_unreadable_source_of_the_listed_kind_may_be_the_listed_one() {
+        let site = Intended::Site {
+            url: site("https://contoso.sharepoint.example/sites/orders"),
+        };
+        let mailbox = Intended::Mailbox {
+            id: ALEX.into(),
+            mail: "alex@contoso.example".into(),
+        };
+        let bad_site = json!({"@odata.type": "#microsoft.graph.security.siteSource",
+                              "site": {"webUrl": "not a url"}});
+        let bad_user = json!({"@odata.type": "#microsoft.graph.security.userSource",
+                              "email": "alex@contoso.example", "includedSources": "mailbox"});
+        let good_user = json!({"@odata.type": "#microsoft.graph.security.userSource",
+                               "id": SAM, "email": "sam@contoso.example",
+                               "includedSources": "mailbox"});
+        assert!(unreadable_for(&site, std::slice::from_ref(&bad_site)));
+        assert!(!unreadable_for(&mailbox, std::slice::from_ref(&bad_site)));
+        assert!(unreadable_for(&mailbox, std::slice::from_ref(&bad_user)));
+        assert!(!unreadable_for(&site, std::slice::from_ref(&bad_user)));
+        assert!(!unreadable_for(&mailbox, std::slice::from_ref(&good_user)));
+        // An entry of no known type may be any source.
+        let untyped =
+            json!({"site": {"webUrl": "https://contoso.sharepoint.example/sites/orders"}});
+        for other in [untyped, json!("x"), json!({"@odata.type": "#other"})] {
+            assert!(
+                unreadable_for(&site, std::slice::from_ref(&other)),
+                "{other}"
+            );
+            assert!(
+                unreadable_for(&mailbox, std::slice::from_ref(&other)),
+                "{other}"
+            );
+        }
+        // The listed user's source with no readable includedSources.
+        let mut unscoped = good_user.clone();
+        unscoped["id"] = json!(ALEX);
+        unscoped["includedSources"] = json!(null);
+        assert!(unreadable_for(&mailbox, std::slice::from_ref(&unscoped)));
+        unscoped["id"] = json!(SAM);
+        assert!(!unreadable_for(&mailbox, std::slice::from_ref(&unscoped)));
+    }
+
+    #[test]
+    fn two_entries_with_one_address_are_a_repeat() {
+        let alex = Intended::Mailbox {
+            id: ALEX.into(),
+            mail: "alex@contoso.example".into(),
+        };
+        let team = Intended::Team {
+            id: SAM.into(),
+            mail: "ALEX@contoso.example".into(),
+        };
+        let other = Intended::Mailbox {
+            id: SAM.into(),
+            mail: "Alex@Contoso.example".into(),
+        };
+        assert!(IntendedList::new(vec![alex.clone(), team]).is_none());
+        assert!(IntendedList::new(vec![alex.clone(), other]).is_none());
+        let sam = Intended::Mailbox {
+            id: SAM.into(),
+            mail: "sam@contoso.example".into(),
+        };
+        assert!(IntendedList::new(vec![alex, sam]).is_some());
+        let text = format!(
+            "[[purview-sources v1: mailbox {ALEX} alex@contoso.example; team {SAM} \
+             ALEX@contoso.example]]"
+        );
+        assert!(matches!(find(Some(&text)), Found::Malformed));
+    }
+
+    #[test]
+    fn a_site_root_is_the_host_or_one_site_or_team() {
+        let host = "https://contoso.sharepoint.example";
+        for (path, root) in [
+            ("/", true),
+            ("/sites/orders", true),
+            ("/Teams/orders/", true),
+            ("/sites", false),
+            ("/sites/orders/sub", false),
+            ("/other/orders", false),
+            ("/personal/alex", false),
+        ] {
+            assert_eq!(
+                site(&format!("{host}{path}")).is_site_root(),
+                root,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_graph_url_must_also_be_shown_as_graph_gave_it() {
+        let host = "https://contoso.sharepoint.example";
+        // `/sites/groups/` reads as a group directory path, whose final,
+        // empty segment the display withholds; its canonical form does not.
+        let raw = format!("{host}/sites/groups/");
+        assert!(SiteUrl::parse(&raw).is_some());
+        assert!(SiteUrl::from_graph(&raw).is_none());
+        let canonical = format!("{host}/sites/groups");
+        assert!(SiteUrl::from_graph(&canonical).is_some());
+        // A form the display rewrites is refused from Graph only.
+        for rewritten in [
+            "HTTPS://contoso.sharepoint.example/sites/a",
+            "HTTPS://contoso.sharepoint.example",
+        ] {
+            assert!(SiteUrl::parse(rewritten).is_some(), "{rewritten}");
+            assert!(SiteUrl::from_graph(rewritten).is_none(), "{rewritten}");
+        }
+        // A root site's webUrl, documented without its final `/`, is the
+        // host's root either way.
+        for root in [host.to_owned(), format!("{host}/")] {
+            let url = SiteUrl::from_graph(&root).unwrap();
+            assert_eq!(url.as_str(), format!("{host}/"), "{root}");
+            assert!(url.is_site_root(), "{root}");
+        }
+        let drive = "https://contoso-my.sharepoint.example/personal/alex/";
+        assert!(SiteUrl::from_graph(drive).is_some());
+    }
+
+    #[test]
+    fn an_address_is_placed_only_when_read_back_would_accept_it() {
+        for good in [
+            "alex@contoso.example",
+            "a.b+c_d-e@sub.contoso.example",
+            "o'neil@contoso.example",
+        ] {
+            assert_eq!(mail_address(good).as_deref(), Some(good));
+        }
+        let token = ["ey", "Jabc.def.ghi@contoso.example"].concat();
+        for bad in [
+            "alex@contoso..example",
+            ".@contoso.example",
+            ".alex@contoso.example",
+            "alex.@contoso.example",
+            "a..b@contoso.example",
+            "alex@.contoso.example",
+            "alex@contoso.example.",
+            "a/b@contoso.example",
+            "a%b@contoso.example",
+            "alex@contoso",
+            token.as_str(),
+        ] {
+            assert!(!usable_address(bad), "{bad}");
+            assert!(mail_address(bad).is_none(), "{bad}");
+        }
+        // A list entry holding such an address does not read.
+        assert!(Intended::decode(&format!("mailbox {ALEX} alex@contoso..example")).is_none());
+    }
+
+    #[test]
+    fn a_onedrive_url_is_one_segment_below_personal() {
+        let host = "https://contoso-my.sharepoint.example";
+        for good in [
+            "/personal/alex_contoso_example",
+            "/personal/alex/",
+            "/Personal/alex",
+            "/PERSONAL/alex",
+        ] {
+            assert!(site(&format!("{host}{good}")).is_onedrive(), "{good}");
+        }
+        for other in [
+            "/",
+            "/personal",
+            "/personal/a/b",
+            "/sites/alex",
+            "/Personal2/a",
+        ] {
+            let text = format!("{host}{other}");
+            assert!(!site(&text).is_onedrive(), "{text}");
+        }
+        // A list entry for a OneDrive must hold a OneDrive URL.
+        assert!(Intended::decode(&format!("onedrive {ALEX} {host}/personal/alex")).is_some());
+        assert!(Intended::decode(&format!("onedrive {ALEX} {host}/sites/alex")).is_none());
+        assert!(Intended::decode(&format!("onedrive {ALEX} {host}/")).is_none());
     }
 
     #[test]
@@ -677,5 +1108,28 @@ mod tests {
         let found = differences(&list, &odd);
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found.iter().all(|f| !f.contains("alex")), "{found:?}");
+    }
+
+    #[test]
+    fn a_search_list_with_a_url_outside_the_allowlist_is_malformed() {
+        // A URL of the form an earlier release accepted, or one not in the
+        // form the tool writes, makes the whole list malformed.
+        for url in [
+            "https://contoso.sharepoint.example/sites/a%C3%A9",
+            "https://contoso.sharepoint.example/sites/a%20b",
+            "https://contoso.sharepoint.example",
+            "https://Contoso.sharepoint.example/sites/a",
+            "https://contoso.sharepoint.example/sites/a/",
+        ] {
+            let description = format!(
+                "Search. {LIST_START} mailbox {ALEX} alex@contoso.example; site {url}{LIST_END}"
+            );
+            assert_eq!(find(Some(&description)), Found::Malformed, "{url}");
+        }
+        let description = format!(
+            "{LIST_START} mailbox {ALEX} alex@contoso.example; site \
+             https://contoso.sharepoint.example/{LIST_END}"
+        );
+        assert!(matches!(find(Some(&description)), Found::One(_)));
     }
 }

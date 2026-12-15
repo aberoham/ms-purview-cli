@@ -79,27 +79,69 @@ pub struct CreateHold<'a> {
     pub content_query: Option<&'a str>,
 }
 
-/// One source of a hold, as the "Create userSource" example sends it
-/// (Docs; Observed, PR 8.0a): `{"email", "includedSources": "mailbox"}`,
-/// with no `@odata.type`. A separate type from `AdditionalSource`, so a
-/// search's source body cannot be sent to a hold or the reverse. A site
-/// source waits for the live check of PR 8.0b.
+/// One source of a hold, as the "Create userSource" and "Create
+/// siteSource" examples send it (Docs): `{"email", "includedSources":
+/// "mailbox"}` (Observed, PR 8.0a) or `{"site": {"webUrl"}}` (Not checked
+/// until PR 8.0b), with no `@odata.type`. A team's group mailbox is a
+/// `Mailbox` with the group's mail; a OneDrive is a `Site` with its URL. A
+/// separate type from `AdditionalSource`, so a search's source body cannot
+/// be sent to a hold or the reverse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldSource<'a> {
     Mailbox { email: &'a str },
+    Site { web_url: &'a str },
+}
+
+/// How a hold's site source gives its URL. "Create siteSource" types
+/// `site` as a String holding the URL in its parameter table, and sends
+/// `{"site": {"webUrl": …}}` in its example (Docs); the tool sends the
+/// example's object, the shape Graph accepted for a search's site source
+/// (Observed, PR 7.0). Which a hold accepts is PR 8.0b's question; should
+/// it be the String, this one constant changes, together with its unit
+/// test, and `site` then needs a place in `output::UNTRUSTED_KEYS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteForm {
+    /// `{"site": {"webUrl": "<url>"}}`.
+    Object,
+    /// `{"site": "<url>"}`.
+    #[allow(dead_code)]
+    Text,
+}
+
+/// The form `HoldSource::Site` is sent in (Assumption until PR 8.0b).
+pub const HOLD_SITE_FORM: SiteForm = SiteForm::Object;
+
+impl HoldSource<'_> {
+    fn serialize_with<S: Serializer>(
+        &self,
+        serializer: S,
+        form: SiteForm,
+    ) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            Self::Mailbox { email } => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("email", email)?;
+                map.serialize_entry("includedSources", "mailbox")?;
+                map.end()
+            }
+            Self::Site { web_url } => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                match form {
+                    SiteForm::Object => {
+                        map.serialize_entry("site", &serde_json::json!({ "webUrl": web_url }))?
+                    }
+                    SiteForm::Text => map.serialize_entry("site", web_url)?,
+                }
+                map.end()
+            }
+        }
+    }
 }
 
 impl Serialize for HoldSource<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(Some(2))?;
-        match self {
-            Self::Mailbox { email } => {
-                map.serialize_entry("email", email)?;
-                map.serialize_entry("includedSources", "mailbox")?;
-            }
-        }
-        map.end()
+        self.serialize_with(serializer, HOLD_SITE_FORM)
     }
 }
 
@@ -391,6 +433,28 @@ mod tests {
         assert_eq!(
             source,
             serde_json::json!({"email": "alex@contoso.example", "includedSources": "mailbox"})
+        );
+    }
+
+    /// A hold's site source is sent as the "Create siteSource" example
+    /// sends it, and the String form of its parameter table is one
+    /// constant away.
+    #[test]
+    fn a_hold_site_source_serialises_in_the_chosen_form() {
+        let site = super::HoldSource::Site {
+            web_url: "https://contoso.sharepoint.example/sites/orders",
+        };
+        assert_eq!(super::HOLD_SITE_FORM, super::SiteForm::Object);
+        assert_eq!(
+            serde_json::to_value(&site).unwrap(),
+            serde_json::json!({"site": {"webUrl": "https://contoso.sharepoint.example/sites/orders"}})
+        );
+        let text = site
+            .serialize_with(serde_json::value::Serializer, super::SiteForm::Text)
+            .unwrap();
+        assert_eq!(
+            text,
+            serde_json::json!({"site": "https://contoso.sharepoint.example/sites/orders"})
         );
     }
 

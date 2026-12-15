@@ -12,7 +12,7 @@ Sibling project of [ms-entra-cli](https://github.com/aberoham/ms-entra-cli), sha
 
 `purview` is a command-line interface (CLI) for security, compliance and records staff holding the Purview eDiscovery Manager or eDiscovery Administrator role, and for artificial intelligence (AI) coding agents running under a skill file. Rules that an agent skill would otherwise state in prose are enforced in code by the write commands; [SKILL.md](SKILL.md) is the guidance for an agent.
 
-Scope from [docs/SPEC.md](docs/SPEC.md), all built (holds are placed on mailboxes only; Personal Storage Table (PST) export is built with its report part downloaded only):
+Scope from [docs/SPEC.md](docs/SPEC.md), all built (holds on sites, OneDrives and teams are built ahead of their live checks; Personal Storage Table (PST) export is built with its report part downloaded only):
 
 - list, inspect, create and close eDiscovery cases;
 - create searches over every mailbox in the tenant (covering email and Microsoft Teams one-to-one and group chats), or over named people's mailboxes (`--person`), their OneDrives (`--with-onedrive`), SharePoint sites (`--site`) and teams' group mailboxes (`--team`). In field checks, a tenant-wide search missed known standard-channel, shared-channel and new private-channel posts, and returned an older private-channel post only from some people's mailboxes, while `--team` of the team that hosts the channel found each (Observed, [docs/api-notes.md](docs/api-notes.md)); to search a team's channels, pass `--team` for the host team (Derived);
@@ -20,7 +20,7 @@ Scope from [docs/SPEC.md](docs/SPEC.md), all built (holds are placed on mailboxe
 - turn report zip archives into summaries (hit counts per location, failed locations and a profile of unique items);
 - join a `.msg` item export to its report and stream message headers and body text from the zip archive;
 - list a case's hold policies and show one with its sources, its effective scope and whether the policy reports itself applied, read-only (`hold list`, `hold get`);
-- place a hold on named people's mailboxes, with or without a query, and add a missing mailbox of its list (`hold create`, `hold source add`);
+- place a hold on named people's mailboxes and OneDrives, teams' group mailboxes and sites, with or without a query, and add a missing source of its list (`hold create`, `hold source add`); sites, OneDrives and teams are built ahead of their live checks;
 - release one hold policy after checking what it holds (`hold release`).
 - list a case's review sets and show one with its saved queries, read-only (`review-set list`, `review-set get`);
 - create an empty review set and copy a search's results into one (`review-set create`, `review-set add`).
@@ -83,7 +83,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each release and what is un
 
 **Planned roadmap (not yet built, no dates):**
 
-- **Holds:** place a hold on teams and sites (designed, phase 8; mailbox holds and their release are built).
+- **Holds:** the live checks of holds on sites, OneDrives and teams (PR 8.0b and 8.0c), and `date>=` and `date<=` in the query of a hold with a site or OneDrive, which stay refused until a comparison over known documents passes them (phase 8; placing, adding to and releasing holds are built).
 - **Review sets:** export a review set, saved queries and tags (designed, phase 10; create and add are built).
 - **PST exports:** download and read the mail of an export made with `--format pst`, once a live check has shown its layout (phase 9).
 

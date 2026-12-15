@@ -329,6 +329,18 @@ async fn create(setup: &Setup, args: &[&str]) -> Run {
 }
 
 #[tokio::test]
+async fn a_review_set_description_with_a_web_address_is_planned() {
+    // Joined from pieces, so that these lines pass the public-data lint.
+    let query_link = ["see https://", "contoso.example/orders?id=7"].concat();
+    let bare_host = ["https://", "contoso.example"].concat();
+    for link in [query_link, bare_host] {
+        let setup = create_setup(Vec::new()).await;
+        let run = create(&setup, &["--description", &link, "--json", "--dry-run"]).await;
+        assert_eq!(run.outcome.exit_code, 0, "{link}: {}", run.stdout());
+    }
+}
+
+#[tokio::test]
 async fn create_sends_nothing_before_approval_and_one_post_after() {
     let setup = create_setup(vec![review_set(OTHER_SET, "Another set")]).await;
     Mock::given(method("POST"))

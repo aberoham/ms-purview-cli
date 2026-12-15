@@ -1,8 +1,10 @@
 //! `hold create` and `hold source add` (`docs/SPEC.md` sections 3.5 and
-//! 6.10, PR 8.2): place a hold policy on named people's mailboxes, with or
-//! without a query, and add a mailbox its hold list holds. Sites, OneDrives
-//! and teams wait for the live checks of PR 8.0b and 8.0c. Nothing here
-//! releases a hold, changes its query or description, or removes a source.
+//! 6.10, PR 8.2): place a hold policy on named people's mailboxes and
+//! OneDrives, teams' group mailboxes and sites, with or without a query, and
+//! add a source its hold list holds. Whether Graph accepts a site source or
+//! a group mailbox on a hold, and reads it back, is an Assumption until the
+//! live checks of PR 8.0b and 8.0c. Nothing here releases a hold, changes
+//! its query or description, or removes a source.
 
 use std::io::Write;
 
@@ -10,7 +12,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use super::directory::{find_person, PersonReads};
+use super::directory::{find_person, find_team, PersonReads};
 use super::hold::resolve_hold;
 use super::{
     active_case_line, candidates, case_id_quietly, case_status, check_sent_text, reconcile_notes,
@@ -29,7 +31,7 @@ use crate::safety::{
     After, Applied, PlanText, Planned, Preflight, Reconciled, ReuseName, SeriesOutcome, SourceSend,
     Unbound, WriteCommand, WritePlan, WriteSettings,
 };
-use crate::sources::Intended;
+use crate::sources::{Intended, SiteUrl};
 
 /// The literal markers a hold's description may hold only in the one list
 /// the tool writes: a search's list and a hold's.
@@ -102,12 +104,74 @@ fn replacement_warning() -> String {
     )
 }
 
-/// The warnings every hold plan carries, and those of a query.
-fn hold_warnings(query: Option<&str>) -> Vec<String> {
+/// What a hold's sources include, for its plan's warnings.
+#[derive(Debug, Clone, Copy, Default)]
+struct Kinds {
+    /// A team's group mailbox.
+    team: bool,
+    /// A site or a OneDrive.
+    files: bool,
+}
+
+impl Kinds {
+    fn of(list: &HoldList) -> Self {
+        Self {
+            team: list
+                .sources()
+                .iter()
+                .any(|source| matches!(source, Intended::Team { .. })),
+            files: list.sources().iter().any(|source| source.url().is_some()),
+        }
+    }
+}
+
+/// The plan warning of a hold with a team: what a group mailbox holds,
+/// what only `--site` holds, and that the site is not checked as the
+/// team's (`docs/SPEC.md` section 6.10).
+const TEAM_WARNING: &str = "a team's group mailbox holds its standard-channel posts, not its \
+     files, which are in the team's SharePoint site and held only when that site is given with \
+     --site, nor its members' chats and OneDrives (Docs); each private or shared channel has its \
+     own SharePoint site (Docs), which the team's site does not cover (Derived) and which is held \
+     only when given with --site. This tool does not check that a --site is the team's site";
+
+/// The plan warning of a hold with a team, until PR 8.0c finishes.
+const TEAM_UNCHECKED: &str = "Graph accepted a team's group mailbox as a hold's user source in \
+     the form sent and read it back present at once (Observed in field use); whether it then \
+     reaches applied is not checked yet (PR 8.0c). The result reads the hold once and exits 4 \
+     when the source does not read present";
+
+/// The plan warning of a hold with a site or OneDrive, until PR 8.0b
+/// finishes.
+const SITE_UNCHECKED: &str = "Graph accepted a site and a OneDrive as a hold's site sources in \
+     the form sent ({\"site\": {\"webUrl\": …}}) and read each back present at once (Observed \
+     in field use); whether each then reaches applied is not checked yet (PR 8.0b). The result \
+     reads the hold once and exits 4 when a source does not read present";
+
+/// The plan warning of a query hold with a site or OneDrive.
+const FILES_QUERY_WARNING: &str = "sent, participants:, from:, to:, cc:, bcc: and kind: in a \
+     --kql query do not select files (Derived from Purview's searchable properties, Docs), so a \
+     query that relies on them keeps no file in a site or OneDrive; date>= and date<= are refused \
+     in such a hold until a later comparison over known documents passes them (not part of PR \
+     8.0b), so no date restriction the tool accepts is known to select files, and how a hold \
+     applies a query to a site is Not checked (PR 8.0b)";
+
+/// The warnings every hold plan carries, those of its kinds of source and
+/// those of a query.
+fn hold_warnings(query: Option<&str>, kinds: Kinds) -> Vec<String> {
     let mut warnings = vec![
         "each held user needs a licence with eDiscovery hold rights (Docs)".to_owned(),
         replacement_warning(),
     ];
+    if kinds.team {
+        warnings.push(TEAM_WARNING.to_owned());
+        warnings.push(TEAM_UNCHECKED.to_owned());
+    }
+    if kinds.files {
+        warnings.push(SITE_UNCHECKED.to_owned());
+        if query.is_some() {
+            warnings.push(FILES_QUERY_WARNING.to_owned());
+        }
+    }
     if let Some(query) = query {
         warnings.push(
             "a query-based hold needs a higher licence tier than a hold of all content (Docs)"
@@ -156,15 +220,99 @@ fn typed_name(case: &CaseRef) -> String {
         .unwrap_or_else(|| case.id.to_string())
 }
 
-/// A listed source for a plan's effects: its directory object id, never
-/// its address, which reaches the plan only in the request body's
-/// `email`, a key `--wrap-untrusted` wraps.
+/// A listed source for a plan's effects: its kind and directory object
+/// id, never its address or URL, which reach the plan only in the request
+/// body's `email` or `site.webUrl`, keys `--wrap-untrusted` wraps.
 fn source_text(source: &Intended) -> String {
     match source {
         Intended::Mailbox { id, .. } => {
             format!("the mailbox of user {id} (its address is in the request body)")
         }
-        other => other.describe(),
+        Intended::Team { id, .. } => {
+            format!("the group mailbox of team {id} (its address is in the request body)")
+        }
+        Intended::OneDrive { id, .. } => {
+            format!("the OneDrive of user {id} (its URL is in the request body)")
+        }
+        Intended::Site { .. } => {
+            "a site given with --site (its URL is in the request body)".to_owned()
+        }
+    }
+}
+
+/// The body that adds a listed source to a hold: a person's or a team's
+/// mailbox as a user source with its listed address, a OneDrive or site
+/// as a site source with its listed URL.
+fn hold_source(source: &Intended) -> HoldSource<'_> {
+    match source {
+        Intended::Mailbox { mail, .. } | Intended::Team { mail, .. } => {
+            HoldSource::Mailbox { email: mail }
+        }
+        Intended::OneDrive { url, .. } | Intended::Site { url } => HoldSource::Site {
+            web_url: url.as_str(),
+        },
+    }
+}
+
+/// The refusal of a `--site` that does not name a site's root.
+fn not_site_root(flag: &str) -> PurviewError {
+    PurviewError::SourceRefused(format!(
+        "{flag} does not name a site's root (https://<host>, or https://<host>/sites/<name> or \
+         /teams/<name>): a hold on a subsite is placed on its parent site \
+         (Docs), and a site under another managed path is placed in the Purview portal; nothing \
+         was sent"
+    ))
+}
+
+/// The `--site` values of `hold create`: `search create`'s checks, then
+/// the site-root rule, naming `--site #N`.
+fn checked_hold_sites(sites: &[String]) -> Result<Vec<SiteUrl>> {
+    let checked = super::search::checked_sites(sites)?;
+    if let Some(index) = checked.iter().position(|url| !url.is_site_root()) {
+        return Err(not_site_root(&format!("--site #{}", index + 1)));
+    }
+    Ok(checked)
+}
+
+/// The query flags that build mail-only restrictions, which a hold with a
+/// site or OneDrive source refuses (`docs/SPEC.md` section 3.5).
+pub const MAIL_ONLY_FLAGS: [&str; 5] = [
+    "--participant",
+    "--exclude-from",
+    "--kind",
+    "--since",
+    "--until",
+];
+
+/// The refusal of a `date>=` or `date<=` in the query of a hold with a
+/// site or OneDrive source, or `None`: each operator is refused until a
+/// later comparison over known documents passes it (not part of PR 8.0b,
+/// `docs/SPEC.md` section 11), because a file the
+/// restriction cannot match is not held. A query the parser cannot read is
+/// left to `check`, which refuses it.
+fn date_refusal(query: &str, what: &str) -> Option<PurviewError> {
+    let node = crate::kql::parser::parse(query).ok()?;
+    let (column, comparison) = *crate::kql::parser::date_restrictions(&node).first()?;
+    Some(PurviewError::HoldQueryRefused(format!(
+        "{what} holds date{} at column {column}, which the query of a hold with a site or \
+         OneDrive source may not hold until a later comparison over known documents shows that it \
+         selects files: a file the restriction cannot match is not held; nothing was sent",
+        comparison.symbol()
+    )))
+}
+
+/// What a read of a hold's two source lists covered, for a reason's
+/// wording: a complete read only when both reached their last pages.
+fn lists_read_text(users: bool, sites: bool) -> &'static str {
+    match (users, sites) {
+        (true, true) => "a complete read of the hold's sources",
+        (true, false) => {
+            "a read of the hold's user sources (the site sources could not be read in full)"
+        }
+        (false, true) => {
+            "a read of the hold's site sources (the user sources could not be read in full)"
+        }
+        (false, false) => "a read in which neither of the hold's source lists was read in full",
     }
 }
 
@@ -293,11 +441,7 @@ fn holds_list(record: Option<&Value>, list: &HoldList) -> bool {
 /// What a read after the requests covered, for a reason's wording: a
 /// complete read only when both source lists reached their last pages.
 fn read_text(read: &ReadBack) -> &'static str {
-    if read.users.is_some() && read.sites.is_some() {
-        "a complete read of the hold's sources"
-    } else {
-        "a read of the hold's user sources (the site sources could not be read in full)"
-    }
+    lists_read_text(read.users.is_some(), read.sites.is_some())
 }
 
 /// The reasons and fields of a hold's result, from the read after its
@@ -385,7 +529,8 @@ fn state_reasons(
     check
 }
 
-/// `hold create <case> --person ADDRESS... [query flags]`.
+/// `hold create <case> (--person ADDRESS | --team TEAM | --site URL)...
+/// [--with-onedrive] [query flags]`.
 pub struct HoldCreate {
     case: CaseKey,
     /// `--name`, checked; else `naming.hold_name`.
@@ -397,6 +542,13 @@ pub struct HoldCreate {
     kql: Option<String>,
     /// `--person`, each a full address, none repeated.
     persons: Vec<String>,
+    /// `--team`, each a group object id or full address, none repeated.
+    teams: Vec<String>,
+    /// `--with-onedrive`.
+    with_onedrive: bool,
+    /// `--site`, each a site's root in the one form compared, none
+    /// repeated.
+    sites: Vec<SiteUrl>,
     now: DateTime<Utc>,
     naming: Option<Naming>,
     /// What the plan sends to, for the result and reconciliation.
@@ -419,35 +571,80 @@ pub struct HoldCreateFlags {
     pub description: Option<String>,
     pub requester: Option<String>,
     pub kql: Option<String>,
+    /// Which of `MAIL_ONLY_FLAGS` built the query, in that order.
+    pub mail_flags: Vec<&'static str>,
     pub persons: Vec<String>,
+    pub teams: Vec<String>,
+    pub with_onedrive: bool,
+    pub sites: Vec<String>,
 }
 
 impl HoldCreate {
     /// Checks the flags before sign-in: each `--person` a full address,
-    /// none repeated, at least one; the text flags trimmed, and blank text
+    /// each `--team` a group id or address, each `--site` a site's root,
+    /// none repeated, and at least one source; a `--team` only with a
+    /// `--site`; on a hold with a site or OneDrive, no mail-only query flag
+    /// and no `date>=` or `date<=`; the text flags trimmed, and blank text
     /// or text with a control or invisible character refused.
     pub fn new(flags: HoldCreateFlags, now: DateTime<Utc>) -> Result<Self> {
         let persons = super::search::checked_persons(&flags.persons)?;
-        if persons.is_empty() {
+        let teams = super::search::checked_teams(&flags.teams)?;
+        let sites = checked_hold_sites(&flags.sites)?;
+        if persons.is_empty() && teams.is_empty() && sites.is_empty() {
             return Err(PurviewError::SourceRefused(
-                "a hold needs at least one --person: a hold has no tenant-wide scope; nothing \
-                 was sent"
+                "a hold needs at least one --person, --team or --site: a hold has no tenant-wide \
+                 scope; nothing was sent"
+                    .to_owned(),
+            ));
+        }
+        if persons.is_empty() && flags.with_onedrive {
+            return Err(PurviewError::SourceRefused(
+                "--with-onedrive needs at least one --person; nothing was sent".to_owned(),
+            ));
+        }
+        // A team's channel files are in its SharePoint site, which only
+        // --site holds, and looking the site up would need a permission
+        // the app does not have (`docs/SPEC.md` section 3.5).
+        if !teams.is_empty() && sites.is_empty() {
+            return Err(PurviewError::SourceRefused(
+                "--team #1 needs at least one --site: a team's group mailbox holds its \
+                 standard-channel posts, while its files are in its SharePoint site, which only \
+                 --site holds; nothing was sent"
                     .to_owned(),
             ));
         }
         let checked = |flag: &str, value: Option<String>| -> Result<Option<String>> {
             value.map(|value| sent_text(flag, &value)).transpose()
         };
+        // Trimmed and checked as the other text sent: Graph's answer must
+        // echo the query byte for byte (`bind_sources`), and white space at
+        // either end, or a line break, could come back changed.
+        let kql = checked("the hold's query", flags.kql)?;
+        if flags.with_onedrive || !sites.is_empty() {
+            if let Some(flag) = flags.mail_flags.first() {
+                return Err(PurviewError::HoldQueryRefused(format!(
+                    "{flag} builds a mail-only restriction, which does not select files, so a \
+                     hold with a --site or --with-onedrive source takes only --term and --kql as \
+                     query flags; nothing was sent"
+                )));
+            }
+            if let Some(error) = kql
+                .as_deref()
+                .and_then(|kql| date_refusal(kql, "the hold's query"))
+            {
+                return Err(error);
+            }
+        }
         Ok(Self {
             case: flags.case,
             name: checked("--name", flags.name)?,
             description: checked("--description", flags.description)?,
             requester: checked("--requester", flags.requester)?,
-            // Trimmed and checked as the other text sent: Graph's answer
-            // must echo the query byte for byte (`bind_sources`), and white
-            // space at either end, or a line break, could come back changed.
-            kql: checked("the hold's query", flags.kql)?,
+            kql,
             persons,
+            teams,
+            with_onedrive: flags.with_onedrive,
+            sites,
             now,
             naming: None,
             planned: None,
@@ -474,10 +671,14 @@ impl HoldCreate {
         }
     }
 
-    /// The people's mailboxes from the directory, in `--person` order.
-    /// Two people who are one user are refused by position.
+    /// The sources from the directory: each `--person`'s mailbox, with
+    /// `--with-onedrive` their OneDrive, each `--team`'s group mailbox,
+    /// then each `--site`. Two people who are one user, two teams that are
+    /// one group, and a site that is a looked-up OneDrive are refused by
+    /// position.
     async fn intended(&self, preflight: &mut Preflight<'_>) -> Result<HoldList> {
         let mut sources: Vec<Intended> = Vec::new();
+        let mut people: Vec<String> = Vec::new();
         for (index, address) in self.persons.iter().enumerate() {
             let flag = format!("--person #{}", index + 1);
             let person = find_person(
@@ -485,31 +686,75 @@ impl HoldCreate {
                 address,
                 &flag,
                 PersonReads {
-                    onedrive: false,
+                    onedrive: self.with_onedrive,
                     names: false,
                     hold: true,
                 },
                 preflight.log,
             )
             .await?;
-            if let Some(first) = sources.iter().position(
-                |source| matches!(source, Intended::Mailbox { id, .. } if *id == person.id),
-            ) {
+            if let Some(first) = people.iter().position(|id| *id == person.id) {
                 return Err(PurviewError::SourceRefused(format!(
                     "{flag} and --person #{} name the same user; nothing was sent",
                     first + 1
                 )));
             }
+            people.push(person.id.clone());
+            if let Some(url) = &person.onedrive {
+                let shared = sources.iter().any(
+                    |source| matches!(source, Intended::OneDrive { url: seen, .. } if seen.same(url)),
+                );
+                if shared {
+                    return Err(PurviewError::SourceRefused(format!(
+                        "{flag} has the same OneDrive URL in the directory as an earlier \
+                         --person; nothing was sent"
+                    )));
+                }
+            }
             sources.push(Intended::Mailbox {
-                id: person.id,
+                id: person.id.clone(),
                 mail: person.mail,
             });
+            if let Some(url) = person.onedrive {
+                sources.push(Intended::OneDrive { id: person.id, url });
+            }
         }
-        // Two entries with one address are refused above by user; a list
-        // that still repeats an address is not one the source check can read.
+        let mut groups: Vec<String> = Vec::new();
+        for (index, key) in self.teams.iter().enumerate() {
+            let flag = format!("--team #{}", index + 1);
+            let team = find_team(preflight.graph, key, &flag, preflight.log).await?;
+            if let Some(first) = groups.iter().position(|id| *id == team.id) {
+                return Err(PurviewError::SourceRefused(format!(
+                    "{flag} and --team #{} name the same group; nothing was sent",
+                    first + 1
+                )));
+            }
+            groups.push(team.id.clone());
+            sources.push(Intended::Team {
+                id: team.id,
+                mail: team.mail,
+            });
+        }
+        for (index, url) in self.sites.iter().enumerate() {
+            let onedrive = sources.iter().any(
+                |source| matches!(source, Intended::OneDrive { url: found, .. } if found.same(url)),
+            );
+            if onedrive {
+                return Err(PurviewError::SourceRefused(format!(
+                    "--site #{} is the OneDrive of a --person, which --with-onedrive adds; \
+                     nothing was sent",
+                    index + 1
+                )));
+            }
+            sources.push(Intended::Site { url: url.clone() });
+        }
+        // Repeats of one user, group or URL are refused above by position;
+        // a list that still repeats an address (a person and a team with one
+        // mail) is not one the source check can read.
         let list = HoldList::new(sources).ok_or_else(|| {
             PurviewError::SourceRefused(
-                "two --person values give one mail address in the directory; nothing was sent"
+                "two sources give one mail address in the directory (a --person and a --team, or \
+                 two of either); nothing was sent"
                     .to_owned(),
             )
         })?;
@@ -518,6 +763,56 @@ impl HoldCreate {
             None => list,
         })
     }
+}
+
+/// `2 mailboxes, 1 OneDrive and 1 site`: the list's sources counted by
+/// kind, in send order.
+fn counted_sources(list: &HoldList) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (kind, one, many) in [
+        ("mailbox", "mailbox", "mailboxes"),
+        ("team", "team's group mailbox", "teams' group mailboxes"),
+        ("onedrive", "OneDrive", "OneDrives"),
+        ("site", "site", "sites"),
+    ] {
+        let count = list
+            .sources()
+            .iter()
+            .filter(|source| source.kind() == kind)
+            .count();
+        match count {
+            0 => {}
+            1 => parts.push(format!("1 {one}")),
+            count => parts.push(format!("{count} {many}")),
+        }
+    }
+    match parts.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => "no source".to_owned(),
+    }
+}
+
+/// The plan's line on what was looked up, and what was not.
+fn directory_line(list: &HoldList) -> String {
+    let has = |kind: &str| list.sources().iter().any(|source| source.kind() == kind);
+    let mut parts: Vec<&str> = Vec::new();
+    if has("mailbox") {
+        parts.push("each --person found as one user");
+    }
+    if has("onedrive") {
+        parts.push("each --person's OneDrive read from mySite");
+    }
+    if has("team") {
+        parts.push("each --team found as one Microsoft 365 group that is a team");
+    }
+    if has("site") {
+        parts.push(
+            "each --site checked for its form and as a site's root only; no read confirms that \
+             it exists or that it is a team's site",
+        );
+    }
+    format!("directory: {}", parts.join("; "))
 }
 
 /// The case's hold list, read to its last page, holds no hold named `name`:
@@ -699,23 +994,14 @@ impl WriteCommand for HoldCreate {
         }
         description.push_str(&list.render());
         check_sent_text("the hold description", &description)?;
-        let sources: Vec<HoldSource<'_>> = list
-            .sources()
-            .iter()
-            .filter_map(|source| match source {
-                Intended::Mailbox { mail, .. } => Some(HoldSource::Mailbox { email: mail }),
-                _ => None,
-            })
-            .collect();
+        // One request per listed source, in the list's order, so that each
+        // send's outcome is that source's.
+        let sources: Vec<HoldSource<'_>> = list.sources().iter().map(hold_source).collect();
         let mut effects = vec![format!(
             "Creates a hold policy in case {}, then adds {} to it, one request each, under this \
              one approval:",
             case.id,
-            if sources.len() == 1 {
-                "1 mailbox".to_owned()
-            } else {
-                format!("{} mailboxes", sources.len())
-            }
+            counted_sources(&list)
         )];
         effects.extend(
             list.sources()
@@ -728,7 +1014,7 @@ impl WriteCommand for HoldCreate {
             effects.push("Sends no query: the hold keeps all content in its sources.".to_owned());
         }
         effects.push("Adds no custodians or non-custodial data sources.".to_owned());
-        let mut warnings = hold_warnings(self.kql.as_deref());
+        let mut warnings = hold_warnings(self.kql.as_deref(), Kinds::of(&list));
         warnings.push(format!(
             "hold names are unique across the tenant, and this plan can check only the holds of \
              case {}: if a hold in another case has this name, Graph refuses the create (HTTP \
@@ -745,7 +1031,7 @@ impl WriteCommand for HoldCreate {
             Value::String(format!(
                 "holds listed in the case: {listed}; none has this name"
             )),
-            Value::String("directory: each --person found as one user".to_owned()),
+            Value::String(directory_line(&list)),
             Value::String(match &self.kql {
                 Some(_) => {
                     "query: parsed; the generic-query refusal does not apply to a hold".to_owned()
@@ -785,10 +1071,11 @@ impl WriteCommand for HoldCreate {
         Ok(Planned::Write(plan))
     }
 
-    /// The case, its hold names and the people again, after approval: the
-    /// case must still be active, no hold in it may have taken the name
-    /// (`HoldNameInUse`), and the directory must still give each person as
-    /// the plan's hold list holds them. Anything else is `HoldChanged`; a
+    /// The case, its hold names and the hold's sources again, after
+    /// approval: the case must still be active, no hold in it may have
+    /// taken the name (`HoldNameInUse`), and the directory must still give
+    /// each `--person` (with their OneDrive) and `--team` as the plan's hold
+    /// list holds them; a `--site` is not looked up. Anything else is `HoldChanged`; a
     /// broken sign-in stays its own error.
     async fn recheck(&mut self, preflight: &mut Preflight<'_>) -> Result<()> {
         let Some(planned) = self.planned.clone() else {
@@ -822,13 +1109,15 @@ impl WriteCommand for HoldCreate {
         let list = self.intended(preflight).await.map_err(|error| {
             changed_unless_token(error, |error| {
                 changed(format!(
-                    "the directory lookup of the people after approval did not succeed: {error}"
+                    "the directory lookup of the hold's sources after approval did not \
+                     succeed: {error}"
                 ))
             })
         })?;
         if list != planned.list {
             return Err(changed(
-                "the directory no longer gives each --person as the plan's hold list holds them"
+                "the directory no longer gives each --person and --team as the plan's hold list \
+                 holds them"
                     .to_owned(),
             ));
         }
@@ -948,7 +1237,7 @@ impl WriteCommand for HoldCreate {
                     if !list_kept {
                         let enabled = record.get("isEnabled") == Some(&Value::Bool(true));
                         let advice = if query_kept && enabled {
-                            "; add any missing mailbox in the Purview portal"
+                            "; add any missing source in the Purview portal"
                         } else {
                             ""
                         };
@@ -1026,21 +1315,14 @@ impl WriteCommand for HoldCreate {
             let complete = read
                 .as_ref()
                 .is_some_and(|read| read.users.is_some() && read.sites.is_some());
-            // A listed mailbox that a complete read shows absent, on a hold
+            // A listed source that a complete read shows absent, on a hold
             // `hold source add` would accept.
             let absent = check.as_ref().is_some_and(|check| {
                 check["listed"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .enumerate()
-                    .any(|(index, entry)| {
-                        entry["state"] == "absent"
-                            && matches!(
-                                planned.list.sources().get(index),
-                                Some(Intended::Mailbox { .. })
-                            )
-                    })
+                    .any(|entry| entry["state"] == "absent")
             });
             let advisable = read
                 .as_ref()
@@ -1111,13 +1393,13 @@ impl WriteCommand for HoldCreate {
     }
 }
 
-/// `hold source add <case> --hold-id ID --person ADDRESS`: one mailbox of
-/// the hold's list that a complete read shows absent, under its own
-/// approval.
+/// `hold source add <case> --hold-id ID (--person ADDRESS [--onedrive] |
+/// --team TEAM | --site URL)`: one source of the hold's list that a
+/// complete read shows absent, under its own approval.
 pub struct HoldSourceAdd {
     case: CaseKey,
     hold: HoldKey,
-    address: String,
+    source: AddedSource,
     /// `naming.marker`, shown for information only.
     marker: String,
     planned: Option<PlannedAdd>,
@@ -1137,18 +1419,110 @@ struct PlannedAdd {
     scope: Value,
 }
 
+/// The one source `hold source add` names, checked before sign-in.
+#[derive(Debug, Clone)]
+enum AddedSource {
+    /// A person's mailbox, or with `--onedrive` their OneDrive.
+    Person { address: String, onedrive: bool },
+    /// A team's group mailbox, by group id or address.
+    Team(String),
+    /// A site's root.
+    Site(SiteUrl),
+}
+
+/// The flags of `hold source add`'s one source, as given.
+#[derive(Debug, Clone, Default)]
+pub struct AddedSourceFlags {
+    pub person: Option<String>,
+    pub onedrive: bool,
+    pub team: Option<String>,
+    pub site: Option<String>,
+}
+
+impl AddedSource {
+    fn new(flags: AddedSourceFlags) -> Result<Self> {
+        let refused = |what: &str| PurviewError::SourceRefused(format!("{what}; nothing was sent"));
+        match (flags.person, flags.team, flags.site, flags.onedrive) {
+            (Some(person), None, None, onedrive) => Ok(Self::Person {
+                address: crate::sources::mail_address(&person)
+                    .ok_or_else(|| refused("--person is not a full address (name@domain)"))?,
+                onedrive,
+            }),
+            (None, Some(team), None, false) => Ok(Self::Team(
+                super::search::team_key(&team)
+                    .ok_or_else(|| refused("--team is not a group object id or full address"))?,
+            )),
+            (None, None, Some(site), false) => {
+                let url = SiteUrl::parse(&site).ok_or_else(|| {
+                    refused(&format!(
+                        "--site is not a site URL of the allowed form ({})",
+                        crate::sources::SITE_FORM_TEXT
+                    ))
+                })?;
+                if !url.is_site_root() {
+                    return Err(not_site_root("--site"));
+                }
+                Ok(Self::Site(url))
+            }
+            _ => Err(refused(
+                "give exactly one of --person (with --onedrive for their OneDrive), --team and \
+                 --site",
+            )),
+        }
+    }
+
+    /// The flag the source came from, for messages.
+    fn flag(&self) -> &'static str {
+        match self {
+            Self::Person { onedrive: true, .. } => "--person with --onedrive",
+            Self::Person { .. } => "--person",
+            Self::Team(_) => "--team",
+            Self::Site(_) => "--site",
+        }
+    }
+}
+
+/// The listed source `found` names, by kind and directory object id for a
+/// person, OneDrive or team, by URL for a site; `None` when the list holds
+/// no such entry.
+fn listed_index(list: &HoldList, found: &Intended) -> Option<usize> {
+    list.sources()
+        .iter()
+        .position(|listed| match (listed, found) {
+            (Intended::Mailbox { id: a, .. }, Intended::Mailbox { id: b, .. })
+            | (Intended::Team { id: a, .. }, Intended::Team { id: b, .. })
+            | (Intended::OneDrive { id: a, .. }, Intended::OneDrive { id: b, .. }) => a == b,
+            (Intended::Site { url: a }, Intended::Site { url: b }) => a.same(b),
+            _ => false,
+        })
+}
+
+/// Whether the directory still gives a listed source as the list holds
+/// it: the same address for a mailbox or team, the same URL for a
+/// OneDrive. The list's value is what is sent; if the directory now gives
+/// another, it may belong to someone else by now.
+fn same_as_listed(listed: &Intended, found: &Intended) -> bool {
+    match (listed, found) {
+        (Intended::Mailbox { id: a, mail: x }, Intended::Mailbox { id: b, mail: y })
+        | (Intended::Team { id: a, mail: x }, Intended::Team { id: b, mail: y }) => {
+            a == b && x.eq_ignore_ascii_case(y)
+        }
+        (Intended::OneDrive { id: a, url: x }, Intended::OneDrive { id: b, url: y }) => {
+            a == b && x.same(y)
+        }
+        (Intended::Site { url: x }, Intended::Site { url: y }) => x.same(y),
+        _ => false,
+    }
+}
+
 impl HoldSourceAdd {
-    /// Checks the flags before sign-in.
-    pub fn new(case: CaseKey, hold: HoldKey, person: &str) -> Result<Self> {
-        let address = crate::sources::mail_address(person).ok_or_else(|| {
-            PurviewError::SourceRefused(
-                "--person is not a full address (name@domain); nothing was sent".to_owned(),
-            )
-        })?;
+    /// Checks the flags before sign-in: exactly one source, a person's
+    /// full address, a team's group id or address, or a site's root.
+    pub fn new(case: CaseKey, hold: HoldKey, source: AddedSourceFlags) -> Result<Self> {
         Ok(Self {
             case,
             hold,
-            address,
+            source: AddedSource::new(source)?,
             marker: String::new(),
             planned: None,
             expect_digest: None,
@@ -1203,20 +1577,39 @@ impl HoldSourceAdd {
         })
     }
 
-    async fn person(&self, preflight: &mut Preflight<'_>) -> Result<(String, String)> {
-        let person = find_person(
-            preflight.graph,
-            &self.address,
-            "--person",
-            PersonReads {
-                onedrive: false,
-                names: false,
-                hold: true,
-            },
-            preflight.log,
-        )
-        .await?;
-        Ok((person.id, person.mail))
+    /// The source as the directory gives it now, or as typed for a site.
+    async fn wanted(&self, preflight: &mut Preflight<'_>) -> Result<Intended> {
+        Ok(match &self.source {
+            AddedSource::Person { address, onedrive } => {
+                let person = find_person(
+                    preflight.graph,
+                    address,
+                    "--person",
+                    PersonReads {
+                        onedrive: *onedrive,
+                        names: false,
+                        hold: true,
+                    },
+                    preflight.log,
+                )
+                .await?;
+                match person.onedrive {
+                    Some(url) => Intended::OneDrive { id: person.id, url },
+                    None => Intended::Mailbox {
+                        id: person.id,
+                        mail: person.mail,
+                    },
+                }
+            }
+            AddedSource::Team(key) => {
+                let team = find_team(preflight.graph, key, "--team", preflight.log).await?;
+                Intended::Team {
+                    id: team.id,
+                    mail: team.mail,
+                }
+            }
+            AddedSource::Site(url) => Intended::Site { url: url.clone() },
+        })
     }
 }
 
@@ -1289,8 +1682,21 @@ async fn hold_now(
     // The restrictions `hold create` applies hold here too (`docs/SPEC.md`
     // section 6.10): a source is never added under a query with
     // `itemclass:` or `NEAR(n=N)`, nor under one the guard's parser cannot
-    // read.
+    // read, nor under `date>=` or `date<=` on a hold with a site or
+    // OneDrive.
     if let QueryRead::Text(query) = holds::query_of(record.raw.get("contentQuery")) {
+        if Kinds::of(&list).files {
+            if let Some(error) = date_refusal(query, "the hold's query") {
+                return Err(error);
+            }
+        }
+        if !super::shown_as_sent(query) {
+            return Err(PurviewError::HoldNotAddable(format!(
+                "the query of hold {id} holds text a plan would not show as it is sent, such as \
+                 a token-shaped word or a special space, so no source is added under it; \
+                 nothing was sent"
+            )));
+        }
         let refused = crate::kql::parser::parse(query).map_or(true, |node| {
             crate::kql::parser::has_item_class(&node)
                 || !crate::kql::parser::near_pairs(&node).is_empty()
@@ -1365,8 +1771,9 @@ fn not_absent(list: &HoldList, index: usize, hold: &HoldId, state: &str) -> Opti
             "{label} of hold {hold} is present already; nothing was sent"
         ))),
         "conflicting" => Some(PurviewError::SourceRefused(format!(
-            "{label} of hold {hold} has a user source with the listed address but other included \
-             sources, so adding it again could not make it match the hold list; nothing was sent"
+            "{label} of hold {hold} is covered by a user source in another shape (the listed \
+             address with other included sources, or the listed OneDrive as its siteWebUrl), so \
+             adding it again could not make it match the hold list; nothing was sent"
         ))),
         _ => Some(PurviewError::SourcesUnverified(format!(
             "{label} of hold {hold} cannot be shown absent from the hold's sources; nothing was \
@@ -1391,30 +1798,21 @@ impl WriteCommand for HoldSourceAdd {
         let case =
             active_case(preflight, &self.case, "no source can be added to its holds").await?;
         let (hold, now) = hold_now(preflight, case.id, &self.hold).await?;
-        let (person, mail) = self.person(preflight).await?;
-        let listed = now
-            .list
-            .sources()
-            .iter()
-            .position(|source| matches!(source, Intended::Mailbox { id, .. } if *id == person));
-        let Some(index) = listed else {
+        let found = self.wanted(preflight).await?;
+        let flag = self.source.flag();
+        let Some(index) = listed_index(&now.list, &found) else {
             return Err(PurviewError::SourceRefused(format!(
-                "--person names a user whose mailbox is not in the hold list of hold {hold}; only \
-                 a source the list holds can be added; nothing was sent"
+                "{flag} names a source ({}) that is not in the hold list of hold {hold}; only a \
+                 source the list holds can be added; nothing was sent",
+                found.kind()
             )));
         };
-        let Intended::Mailbox {
-            mail: listed_mail, ..
-        } = &now.list.sources()[index]
-        else {
-            return Err(PurviewError::message("the listed source is not a mailbox"));
-        };
-        // The list's address is what is sent. If the directory now gives
-        // the user another one, it may belong to someone else by now.
-        if !listed_mail.eq_ignore_ascii_case(&mail) {
+        // The list's address or URL is what is sent. If the directory now
+        // gives another one, it may belong to someone else by now.
+        if !same_as_listed(&now.list.sources()[index], &found) {
             return Err(PurviewError::SourceRefused(format!(
-                "--person names the user of {} of hold {hold}, whose mail address in the \
-                 directory is no longer the one in the hold list; nothing was sent",
+                "{flag} names {} of hold {hold}, whose mail address or URL in the directory is \
+                 no longer the one in the hold list; nothing was sent",
                 now.list.label(index)
             )));
         }
@@ -1435,7 +1833,8 @@ impl WriteCommand for HoldSourceAdd {
         )];
         effects.extend(hold_effects(1, query.is_some()));
         effects.push("Adds no custodians or non-custodial data sources.".to_owned());
-        let preflight_lines = vec![
+        let preflight_lines =
+            vec![
             self.hold_state(&hold, &now),
             active_case_line(case.id, &self.case),
             Value::String(format!(
@@ -1453,7 +1852,19 @@ impl WriteCommand for HoldSourceAdd {
                 now.sites.len(),
                 now.list.label(index)
             )),
-            Value::String("directory: --person found as the listed user".to_owned()),
+            Value::String(match &self.source {
+                AddedSource::Person { onedrive: true, .. } => {
+                    "directory: --person found as the listed user, with the listed OneDrive \
+                     URL in mySite"
+                }
+                AddedSource::Person { .. } => "directory: --person found as the listed user",
+                AddedSource::Team(_) => "directory: --team found as the listed team",
+                AddedSource::Site(_) => {
+                    "--site: checked for its form and as a site's root only, and found in the \
+                     hold list; no read confirms that the site exists"
+                }
+            }
+            .to_owned()),
         ];
         let plan = WritePlan::add_hold_source(
             PlanText {
@@ -1461,12 +1872,12 @@ impl WriteCommand for HoldSourceAdd {
                 account: preflight.account.email.clone(),
                 tenant: preflight.account.tenant_id.clone(),
                 effects,
-                warnings: hold_warnings(query.as_deref()),
+                warnings: hold_warnings(query.as_deref(), Kinds::of(&now.list)),
                 preflight: preflight_lines,
             },
             case.id,
             hold.clone(),
-            &HoldSource::Mailbox { email: listed_mail },
+            &hold_source(source),
         )?
         .with_typed_confirmation("case name", typed_name(&case));
         self.planned = Some(PlannedAdd {
@@ -1524,9 +1935,9 @@ impl WriteCommand for HoldSourceAdd {
                 planned.list.label(planned.index)
             )));
         }
-        // A person no longer found, or found as another user, is a change
-        // since the plan, not a new refusal.
-        let (person, mail) = self.person(preflight).await.map_err(|error| {
+        // A person or team no longer found, or found as another, is a
+        // change since the plan, not a new refusal.
+        let found = self.wanted(preflight).await.map_err(|error| {
             // The lookup's own message keeps a read failure's code, status
             // and hint; it names the flag, never the address.
             changed_unless_token(error, |error| {
@@ -1536,9 +1947,10 @@ impl WriteCommand for HoldSourceAdd {
                 ))
             })
         })?;
-        let same = matches!(&planned.list.sources()[planned.index],
-            Intended::Mailbox { id, mail: listed } if *id == person && listed.eq_ignore_ascii_case(&mail));
-        if !same {
+        let listed = &planned.list.sources()[planned.index];
+        if listed_index(&planned.list, &found) != Some(planned.index)
+            || !same_as_listed(listed, &found)
+        {
             return Err(changed(&format!(
                 "the directory no longer gives {} as the hold list holds it",
                 planned.list.label(planned.index)
@@ -1582,11 +1994,18 @@ impl WriteCommand for HoldSourceAdd {
         let read_back = entry["state"].as_str().unwrap_or("unread").to_owned();
         let label = planned.list.label(planned.index);
         if read_back == "unread" {
+            // With both lists read to their last pages, an entry that could
+            // be the source could not be read; otherwise a list stopped.
+            let why = if read.users.is_some() && read.sites.is_some() {
+                "the hold's sources were read in full afterwards, but an entry that could be it \
+                 cannot be read"
+            } else {
+                "the hold's sources could not be read in full afterwards"
+            };
             reasons.push(json!({
                 "code": "SourcesIncomplete",
                 "message": format!(
-                    "Graph accepted {label} (HTTP {}), but the hold's sources could not be read \
-                     in full afterwards, so it is not shown present",
+                    "Graph accepted {label} (HTTP {}), but {why}, so it is not shown present",
                     response.status
                 ),
             }));
@@ -1618,7 +2037,7 @@ impl WriteCommand for HoldSourceAdd {
                 .and_then(|record| record.get("isEnabled"))
                 == Some(&Value::Bool(true));
             let advice = if query_kept && enabled {
-                "; add any missing mailbox in the Purview portal"
+                "; add any missing source in the Purview portal"
             } else {
                 ""
             };
@@ -1642,10 +2061,7 @@ impl WriteCommand for HoldSourceAdd {
             let other_label = planned.list.label(at);
             let message = if state == "unread" {
                 format!("{other_label} of the hold list could not be shown present")
-            } else if state == "absent"
-                && advisable
-                && matches!(planned.list.sources()[at], Intended::Mailbox { .. })
-            {
+            } else if state == "absent" && advisable {
                 format!(
                     "{other_label} of the hold list is absent in {}; 'purview hold source add' \
                      adds a listed source that is absent",
@@ -1698,24 +2114,25 @@ impl WriteCommand for HoldSourceAdd {
             .unwrap_or("unread")
             .to_owned();
         let label = planned.list.label(planned.index);
-        // A user source is seen only in the user sources, so their read
-        // alone can show the mailbox present; absence needs both lists.
+        // A source is seen in its own list only, so that list's read alone
+        // can show it present; absence needs both lists.
         let complete = users.is_some() && sites.is_some();
-        let read = if complete {
-            "A complete read"
+        let (own, other, own_read) = if planned.list.sources()[planned.index].url().is_some() {
+            ("site", "user", sites.is_some())
         } else {
-            "A read of the user sources (the site sources could not be read in full)"
+            ("user", "site", users.is_some())
         };
+        let mut read = lists_read_text(users.is_some(), sites.is_some()).to_owned();
+        read[..1].make_ascii_uppercase();
         let note = match state.as_str() {
             "present" => format!("{read} shows {label} present on hold {}.", planned.hold),
             "conflicting" => format!(
-                "{read} shows a user source with the address of {label} on hold {}, but with \
-                 other included sources.",
+                "{read} shows {label} on hold {} covered by a user source in another shape.",
                 planned.hold
             ),
-            _ if users.is_some() && !complete => format!(
-                "The user sources of hold {} were read in full and do not show {label}, but the \
-                 site sources could not be read, so it is not shown absent; check with '{}'.",
+            _ if own_read && !complete => format!(
+                "The {own} sources of hold {} were read in full and do not show {label}, but the \
+                 {other} sources could not be read, so it is not shown absent; check with '{}'.",
                 planned.hold,
                 hold_get_command(&preflight.account.email, planned.case, &planned.hold)
             ),
@@ -1723,6 +2140,12 @@ impl WriteCommand for HoldSourceAdd {
                 "A complete read shows {label} absent from hold {}; 'purview hold source add' \
                  sends it only after a complete read shows it absent again.",
                 planned.hold
+            ),
+            _ if complete => format!(
+                "A complete read of hold {}'s sources holds an entry that cannot be read and \
+                 could be {label}, so whether it was added is unknown; check with '{}'.",
+                planned.hold,
+                hold_get_command(&preflight.account.email, planned.case, &planned.hold)
             ),
             _ => format!(
                 "The hold's sources could not be read to their end; check with '{}'.",

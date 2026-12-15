@@ -2,15 +2,15 @@
 //! (`docs/SPEC.md` section 4.3). Requests are built only from `ReadRoute`
 //! and `WriteRoute`; no other code names a Graph path.
 //!
-//! Every read route is a `GET`. `WriteRoute` lists the twelve writes the
-//! tool can send, in `WriteRoute::all()`: eleven `POST`s and the release of a
+//! Every read route is a `GET`. `WriteRoute` lists the thirteen writes the
+//! tool can send, in `WriteRoute::all()`: twelve `POST`s and the release of a
 //! hold policy, whose method `WriteMethod::Delete` names. No other method exists
 //! in the crate, and `tests/write_allow_list.rs` scans the source tree to
 //! keep it so. Adding a write needs a reviewed design, a change to that test
 //! and an update to `docs/safety.md`. No route adds custodians or
 //! non-custodial data sources; `AddSource` adds a search's additional
-//! sources only, `CreateHold` with `AddHoldUserSource` places a hold on
-//! mailboxes, and `ReleaseHold` deletes one hold policy (`docs/SPEC.md`
+//! sources only, `CreateHold` with `AddHoldUserSource` and
+//! `AddHoldSiteSource` places a hold on mailboxes and sites, and `ReleaseHold` deletes one hold policy (`docs/SPEC.md`
 //! section 6.10). No route changes a hold's query or description, or
 //! removes a single source. `CreateReviewSet` makes a review set and
 //! `AddToReviewSet` copies a search's results into one; no route updates,
@@ -52,7 +52,10 @@ pub struct ReviewSetId(String);
 /// Whether `text` can stand as one opaque path segment: 1 to `max`
 /// characters with no white space, control or invisible character, none of
 /// `/ \ ? # % { }`, no leading `-`, and neither `.` nor `..`, which a path
-/// reads as navigation. Nothing is trimmed.
+/// reads as navigation. Nothing is trimmed. The id must also be shown as
+/// it is (`commands::shown_as_sent`), since a plan and its preflight name
+/// the hold or review set by it: a token-shaped id would be shown
+/// redacted.
 fn is_opaque_segment(text: &str, max: usize) -> bool {
     let refused = |c: char| {
         c.is_whitespace()
@@ -61,7 +64,10 @@ fn is_opaque_segment(text: &str, max: usize) -> bool {
             || matches!(c, '/' | '\\' | '?' | '#' | '%' | '{' | '}')
     };
     let fits = !text.is_empty() && text.chars().count() <= max;
-    fits && !text.starts_with('-') && !text.chars().any(refused) && !matches!(text, "." | "..")
+    fits && !text.starts_with('-')
+        && !text.chars().any(refused)
+        && !matches!(text, "." | "..")
+        && crate::commands::shown_as_sent(text)
 }
 
 impl CaseId {
@@ -408,6 +414,11 @@ pub enum WriteRoute {
     /// a hold (Observed, PR 8.0a: HTTP 201 and the source). Built only by
     /// `WritePlan::create_hold` and `WritePlan::add_hold_source`.
     AddHoldUserSource(CaseId, HoldId),
+    /// `POST …/{case}/legalHolds/{hold}/siteSources`: one site or OneDrive
+    /// added to a hold (Docs: HTTP 201 and the source; Not checked until PR
+    /// 8.0b). Built only by `WritePlan::create_hold` and
+    /// `WritePlan::add_hold_source`.
+    AddHoldSiteSource(CaseId, HoldId),
     /// `DELETE …/{case}/legalHolds/{hold}`, no body: deletes the hold
     /// policy, which releases every source in it (Docs: HTTP 204). Built
     /// only by `WritePlan::release_hold`.
@@ -436,6 +447,7 @@ impl WriteRoute {
             Self::AddSource(CaseId::NIL, SearchId::NIL),
             Self::CreateHold(CaseId::NIL),
             Self::AddHoldUserSource(CaseId::NIL, HoldId::nil()),
+            Self::AddHoldSiteSource(CaseId::NIL, HoldId::nil()),
             Self::ReleaseHold(CaseId::NIL, HoldId::nil()),
             Self::CreateReviewSet(CaseId::NIL),
             Self::AddToReviewSet(CaseId::NIL, ReviewSetId::nil()),
@@ -452,6 +464,7 @@ impl WriteRoute {
                 | Self::AddSource(..)
                 | Self::CreateHold(_)
                 | Self::AddHoldUserSource(..)
+                | Self::AddHoldSiteSource(..)
                 | Self::CreateReviewSet(_)
         )
     }
@@ -461,7 +474,10 @@ impl WriteRoute {
     pub fn is_hold(&self) -> bool {
         matches!(
             self,
-            Self::CreateHold(_) | Self::AddHoldUserSource(..) | Self::ReleaseHold(..)
+            Self::CreateHold(_)
+                | Self::AddHoldUserSource(..)
+                | Self::AddHoldSiteSource(..)
+                | Self::ReleaseHold(..)
         )
     }
 
@@ -490,6 +506,7 @@ impl WriteRoute {
             | Self::AddSource(..)
             | Self::CreateHold(_)
             | Self::AddHoldUserSource(..)
+            | Self::AddHoldSiteSource(..)
             | Self::CreateReviewSet(_)
             | Self::AddToReviewSet(..) => WriteMethod::Post,
             Self::ReleaseHold(..) => WriteMethod::Delete,
@@ -519,6 +536,9 @@ impl WriteRoute {
             Self::AddHoldUserSource(..) => {
                 "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}/userSources"
             }
+            Self::AddHoldSiteSource(..) => {
+                "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}/siteSources"
+            }
             Self::ReleaseHold(..) => "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}",
             Self::CreateReviewSet(_) => "/security/cases/ediscoveryCases/{case}/reviewSets",
             Self::AddToReviewSet(..) => {
@@ -540,9 +560,9 @@ impl WriteRoute {
             | Self::ExportReport(case, search)
             | Self::ExportResult(case, search)
             | Self::AddSource(case, search) => (Some(case), Some(search), None),
-            Self::AddHoldUserSource(case, hold) | Self::ReleaseHold(case, hold) => {
-                (Some(case), None, Some(hold.as_str()))
-            }
+            Self::AddHoldUserSource(case, hold)
+            | Self::AddHoldSiteSource(case, hold)
+            | Self::ReleaseHold(case, hold) => (Some(case), None, Some(hold.as_str())),
             Self::AddToReviewSet(case, set) => (Some(case), None, Some(set.as_str())),
         };
         self.template()
@@ -732,7 +752,17 @@ mod tests {
     }
 
     #[test]
-    fn the_write_routes_are_exactly_the_eleven_posts_and_the_release() {
+    fn an_id_a_plan_would_show_otherwise_is_refused() {
+        // Joined from pieces, so that this file passes the public-data lint.
+        let token = ["ey", "Jabc.def.ghi"].concat();
+        assert!(HoldId::parse(&token).is_none());
+        assert!(ReviewSetId::parse(&token).is_none());
+        assert!(HoldId::parse("hold:1+2").is_some());
+        assert!(ReviewSetId::parse("00000000-0000-4000-8000-000000000041").is_some());
+    }
+
+    #[test]
+    fn the_write_routes_are_exactly_the_twelve_posts_and_the_release() {
         // The release's method, built from pieces: the word may appear in
         // this file's production code only (`tests/write_allow_list.rs`).
         let release = ["DEL", "ETE"].concat();
@@ -768,6 +798,10 @@ mod tests {
                     "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}/userSources"
                 ),
                 (
+                    "POST",
+                    "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}/siteSources"
+                ),
+                (
                     release.as_str(),
                     "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}"
                 ),
@@ -781,7 +815,10 @@ mod tests {
         let holds: Vec<bool> = WriteRoute::all().iter().map(WriteRoute::is_hold).collect();
         assert_eq!(
             holds,
-            [false, false, false, false, false, false, false, true, true, true, false, false]
+            [
+                false, false, false, false, false, false, false, true, true, true, true, false,
+                false
+            ]
         );
         let review_sets: Vec<bool> = WriteRoute::all()
             .iter()
@@ -789,7 +826,10 @@ mod tests {
             .collect();
         assert_eq!(
             review_sets,
-            [false, false, false, false, false, false, false, false, false, false, true, true]
+            [
+                false, false, false, false, false, false, false, false, false, false, false, true,
+                true
+            ]
         );
         let objects: Vec<bool> = WriteRoute::all()
             .iter()
@@ -797,7 +837,7 @@ mod tests {
             .collect();
         assert_eq!(
             objects,
-            [true, false, true, false, false, false, true, true, true, false, true, false]
+            [true, false, true, false, false, false, true, true, true, true, false, true, false]
         );
         let bodies: Vec<bool> = WriteRoute::all()
             .iter()
@@ -805,7 +845,7 @@ mod tests {
             .collect();
         assert_eq!(
             bodies,
-            [true, false, true, true, true, true, true, true, true, false, true, true]
+            [true, false, true, true, true, true, true, true, true, true, false, true, true]
         );
     }
 
@@ -840,9 +880,10 @@ mod tests {
                 WriteRoute::AddSource(..) => 6,
                 WriteRoute::CreateHold(_) => 7,
                 WriteRoute::AddHoldUserSource(..) => 8,
-                WriteRoute::ReleaseHold(..) => 9,
-                WriteRoute::CreateReviewSet(_) => 10,
-                WriteRoute::AddToReviewSet(..) => 11,
+                WriteRoute::AddHoldSiteSource(..) => 9,
+                WriteRoute::ReleaseHold(..) => 10,
+                WriteRoute::CreateReviewSet(_) => 11,
+                WriteRoute::AddToReviewSet(..) => 12,
             }
         }
         let all = WriteRoute::all();
@@ -875,7 +916,7 @@ mod tests {
         let hold = HoldId::parse("00000000-0000-4000-8000-000000000041").unwrap();
         let url = build_url(
             &base(),
-            &WriteRoute::AddHoldUserSource(case, hold).segments(),
+            &WriteRoute::AddHoldUserSource(case, hold.clone()).segments(),
             &Query::new(),
         )
         .unwrap();
@@ -884,6 +925,19 @@ mod tests {
             format!(
                 "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/{CASE}/legalHolds/\
                  00000000-0000-4000-8000-000000000041/userSources"
+            )
+        );
+        let url = build_url(
+            &base(),
+            &WriteRoute::AddHoldSiteSource(case, hold).segments(),
+            &Query::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            format!(
+                "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/{CASE}/legalHolds/\
+                 00000000-0000-4000-8000-000000000041/siteSources"
             )
         );
         assert_eq!(

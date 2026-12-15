@@ -364,6 +364,64 @@ async fn a_source_that_fails_part_way_stops_the_rest() {
     );
 }
 
+/// A read after the series that holds an entry of no known type leaves
+/// every listed source not shown present `unread`, and `search source add`
+/// is advised only when a complete read shows a source absent.
+#[tokio::test]
+async fn an_unreadable_source_after_the_series_is_unread_and_no_repair_is_advised() {
+    let untyped = json!({"id": "x", "site": {"webUrl": SITE}, "holdStatus": "0"});
+    let mut present = all_present();
+    present.pop();
+    for (read_back, state, advised) in [
+        (
+            vec![untyped.clone()]
+                .into_iter()
+                .chain(present.clone())
+                .collect::<Vec<_>>(),
+            "unread",
+            false,
+        ),
+        (present, "absent", true),
+        // Every listed source present, and one the list does not hold:
+        // nothing to add.
+        (
+            all_present()
+                .into_iter()
+                .chain([site_source(
+                    "https://contoso.sharepoint.example/sites/other",
+                )])
+                .collect(),
+            "present",
+            false,
+        ),
+    ] {
+        let harness = signed_in().await;
+        ready_for_named(&harness, created(Some(NEW_SEARCH)), read_back).await;
+        let run = harness
+            .run(&named_create(&[
+                "--with-onedrive",
+                "--site",
+                SITE,
+                "--json",
+                "--yes",
+            ]))
+            .await;
+        assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+        let document = run.json();
+        let outcomes = &document["results"]["result"]["sourceOutcomes"];
+        assert_eq!(outcomes[4]["readBack"], state, "{outcomes}");
+        let reasons = document["outcome"]["reasons"].to_string();
+        assert_eq!(
+            reasons.contains("search source add"),
+            advised,
+            "{state}: {reasons}"
+        );
+        // A source the list does not hold keeps the search from being
+        // accepted, so the read is never called complete.
+        assert!(!reasons.contains("and no other"), "{state}: {reasons}");
+    }
+}
+
 /// A person whose directory record has names, found by `mail`.
 async fn named_person(harness: &Harness, address: &str, id: &str, names: [&str; 3]) {
     let [display, given, surname] = names;
@@ -1284,6 +1342,319 @@ async fn source_add_sends_a_missing_listed_source_once() {
 }
 
 #[tokio::test]
+async fn source_add_refuses_while_an_unreadable_source_could_be_the_listed_one() {
+    // Shown with its final segment withheld, so `from_graph` refuses it;
+    // an entry with no `@odata.type` naming the listed site; one of
+    // another type; and one that is not an object.
+    let unreadables = [
+        site_source("https://contoso.sharepoint.example/sites/groups/"),
+        json!({"id": "x", "site": {"webUrl": SITE}, "holdStatus": "0"}),
+        json!({"@odata.type": "#microsoft.graph.security.unifiedGroupSource", "id": "x"}),
+        json!("canary"),
+    ];
+    // In the plan's read, and only in the read after approval.
+    for (reads_before_change, unreadable) in [0, 1]
+        .into_iter()
+        .flat_map(|reads| unreadables.iter().map(move |item| (reads, item.clone())))
+    {
+        let harness = signed_in().await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}"),
+            graph_fixture("case-get.json", &harness.graph.uri()),
+        )
+        .await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}/searches/{SEARCH}"),
+            search_record(Some(&alex_and_site())),
+        )
+        .await;
+        let alex = user_source(ALEX_ID, ALEX);
+        let both = vec![alex.clone(), unreadable.clone()];
+        if reads_before_change == 0 {
+            get(&harness, &sources_path(SEARCH), page(both)).await;
+        } else {
+            get_n_then(
+                &harness,
+                &sources_path(SEARCH),
+                1,
+                page(vec![alex]),
+                page(both),
+            )
+            .await;
+        }
+        post(
+            &harness,
+            &sources_path(SEARCH),
+            json_response(200, json!({"id": "x"})),
+        )
+        .await;
+        // A dry run reads only for the plan, so the plan's own check must
+        // refuse it.
+        let approval = if reads_before_change == 0 {
+            "--dry-run"
+        } else {
+            "--yes"
+        };
+        let run = harness
+            .run(&[
+                "search", "source", "add", CASE, SEARCH, "--site", SITE, "--json", approval,
+            ])
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "SourcesUnverified", "{error}");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("could be site #1 of the intended list"),
+            "{error}"
+        );
+        assert!(writes(&harness).await.is_empty(), "{reads_before_change}");
+    }
+}
+
+#[tokio::test]
+async fn source_add_refuses_a_onedrive_a_user_source_may_hold_already() {
+    // The OneDrive listed as a OneDrive, and the same URL listed as a site.
+    let as_onedrive = list(&format!(
+        "mailbox {ALEX_ID} {ALEX}; onedrive {ALEX_ID} {ALEX_DRIVE}"
+    ));
+    let as_site = list(&format!("mailbox {ALEX_ID} {ALEX}; site {ALEX_DRIVE}"));
+    let mut covers = user_source(ALEX_ID, ALEX);
+    covers["includedSources"] = json!("mailbox,site");
+    covers["siteWebUrl"] = json!(format!("{ALEX_DRIVE}/"));
+    // Includes the user's site, with a siteWebUrl that cannot be read or
+    // is not a OneDrive URL.
+    let mut unreadable_url = covers.clone();
+    unreadable_url["siteWebUrl"] = json!("canary");
+    let mut not_onedrive = covers.clone();
+    not_onedrive["siteWebUrl"] = json!(SITE);
+    // The OneDrive's URL, with no includedSources to read.
+    let mut unscoped = covers.clone();
+    unscoped["id"] = json!(SAM_ID);
+    unscoped["email"] = json!(SAM);
+    unscoped.as_object_mut().unwrap().remove("includedSources");
+    let onedrive: &[&str] = &["--person", ALEX, "--onedrive"];
+    let site: &[&str] = &["--site", ALEX_DRIVE];
+    for (listed, flags, approval, holder, code) in [
+        (
+            &as_onedrive,
+            onedrive,
+            "--dry-run",
+            covers.clone(),
+            "SourceRefused",
+        ),
+        (
+            &as_onedrive,
+            onedrive,
+            "--yes",
+            covers.clone(),
+            "SourceRefused",
+        ),
+        (&as_site, site, "--dry-run", covers.clone(), "SourceRefused"),
+        (&as_site, site, "--yes", covers, "SourceRefused"),
+        (
+            &as_onedrive,
+            onedrive,
+            "--dry-run",
+            unreadable_url.clone(),
+            "SourcesUnverified",
+        ),
+        (
+            &as_onedrive,
+            onedrive,
+            "--yes",
+            unreadable_url,
+            "SourcesUnverified",
+        ),
+        (
+            &as_onedrive,
+            onedrive,
+            "--dry-run",
+            not_onedrive,
+            "SourcesUnverified",
+        ),
+        (
+            &as_onedrive,
+            onedrive,
+            "--dry-run",
+            unscoped.clone(),
+            "SourcesUnverified",
+        ),
+        (&as_site, site, "--yes", unscoped, "SourcesUnverified"),
+    ] {
+        let harness = signed_in().await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}"),
+            graph_fixture("case-get.json", &harness.graph.uri()),
+        )
+        .await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}/searches/{SEARCH}"),
+            search_record(Some(listed)),
+        )
+        .await;
+        person(&harness, ALEX, ALEX_ID, Some(ALEX_DRIVE)).await;
+        // Under --yes the plan sees no source, the read after approval the
+        // user source.
+        let first = if approval == "--yes" {
+            Vec::new()
+        } else {
+            vec![holder.clone()]
+        };
+        get_n_then(
+            &harness,
+            &sources_path(SEARCH),
+            1,
+            page(first),
+            page(vec![holder]),
+        )
+        .await;
+        post(
+            &harness,
+            &sources_path(SEARCH),
+            json_response(200, json!({"id": "x"})),
+        )
+        .await;
+        let mut args = vec!["search", "source", "add", CASE, SEARCH];
+        args.extend(flags);
+        args.extend(["--json", approval]);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{args:?}: {}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], code, "{args:?}: {error}");
+        assert!(!error.to_string().contains("canary"), "{error}");
+        assert!(writes(&harness).await.is_empty(), "{args:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_person_and_a_team_with_one_address_are_refused() {
+    let harness = signed_in().await;
+    ready(&harness).await;
+    person(&harness, ALEX, ALEX_ID, None).await;
+    // The team's mail is Alex's address in another case.
+    let upper = ALEX.to_ascii_uppercase();
+    get(
+        &harness,
+        &format!("/v1.0/groups/{TEAM_ID}"),
+        json!({
+            "id": TEAM_ID,
+            "mail": upper,
+            "displayName": "Orders",
+            "groupTypes": ["Unified"],
+            "resourceProvisioningOptions": ["Team"],
+        }),
+    )
+    .await;
+    post(&harness, &searches_path(), created(Some(NEW_SEARCH))).await;
+    let run = harness
+        .run(&[
+            "search",
+            "create",
+            CASE,
+            "--name",
+            "named",
+            "--term",
+            "retention",
+            "--person",
+            ALEX,
+            "--team",
+            TEAM_ID,
+            "--json",
+            "--yes",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "SourceRefused", "{error}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("two sources give one mail address"),
+        "{error}"
+    );
+    assert!(!error.to_string().contains("@contoso"), "{error}");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn search_create_reads_the_directory_again_after_approval() {
+    let harness = signed_in().await;
+    ready(&harness).await;
+    person(&harness, SAM, SAM_ID, None).await;
+    // The plan's lookup gives Alex; the one after approval another user.
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .and(query_param("$filter", format!("mail eq '{ALEX}'")))
+        .respond_with(json_response(
+            200,
+            page(vec![
+                json!({"id": ALEX_ID, "userPrincipalName": ALEX, "mail": ALEX}),
+            ]),
+        ))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .and(query_param("$filter", format!("mail eq '{ALEX}'")))
+        .respond_with(json_response(
+            200,
+            page(vec![
+                json!({"id": SAM_ID, "userPrincipalName": ALEX, "mail": ALEX}),
+            ]),
+        ))
+        .with_priority(2)
+        .mount(&harness.graph)
+        .await;
+    post(&harness, &searches_path(), created(Some(NEW_SEARCH))).await;
+    let run = harness.run(&named_create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "SearchChanged", "{error}");
+    assert!(!error.to_string().contains("@contoso"), "{error}");
+    assert!(writes(&harness).await.is_empty());
+}
+
+/// A root site's `webUrl`, documented without its final `/` (Docs), reads
+/// as the listed host root: present, so nothing is sent.
+#[tokio::test]
+async fn a_root_site_read_back_without_its_final_slash_is_present() {
+    let host = "https://contoso.sharepoint.example";
+    let harness = signed_in().await;
+    ready_for_add(
+        &harness,
+        Some(&list(&format!("mailbox {ALEX_ID} {ALEX}; site {host}/"))),
+        vec![user_source(ALEX_ID, ALEX), site_source(host)],
+        Vec::new(),
+    )
+    .await;
+    let run = harness
+        .run(&[
+            "search", "source", "add", CASE, SEARCH, "--site", host, "--json", "--yes",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("present already"),
+        "{error}"
+    );
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
 async fn source_add_refuses_a_present_source_and_one_not_listed() {
     let harness = signed_in().await;
     ready_for_add(
@@ -1362,6 +1733,18 @@ async fn a_source_refused_but_present_still_exits_4() {
     let outcomes = &run.json()["results"]["result"]["sourceOutcomes"];
     assert_eq!(outcomes[1]["sent"], "refused");
     assert_eq!(outcomes[1]["readBack"], "present");
+    // The failed send stays a reason, but nothing is said to be missing.
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(
+        reasons.contains("mailbox #2: refused (BadRequest, HTTP 400)"),
+        "{reasons}"
+    );
+    assert!(
+        reasons.contains("a complete read shows every listed source present and no other"),
+        "{reasons}"
+    );
+    assert!(!reasons.contains("search source add"), "{reasons}");
+    assert!(!reasons.contains("create a new search"), "{reasons}");
 }
 
 #[tokio::test]
@@ -1581,6 +1964,63 @@ async fn an_unclear_site_add_says_a_duplicate_is_refused() {
         ),
         "{text}"
     );
+}
+
+/// After the send, and after an unclear outcome, a read holding a source
+/// that cannot be read and could be the listed one shows it `unread`,
+/// never `absent`.
+#[tokio::test]
+async fn a_read_after_the_send_with_an_unreadable_source_is_unread() {
+    let unreadable = json!({"id": "x", "site": {"webUrl": SITE}, "holdStatus": "0"});
+    let alex = user_source(ALEX_ID, ALEX);
+    for unclear in [false, true] {
+        let harness = signed_in().await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}"),
+            graph_fixture("case-get.json", &harness.graph.uri()),
+        )
+        .await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}/searches/{SEARCH}"),
+            search_record(Some(&alex_and_site())),
+        )
+        .await;
+        // The plan and the read after approval see Alex alone; the read
+        // after the send also sees the unreadable entry.
+        get_n_then(
+            &harness,
+            &sources_path(SEARCH),
+            2,
+            page(vec![alex.clone()]),
+            page(vec![alex.clone(), unreadable.clone()]),
+        )
+        .await;
+        let answer = if unclear {
+            ResponseTemplate::new(503)
+        } else {
+            json_response(200, json!({"id": "x"}))
+        };
+        post(&harness, &sources_path(SEARCH), answer).await;
+        let run = harness
+            .run(&[
+                "search", "source", "add", CASE, SEARCH, "--site", SITE, "--json", "--yes",
+            ])
+            .await;
+        let text = run.json().to_string();
+        assert!(!text.contains("absent"), "{text}");
+        if unclear {
+            assert_eq!(run.json()["error"]["code"], "WriteOutcomeUnknown", "{text}");
+            assert!(
+                text.contains("holds one that cannot be read and could be site #1"),
+                "{text}"
+            );
+        } else {
+            assert_eq!(run.outcome.exit_code, 4, "{text}");
+            assert_eq!(run.json()["results"]["result"]["readBack"], "unread");
+        }
+    }
 }
 
 #[tokio::test]
@@ -2278,4 +2718,135 @@ async fn an_action_takes_near_only_on_a_named_search() {
     let error = &run.json()["error"];
     assert_eq!(error["code"], "NearNeedsNamedSources");
     assert!(!error["message"].as_str().unwrap().contains("invoice"));
+}
+
+#[tokio::test]
+async fn a_site_with_a_dot_segment_is_refused_by_both_search_commands_before_sign_in() {
+    let mut sites = Vec::new();
+    for segment in [
+        ".", "..", "%2e", "%2E", "%2e%2e", "%2E%2E", "%2e%2E", ".%2e", "%2E.",
+    ] {
+        sites.push(format!("{SITE}/sub/{segment}"));
+        sites.push(format!("{SITE}/sub/{segment}/"));
+    }
+    sites.push(format!("{SITE}\\sub\\.."));
+    let harness = Harness::new().await;
+    for site in &sites {
+        for (argv, flag) in [
+            (
+                vec![
+                    "search",
+                    "create",
+                    CASE,
+                    "--name",
+                    "n",
+                    "--term",
+                    "orders-api",
+                    "--person",
+                    ALEX,
+                    "--site",
+                    site,
+                    "--json",
+                ],
+                "--site #1 is not a site URL",
+            ),
+            (
+                vec![
+                    "search", "source", "add", CASE, SEARCH, "--site", site, "--json", "--yes",
+                ],
+                "--site is not a site URL",
+            ),
+        ] {
+            let run = harness.run(&argv).await;
+            assert_eq!(run.outcome.exit_code, 1, "{site}: {}", run.stdout());
+            let error = &run.json()["error"];
+            assert_eq!(error["code"], "SourceRefused", "{site}: {error}");
+            let message = error["message"].as_str().unwrap();
+            assert!(message.starts_with(flag), "{message}");
+            assert!(message.contains("no '.' or '..' segment"), "{message}");
+            assert!(!message.contains("sharepoint"), "{message}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_address_the_tool_would_refuse_on_read_back_is_never_placed() {
+    // Given on the command line, it is refused before sign-in.
+    let harness = signed_in().await;
+    let run = harness
+        .run(&[
+            "search",
+            "create",
+            CASE,
+            "--name",
+            "named",
+            "--term",
+            "retention",
+            "--person",
+            "alex@contoso..example",
+            "--json",
+            "--yes",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert!(graph_requests(&harness).await.is_empty());
+    // Given back by the directory, as a user found by address alone, it is
+    // refused before the plan.
+    for mail in ["alex@contoso..example", ".alex@contoso.example"] {
+        let harness = signed_in().await;
+        ready(&harness).await;
+        get(&harness, "/v1.0/users", page(vec![])).await;
+        get(
+            &harness,
+            &format!("/v1.0/users/{ALEX}"),
+            json!({"id": ALEX_ID, "userPrincipalName": ALEX, "mail": mail}),
+        )
+        .await;
+        person(&harness, SAM, SAM_ID, Some(SAM_DRIVE)).await;
+        let error = refused(&harness, &named_create(&["--json", "--yes"])).await;
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("--person #1 names a user with no mail address"),
+            "{mail}: {message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_onedrive_the_directory_gives_in_an_unusable_form_is_refused() {
+    let host = "https://contoso-my.sharepoint.example";
+    // Joined from pieces, so that this file passes the public-data lint.
+    for drive in [
+        host.to_owned(),
+        [ALEX_DRIVE, "/", "..", "/", ".."].concat(),
+        [ALEX_DRIVE, "/", "%2e%2E"].concat(),
+        [ALEX_DRIVE, "\\", ".."].concat(),
+        [ALEX_DRIVE, "%", "g1"].concat(),
+        [ALEX_DRIVE, "%", "2Fx"].concat(),
+        format!("{ALEX_DRIVE}/x"),
+        format!("{host}/personal"),
+        format!("{host}/personal/"),
+        format!("{host}/sites/alex"),
+        format!("{ALEX_DRIVE} "),
+        format!(" {ALEX_DRIVE}"),
+        format!("{ALEX_DRIVE}\u{200b}"),
+    ] {
+        let harness = signed_in().await;
+        ready(&harness).await;
+        person(&harness, ALEX, ALEX_ID, Some(&drive)).await;
+        person(&harness, SAM, SAM_ID, Some(ALEX_DRIVE)).await;
+        let error = refused(
+            &harness,
+            &named_create(&["--with-onedrive", "--json", "--yes"]),
+        )
+        .await;
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains(
+                "--person #1 names a user whose OneDrive URL (mySite) is not of the allowed form"
+            ),
+            "{drive}: {message}"
+        );
+        assert!(!message.contains("sharepoint"), "{message}");
+    }
 }

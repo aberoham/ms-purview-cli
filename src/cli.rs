@@ -1309,16 +1309,26 @@ Examples:
         hold_id: Option<String>,
     },
     #[command(
-        about = "Place a preservation hold on named people's mailboxes",
+        about = "Place a preservation hold on named mailboxes, OneDrives and sites",
         long_about = "\
-Place one hold policy in an active case, then add each --person's mailbox to \
-it, one request each, under one approval. Each address is looked up in the \
-directory (User.Read.All). Without query flags the hold keeps all content in \
-the mailboxes, including items users delete, until it is released. With them \
+Place one hold policy in an active case, then add each named source to it, \
+one request each, under one approval: each --person's mailbox (with \
+--with-onedrive their OneDrive too), each --team's group mailbox, and each \
+--site. People are looked up in the directory (User.Read.All), teams too \
+(GroupMember.Read.All); a --site is checked for its form only and must name a \
+site's root, since a hold on a subsite is placed on its parent site. A --team \
+needs at least one --site, as the team's files are in its SharePoint site; \
+the tool does not check that the site is the team's. Whether Graph accepts a \
+site, OneDrive or group mailbox on a hold is not yet checked against the \
+service, and the result exits 4 when a source does not read present. Without \
+query flags the hold keeps all content in \
+its sources, including items users delete, until it is released. With them \
 it keeps what the query matches; Microsoft clears content that does not match \
 every seven to fourteen days, except where more than five holds apply, and \
 always keeps partially indexed items. The query is parsed as for a search; \
-the guard's generic-query refusal does not apply, and itemclass: is refused.
+the guard's generic-query refusal does not apply, and itemclass: and \
+NEAR(n=N) are refused. A hold with a --site or --with-onedrive source takes \
+only --term and --kql, and refuses date>= and date<= in --kql.
 
 The case's holds are listed first, and a name one of them has is refused \
 (HoldNameInUse); a name a hold in another case has is refused by Graph (HTTP \
@@ -1328,17 +1338,19 @@ naming.hold_description unless --description is given, with naming.marker \
 and the hold's intended list (and its query's SHA-256) added. Approval needs \
 the case's display name typed at a terminal, or --yes. A hold may take up to \
 24 hours to apply: the result reads it once, and exits 0 only when nothing \
-reads as failed. Sites, OneDrives and teams are not yet offered.",
+reads as failed.",
         after_help = "\
 Examples:
   purview hold create <case> --person alex@contoso.example --dry-run
   purview hold create <case> --person alex@contoso.example --person sam@contoso.example \\
     --name \"Hold orders dispute\" --requester legal@contoso.example --yes
   purview hold create <case> --person alex@contoso.example --since 2025-01-01 \\
-    --participant kim@fabrikam.example --dry-run"
+    --participant kim@fabrikam.example --dry-run
+  purview hold create <case> --person alex@contoso.example --with-onedrive \\
+    --team orders@contoso.example --site https://contoso.sharepoint.example/sites/orders --dry-run"
     )]
     Create(HoldCreateArgs),
-    #[command(about = "Add a missing mailbox to a hold this tool placed")]
+    #[command(about = "Add a missing source to a hold this tool placed")]
     Source(HoldSourceArgs),
     #[command(
         about = "Release one hold policy, after checking what it holds",
@@ -1380,12 +1392,30 @@ struct HoldCreateArgs {
     #[arg(
         long = "person",
         value_name = "ADDRESS",
-        required = true,
         help = "Hold this person's mailbox (repeatable); looked up in the directory by mail, then \
 by sign-in name; a person whose account was deleted is not found, and a hold on their inactive \
 mailbox is placed in the Purview portal"
     )]
     persons: Vec<String>,
+    #[arg(
+        long = "team",
+        value_name = "TEAM",
+        help = "Hold this team's group mailbox, by group object id or mail address (repeatable); \
+needs at least one --site, since the team's files are in its SharePoint site"
+    )]
+    teams: Vec<String>,
+    #[arg(
+        long,
+        help = "Also hold each --person's OneDrive, its URL looked up in the directory (mySite)"
+    )]
+    with_onedrive: bool,
+    #[arg(
+        long = "site",
+        value_name = "URL",
+        help = "Hold this SharePoint site (repeatable): a site's root, https://<host>/sites/<name> \
+or /teams/<name>; a subsite is refused"
+    )]
+    sites: Vec<String>,
     #[arg(
         long,
         value_name = "NAME",
@@ -1462,6 +1492,23 @@ itemclass: is refused"
 }
 
 impl HoldQueryArgs {
+    /// The flags given that build mail-only restrictions, in the order of
+    /// `hold_write::MAIL_ONLY_FLAGS`.
+    fn mail_flags(&self) -> Vec<&'static str> {
+        let given = [
+            !self.participants.is_empty(),
+            !self.exclude_from.is_empty(),
+            self.kind.is_some(),
+            self.since.is_some(),
+            self.until.is_some(),
+        ];
+        commands::hold_write::MAIL_ONLY_FLAGS
+            .into_iter()
+            .zip(given)
+            .filter_map(|(flag, given)| given.then_some(flag))
+            .collect()
+    }
+
     /// The query the flags build, or `None` when none is given: a hold of
     /// all content. `--kql` is checked strictly (`KqlText::Strict`).
     fn built(self) -> Result<Option<String>> {
@@ -1517,7 +1564,9 @@ fn checked_query_flags(
         ("--exclude-from", &flags.exclude_from),
     ] {
         for (index, value) in values.iter().enumerate() {
-            commands::check_sent_text(&format!("{flag} #{}", index + 1), value)?;
+            let what = format!("{flag} #{}", index + 1);
+            commands::check_sent_text(&what, value)?;
+            commands::check_query_shown(&what, value)?;
         }
     }
     flags.kql = flags
@@ -1527,6 +1576,9 @@ fn checked_query_flags(
             KqlText::Separators => commands::sent_query_text("--kql", &kql),
         })
         .transpose()?;
+    if let Some(kql) = &flags.kql {
+        commands::check_query_shown("--kql", kql)?;
+    }
     Ok(flags)
 }
 
@@ -1536,10 +1588,9 @@ fn checked_query_flags(
 fn built_query(flags: &crate::kql::build::QueryFlags) -> Result<String> {
     let query = crate::kql::build::build(flags)?;
     if flags.kql.is_none() {
-        commands::check_sent_text(
-            "the query built from --term, --participant and the other query flags",
-            &query,
-        )?;
+        let what = "the query built from --term, --participant and the other query flags";
+        commands::check_sent_text(what, &query)?;
+        commands::check_query_shown(what, &query)?;
     }
     Ok(query)
 }
@@ -1587,21 +1638,26 @@ struct HoldSourceArgs {
 #[derive(Debug, Clone, Subcommand)]
 enum HoldSourceCommand {
     #[command(
-        about = "Add one missing mailbox of a hold's intended list",
+        about = "Add one missing source of a hold's intended list",
         long_about = "\
-Add one person's mailbox to a hold that 'hold create' placed, when a complete \
-read of the hold's sources shows it absent. The mailbox must be in the hold \
-list in the hold's description; the hold must be enabled, and its query must \
-still be the one its list records. The hold is named by --hold-id only, which \
-never matches a name. The case, the hold, its sources and the person are read \
-again after approval: a case no longer active, or any change, refuses \
-(HoldChanged). This command changes \
+Add one source to a hold that 'hold create' placed, when a complete read of \
+the hold's sources shows it absent: a person's mailbox, with --onedrive their \
+OneDrive (looked up in the directory), a team's group mailbox, or a site's \
+root. The source must be in the hold list in the hold's description, with \
+the address or URL the directory still gives; the hold must be enabled, and \
+its query must still be the one its list records. The hold is named by \
+--hold-id only, which never matches a name. The case, the hold, its sources \
+and the person or team are read again after approval: a case no longer \
+active, or any change, refuses (HoldChanged). This command changes \
 Purview: approval needs the case's display name typed at a terminal, or \
 --yes; --dry-run shows the plan and sends nothing.",
         after_help = "\
 Examples:
   purview hold source add <case> --hold-id <id> --person alex@contoso.example --dry-run
-  purview hold source add <case> --hold-id <id> --person alex@contoso.example --yes"
+  purview hold source add <case> --hold-id <id> --person alex@contoso.example --yes
+  purview hold source add <case> --hold-id <id> --person alex@contoso.example --onedrive --dry-run
+  purview hold source add <case> --hold-id <id> \\
+    --site https://contoso.sharepoint.example/sites/orders --dry-run"
     )]
     Add(HoldSourceAddArgs),
 }
@@ -1619,9 +1675,29 @@ struct HoldSourceAddArgs {
     #[arg(
         long,
         value_name = "ADDRESS",
-        help = "The person whose mailbox to add, as the hold list holds it"
+        help = "The person whose mailbox, or with --onedrive whose OneDrive, to add, as the hold \
+list holds it"
     )]
-    person: String,
+    person: Option<String>,
+    #[arg(
+        long,
+        requires = "person",
+        help = "Add the person's OneDrive, looked up in the directory, instead of their mailbox"
+    )]
+    onedrive: bool,
+    #[arg(
+        long,
+        value_name = "TEAM",
+        conflicts_with = "onedrive",
+        help = "The team whose group mailbox to add, by object id or mail address"
+    )]
+    team: Option<String>,
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "The SharePoint site to add, as the hold list holds it"
+    )]
+    site: Option<String>,
     #[command(flatten)]
     digest: DigestArgs,
 }
@@ -3661,8 +3737,12 @@ async fn run(
                     name: args.name,
                     description: args.description,
                     requester: args.requester,
+                    mail_flags: args.query.mail_flags(),
                     kql: args.query.built()?,
                     persons: args.persons,
+                    teams: args.teams,
+                    with_onedrive: args.with_onedrive,
+                    sites: args.sites,
                 },
                 env.clock.now(),
             )?
@@ -3678,7 +3758,12 @@ async fn run(
             let mut command = commands::hold_write::HoldSourceAdd::new(
                 CaseKey::parse(&args.case)?,
                 HoldKey::id(&args.hold_id)?,
-                &args.person,
+                commands::hold_write::AddedSourceFlags {
+                    person: args.person,
+                    onedrive: args.onedrive,
+                    team: args.team,
+                    site: args.site,
+                },
             )?
             .expecting(args.digest.checked()?);
             write_command(env, output, globals, &mut command).await
@@ -5266,6 +5351,7 @@ async fn run_write(
                 write.route(),
                 crate::routes::WriteRoute::AddSource(..)
                     | crate::routes::WriteRoute::AddHoldUserSource(..)
+                    | crate::routes::WriteRoute::AddHoldSiteSource(..)
             );
             // Graph's text about a hold policy can quote its name, as a 409
             // that repeated a hold's name did (Observed, PR 8.0d).

@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 
-use crate::sources::{Intended, SiteUrl};
+use crate::sources::{usable_address, Intended, SiteUrl};
 
 /// The start of a hold's intended list in its description.
 pub const LIST_START: &str = "[[purview-hold-sources v1:";
@@ -55,15 +55,21 @@ impl HoldList {
     /// name one source, or when two mailbox or team entries give one
     /// address (ignoring ASCII case) under different object ids: the
     /// source check matches user sources by address, so such a list would
-    /// read one source as both present and absent.
+    /// read one source as both present and absent. Also `None` when a site
+    /// entry does not name a site's root (`SiteUrl::is_site_root`), the
+    /// rule `--site` follows: the tool never writes one, and a hold on a
+    /// subsite is placed on its parent (Docs).
     pub fn new(mut sources: Vec<Intended>) -> Option<Self> {
         sources.sort_by_key(Intended::rank);
         let repeated = sources.iter().enumerate().any(|(index, a)| {
             sources[index + 1..]
                 .iter()
-                .any(|b| a.same(b) || same_mail(a, b))
+                .any(|b| a.same(b) || a.same_mail(b))
         });
-        (!sources.is_empty() && !repeated).then_some(Self {
+        let subsite = sources
+            .iter()
+            .any(|source| matches!(source, Intended::Site { url } if !url.is_site_root()));
+        (!sources.is_empty() && !repeated && !subsite).then_some(Self {
             query: None,
             sources,
         })
@@ -128,21 +134,6 @@ impl HoldList {
     }
 }
 
-/// The address of a mailbox or team entry.
-fn mail_of(intended: &Intended) -> Option<&str> {
-    match intended {
-        Intended::Mailbox { mail, .. } | Intended::Team { mail, .. } => Some(mail),
-        Intended::OneDrive { .. } | Intended::Site { .. } => None,
-    }
-}
-
-/// Whether two entries give one address, ignoring ASCII case.
-fn same_mail(a: &Intended, b: &Intended) -> bool {
-    mail_of(a)
-        .zip(mail_of(b))
-        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
-}
-
 /// What a hold's description holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldFound {
@@ -202,7 +193,8 @@ pub fn find(description: Option<&str>) -> HoldFound {
         .and_then(HoldList::new)
         .map(|list| HoldList { query, ..list });
     match list {
-        // Only the list's own form is accepted: entries in send order.
+        // Only the list's own form is accepted: entries in send order, each
+        // as the tool writes it.
         Some(list) if list.entries() == entries => HoldFound::One(list),
         _ => HoldFound::Malformed,
     }
@@ -360,9 +352,17 @@ fn held(kind: Kind, position: usize, item: &Value) -> Result<Held, String> {
         .to_owned();
     match kind {
         Kind::User => {
-            let email = text(item, "email")
-                .ok_or_else(|| format!("{} has no email", at()))?
-                .to_owned();
+            let email = text(item, "email").ok_or_else(|| format!("{} has no email", at()))?;
+            // The raw value is kept, for the subject and the release's
+            // digest; one that is not a usable address leaves the scope
+            // unestablished.
+            if !usable_address(email) {
+                return Err(format!(
+                    "{} has an email that is not a usable mailbox address",
+                    at()
+                ));
+            }
+            let email = email.to_owned();
             let included = included_sources(item).ok_or_else(|| {
                 format!(
                     "{} has an includedSources that is missing or holds a value other than \
@@ -371,11 +371,17 @@ fn held(kind: Kind, position: usize, item: &Value) -> Result<Held, String> {
                 )
             })?;
             let site_web_url = if included.contains("site") {
-                Some(
-                    text(item, "siteWebUrl")
-                        .ok_or_else(|| format!("{} includes site but has no siteWebUrl", at()))?
-                        .to_owned(),
-                )
+                let url = text(item, "siteWebUrl")
+                    .ok_or_else(|| format!("{} includes site but has no siteWebUrl", at()))?;
+                // A user source holds a OneDrive, `/personal/<name>`; any
+                // other site there leaves the scope unestablished.
+                if !SiteUrl::from_graph(url).is_some_and(|url| url.is_onedrive()) {
+                    return Err(format!(
+                        "{} has a siteWebUrl that is not a OneDrive URL of the allowed form",
+                        at()
+                    ));
+                }
+                Some(url.to_owned())
             } else {
                 None
             };
@@ -390,11 +396,33 @@ fn held(kind: Kind, position: usize, item: &Value) -> Result<Held, String> {
             let web_url = item
                 .get("site")
                 .and_then(|site| text(site, "webUrl"))
-                .ok_or_else(|| format!("{} has no site.webUrl", at()))?
-                .to_owned();
+                .ok_or_else(|| format!("{} has no site.webUrl", at()))?;
+            // The raw value is kept, for the subject and the release's
+            // digest; a value that is not a usable URL leaves the scope
+            // unestablished rather than resting on it.
+            let Some(url) = SiteUrl::from_graph(web_url) else {
+                return Err(format!(
+                    "{} has a site.webUrl that is not a site URL of the allowed form",
+                    at()
+                ));
+            };
+            if !holdable_site(&url) {
+                return Err(format!(
+                    "{} has a site.webUrl that names neither a site's root nor a OneDrive",
+                    at()
+                ));
+            }
+            let web_url = web_url.to_owned();
             Ok(Held::Site { id, web_url })
         }
     }
+}
+
+/// Whether a site source's URL is one a hold can name: a site's root or a
+/// OneDrive, the rule placement uses. A subsite's hold is placed on its
+/// parent site (Docs), so a subsite URL read back names less than is held.
+fn holdable_site(url: &SiteUrl) -> bool {
+    url.is_site_root() || url.is_onedrive()
 }
 
 /// A source list as read: its entries when read to its last page, else
@@ -669,6 +697,37 @@ fn typed_as_other(intended: &Intended, kind: Kind, item: &Value) -> bool {
         && (names(intended, Kind::User, item) || names(intended, Kind::Site, item))
 }
 
+/// Whether `item`, read from `kind`'s list and typed as that kind (or
+/// untyped), gives the field the check compares for the listed source's
+/// kind in a readable form: a user
+/// source's `email` for a mailbox or team, a site source's `site.webUrl`
+/// in `SiteUrl` form and naming a site's root or a OneDrive
+/// (`holdable_site`) for a OneDrive or site. One that does not could be
+/// the listed source, so the listed source is not shown absent. Whether a
+/// read site source carries `site.webUrl` without `$expand=site` is Not
+/// checked (PR 8.0b).
+fn names_anything(intended: &Intended, kind: Kind, item: &Value) -> bool {
+    // An entry that is not an object could be anything, the listed source
+    // included; one typed as the other kind is judged by `typed_as_other`.
+    if !item.is_object() {
+        return false;
+    }
+    if !type_agrees(item, kind) {
+        return true;
+    }
+    match (intended, kind) {
+        (Intended::Mailbox { .. } | Intended::Team { .. }, Kind::User) => {
+            text(item, "email").is_some_and(usable_address)
+        }
+        (Intended::OneDrive { .. } | Intended::Site { .. }, Kind::Site) => item
+            .get("site")
+            .and_then(|site| text(site, "webUrl"))
+            .and_then(SiteUrl::from_graph)
+            .is_some_and(|url| holdable_site(&url)),
+        _ => true,
+    }
+}
+
 /// Whether `item` is a user source that gives the listed OneDrive as its
 /// `siteWebUrl` but whose `includedSources` cannot be read (missing,
 /// blank or holding an undocumented value): it may cover the OneDrive, so
@@ -681,6 +740,27 @@ fn may_cover_onedrive(intended: &Intended, item: &Value) -> bool {
         && names(intended, Kind::User, item)
 }
 
+/// Whether `item`, from the user source list, could hold the listed
+/// OneDrive without showing it: an entry that is not an object, or a user
+/// source (typed so, or untyped) whose `includedSources` is missing,
+/// unreadable or holds `site`, with no `siteWebUrl` that is a OneDrive URL
+/// in `SiteUrl` form. Such an entry leaves the OneDrive `unread`, never
+/// `absent`.
+fn may_hold_onedrive(intended: &Intended, item: &Value) -> bool {
+    if !matches!(intended, Intended::OneDrive { .. }) {
+        return false;
+    }
+    if !item.is_object() {
+        return true;
+    }
+    let usable_url = text(item, "siteWebUrl")
+        .and_then(SiteUrl::from_graph)
+        .is_some_and(|url| url.is_onedrive());
+    type_agrees(item, Kind::User)
+        && included_sources(item).is_none_or(|set| set.contains("site"))
+        && !usable_url
+}
+
 /// What the source check reads from one source: its email and included
 /// sources, or its site URL. A source of another type matches nothing.
 fn matches(intended: &Intended, kind: Kind, item: &Value) -> bool {
@@ -689,7 +769,7 @@ fn matches(intended: &Intended, kind: Kind, item: &Value) -> bool {
     }
     match kind {
         Kind::User => {
-            mail_of(intended).is_some()
+            intended.mail().is_some()
                 && included_sources(item).is_some_and(|set| set == BTreeSet::from(["mailbox"]))
         }
         Kind::Site => true,
@@ -703,10 +783,48 @@ fn matches(intended: &Intended, kind: Kind, item: &Value) -> bool {
 /// (`commands/search.rs`).
 fn same_address(intended: &Intended, kind: Kind, item: &Value) -> bool {
     kind == Kind::User
-        && mail_of(intended).is_some()
+        && intended.mail().is_some()
         && item.is_object()
         && type_agrees(item, kind)
         && names(intended, kind, item)
+}
+
+/// How a list's user sources stand towards one OneDrive URL, for a
+/// search's additional sources (`commands/search.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneDriveHolder {
+    /// No user source names or may hold it.
+    None,
+    /// A user source includes `site` with that `siteWebUrl`
+    /// (`covers_onedrive`).
+    Covers,
+    /// A user source may hold it but cannot be read to tell
+    /// (`may_cover_onedrive`, `may_hold_onedrive`).
+    Unread,
+}
+
+/// How the user sources among `items` stand towards the OneDrive at
+/// `url`, by the checks a hold's source check uses for a listed OneDrive.
+/// Only entries typed as user sources are judged: an untyped entry in a
+/// search's list is unreadable on its own (`sources::unreadable_for`).
+pub fn onedrive_holder(url: &SiteUrl, items: &[Value]) -> OneDriveHolder {
+    let intended = Intended::OneDrive {
+        id: String::new(),
+        url: url.clone(),
+    };
+    let users = items
+        .iter()
+        .filter(|item| item.get("@odata.type").is_some() && type_agrees(item, Kind::User));
+    let mut found = OneDriveHolder::None;
+    for item in users {
+        if covers_onedrive(&intended, item) {
+            return OneDriveHolder::Covers;
+        }
+        if may_cover_onedrive(&intended, item) || may_hold_onedrive(&intended, item) {
+            found = OneDriveHolder::Unread;
+        }
+    }
+    found
 }
 
 /// Whether `item` is a user source that already covers the listed
@@ -764,7 +882,11 @@ fn listed_entry(label: String, intended: &Intended, state: &str, item: Option<&V
 /// either shape. It is `unread` too when a source in either list names it
 /// by address or URL but carries an `@odata.type` other than its list's,
 /// and, for a listed OneDrive, when a user source gives its URL as
-/// `siteWebUrl` with an `includedSources` that cannot be read.
+/// `siteWebUrl` with an `includedSources` that cannot be read, or when a
+/// user source could hold it without a readable OneDrive URL
+/// (`may_hold_onedrive`). It is
+/// `unread` too when a source in the listed source's own list does not give
+/// its address or URL in a readable form (`names_anything`).
 ///
 /// `query` says whether the hold's `contentQuery` is what the list
 /// records (`HoldList::query_state`): `matches`, `changed`, `unreadable`,
@@ -824,15 +946,17 @@ pub fn source_check(
         }
         // A source that names the listed one but carries another type
         // leaves the question open, as an unread list does.
-        let typed_away = lists.iter().any(|(list_kind, list_items)| {
-            list_items
-                .unwrap_or_default()
+        let typed_away =
+            lists.iter().any(|(list_kind, list_items)| {
+                list_items
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|item| typed_as_other(intended, *list_kind, item))
+            }) || users.unwrap_or_default().iter().any(|item| {
+                may_cover_onedrive(intended, item) || may_hold_onedrive(intended, item)
+            }) || items
                 .iter()
-                .any(|item| typed_as_other(intended, *list_kind, item))
-        }) || users
-            .unwrap_or_default()
-            .iter()
-            .any(|item| may_cover_onedrive(intended, item));
+                .any(|item| !names_anything(intended, kind, item));
         let state = if both_read && !typed_away {
             "absent"
         } else {
@@ -1155,6 +1279,29 @@ mod tests {
     }
 
     #[test]
+    fn a_hold_list_refuses_a_site_that_is_not_a_site_root() {
+        let host = "https://contoso.sharepoint.example";
+        for (path, root) in [
+            ("/sites/orders", true),
+            ("/", true),
+            ("/sites/orders/sub", false),
+        ] {
+            let url = site(&format!("{host}{path}"));
+            let list = HoldList::new(vec![mailbox(), Intended::Site { url: url.clone() }]);
+            assert_eq!(list.is_some(), root, "{path}");
+            let description = format!(
+                "{LIST_START} mailbox {ALEX} alex@contoso.example; site {}{LIST_END}",
+                url.as_str()
+            );
+            assert_eq!(
+                matches!(find(Some(&description)), HoldFound::One(_)),
+                root,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
     fn a_listed_onedrive_that_a_user_source_covers_is_conflicting() {
         const DRIVE: &str = "https://contoso-my.sharepoint.example/personal/alex";
         let onedrive = Intended::OneDrive {
@@ -1439,5 +1586,188 @@ mod tests {
                 assert!(!text[0].contains("Success"), "{status}");
             }
         }
+    }
+
+    /// A site source read without a usable `site.webUrl` could be the
+    /// listed site, so the site is `unread`, never `absent`, and the scope
+    /// cannot be established; a user source with no `email` does the same
+    /// for a listed mailbox.
+    #[test]
+    fn a_source_without_its_address_or_url_leaves_the_listed_one_unread() {
+        let list = HoldList::new(vec![mailbox(), site_entry()]).unwrap();
+        let alex = json!({"id": "u1", "email": "alex@contoso.example",
+                          "includedSources": "mailbox", "holdStatus": "applied"});
+        for unnamed in [
+            json!({"id": "s1", "holdStatus": "applied"}),
+            json!({"id": "s1", "site": {}, "holdStatus": "applied"}),
+            json!({"id": "s1", "site": {"webUrl": "not a url"}, "holdStatus": "applied"}),
+        ] {
+            let sites = [unnamed];
+            let check = source_check(&list, None, Some(std::slice::from_ref(&alex)), Some(&sites));
+            assert_eq!(check["listed"][0]["state"], "present");
+            assert_eq!(check["listed"][1]["state"], "unread", "{}", sites[0]);
+        }
+        let check = source_check(&list, None, Some(std::slice::from_ref(&alex)), Some(&[]));
+        assert_eq!(check["listed"][1]["state"], "absent");
+        assert!(scope(
+            Some(std::slice::from_ref(&alex)),
+            Some(&[json!({"id": "s1"})])
+        )
+        .is_err());
+        let nameless = [json!({"id": "u1", "includedSources": "mailbox"})];
+        let check = source_check(&list, None, Some(&nameless), Some(&[]));
+        assert_eq!(check["listed"][0]["state"], "unread");
+        // An entry that is not an object could be the listed source.
+        for odd in [json!("s1"), json!(null), json!(7), json!([SITE])] {
+            let sites = [odd];
+            let check = source_check(&list, None, Some(std::slice::from_ref(&alex)), Some(&sites));
+            assert_eq!(check["listed"][1]["state"], "unread", "{}", sites[0]);
+            let users = [sites[0].clone()];
+            let check = source_check(&list, None, Some(&users), Some(&[]));
+            assert_eq!(check["listed"][0]["state"], "unread", "{}", users[0]);
+        }
+    }
+
+    #[test]
+    fn a_hold_list_with_a_url_outside_the_allowlist_is_malformed() {
+        // A URL of a form an earlier release wrote (escapes, a host with no
+        // `/`) or not in the form the tool writes makes the list malformed.
+        let digest = "0".repeat(64);
+        for url in [
+            "https://contoso.sharepoint.example/sites/a%C3%A9",
+            "https://contoso.sharepoint.example/sites/%6Frders",
+            "https://contoso.sharepoint.example",
+            "https://contoso.sharepoint.example/sites/a/",
+        ] {
+            let description = format!(
+                "Hold. [[purview-hold-sources v1: query sha256:{digest}; mailbox {ALEX} \
+                 alex@contoso.example; site {url}]]"
+            );
+            assert_eq!(find(Some(&description)), HoldFound::Malformed, "{url}");
+        }
+        let description = format!(
+            "Hold. [[purview-hold-sources v1: query sha256:{digest}; mailbox {ALEX} \
+             alex@contoso.example; site https://contoso.sharepoint.example/]]"
+        );
+        assert!(matches!(find(Some(&description)), HoldFound::One(_)));
+    }
+
+    #[test]
+    fn a_mailbox_address_must_pass_the_allowlist() {
+        for good in [
+            "alex@contoso.example",
+            "a.b+c_d-e@sub.contoso.example",
+            "o'neil@contoso.example",
+        ] {
+            assert!(usable_address(good), "{good}");
+        }
+        for bad in [
+            "",
+            "alex",
+            "@contoso.example",
+            "alex@",
+            "alex@contoso",
+            "alex@.contoso.example",
+            "alex@contoso.example.",
+            "a@b@contoso.example",
+            "a/b@contoso.example",
+            "a%b@contoso.example",
+            "a:b@contoso.example",
+            "alex@contoso..example",
+            ".@contoso.example",
+            "a b@contoso.example",
+            "alex@contoso_x.example",
+            "al\u{e9}x@contoso.example",
+            "alex@contoso.example\t",
+            " alex@contoso.example",
+        ] {
+            assert!(!usable_address(bad), "{bad:?}");
+        }
+        // A user source whose address fails the allowlist leaves a listed
+        // mailbox unread, never absent.
+        let list = HoldList::new(vec![mailbox()]).unwrap();
+        for email in ["a/b@contoso.example", "alex@contoso"] {
+            let users = [json!({"id": "u2", "email": email, "includedSources": "mailbox"})];
+            let check = source_check(&list, None, Some(&users), Some(&[]));
+            assert_eq!(check["listed"][0]["state"], "unread", "{email}");
+        }
+        let users = [json!({"id": "u2", "email": "sam@contoso.example",
+                            "includedSources": "mailbox"})];
+        let check = source_check(&list, None, Some(&users), Some(&[]));
+        assert_eq!(check["listed"][0]["state"], "absent");
+    }
+
+    #[test]
+    fn every_address_the_tool_places_establishes_a_hold_scope() {
+        // The addresses `--person`, a list entry or the directory may give,
+        // and some it may not: each one `mail_address` accepts is accepted
+        // by the scope that `hold get`, `hold source add` and `hold release`
+        // read back, so nothing is placed that read-back refuses.
+        for address in [
+            "alex@contoso.example",
+            "a.b+c_d-e@sub.contoso.example",
+            "o'neil@contoso.example",
+            "x#y$z&w=v?u^t`s{r|q}p~o*n!m@contoso-1.example",
+            "alex@contoso..example",
+            ".alex@contoso.example",
+            "a/b@contoso.example",
+            "a%b@contoso.example",
+            "alex@contoso",
+            "-alex@contoso.example",
+        ] {
+            let placed = crate::sources::mail_address(address).is_some();
+            let user = json!({"id": "u1", "email": address, "includedSources": "mailbox"});
+            let read_back = scope(Some(std::slice::from_ref(&user)), Some(&[])).is_ok();
+            assert!(!placed || read_back, "{address}");
+            assert_eq!(usable_address(address), read_back, "{address}");
+        }
+    }
+
+    #[test]
+    fn a_user_source_that_could_hold_a_listed_onedrive_leaves_it_unread() {
+        let drive = "https://contoso-my.sharepoint.example/personal/alex";
+        let other = "https://contoso-my.sharepoint.example/personal/sam";
+        let list = HoldList::new(vec![
+            mailbox(),
+            Intended::OneDrive {
+                id: ALEX.into(),
+                url: site(drive),
+            },
+        ])
+        .unwrap();
+        let alex = json!({"id": "u1", "email": "alex@contoso.example",
+                          "includedSources": "mailbox", "holdStatus": "applied"});
+        let state = |extra: Value| {
+            let users = [alex.clone(), extra];
+            source_check(&list, None, Some(&users), Some(&[]))["listed"][1]["state"].clone()
+        };
+        for unclear in [
+            json!("u2"),
+            json!(null),
+            json!({"id": "u2", "email": "sam@contoso.example"}),
+            json!({"id": "u2", "email": "sam@contoso.example", "includedSources": "odd"}),
+            json!({"id": "u2", "email": "sam@contoso.example",
+                   "includedSources": "mailbox,site"}),
+            json!({"id": "u2", "email": "sam@contoso.example", "includedSources": "site",
+                   "siteWebUrl": "not a url"}),
+            json!({"id": "u2", "email": "sam@contoso.example", "includedSources": "site",
+                   "siteWebUrl": "https://contoso-my.sharepoint.example/sites/x"}),
+            json!({"@odata.type": "#microsoft.graph.security.userSource",
+                   "id": "u2", "includedSources": "site"}),
+        ] {
+            assert_eq!(state(unclear.clone()), "unread", "{unclear}");
+        }
+        // A user source that gives another OneDrive, or holds the mailbox
+        // alone, or is typed as a site source, does not hold this one.
+        for clear in [
+            json!({"id": "u2", "email": "sam@contoso.example", "includedSources": "site",
+                   "siteWebUrl": other}),
+            json!({"id": "u2", "email": "sam@contoso.example", "includedSources": "mailbox"}),
+        ] {
+            assert_eq!(state(clear.clone()), "absent", "{clear}");
+        }
+        let users = [alex.clone()];
+        let check = source_check(&list, None, Some(&users), Some(&[]));
+        assert_eq!(check["listed"][1]["state"], "absent");
     }
 }

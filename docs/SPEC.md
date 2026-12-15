@@ -57,14 +57,15 @@ the notes and follows the same rule.
 - lists a case's review sets and shows one with its saved queries, read-only (`review-set
   list`, `review-set get`).
 
-The tool places a hold only on named people's mailboxes, through `hold create` and `hold
-source add` (PR 8.2, mailbox part), and releases one hold policy per approved plan through
-`hold release` (PR 8.3). Phase 8 (section 11) designs
+The tool places a hold only on named sources (people's mailboxes and OneDrives, teams'
+group mailboxes and sites), through `hold create` and `hold source add` (PR 8.2), and
+releases one hold policy per approved plan through `hold release` (PR 8.3). Phase 8 (section 11) designs
 commands that place, extend and release holds. The design is in sections 3.5 (`hold`),
 4.3, 5.5, 6.2, 6.10, 7.5, 11 and 12.5. The read-only `hold list` and `hold get` are built
-(PR 8.1), and so are `hold create` and `hold source add` for mailboxes, with or without a
-query (PR 8.2), and `hold release` (PR 8.3). Sites, OneDrives and teams (PR 8.0b and
-8.0c) are designed, not built.
+(PR 8.1), and so are `hold create` and `hold source add`, with or without a query (PR
+8.2), and `hold release` (PR 8.3). Their sites, OneDrives and teams are built ahead of the
+live checks PR 8.0b and 8.0c, which run from that build; until those pass, what Graph does
+with a hold's site source or a team's group mailbox is an Assumption.
 
 ### Non-goals
 
@@ -647,16 +648,81 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
 - **Flags.** `--person ADDRESS` (repeatable) adds that person's mailbox as a
   `userSource` with `includedSources: "mailbox"`, sent by the user's `mail`. `--with-onedrive`
   adds each person's OneDrive as a `siteSource`. `--site URL` (repeatable) adds one
-  SharePoint site: an `https` URL with no user information, port, query or fragment, and no
-  white space, `;`, `[` or `]`, compared in one form (`sources::SiteUrl`: lower-case host,
-  the path as `url` encodes it, a trailing slash removed, compared without regard to case,
+  SharePoint site. Every site URL, from the command line (`SiteUrl::parse`: `search
+  create`, `search source add`, `hold create`, `hold source add`) or from Graph
+  (`SiteUrl::from_graph`: a `mySite`, a `site.webUrl`, a `siteWebUrl`), passes one
+  allowlist on the text as given, never trimmed: `https://` in any case; a host of ASCII
+  letters, digits, `-` and `.`, with no empty label and a last label that is not all digits
+  (no IP address); then path segments of ASCII letters, digits, `-`, `.`, `_` and `~` only,
+  with no `.` or `..` segment and no empty segment except one final `/`. A port, user
+  information, `%`, query, fragment, white space, control or invisible character or any
+  other character is refused before any URL parsing, so parsing cannot turn an accepted
+  URL into another (`/sites/a/sub/%2e%2e` into `/sites/a`, `.<tab>.` into `..`), and the
+  plan, the request body and the list hold the same text. The canonical text must then
+  read back unchanged: `url` must parse it with a domain host and serialise it as it is
+  (a host such as `0xc0000201` parses as an IPv4 address), and `redact::url` with a fresh
+  Redactor, the display every plan and record uses, must not change it (a token-shaped
+  segment would be shown redacted while the URL was sent). Secrets registered after
+  sign-in cannot be checked before it; output still redacts them. A Graph URL is kept raw
+  for a hold's scope and a release's preflight, so `from_graph` also needs the raw text
+  shown unchanged by `redact::shown` (`…/sites/groups/` would lose its final segment as a
+  group directory path; an upper-case scheme would be rewritten); one that fails leaves
+  the source unestablished. A root site's `webUrl` is documented without its final `/`
+  (Docs), which the display adds, so a host alone from Graph is compared with that `/`
+  added and reads as the host's root; the raw value is kept for the digest.
+  SharePoint site and OneDrive URLs
+  are ASCII slugs of this form (Observed on one tenant's team site and OneDrive;
+  Assumption beyond); a site whose URL has another form is held or searched in the Purview
+  portal. A OneDrive URL (a `mySite`, a list's `onedrive` entry, a hold user source's
+  `siteWebUrl`) must also be `https://<host>/personal/<one segment>` (`personal` in any ASCII case), with an optional
+  final `/` (Observed on one user's `mySite`; Docs and Assumption beyond). A Graph URL that
+  fails either rule is refused for `--with-onedrive` and `--onedrive` (`SourceRefused`) and
+  leaves a hold's scope unestablished (`HoldScopeUnverified`). A hold's scope also needs
+  each user source's `email` to pass the address allowlist (`sources::usable_address`:
+  ASCII only, one `@`, a local part of letters, digits and ``.!#$&'*+=?^_`{|}~-``, a domain
+  of letters, digits, `-` and `.` with at least two labels, no leading, trailing or doubled
+  dot in either part, and nothing a fresh Redactor recognises); the raw value stays in the
+  release's digest. The same rule applies before anything is placed: `--person`, a list's
+  `mailbox` and `team` entries, and the `mail` the directory gives for a person or team
+  (`sources::mail_address`), so the tool never places an address it would refuse on
+  read-back. A list whose entries are not each in the form the tool writes is malformed,
+  with no reading of older forms; so is a hold's list with a `site` entry that is not a
+  site's root, which `hold create` never writes. Compared in one form (`sources::SiteUrl`: lower-case host,
+  the path as written, a final `/` removed, a host alone as `https://<host>/`, compared
+  without regard to case,
   Assumption). A search with any source must have at least one `--person` or `--team`, because a site
   source adds to the tenant-wide mailbox scope and only a mailbox source replaces it
   (`docs/api-notes.md`, PR 7.0). Each address must be a full address and none may repeat
   another, ignoring case; each URL must be of the allowed form and none may repeat another.
   These checks run before sign-in. Repeatable `--team TEAM` accepts a group object id or
-  full mail address, with case-insensitive duplicates refused. A team suffices for
+  full mail address, with case-insensitive duplicates refused. As in a hold's list, two
+  mailbox or team entries that give one address, ignoring ASCII case (a `--person` and a
+  `--team` whose mail is that address), are a repeat (`Intended::same_mail`): the
+  directory's answers are refused with `SourceRefused`, in the plan and after approval,
+  and a list holding such entries is malformed. A team suffices for
   `--site`. Only a person qualifies for `--with-onedrive`.
+- **Text shown as sent.** Every text the tool sends, from a flag or rendered from the
+  `naming` templates, must be shown by a plan as it is sent (`commands::unshown`: the
+  Redactor, a fresh one, the URL display and `sanitize_multiline`, carriage returns
+  aside). A token-shaped word would be shown redacted and a non-breaking space as a plain
+  space; both are refused everywhere, each with its own message. The token check runs on
+  the text as typed, so a token shape inside a web address's query refuses too, though
+  the display would hide the query. Free text
+  (`commands::check_sent_text`: `--name`, `--description`, `--topic`, `--requester`,
+  `--reason` and `--agreed-term`, and the rendered names and descriptions of a case,
+  search, hold, review set, item report and export) may hold a web address, which a plan
+  shows redacted, its query as `?REDACTED` and a host alone with `/` (maintainer's
+  decision, 15 December 2026): the check compares after the URL display on both sides, so
+  only a change outside an address refuses. Queries, site URLs and ids are strict
+  (`commands::check_query_shown`, `commands::shown_as_sent`): each `--term`,
+  `--participant`, `--exclude-from` and `--kql` of `search create` and `hold create`, and
+  the query built from them, is refused when a plan would show it differently at all, a
+  web address included. Assembled text is checked whole, as sent: a description after
+  `naming.marker` or the list of intended sources is added, and an item report's or
+  export's description built from `--reason` and each quoted `--agreed-term`, before
+  sign-in. A refusal names the flag, its position or the setting, never the value.
+  `hold source add` refuses a hold whose stored query fails the strict check
+  (`HoldNotAddable`).
 - **Directory lookup, in preflight** (`commands/directory.rs`). Each `--person` is resolved
   to one user: `GET /users?$filter=mail eq
   '<address>'&$select=id,userPrincipalName,mail,displayName,givenName,surname` (the three
@@ -714,10 +780,19 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
 - **The plan** names every source, with its kind and position, and says that until the
   first mailbox source is added the search covers every mailbox. It warns that a source
   cannot be removed. "Places no hold" stays.
+- **After approval**, `search create` with named sources looks each `--person` and `--team`
+  up again (with `--with-onedrive`, each `mySite` too) and refuses with `SearchChanged`,
+  nothing sent, when the list built is not the plan's intended list or a lookup fails, as
+  `hold create` does with `HoldChanged`.
 - **The guard** on `search create --person` or `--team` follows section 6.3's named rule.
 - **The result** is Graph's search record with `sourceOutcomes`: one entry per intended
   source, `{"source": "mailbox #1", "sent", "status"?, "code"?, "readBack"}`. Exit 4 when any
-  source is not present, with an `outcome` reason for each.
+  source is not present, with an `outcome` reason for each. `readBack` is `unread`, never
+  `absent`, when the read failed or a source that could be this one cannot be read (the
+  checks of `search source add`), and the reasons advise `search source add` only when a
+  complete read shows a listed source absent and none unread. When a source request did
+  not succeed but a complete read shows every listed source present and no other, the
+  exit stays 4 for the failed request and the last reason says nothing needs to be added.
 - **`search source add <case> <search> (--person ADDRESS [--onedrive] | --team TEAM | --site URL)`**
   adds one missing source to a search whose description holds an intended list that
   contains it, under its own approval: the mailbox, or with `--onedrive` that person's
@@ -726,12 +801,27 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   refuses a source not in the list, one a complete read shows already present, and a
   person whose `mail` in the directory is no longer the address the list holds, since that
   address may now be someone else's (`SourceRefused`); and a search with no list or a
-  malformed one (`SourcesUnverified`). After approval it reads the search and its sources
-  again: a list other than the plan's, or the source now present, refuses with
-  `SearchChanged`.
-  Its result is Graph's answer with `readBack`; exit 4 when the read does not show the
-  source. After an unclear outcome it reads the sources and says whether the source is
-  present.
+  malformed one (`SourcesUnverified`). An additional source that cannot be read and could
+  be the listed one (`sources::unreadable_for`: a site source whose URL `from_graph`
+  refuses, for a listed site or OneDrive; a user source with no readable id, for a listed
+  mailbox or team) leaves it neither present nor absent, and the command refuses with
+  `SourcesUnverified`, in the plan and after approval, rather than add a second. After
+  approval it reads the search and its sources again: a list other than the plan's, or
+  the source now present, refuses with `SearchChanged`. An entry of the additional sources
+  that is not an object, has no `@odata.type` or one of another type, is unreadable in the
+  same way for every listed source, and so is the listed user's source with no readable
+  `includedSources`. A listed OneDrive, or a listed site whose path is
+  `/personal/<one segment>`, is compared with the user sources by the checks a hold's
+  source check uses (`holds::onedrive_holder`): a user source whose `includedSources`
+  holds `site` and whose `siteWebUrl` is that URL already covers it (`SourceRefused`,
+  since adding it as a site could hold it twice); one whose `includedSources` is missing
+  or unreadable with that `siteWebUrl`, or that holds `site` with a `siteWebUrl` that is
+  not a OneDrive URL, may hold it and leaves it unverified (`SourcesUnverified`). Both
+  apply in the plan and after approval.
+  Its result is Graph's answer with `readBack` (`present`, `absent`, or `unread` when a
+  source that could be it cannot be read by the same checks, or the read failed); exit 4
+  when the read does not show the source present. After an unclear outcome it reads the
+  sources and says whether the source is present, absent or cannot be told.
 
 #### Actions on a search
 
@@ -2119,10 +2209,12 @@ Settled in PR 7.2 (documents; section 4.11, "Documents"):
 `hold list` and `hold get` are built (PR 8.1), read-only, as their subsections below
 describe; `--hold-id`, the `<hold>` resolution, the tightened `HoldId::parse`, the
 effective scope and the hold list's parser are built with them. `hold create` and `hold
-source add` are built for mailboxes, with or without a query (PR 8.2, mailbox part): their
-`--team`, `--site`, `--with-onedrive` and `--onedrive` flags, and the rules here that only
-those flags reach, are designed, not built, and do not exist in the binary until PR 8.0b
-and 8.0c. `hold release` is built (PR 8.3). This is
+source add` are built, with or without a query (PR 8.2). Their `--team`, `--site`,
+`--with-onedrive` and `--onedrive` flags, and the rules here that only those flags reach,
+are built ahead of the live checks PR 8.0b and 8.0c, which run from that build: until they
+pass, whether Graph accepts a site source in the form sent, reads it back with
+`site.webUrl`, and accepts a group mailbox as a hold's user source is an Assumption, and
+each plan with such a source says so. `hold release` is built (PR 8.3). This is
 the design for phase 8 (section 11), which replaces the non-goal of section 1. The safety rules are in section 6.10, the routes in
 section 4.3, the bodies in section 7.5 and the templates in section 5.5. Every Graph fact
 here comes from Microsoft Learn (Docs) unless it is labelled otherwise. The pages read on
@@ -2232,7 +2324,10 @@ command uses the id alone: every later read, the recheck and the write.
 `HoldId::parse` is tightened in PR 8.1: non-empty, not `.` or `..` (refused today, and
 still refused), at most 128 characters, and no white
 space, control or invisible character, `/`, `\`, `?`, `#`, `%`, `{` or `}`, and no leading
-`-`, so that an id can never read as an option. Settled after PR 8.0a (maintainer, 14
+`-`, so that an id can never read as an option. It must also be shown as it is
+(`commands::shown_as_sent`), since plans and preflights name a hold by its id: a
+token-shaped id would be shown redacted. `ReviewSetId::parse` follows the same rules.
+Settled after PR 8.0a (maintainer, 14
 December 2026): the hold id bound from a create's `201` answer must be a hyphenated GUID,
 the form observed (Observed, PR 8.0a; `HoldId::is_hyphenated_guid`). Any other id is
 treated like an unreadable answer: no source is sent, nothing is read back, the command
@@ -2364,7 +2459,12 @@ As built in PR 8.1 (`src/holds.rs`, `src/commands/hold.rs`):
   source not matched is `unread`, and so is one that a source in either list names by
   address or URL under an `@odata.type` other than its list's, and a listed OneDrive that a
   user source gives as `siteWebUrl` with an `includedSources` that cannot be read. A hold list that gives one address (ignoring ASCII
-  case) under two mailbox or team entries is malformed. A source's `id`, `email`,
+  case) under two mailbox or team entries is malformed. A source in the listed source's
+  own list, typed as that list's kind or untyped, that gives no readable address (a user
+  source's `email`) or URL (a site source's `site.webUrl` in `SiteUrl` form) leaves the
+  listed source `unread`, never `absent`, since it could be that source (built with the
+  rest of PR 8.2: a site source read without `site.webUrl`, which PR 8.0b checks, would
+  otherwise show a listed site absent). A source's `id`, `email`,
   `siteWebUrl` or `site.webUrl` that holds only white space counts as missing, so the
   scope is `null` and `effective` false. A description with a hold-list marker but not exactly one
   well-formed list gives `sourceCheck: null` and a warning.
@@ -2404,10 +2504,13 @@ Places one hold policy and adds every named source to it under one approval.
   searching an inactive mailbox in the portal; holds get their own: such a person cannot
   be named here, and a hold on their inactive mailbox is placed in the Purview portal. `--site` is checked locally only (the URL form of
   `sources::SiteUrl`); no directory or site read confirms it exists. It must name a site's
-  root: in `SiteUrl` form, a path that is empty or exactly two segments whose first is
-  `sites` or `teams` (ignoring ASCII case), and no `%2F` or `%5C`, in any case, anywhere in
-  the path: `SiteUrl` keeps percent escapes as the URL parser leaves them
-  (`src/sources.rs`), so `/sites/a%2Fb` would otherwise count as two segments. Any other
+  root (`SiteUrl::is_site_root`): in `SiteUrl` form, a path that is empty or exactly two segments whose first is
+  `sites` or `teams` (ignoring ASCII case); `SiteUrl` holds no percent escape, so each `/`
+  is a segment boundary. The same rule applies on read-back: a hold's site source whose
+  `site.webUrl` names neither a site's root nor a OneDrive (`/personal/<one segment>`)
+  leaves the hold's scope unestablished (`hold get` `scope: null`, `hold release` and
+  `hold source add` `HoldScopeUnverified`), and leaves a listed site or OneDrive `unread`,
+  never `absent`, in the source check. Any other
   path, a subsite's included, is refused
   (`SourceRefused`, naming `--site #N`), because selecting a subsite places the hold on the
   parent site instead (Docs, above), so the plan would name a narrower location than the one
@@ -2477,8 +2580,8 @@ Places one hold policy and adds every named source to it under one approval.
     covering a message's creation date and a document's last-modified date, not as a
     keyword property (Docs), so whether `date>=` in `--kql` narrows a site is an
     Assumption that PR 8.0b checks. Each of `date>=` and `date<=` in the query of such a
-    hold is refused unless PR 8.0b's comparison passes that operator over known documents
-    on both sides of a cutoff
+    hold is refused unless a later comparison (not PR 8.0b, below) passes that operator over
+    known documents on both sides of a cutoff
     (`HoldQueryRefused`), because a file the restriction cannot match is not held. How a
     hold applies a query to a site is Not checked until PR 8.0b, which places one.
 
@@ -2544,8 +2647,9 @@ Places one hold policy and adds every named source to it under one approval.
   echo the query byte for byte.
 - **Recheck.** After approval and before the create, the case is read again by id and must
   still be active, the case's hold list is read again to its last page and must still hold
-  no hold with the planned name (`HoldNameInUse` if one appeared), and each `--person` is
-  looked up again and must give the plan's hold list exactly. Any other difference, or a
+  no hold with the planned name (`HoldNameInUse` if one appeared), and each `--person`
+  (with `--with-onedrive`, their OneDrive) and each `--team` is looked up again and must give
+  the plan's hold list exactly; a `--site` is not looked up. Any other difference, or a
   read that fails, is `HoldChanged` and nothing is sent; a broken sign-in stays its own
   error.
 - **Sending.** The create, then each source in order, from the
@@ -2596,6 +2700,32 @@ Places one hold policy and adds every named source to it under one approval.
   `createdBy.user.id` held the creator's display name and `displayName` was `null`,
   Observed), and exits 1 with `WriteOutcomeUnknown`. An unclear source request stops the series, reads the sources back and exits
   4 as section 6.2's "Stopping part way" says.
+
+As built with the rest of PR 8.2 (`src/commands/hold_write.rs`), ahead of PR 8.0b and 8.0c:
+
+- Each listed source is one request in the list's order (mailboxes, teams, OneDrives,
+  sites): a person's or a team's mailbox is `AddHoldUserSource` with `{"email",
+  "includedSources": "mailbox"}`, a OneDrive or site `AddHoldSiteSource` with `{"site":
+  {"webUrl"}}` (`model::requests::HOLD_SITE_FORM`), and `{hold}` is bound in both from the
+  create's answer.
+- The effects name each source by kind, position and directory object id; a site is "a
+  site given with --site". Addresses and URLs reach the plan only in the request bodies
+  and the description, under keys `--wrap-untrusted` wraps.
+- A plan with a team carries section 6.10's team warning and one saying that Graph
+  accepted a group mailbox on a hold and read it back present (Observed in field use) and
+  that whether it reaches `applied` is not checked yet (PR 8.0c); a plan with a site or
+  OneDrive one saying the same of a hold's site sources (PR 8.0b), and with a query the
+  warning that mail-only restrictions in `--kql` keep no file.
+- A mail-only query flag on a hold with a site or OneDrive is refused naming the first of
+  `--participant`, `--exclude-from`, `--kind`, `--since` and `--until` given; a `date>=` or
+  `date<=` by its column and operator, in `hold create` and in `hold source add`'s check of
+  the hold's query. `hold source add --site` takes `--site` (no position) in its messages.
+- `--with-onedrive` needs a `--person`. A `--site` that is a `--person`'s OneDrive, two
+  people with one OneDrive URL, two `--team`s naming one group, and a person and a team
+  with one address are refused (`SourceRefused`), by position where there is one.
+- `hold source add` matches a person, OneDrive or team in the list by kind and directory
+  object id, a site by URL, then requires the directory's address or URL to equal the
+  listed one; the recheck after approval does the same.
 
 ##### `purview hold source add <case> --hold-id ID (--person ADDRESS [--onedrive] | --team TEAM | --site URL)` (write: create)
 
@@ -3297,7 +3427,9 @@ Adding a write needs a reviewed design, a change to that test and an update to
 adds four write routes and one read route, so `WriteRoute::all()` (below) gains four
 variants: eleven if phase 8 ships before phase 10. PR 8.2's mailbox part adds the first two,
 so `WriteRoute::all()` lists nine, and PR 8.3 adds `ReleaseHold`, so it lists ten;
-`AddHoldSiteSource` comes with the site flags after PR 8.0b.
+`AddHoldSiteSource` is built with the site flags (the rest of PR 8.2), so with phase 10's
+two it lists thirteen, twelve of them `POST`s. Graph's answer to it is Docs only until PR
+8.0b.
 
 | Variant | Method and path | Graph answers (Docs) |
 |---|---|---|
@@ -3329,9 +3461,8 @@ only.
 `AddToReviewSet` in PR 10.2).** Phase 10 adds three write routes, then two more in PR 10.4,
 all `POST`; and the reads `ReviewSets(case)`, `ReviewSet(case, set)` and
 `ReviewSetQueries(case, set)`, built in PR 10.1. Each PR adds its routes to whatever
-`WriteRoute::all()` holds when it lands: PR 10.2 makes it twelve (eleven `POST`s and the
-release), PR 10.3 thirteen, and PR 10.4 fifteen, with sixteen once `AddHoldSiteSource`
-lands. `WritePlan::create_review_set` and `WritePlan::add_to_review_set` build the two
+`WriteRoute::all()` holds when it lands: PR 10.2 made it twelve (eleven `POST`s and the
+release), `AddHoldSiteSource` thirteen, PR 10.3 makes it fourteen, and PR 10.4 sixteen. `WritePlan::create_review_set` and `WritePlan::add_to_review_set` build the two
 plans of PR 10.2, and `WritePlan::new` refuses every review-set route. `ReleaseHold`, built in PR 8.3, stays the only `DELETE`.
 
 | Variant | Method and path | Graph answers (Docs) |
@@ -5205,8 +5336,8 @@ In the prototype the caller's local time ended up in that file name (Observed).
 | `case close` | state | Moves the case to `closing`, then `closed` |
 | `contrib/create-purview-app.sh --apply` | tenant directory | Creates or updates directory objects, assignments and consent grants (section 5.2) |
 
-Built in PR 8.2 for mailboxes (section 6.10): `hold create` (create) places a hold policy
-and adds its sources; `hold source add` (create) adds one listed source to it. Built in
+Built in PR 8.2 (section 6.10; sites, OneDrives and teams ahead of PR 8.0b and 8.0c):
+`hold create` (create) places a hold policy and adds its sources; `hold source add` (create) adds one listed source to it. Built in
 PR 8.3: `hold release` (state) deletes the policy, which releases every source
 in it.
 
@@ -5318,7 +5449,8 @@ shape.
 **One approval for an ordered series** (phase 7, PR 7.1). A search with sources was the
 first plan that holds several requests, decided with the design on 30 November 2026;
 `hold create` (PR 8.2) is the second, the create and then one `AddHoldUserSource` per
-mailbox (`WritePlan::create_hold`).
+mailbox (a person's or a team's) and one `AddHoldSiteSource` per OneDrive or site, in the
+hold list's order (`WritePlan::create_hold`).
 
 - **Plan.** `WritePlan::with_sources` turns a search create into an ordered list: the
   create POST, then one `AddSource` POST per source in order of people's mailboxes, team
@@ -5359,7 +5491,7 @@ mailbox (`WritePlan::create_hold`).
   source yet it still searches every mailbox. The action preflight refuses it either way
   (section 6.4).
 
-Built in PR 8.2 (mailboxes only): `hold create` is the second plan with a series: the create
+Built in PR 8.2: `hold create` is the second plan with a series: the create
 `POST …/legalHolds`, then one `AddHoldUserSource` or `AddHoldSiteSource` per source, in the
 same order, with the literal `{hold}` in the policy-id segment of each source path. The
 digest, the single call site and the stopping rules are the ones above, with one
@@ -5969,11 +6101,16 @@ from Graph, or a token that cannot be refreshed, is the command's error, which n
 overrides. `report` reads only `volume.max_export_size` and
 `volume.size_factor_teams_context`, so a bad estimate-only key does not stop it.
 
-### 6.10 Holds (phase 8; mailbox holds built in PR 8.2)
+### 6.10 Holds (phase 8; built in PR 8.2 and PR 8.3, sites, OneDrives and teams ahead of PR 8.0b and 8.0c)
 
-`hold create` and `hold source add` for mailboxes, with or without a query, are built (PR
-8.2), and so is `hold release` (PR 8.3). The rules for sites, OneDrives and teams wait for
-PR 8.0b and 8.0c. This section replaces section 6.5's rule that no write route
+`hold create` and `hold source add`, with or without a query, are built (PR 8.2), and so is
+`hold release` (PR 8.3). The rules for sites, OneDrives and teams are built ahead of the
+live checks PR 8.0b and 8.0c. Placement in the forms sent is Observed in field use
+(`docs/api-notes.md`, "PR 8.0b and 8.0c"); what Graph does after it (each source reaching
+`applied`, and a query hold on a site) stays Not checked until those checks finish, and
+the maintainer decided on 15 December 2026 to release them ahead of that (section 11,
+PR 8.2).
+This section replaces section 6.5's rule that no write route
 touches holds, and section 1's non-goal. The commands, the effective scope,
 and the replacement procedure are in section 3.5.
 
@@ -6010,8 +6147,8 @@ eDiscovery").
   refused in a hold's query until #34 is observed. A hold with a site or OneDrive source
   takes only `--term` and `--kql`, since the mail properties the other flags build do not
   select files, and its plan says which restrictions in `--kql` do not apply to files;
-  `date>=` and `date<=` in its query are each refused unless PR 8.0b's comparison over
-  known documents passes that operator. The guard's generic-query refusal does not apply to a hold. `hold source
+  `date>=` and `date<=` in its query are each refused unless a later comparison over
+  known documents (not part of PR 8.0b) passes that operator. The guard's generic-query refusal does not apply to a hold. `hold source
   add` refuses a hold that is disabled or whose query is not the one its list records,
   since it would no longer do what its plan said.
 - The plan lists every request and every source, and, for a hold without a query (by its
@@ -6358,7 +6495,9 @@ serialises as exactly one of
 "mailbox"}` or `{"@odata.type": "microsoft.graph.security.siteSource", "site": {"webUrl":
 …}}`; no other source type exists in the crate.
 
-Built in PR 8.2 (`HoldSource::Mailbox` only; `Site` comes after PR 8.0b):
+Built in PR 8.2 (`Site` with the rest of PR 8.2, ahead of PR 8.0b; the form of `site`
+is the constant `HOLD_SITE_FORM`, the example's object, so that PR 8.0b can switch it to
+the parameter table's String in one place if Graph refuses the object):
 
 ```rust
 /// Phase 8. Without a query the hold holds all content in its sources, and contentQuery is
@@ -6550,7 +6689,7 @@ tests/fixtures/exchanges/          estimate-flow, report-flow, export-flow, toke
   - the Redactor replaces live secrets and JSON Web Tokens.
 - **`Location`:** key form and path form, mixed case, a wrong case id, a foreign host and a
   malformed operation id each give the expected result or error.
-- **Routes:** `WriteRoute::all()` equals the twelve pairs (eleven POSTs and the release); the
+- **Routes:** `WriteRoute::all()` equals the thirteen pairs (twelve POSTs and the release); the
   source scan finds no `PATCH`/`PUT`, and `DELETE` only where section 4.3 allows it.
 - **Model:**
   - placeholder date and seven-digit fractions;
@@ -7168,13 +7307,14 @@ approved on 30 November 2026 after the live check of PR 7.0. PR 7.1 built it; se
 - Tests: generated exports holding documents, a `.zip` document among them, next to
   `.msg` items.
 
-### Phase 8: holds (designed; PR 8.1, PR 8.2's mailbox part and PR 8.3 built)
+### Phase 8: holds (designed; PR 8.1, PR 8.2 and PR 8.3 built; PR 8.0b and 8.0c not run)
 
 Issue #61. The maintainer approved writing this design, which was written on 13 December
 2026 for review: commands that place a hold on named people, teams and sites, add listed
 sources to it, and release a hold in an active case. It is a design for review; only PR
-8.1, the read-only `hold list` and `hold get`, PR 8.2's mailbox part, `hold create`
-and `hold source add` for mailboxes, and PR 8.3, `hold release`, are built. Sections 3.5 (`hold`),
+8.1, the read-only `hold list` and `hold get`, PR 8.2, `hold create` and `hold source
+add` (its sites, OneDrives and teams ahead of the live checks PR 8.0b and 8.0c, which run
+from that build), and PR 8.3, `hold release`, are built. Sections 3.5 (`hold`),
 4.3, 5.5, 6.2, 6.10, 7.5 and 12.5 describe it. Phase 8 and phase 9 are independent, and
 either may ship first.
 
@@ -7225,11 +7365,17 @@ Results go into `docs/api-notes.md` with counts and timings only.
 - **PR 8.0b: a OneDrive and a site (gates `--with-onedrive` and `--site`).** The same
   person's OneDrive and one site whose owner agrees. Whether the String or the object form
   of `site` is accepted, and whether a read site source carries `site.webUrl` without
-  `$expand=site`. Then, in a second case, one query hold on the site alone with a `--kql`
-  date range (`date>=`) and one term, recording whether Graph accepts it, echoes the query
-  byte for byte on its answer and on a later read, and reaches `Success`.
+  `$expand=site`. Then, in a second case, one query hold on the site alone with one term
+  and no date restriction, recording whether Graph accepts it, echoes the query byte for
+  byte on its answer and on a later read, and reaches `Success`.
+  - Decided by the maintainer, who runs this check (15 December 2026): the date comparison
+    below is not run in PR 8.0b, because uploaded files cannot be given past modification
+    dates, so known documents on both sides of a cutoff cannot be made. `date>=` and
+    `date<=` stay refused in the query of a hold with a site or OneDrive source
+    (`HoldQueryRefused`) until a later comparison passes them, and the query hold above
+    uses a term alone, which this build accepts.
   - Whether `date>=` and `date<=` narrow a site's documents is a separate, controlled
-    comparison over known documents. The site's owner places a few documents holding one
+    comparison over known documents, for a later check. The site's owner places a few documents holding one
     term chosen for the check, some last modified before a cutoff date and some after it, and the
     numbers on each side are written down first. Three searches made by the tool, each
     over the consenting person's mailbox and that site (`search create` refuses a search
@@ -7249,7 +7395,7 @@ Results go into `docs/api-notes.md` with counts and timings only.
     Without the query hold being accepted, echoed and reaching `Success`, a hold with a site
     or OneDrive source takes no query flags. For each of `date>=` and `date<=` that the
     comparison passes, the plan says so and drops its date warning; each that does not
-    pass, or is not tested, is refused in the query of a hold with a site or OneDrive
+    pass, or is not tested (both, after PR 8.0b), is refused in the query of a hold with a site or OneDrive
     source (`HoldQueryRefused`), because a file that a restriction cannot match is not
     held.
 - **PR 8.0c: a team's group mailbox (gates `--team`, with PR 8.0b, since a `--team` needs
@@ -7284,11 +7430,13 @@ expect it wrapped; the manual page. `WriteRoute::ALL` is unchanged. Phase 6, PR 
 
 **PR 8.2: `hold create` and `hold source add`.** Built for mailboxes, with or without a
 query (PR 8.2, mailbox part): `CreateHold`, `AddHoldUserSource`, `--person`, the query
-flags, `hold source add --hold-id --person`, and the tests below that do not need a site,
-OneDrive or team. Not built, until PR 8.0b and 8.0c: `AddHoldSiteSource`, `--site`,
-`--with-onedrive`, `--team`, `hold source add --onedrive|--team|--site`, the site-root
-rule, the `%2F`/`%5C` refusal, the rule that `--team` needs a `--site`, the mail-only
-query flags refused with a site, and their tests. `decide`'s typed prompt text stays as it
+flags, `hold source add --hold-id --person`. Built ahead of PR 8.0b and 8.0c, whose live
+checks run from that build before it merges (the rest of PR 8.2): `AddHoldSiteSource`,
+`--site`, `--with-onedrive`, `--team`, `hold source add --onedrive|--team|--site`, the
+site-root rule, the site URL and OneDrive allowlists, the rule that `--team` needs a `--site`, the
+mail-only query flags and `date>=` and `date<=` refused with a site or OneDrive, and their
+tests. Until those checks pass, nothing here marks PR 8.0b or 8.0c done, and every Graph
+behaviour they decide stays an Assumption. `decide`'s typed prompt text stays as it
 is: it already asks for the case name, so making it a parameter is left to PR 8.3 or
 10.2.
 - Scope: `WriteRoute::CreateHold`, `AddHoldUserSource` and `AddHoldSiteSource`, with
@@ -7341,19 +7489,26 @@ is: it already asks for the case name, so making it a parameter is left to PR 8.
   changed or a source removed between approval and that read; `--team` without
   `--site` refused before
   sign-in; a `--site`
-  holding `%2F` or `%5C` in any case refused by `hold create` and `hold source add`; `hold source add` refusing a disabled hold, a hold whose
+  outside the site URL allowlist, a `%2F` among them, refused by `hold create` and `hold source add`; `hold source add` refusing a disabled hold, a hold whose
   query is not the one its list records (a query added, removed or changed), a
   `conflicting` source, and a directory entry changed after approval; the route count in `src/routes.rs`'s
-  unit tests (`the_write_routes_are_exactly_the_nine_posts`, `all_lists_every_variant_once`)
-  and in the doc comment of `tests/write_allow_list.rs` updated for two more routes (three
-  once the site route ships), all
-  `POST`, with `DELETE` still refused everywhere.
-- Ships only after PR 8.0a; `--with-onedrive` and `--site` only after PR 8.0b, and
-  `--team` only after both PR 8.0b and PR 8.0c, since a `--team` needs a `--site`. Query
-  flags on a hold with a site or OneDrive source ship only if PR 8.0b's query hold on a
-  site is accepted, echoes its query and reaches `Success`; in such a query, `date>=` and
-  `date<=` are each accepted only if PR 8.0b's comparison passes that operator over known
-  documents on both sides of the cutoff, and refused otherwise.
+  unit tests (`the_write_routes_are_exactly_the_twelve_posts_and_the_release`,
+  `all_lists_every_variant_once`) and in the doc comment of `tests/write_allow_list.rs`
+  updated for the three hold `POST` routes, with `DELETE` only for the release.
+- Ships after PR 8.0a. `--with-onedrive`, `--site` and `--team` were built on the branch
+  first, so that PR 8.0b and 8.0c run from its release build. The maintainer decided on
+  15 December 2026 to merge and release them ahead of those checks' read-back stages
+  (whether each source reaches `applied`, and the query hold on a site), after one hold
+  with a mailbox, a team's group mailbox, a OneDrive and a team site was placed from that
+  build, each source answered `201` and read back present (Observed, `docs/api-notes.md`,
+  "PR 8.0b and 8.0c"). If the later reads show behaviour these docs do not describe, a
+  point release changes the rule. What Graph does after placement stays Not checked until
+  then, and each plan says so. Query flags on a hold with a site or OneDrive source ship
+  under the same decision, with the plan's warning, until PR 8.0b's query hold on a site
+  shows whether it is accepted, echoes its query and reaches `Success`; in such a query,
+  `date>=` and `date<=` are refused, since PR 8.0b does not run the date comparison
+  (decided by the maintainer, 15 December 2026), until a later comparison over known
+  documents on both sides of a cutoff passes that operator.
 
 **PR 8.3: `hold release`.** Built, with the scope and tests below. The live acceptance check
 is done: in field use of v0.9.0, `hold release --yes --expect-digest --wait` released the

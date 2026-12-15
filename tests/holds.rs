@@ -806,6 +806,74 @@ async fn the_source_check_compares_the_hold_list_with_the_sources_read() {
     );
 }
 
+#[tokio::test]
+async fn an_id_a_plan_would_show_otherwise_is_refused_before_any_request() {
+    // Joined from pieces, so that this file passes the public-data lint.
+    let token = ["ey", "Jcanary.def.ghi"].concat();
+    for args in [
+        vec!["--json", "hold", "get", CASE, "--hold-id", token.as_str()],
+        vec![
+            "--json",
+            "hold",
+            "release",
+            CASE,
+            "--hold-id",
+            token.as_str(),
+            "--dry-run",
+        ],
+        vec![
+            "--json",
+            "review-set",
+            "get",
+            CASE,
+            "--review-set-id",
+            token.as_str(),
+        ],
+    ] {
+        let harness = signed_in().await;
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{args:?}: {}", run.stdout());
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(message.contains("a plan would show otherwise"), "{message}");
+        assert!(!message.contains("canary"), "{message}");
+        assert!(
+            harness.graph.received_requests().await.unwrap().is_empty(),
+            "{args:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_subsite_read_back_leaves_a_listed_site_unread_not_absent() {
+    let harness = signed_in().await;
+    let list =
+        format!("[[purview-hold-sources v1: mailbox {ALEX} alex@contoso.example; site {SITE}]]");
+    let mut record = hold(HOLD_A, "Weekly");
+    record["description"] = json!(format!("Hold. {MARKER} {list}"));
+    let mut cases = vec![("https://contoso.sharepoint.example/sites/Legal", "absent")];
+    cases.push((
+        "https://contoso.sharepoint.example/sites/orders/sub",
+        "unread",
+    ));
+    for (url, state) in cases {
+        harness.graph.reset().await;
+        mount_hold(
+            &harness,
+            vec![record.clone()],
+            record.clone(),
+            page(vec![user_source("u1", "alex@contoso.example")]),
+            page(vec![site_source("s1", url)]),
+        )
+        .await;
+        let run = harness
+            .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        let listed = &run.json()["results"]["sourceCheck"]["listed"];
+        assert_eq!(listed[1]["state"], state, "{url}: {listed}");
+    }
+}
+
 /// A canary for each key whose text the tenant sets, so a test can show
 /// each is wrapped.
 fn canary(key: &str) -> String {
@@ -827,11 +895,31 @@ fn marker_id(document: &Value) -> String {
 /// A listed mailbox whose address is a canary too, for `namedSource`.
 const NAMED: &str = "canary-named@contoso.example";
 
+/// A site URL whose path holds a canary: a scope field must be a usable
+/// site URL for the scope to be established.
+/// A mailbox address whose local part holds a canary: a scope field must
+/// be a usable address for the scope to be established.
+fn canary_address(key: &str) -> String {
+    format!("{}@contoso.example", canary(key))
+}
+
+fn canary_url(key: &str) -> String {
+    format!("https://contoso.sharepoint.example/sites/{}", canary(key))
+}
+
+/// A OneDrive URL holding a canary, for a user source's `siteWebUrl`.
+fn canary_drive(key: &str) -> String {
+    format!(
+        "https://contoso-my.sharepoint.example/personal/{}",
+        canary(key)
+    )
+}
+
 fn canary_sources() -> (Value, Value) {
-    let mut user = user_source("u1", &canary("email"));
+    let mut user = user_source("u1", &canary_address("email"));
     user["includedSources"] = json!("mailbox,site");
-    user["siteWebUrl"] = json!(canary("siteWebUrl"));
-    (user, site_source("s1", &canary("webUrl")))
+    user["siteWebUrl"] = json!(canary_drive("siteWebUrl"));
+    (user, site_source("s1", &canary_url("webUrl")))
 }
 
 fn canary_hold() -> Value {
@@ -993,8 +1081,8 @@ async fn wrap_untrusted_covers_source_addresses_and_identities_in_search_get() {
     }
     let mut user = user_source(ALEX, &canary("email"));
     user["@odata.type"] = json!("#microsoft.graph.security.userSource");
-    user["siteWebUrl"] = json!(canary("siteWebUrl"));
-    let mut site = site_source("s1", &canary("webUrl"));
+    user["siteWebUrl"] = json!(canary_url("siteWebUrl"));
+    let mut site = site_source("s1", &canary_url("webUrl"));
     site["@odata.type"] = json!("#microsoft.graph.security.siteSource");
     mount(
         &harness,
@@ -1726,4 +1814,210 @@ async fn a_source_paging_link_with_a_guid_id_in_other_letter_case_is_followed() 
     let users = &run.json()["results"]["userSources"];
     assert_eq!(users[0]["id"], "u1", "{users}");
     assert_eq!(users[1]["id"], "u2", "{users}");
+}
+
+#[tokio::test]
+async fn a_source_url_that_is_not_a_site_url_leaves_the_scope_unverified() {
+    let harness = signed_in().await;
+    // Joined from pieces, so that this file passes the public-data lint.
+    let up = ["https://contoso.sharepoint.example/sites/a/", "..", "/b"].concat();
+    let escape = ["https://contoso.sharepoint.example/sites/a", "%", "zz"].concat();
+    // A raw value the display would change, though its canonical form
+    // would not: `/groups/` read as a group directory path.
+    let groups = "https://contoso-my.sharepoint.example/personal/groups/";
+    for bad in [
+        "not a url",
+        "canary-plain",
+        up.as_str(),
+        escape.as_str(),
+        groups,
+    ] {
+        let mut user = user_source("u1", "alex@contoso.example");
+        user["includedSources"] = json!("mailbox,site");
+        user["siteWebUrl"] = json!(bad);
+        for (users, sites, reason) in [
+            (
+                vec![user],
+                vec![],
+                "user source #1 has a siteWebUrl that is not a OneDrive URL",
+            ),
+            (
+                vec![],
+                vec![site_source("s1", bad)],
+                "site source #1 has a site.webUrl that is not a site URL",
+            ),
+        ] {
+            harness.graph.reset().await;
+            mount_hold(
+                &harness,
+                vec![hold(HOLD_A, "Weekly")],
+                hold(HOLD_A, "Weekly"),
+                page(users),
+                page(sites),
+            )
+            .await;
+            let run = harness
+                .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+                .await;
+            assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+            let results = &run.json()["results"];
+            assert_eq!(results["scope"], Value::Null, "{bad}");
+            let found = results["scopeReason"].as_str().unwrap();
+            assert!(found.starts_with(reason), "{bad}: {found}");
+            assert!(
+                !found.contains("canary") && !found.contains("contoso"),
+                "{found}"
+            );
+            assert_eq!(results["effective"], false, "{bad}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_site_source_that_is_not_a_site_root_or_onedrive_leaves_the_scope_unverified() {
+    let harness = signed_in().await;
+    for (url, root) in [
+        (
+            "https://contoso.sharepoint.example/sites/orders/canary-sub",
+            false,
+        ),
+        (
+            "https://contoso.sharepoint.example/teams/orders/canary-sub/deeper",
+            false,
+        ),
+        (
+            "https://contoso.sharepoint.example/canary-path/orders",
+            false,
+        ),
+        ("https://contoso.sharepoint.example/sites", false),
+        ("https://contoso.sharepoint.example/sites/orders", true),
+        ("https://contoso.sharepoint.example/TEAMS/orders/", true),
+        ("https://contoso.sharepoint.example/", true),
+        (
+            "https://contoso-my.sharepoint.example/personal/alex_contoso_example",
+            true,
+        ),
+    ] {
+        harness.graph.reset().await;
+        mount_hold(
+            &harness,
+            vec![hold(HOLD_A, "Weekly")],
+            hold(HOLD_A, "Weekly"),
+            page(vec![]),
+            page(vec![site_source("s1", url)]),
+        )
+        .await;
+        let run = harness
+            .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        let results = &run.json()["results"];
+        if root {
+            assert!(results["scope"].is_object(), "{url}: {results}");
+        } else {
+            assert_eq!(results["scope"], Value::Null, "{url}");
+            let found = results["scopeReason"].as_str().unwrap();
+            assert!(
+                found.starts_with("site source #1 has a site.webUrl that names neither"),
+                "{url}: {found}"
+            );
+            assert!(!found.contains("canary"), "{found}");
+            assert_eq!(results["effective"], false, "{url}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_host_only_onedrive_or_an_unusable_address_leaves_the_scope_unverified() {
+    let harness = signed_in().await;
+    let root = "https://contoso-my.sharepoint.example/";
+    let mut host_only = user_source("u1", "alex@contoso.example");
+    host_only["includedSources"] = json!("mailbox,site");
+    host_only["siteWebUrl"] = json!(root);
+    let mut cases = vec![(
+        host_only,
+        "user source #1 has a siteWebUrl that is not a OneDrive URL",
+    )];
+    // A siteWebUrl that is a site but not one segment below /personal/.
+    let token = ["/personal/", "ey", "Jcanary.a.b"].concat();
+    for path in [
+        "/sites/canary",
+        "/personal/canary/x",
+        "/personal",
+        token.as_str(),
+    ] {
+        let mut user = user_source("u1", "alex@contoso.example");
+        user["includedSources"] = json!("mailbox,site");
+        user["siteWebUrl"] = json!(format!("https://contoso-my.sharepoint.example{path}"));
+        cases.push((
+            user,
+            "user source #1 has a siteWebUrl that is not a OneDrive URL",
+        ));
+    }
+    for bad in [
+        "canary@contoso..example",
+        ".canary@contoso.example",
+        "canary.@contoso.example",
+        "canary/x@contoso.example",
+        "canary%x@contoso.example",
+        "canary:x@contoso.example",
+        "canary@contoso",
+        "canary@contoso.example.",
+        "canary@.contoso.example",
+        "canary\u{e9}@contoso.example",
+        "canary-no-at",
+        "@contoso.example",
+        "canary@",
+        "canary@a@contoso.example",
+        "canary @contoso.example",
+        "canary@contoso.example\u{200b}",
+        "canary\t@contoso.example",
+    ] {
+        cases.push((
+            user_source("u1", bad),
+            "user source #1 has an email that is not a usable mailbox address",
+        ));
+    }
+    for (user, reason) in cases {
+        harness.graph.reset().await;
+        mount_hold(
+            &harness,
+            vec![hold(HOLD_A, "Weekly")],
+            hold(HOLD_A, "Weekly"),
+            page(vec![user.clone()]),
+            page(vec![]),
+        )
+        .await;
+        let run = harness
+            .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        let results = &run.json()["results"];
+        assert_eq!(results["scope"], Value::Null, "{user}");
+        let found = results["scopeReason"].as_str().unwrap();
+        assert!(found.starts_with(reason), "{user}: {found}");
+        assert!(
+            !found.contains("canary") && !found.contains("contoso"),
+            "{found}"
+        );
+        assert_eq!(results["effective"], false);
+    }
+    // A site source may be a root site.
+    harness.graph.reset().await;
+    mount_hold(
+        &harness,
+        vec![hold(HOLD_A, "Weekly")],
+        hold(HOLD_A, "Weekly"),
+        page(vec![]),
+        page(vec![site_source(
+            "s1",
+            "https://contoso.sharepoint.example/",
+        )]),
+    )
+    .await;
+    let run = harness
+        .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(run.json()["results"]["scope"].is_object());
 }

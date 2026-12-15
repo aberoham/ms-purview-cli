@@ -12,8 +12,10 @@ implements one item of its section 11 and nothing from later items. Today
 the binary has `purview version`, `purview auth login` (device code, or
 `--browser`), `auth refresh`, `auth status`, `auth list` and `auth logout`,
 `case list`, `case get`, `case record`, `case create`, `search list`, `search get`,
-`hold list`, `hold get` (with `--hold-id`), `hold create` (with `--person`
-and the query flags), `hold source add` (with `--hold-id` and `--person`), `hold release` (with
+`hold list`, `hold get` (with `--hold-id`), `hold create` (with `--person`,
+`--with-onedrive`, `--team`, `--site` and the query flags), `hold source add`
+(with `--hold-id` and one of `--person` (with `--onedrive`), `--team` and
+`--site`), `hold release` (with
 `--hold-id`, `--wait` and `--expect-digest`),
 `review-set list`, `review-set get` (with `--review-set-id`),
 `review-set create` (with `--name`), `review-set add` (with
@@ -35,7 +37,8 @@ framework (`src/safety.rs`) with `--yes`, `--dry-run` and `--no-write`. Do not a
 stubs for commands that a later pull request owns.
 
 The tool places a hold only through `hold create` and `hold source add`, on
-named people's mailboxes, releases one only through `hold release` (one named
+named sources (people's mailboxes and OneDrives, teams' group mailboxes and
+sites), releases one only through `hold release` (one named
 hold policy per approved plan, whose digest covers the hold as read), and
 never changes a hold's query or description or removes a single source
 (`hold list` and `hold get` only read). It
@@ -50,21 +53,23 @@ reviewed design.
 `docs/SPEC.md` phases 8 (holds: place, with or without a query, add listed
 sources, release), 9 (`export create --format pst`) and 10 (review sets:
 list, create, add a search, export) are such designs, written for review.
-PR 8.1 (`hold list` and `hold get`, read-only), PR 8.2's mailbox part
-(`hold create` and `hold source add` with `--person`, with or without a
-query), PR 8.3 (`hold release`), PR 9.1 (`export create --format`, in
+PR 8.1 (`hold list` and `hold get`, read-only), PR 8.2 (`hold create` and
+`hold source add`, with or without a query; its sites, OneDrives and teams
+built ahead of the live checks PR 8.0b and 8.0c, which run from that build,
+placed and read back present in field use, while what Graph does after
+placement stays Not checked until they finish; released ahead of them by
+the maintainer's decision of 15 December 2026), PR 8.3 (`hold release`), PR 9.1 (`export create --format`, in
 report-only mode), PR 9.8 (`export create --include-partially-indexed`
 and `--advanced-indexing`, pending its live check), PR 10.1 (`review-set list` and `review-set get`,
 read-only) and PR 10.2 (`review-set create` and `review-set add`, with
 its live acceptance check) are
-built; PR 8.2's
-sites, OneDrives and teams (after PR 8.0b and 8.0c), PR 9.0 (the
+built; the live checks PR 8.0b and 8.0c, PR 9.0 (the
 live check of a PST export made by the tool, which would lift the
 report-only rule), PR 10.3
 (`review-set export`) and PR 10.4 are not. Until a pull request
-implements one, the rules in this file describe the tool. The later phase 8
-write pull requests change this paragraph, the write allow list below and
-`SKILL.md`'s "Holds".
+implements one, the rules in this file describe the tool. When the live
+checks PR 8.0b and 8.0c pass or change a rule, change this paragraph, the
+write allow list below and `SKILL.md`'s "Holds".
 
 ## Public repository data rules
 
@@ -148,11 +153,15 @@ run with `python3`.
   character, refused; the query built) and handed to `write_command`.
   `checked_query_flags` and `built_query` are the query checks of
   `search create` and `hold create`: each raw `--term`, `--participant`
-  and `--exclude-from` checked with `check_sent_text` by flag and position
-  before building, `--kql` trimmed and checked as `KqlText` says (`Strict`,
+  and `--exclude-from` checked with `check_sent_text` (free text: no
+  token-shaped word or special space, `commands::unshown`, a web
+  address allowed and shown redacted, as for every flag and rendered
+  name or description sent) and `check_query_shown` (strict, a web
+  address refused too) by flag and
+  position before building, `--kql` trimmed and checked as `KqlText` says (`Strict`,
   `sent_text`, for `hold create`; `Separators`, `sent_query_text`, which
-  keeps tabs and line breaks inside, for `search create`), and the built
-  query under those flags' names. `purview kql` builds its query without
+  keeps tabs and line breaks inside, for `search create`), then
+  `check_query_shown` on `--kql`, and the built query, both checks, under those flags' names. `purview kql` builds its query without
   them and prints `--kql` as given.
   A write resolves a `<case>` or `<search>` given by name with
   `resolve_case_quietly`, `case_id_quietly` or `resolve_search_quietly`
@@ -197,11 +206,23 @@ run with `python3`.
   (`GroupMember.Read.All`, Docs), then
   writes the intended list (`src/sources.rs`, `IntendedList::render`) into
   the description, runs the guard with `Override::Named`, and plans the
-  series with `WritePlan::with_sources`; `applied` reads the search's
+  series with `WritePlan::with_sources`; `recheck` looks every source up
+  again and refuses with `SearchChanged` when the list differs or a
+  lookup fails (a broken sign-in kept); `applied` reads the search's
   additional sources back and returns `sourceOutcomes`, exiting 4 for any
   source not present. `search.rs` also holds `SourceAdd`, the
   `WriteCommand` of `search source add`: one listed source that a complete
-  read shows missing. A
+  read shows missing, refused with `SourcesUnverified` in the plan and the
+  recheck while an additional source that could be it cannot be read
+  (`sources::unreadable_for`, which counts any entry of no known type),
+  and, for a listed OneDrive or a listed site with a `/personal/` path,
+  by `holds::onedrive_holder` (the hold source check's
+  `covers_onedrive`, `may_cover_onedrive` and `may_hold_onedrive`):
+  `SourceRefused` when a user source covers it, `SourcesUnverified`
+  when one may hold it. `applied` and `reconcile` give `unread`, never
+  `absent`, by the same checks (`read_back`).
+  Two mailbox or team entries with one address are a repeat in a
+  search's list as in a hold's (`Intended::same_mail`). A
   `<case>` or `<search>` that is an id is used as given, with no read; a
   name is matched exactly against the whole list, which must reach its
   last page. A command returns `Produced { exit_code, document }`, and
@@ -249,7 +270,22 @@ run with `python3`.
   from `src/holds.rs`. `QUERY` and the human `Query` read `(unreadable)`
   for a `contentQuery` that is neither a string nor `null`.
 - `src/commands/hold_write.rs` is `hold create` and `hold source add`
-  (`docs/SPEC.md` sections 3.5 and 6.10, PR 8.2, mailboxes only).
+  (`docs/SPEC.md` sections 3.5 and 6.10, PR 8.2). Sources: `--person`
+  (`PersonReads::hold`, with `--with-onedrive` the user's `mySite`),
+  `--team` (`find_team`; the group mailbox only, and only with a `--site`,
+  never looked up) and `--site` (`checked_hold_sites`: `checked_sites`,
+  then `site_root`, an empty path or `/sites/<name>` or `/teams/<name>`,
+  refused as `SourceRefused` naming `--site #N`). Each
+  listed source is one request (`hold_source`): mailboxes `AddHoldUserSource`,
+  OneDrives and sites `AddHoldSiteSource` in the form
+  `model::requests::HOLD_SITE_FORM` (the object `{"site": {"webUrl"}}`,
+  Docs; Not checked until PR 8.0b). With a site or OneDrive, the
+  mail-only flags (`MAIL_ONLY_FLAGS`) and `date>=`/`date<=`
+  (`kql::parser::date_restrictions`, `date_refusal`) are `HoldQueryRefused`
+  before sign-in, and in `hold source add`'s `hold_now`; the plan carries
+  `TEAM_WARNING`, `TEAM_UNCHECKED`, `SITE_UNCHECKED` and
+  `FILES_QUERY_WARNING` as `Kinds::of` says. Effects name sources by kind
+  and id only (`source_text`).
   `HoldCreate`: `check` refuses the hold templates' search-only variables
   (`Naming::check_hold_templates`), a list marker in `--description`,
   `--requester`, `naming.hold_description` or `naming.marker`, and
@@ -263,7 +299,7 @@ run with `python3`.
   sentence), writes `HoldList` (with the query's digest) into the
   description and plans `WritePlan::create_hold` with the case name typed;
   `recheck` reads the case, its hold names (`name_free`, shared with
-  `plan`) and each person again (`HoldNameInUse` for a name taken since,
+  `plan`) and each `--person` and `--team` again (`HoldNameInUse` for a name taken since,
   else `HoldChanged`; a broken sign-in kept); `cli`'s `HoldQueryArgs::built`
   runs `checked_query_flags` with `KqlText::Strict` and `built_query`;
   `refusal` turns a 409 `Conflict` into `HoldNameInUse` with status 409 and
@@ -276,10 +312,13 @@ run with `python3`.
   `add_advisable` holds and a listed mailbox reads absent, and every release
   or removal advice, in a plan or a reason, is `RELEASE_ADVICE`;
   `reconcile` lists holds with the planned name. `HoldSourceAdd`
-  (`--hold-id` and `--person`): the hold must hold one hold list
+  (`--hold-id` and one `AddedSource`: `--person` with or without
+  `--onedrive`, `--team` or `--site`, found in the list by `listed_index`,
+  by kind and directory id, a site by URL, and compared by
+  `same_as_listed`): the hold must hold one hold list
   (`SourcesUnverified`), be enabled with the query its list records
   (`HoldNotAddable`) and have an established scope (`HoldScopeUnverified`);
-  the person must be listed with the same id and address and absent;
+  the source must be listed with the same id and address or URL, and absent;
   `recheck` reads the case (still active), then compares `holds::subject`,
   the source's state and the directory (`HoldChanged`); `applied` reads the hold again and fails closed as
   `hold create` does, `SourcesUnverified` included.
@@ -401,17 +440,23 @@ run with `python3`.
   tokio's handler stays installed, and stop with exit 130, nothing sent.
 - `src/holds.rs` is a hold's intended list and state: `HoldList` and
   `find` (`[[purview-hold-sources v1: …]]`, the entry format of
-  `sources::Intended`, sites alone allowed, an optional first `query
+  `sources::Intended`, sites alone allowed but each a site's root
+  (`SiteUrl::is_site_root`), an optional first `query
   sha256:<hex>` entry, and `render`), `query_state` (`sourceCheck.query`),
   `placement_problems` (the exit-4 reasons of a hold's result), `subject`
   (what `hold source add` compares after approval), `scope` (each source's kind from its collection;
-  `@odata.type` optional but never another type; a user source's `email`,
-  `includedSources` as a set of `mailbox` and `site`, and `siteWebUrl`
-  when it includes `site`; a site source's `site.webUrl`), `not_effective`
+  `@odata.type` optional but never another type; a user source's `email`
+  under `sources::usable_address`, `includedSources` as a set of
+  `mailbox` and `site`, and `siteWebUrl`, a OneDrive URL, when it includes
+  `site`; a site source's `site.webUrl` in `SiteUrl` form and a site's root
+  or a OneDrive, `SiteUrl::is_site_root`, the rule placement uses), `not_effective`
   (fixed reasons, failing closed; `holdStatus` matched exactly) and
   `source_check` (`present`, `conflicting`, including a listed OneDrive
   that a user source's `siteWebUrl` covers, `absent` only when both lists
-  were read, `unread`, and the sources the list does not hold). Reasons name sources by kind and position only.
+  were read, `unread` (also when an entry of the list does not give its
+  address or URL in the allowed form, or, for a listed OneDrive, a user
+  source could hold it without a OneDrive URL, `may_hold_onedrive`), and
+  the sources the list does not hold). Reasons name sources by kind and position only.
 - `src/commands/record.rs` is `case record`, read-only: the case
   (`resolve_case`), its searches and each one's three source lists, the
   operations (`operation::resolve`, as `operation list --resolve`), and the
@@ -855,7 +900,15 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   encode a name. Group reads withhold the filter, the skip token and all
   group keys, including GUIDs.
 - `src/sources.rs` is a search's named sources: `SiteUrl` (the one form
-  a site or OneDrive URL is compared in), `Intended` and `IntendedList`
+  a site or OneDrive URL is compared in, and its allowlist, applied to the
+  text as given by `parse` and `from_graph` alike: `https://`, an ASCII
+  host, path segments of `[A-Za-z0-9-._~]`, no dot or empty segment, no
+  `%`, port, query or fragment, and `shown_as_sent`: a domain host, an
+  unchanged `url` round trip and an unchanged `redact::shown` display,
+  which `from_graph` also needs of the raw text Graph gave;
+  `is_onedrive`, `/personal/<one segment>`; `usable_address`, the address
+  allowlist that `mail_address` and `holds::held` share),
+  `Intended` and `IntendedList`
   (people’s mailboxes, teams, OneDrives, then sites; at least one person or team, no repeats), the list as written
   into a description (`render`, `find`, `Found`) and the comparison with
   a search's `additionalSources` (`differences`, `is_present`), which
@@ -868,7 +921,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   read, each a `GET`, the directory reads `Groups`, `Group`, `Users` and `User` among them),
   `HoldId` (opaque, 1 to 128 characters, no white space, control or
   invisible character, `/ \ ? # % { }`, no leading `-`, never `.` or
-  `..`, nothing trimmed; opaque for reads, while a create's answer must
+  `..`, nothing trimmed, and shown as it is (`commands::shown_as_sent`);
+  opaque for reads, while a create's answer must
   also pass `is_hyphenated_guid`, the form observed in PR 8.0a),
   `ReviewSetId` (the same rules, opaque), `LegalHold`, `ReviewSets`,
   `ReviewSet` and `ReviewSetQueries` among the reads, `WriteRoute` with
@@ -1009,7 +1063,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   directory lookup and the series, `search source add`, and the action
   preflight's named shape through `estimate`; `tests/closes.rs` runs `case close` the same way (flow
   8); `tests/hold_writes.rs` runs `hold create` and `hold source add` (the
-  series, the id from the body with `Location` on another origin never
+  series, with a site, a OneDrive and a team, a site read back with and
+  without `site.webUrl`, the site-root and mail-only refusals, the id from the body with `Location` on another origin never
   requested, the 409 refusal with a canary name, the result's exit-4
   reasons, and the checks before and after approval); `tests/hold_releases.rs`
   runs `hold release` (the digest rule under `--yes` and `PURVIEW_YES`, the
@@ -1232,18 +1287,20 @@ These rules apply to Graph and to downloads. Do not weaken them.
 ## Write allow list
 
 Every Purview write is a `WriteRoute` variant, and `WriteRoute::all()` is the
-twelve writes in `docs/SPEC.md` section 4.3: eleven POSTs (create case, close
+thirteen writes in `docs/SPEC.md` section 4.3: twelve POSTs (create case, close
 case, create search, estimate statistics, export report, export result, add
-source, create hold, add a user source to a hold, create review set and add
-to review set) and one `DELETE` (release hold). Each route's `WriteMethod` comes from the exhaustive match in
+source, create hold, add a user source to a hold, add a site source to a
+hold, create review set and add to review set) and one `DELETE` (release
+hold). Each route's `WriteMethod` comes from the exhaustive match in
 `WriteRoute::method()`. They are sent
 only by `GraphClient::send_write`, which takes an `ApprovedWrite`;
 `case create`, `case close`, `search create`, `estimate`, `report` and
 `export create` send create case, close case, create search, estimate
 statistics, export report and export result, `search create --person`
 and `search source add` send add source, `hold create` sends create hold
-and then add a user source per person, `hold source add` sends add a
-user source, `hold release` sends release hold, `review-set create` sends
+and then add a user source per mailbox (a person's or a team's) and add a
+site source per OneDrive or site, `hold source add` sends one of those two,
+`hold release` sends release hold, `review-set create` sends
 create review set and `review-set add` sends add to review set. No `PATCH` or `PUT`;
 one `DELETE`, the release of a hold policy. `PATCH` and `PUT` may not exist
 in the crate, in code, strings or comments; the word `DELETE` may appear
@@ -1253,15 +1310,14 @@ one `.delete(` call only in `GraphClient::send_write`.
 `tests/write_allow_list.rs` scans the source tree for them and for calls
 that would choose a method at run time. Adding a write needs a
 reviewed design, a change to that test and an update to `docs/safety.md`.
-Designed, not built (`docs/SPEC.md` sections 4.3, 6.10 and 3.5): phase 8
-adds add a site source to a hold (a `POST`, PR 8.2 after PR 8.0b). Phase 10 adds one more
-`POST` (export review set, PR 10.3), and two later (create a saved query, apply tags). Phases 8 and 10 may land in either
-order, so each write pull request adds its routes to the count it finds
+Designed, not built (`docs/SPEC.md` sections 4.3 and 3.5): phase 10 adds one more
+`POST` (export review set, PR 10.3), and two later (create a saved query,
+apply tags). Each write pull request adds its routes to the count it finds
 and updates this paragraph. Until then the rule above stands.
 No route may add custodians or non-custodial data sources;
 `AddSource` adds a search's additional sources (a mailbox or a site) only,
-and only `CreateHold`, `AddHoldUserSource` and `ReleaseHold` touch holds.
-Their plans are built only by `WritePlan::create_hold`,
+and only `CreateHold`, `AddHoldUserSource`, `AddHoldSiteSource` and
+`ReleaseHold` touch holds. Their plans are built only by `WritePlan::create_hold`,
 `WritePlan::add_hold_source` and `WritePlan::release_hold`;
 `WritePlan::new` refuses a hold route and a review-set route; the review-set
 plans are built only by `WritePlan::create_review_set` and
@@ -1272,7 +1328,8 @@ field by field) and `requires_digest`, so `decide` approves it under
 expected_digest`), else `NotApplied::DigestRequired` (`ConfirmationRequired`). Two plans hold several requests: a
 search with sources (the create, then one `AddSource` per source,
 `WritePlan::with_sources`) and `hold create` (the create, then one
-`AddHoldUserSource` per mailbox), each under one approval.
+`AddHoldUserSource` per mailbox and one `AddHoldSiteSource` per OneDrive or
+site), each under one approval.
 `ApprovedWrite::split_series` yields the create and a `PendingSources`, which
 `bind_sources` fills with the search or hold id from the create's answer (a
 hold's only when it is a hyphenated GUID and the answer echoes the query

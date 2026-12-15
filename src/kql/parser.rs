@@ -446,6 +446,36 @@ pub fn has_address_restriction(node: &Node) -> bool {
     }
 }
 
+/// The column and comparison of every `date>=` and `date<=` restriction in
+/// `node`, negated or not, left to right. A hold with a site or OneDrive
+/// source refuses each operator until a later comparison over known
+/// documents passes it (`docs/SPEC.md` section 3.5), so each is reported on
+/// its own.
+pub fn date_restrictions(node: &Node) -> Vec<(usize, Comparison)> {
+    fn walk(node: &Node, out: &mut Vec<(usize, Comparison)>) {
+        match node {
+            Node::Leaf(Leaf {
+                column,
+                kind: LeafKind::Restriction(Restriction::Date { comparison, .. }),
+            }) => out.push((*column, *comparison)),
+            Node::Leaf(_) => {}
+            Node::Not { inner, .. } | Node::Group { inner, .. } => walk(inner, out),
+            Node::And(children)
+            | Node::Or(children)
+            | Node::Near {
+                operands: children, ..
+            } => {
+                for child in children {
+                    walk(child, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(node, &mut out);
+    out
+}
+
 /// Whether every item `node` matches is held to a condition that `holds`
 /// decides for one restriction, given whether it is negated. A NOT flips
 /// the polarity and swaps AND and OR (De Morgan); words and phrases never
@@ -532,6 +562,17 @@ pub fn near_pairs(node: &Node) -> Vec<NearPair> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_restrictions_are_found_anywhere_with_their_columns() {
+        let node =
+            parse("a AND (date>=2025-01-01 OR NOT date<=2025-02-01) AND sent>=2025-01-01").unwrap();
+        assert_eq!(
+            date_restrictions(&node),
+            [(8, Comparison::AtLeast), (32, Comparison::AtMost)]
+        );
+        assert!(date_restrictions(&parse("a AND sent<=2025-01-01").unwrap()).is_empty());
+    }
 
     #[test]
     fn copilot_predicates_follow_and_or_and_not() {

@@ -1050,6 +1050,14 @@ impl WriteCommand for Report {
         self.limits = Some(settings.report);
         self.volume = Some(settings.volume);
         self.profile_settings = settings.profile.clone();
+        // The description quotes --reason and each --agreed-term; checked
+        // whole, as sent, before sign-in.
+        if let Some(description) = self.description() {
+            super::check_sent_text(
+                "the description built from --reason and --agreed-term",
+                &description,
+            )?;
+        }
         Ok(())
     }
 

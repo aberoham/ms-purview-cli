@@ -540,20 +540,90 @@ fn unreadable_lookup(what: &str, count: usize) -> PurviewError {
     ))
 }
 
+/// What a plan would show differently from the text sent, if anything.
+/// `Redacted`: the Redactor (a fresh one, so the token shapes) changes
+/// it, such as `eyJabc.def.ghi`. `Address`: the URL display changes a web
+/// address in it. `Character`: `sanitize_multiline` changes it, such as a
+/// non-breaking space shown as a plain space. A carriage return is left
+/// out of the last comparison, since JSON shows it escaped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unshown {
+    Redacted,
+    Address,
+    Character,
+}
+
+/// How `text` would be shown differently from the text sent, if at all.
+/// A token shape anywhere in the text as typed refuses, inside a web
+/// address's query too, which the display would hide. With
+/// `addresses_allowed`, free text such as a description may then hold a
+/// web address that the plan shows redacted (its query as `?REDACTED`, a
+/// host alone with `/`); without it, any change by the URL display
+/// refuses.
+pub fn unshown(text: &str, addresses_allowed: bool) -> Option<Unshown> {
+    let redactor = crate::redact::Redactor::new();
+    let without_returns = text.replace('\r', "");
+    if redactor.redact(text) != text {
+        return Some(Unshown::Redacted);
+    }
+    if !addresses_allowed && crate::redact::shown(text, &redactor) != text {
+        return Some(Unshown::Address);
+    }
+    (crate::output::sanitize_multiline(&without_returns) != without_returns)
+        .then_some(Unshown::Character)
+}
+
+/// Whether a plan shows `text` exactly as it is sent, with no address
+/// redacted either: the rule for queries, site URLs and ids.
+pub fn shown_as_sent(text: &str) -> bool {
+    unshown(text, false).is_none()
+}
+
+/// The refusal of text that `unshown` finds, naming `what`, never the
+/// value.
+fn unshown_error(what: &str, problem: Unshown) -> PurviewError {
+    PurviewError::message(match problem {
+        Unshown::Redacted => format!(
+            "{what} holds a word shaped like a token or other secret, which a plan would show \
+             redacted while the text itself was sent; type it again without it"
+        ),
+        Unshown::Address => format!(
+            "{what} holds a web address, which a plan would show with its query or form \
+             changed while the text itself was sent; type it again without it"
+        ),
+        Unshown::Character => format!(
+            "{what} holds a non-breaking or other special space or character, which a plan \
+             would show as another; type it again without it"
+        ),
+    })
+}
+
+/// Refuses a query part that `shown_as_sent` refuses, naming `what` (a
+/// flag and its position), never the value.
+pub fn check_query_shown(what: &str, value: &str) -> Result<()> {
+    match unshown(value, false) {
+        None => Ok(()),
+        Some(problem) => Err(unshown_error(what, problem)),
+    }
+}
+
 /// Refuses text for the tenant that holds a control or invisible
-/// character. `what` names where the text came from.
+/// character, or that a plan would show differently from the text sent
+/// other than by showing a web address redacted (`unshown` with
+/// addresses allowed). `what` names where the text came from: a flag, or
+/// the setting a rendered name or description came from. A query part
+/// is checked strictly with `check_query_shown` as well.
 pub fn check_sent_text(what: &str, value: &str) -> Result<()> {
-    if value.chars().any(|character| {
-        character.is_control()
-            || crate::kql::lexer::is_hidden(character)
-            || matches!(character, '\u{2028}' | '\u{2029}')
-    }) {
+    if value.chars().any(crate::kql::lexer::is_unsendable) {
         return Err(PurviewError::message(format!(
             "{what} contains a control or invisible character, such as a tab, a line break or a \
              zero-width space; type it again without one"
         )));
     }
-    Ok(())
+    match unshown(value, true) {
+        None => Ok(()),
+        Some(problem) => Err(unshown_error(what, problem)),
+    }
 }
 
 /// `text` with `marker` appended after a space, unless it holds the marker
@@ -581,6 +651,82 @@ pub fn cut(text: &str, limit: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_query_is_shown_as_sent_or_refused() {
+        for shown in [
+            "orders",
+            "a\tb\nc\r\nd",
+            "participants:alex@contoso.example",
+        ] {
+            assert!(super::shown_as_sent(shown), "{shown:?}");
+        }
+        let token = ["ey", "Jabc.def.ghi"].concat();
+        for hidden in [
+            token.as_str(),
+            "a\u{a0}b",
+            "a\u{202f}b",
+            "a\u{3000}b",
+            "a\u{200b}b",
+        ] {
+            assert!(!super::shown_as_sent(hidden), "{hidden:?}");
+            let error = super::check_query_shown("--term #3", hidden).unwrap_err();
+            let expected = if hidden == token {
+                "--term #3 holds a word shaped like a token"
+            } else {
+                "--term #3 holds a non-breaking or other special space"
+            };
+            assert!(error.to_string().starts_with(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn free_text_may_hold_a_web_address_shown_redacted() {
+        // Joined from pieces, so that this file passes the public-data lint.
+        let query_link = ["see https://", "contoso.example/orders?id=7 for details"].concat();
+        let bare_host = ["https://", "contoso.example"].concat();
+        for text in [query_link.as_str(), bare_host.as_str(), "plain text"] {
+            assert_eq!(super::unshown(text, true), None, "{text}");
+            assert!(
+                super::check_sent_text("--description", text).is_ok(),
+                "{text}"
+            );
+        }
+        // Strictly, as for a query, the address is refused and says so.
+        let error = super::check_query_shown("--term #1", &query_link).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("--term #1 holds a web address"),
+            "{error}"
+        );
+        // A token outside an address, or inside its query, and a special
+        // space still refuse.
+        let token = ["notes ey", "Jabc.def.ghi and ", &query_link].concat();
+        assert_eq!(super::unshown(&token, true), Some(super::Unshown::Redacted));
+        let in_query = [
+            "see https://",
+            "contoso.example/view?token=ey",
+            "Jabc.def.ghi",
+        ]
+        .concat();
+        assert_eq!(
+            super::unshown(&in_query, true),
+            Some(super::Unshown::Redacted)
+        );
+        let error = super::check_sent_text("--description", &in_query).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("--description holds a word shaped like a token"),
+            "{error}"
+        );
+        assert_eq!(
+            super::unshown("a\u{a0}b", true),
+            Some(super::Unshown::Character)
+        );
+    }
+
     use super::*;
 
     #[test]

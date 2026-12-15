@@ -896,9 +896,15 @@ async fn tenant_text_in_the_dry_run_plan_is_wrapped() {
     ));
     record["contentQuery"] = json!(canary("contentQuery"));
     record["errors"] = json!([canary("errors")]);
-    let mut user = user_source(&canary("email"), "applied");
+    // Scope fields must be usable, so the address is a canary at a domain.
+    let mut user = user_source(&format!("{}@contoso.example", canary("email")), "applied");
     user["includedSources"] = json!("mailbox,site");
-    user["siteWebUrl"] = json!(canary("siteWebUrl"));
+    // Scope fields must be usable site URLs, so the canaries sit in
+    // their paths.
+    user["siteWebUrl"] = json!(format!(
+        "https://contoso-my.sharepoint.example/personal/{}",
+        canary("siteWebUrl")
+    ));
     ready(
         &harness,
         record,
@@ -907,7 +913,11 @@ async fn tenant_text_in_the_dry_run_plan_is_wrapped() {
         ResponseTemplate::new(204),
     )
     .await;
-    let site = json!({"id": "s1", "site": {"webUrl": canary("webUrl")}, "holdStatus": "applied"});
+    let site = json!({
+        "id": "s1",
+        "site": {"webUrl": format!("https://contoso.sharepoint.example/sites/{}", canary("webUrl"))},
+        "holdStatus": "applied",
+    });
     get_first(
         &harness,
         &hold_path("/siteSources"),
@@ -956,7 +966,7 @@ async fn the_plan_for_a_person_is_sanitised_and_its_urls_redacted() {
         record["errors"] = json!([hostile]);
         let mut user = user_source(ALEX, "applied");
         user["includedSources"] = json!("mailbox,site");
-        user["siteWebUrl"] = json!("https://contoso.example/personal/alex?token=canary-site");
+        user["siteWebUrl"] = json!("https://contoso.example/personal/alex");
         ready(
             &harness,
             record,
@@ -986,7 +996,6 @@ async fn the_plan_for_a_person_is_sanitised_and_its_urls_redacted() {
         assert!(!shown.contains('\u{1b}'), "{case}: {shown}");
         assert!(!shown.contains('\u{7}'), "{case}: {shown}");
         assert!(!shown.contains("canary-query"), "{case}: {shown}");
-        assert!(!shown.contains("canary-site"), "{case}: {shown}");
         assert!(writes(&harness).await.is_empty(), "{case}");
     }
 }
@@ -1441,5 +1450,148 @@ async fn a_wait_read_that_ends_after_the_deadline_does_not_count() {
             "{status}: {message}"
         );
         assert_eq!(writes(&harness).await.len(), 1, "{status}");
+    }
+}
+
+/// A root site's `webUrl`, documented without its final `/` (Docs),
+/// establishes the scope with or without it, so the release is planned.
+#[tokio::test]
+async fn a_root_site_without_its_final_slash_establishes_the_scope() {
+    for root in ["https://contoso.example", "https://contoso.example/"] {
+        let harness = signed_in().await;
+        ready(
+            &harness,
+            policy(),
+            Vec::new(),
+            vec![user_source(ALEX, "applied")],
+            ResponseTemplate::new(204),
+        )
+        .await;
+        let site = json!({"id": "s1", "site": {"webUrl": root}, "holdStatus": "applied"});
+        get_first(
+            &harness,
+            &hold_path("/siteSources"),
+            json_response(200, page(vec![site])),
+            10,
+            1,
+        )
+        .await;
+        let run = harness.run(&release(&["--json", "--dry-run"])).await;
+        assert_eq!(run.outcome.exit_code, 0, "{root}: {}", run.stdout());
+        assert!(writes(&harness).await.is_empty());
+    }
+}
+
+/// A scope field that is not a usable site URL leaves the scope
+/// unestablished: the release refuses before any plan, and its text, a
+/// canary, is never shown.
+#[tokio::test]
+async fn a_source_url_that_is_not_a_site_url_refuses_the_release() {
+    let bad_urls = [
+        "canary-not-a-url",
+        "https://contoso.example/personal/alex?token=canary-query",
+        // Joined from pieces, so that this file passes the public-data lint.
+        &["https://contoso.example/personal/alex/", "..", "/canary-up"].concat(),
+        &["https://contoso.example/sites/canary", "%", "zz"].concat(),
+        // Shown with its final segment withheld, as a group directory path.
+        "https://contoso.example/personal/groups/",
+        // A subsite: its hold is placed on the parent site (Docs).
+        "https://contoso.example/sites/orders/canary-sub",
+    ];
+    for bad in bad_urls {
+        for site_source in [false, true] {
+            let harness = signed_in().await;
+            let mut user = user_source(ALEX, "applied");
+            if !site_source {
+                user["includedSources"] = json!("mailbox,site");
+                user["siteWebUrl"] = json!(bad);
+            }
+            ready(
+                &harness,
+                policy(),
+                Vec::new(),
+                vec![user],
+                ResponseTemplate::new(204),
+            )
+            .await;
+            if site_source {
+                let site = json!({"id": "s1", "site": {"webUrl": bad}, "holdStatus": "applied"});
+                get_first(
+                    &harness,
+                    &hold_path("/siteSources"),
+                    json_response(200, page(vec![site])),
+                    10,
+                    1,
+                )
+                .await;
+            }
+            let run = harness.run(&release(&["--json", "--dry-run"])).await;
+            assert_eq!(run.outcome.exit_code, 1, "{bad}: {}", run.stdout());
+            let error = &run.json()["error"];
+            assert_eq!(error["code"], "HoldScopeUnverified", "{bad}: {error}");
+            let field = if site_source {
+                "site.webUrl"
+            } else {
+                "siteWebUrl"
+            };
+            let message = error["message"].as_str().unwrap();
+            let subsite = bad.ends_with("canary-sub");
+            assert!(
+                if site_source && subsite {
+                    message.contains(
+                        "has a site.webUrl that names neither a site's root nor a OneDrive",
+                    )
+                } else {
+                    message.contains(&format!(
+                        "has a {field} that is not a {} URL",
+                        if site_source { "site" } else { "OneDrive" }
+                    ))
+                },
+                "{error}"
+            );
+            assert!(!run.stdout().contains("canary"), "{}", run.stdout());
+            assert!(!run.stderr().contains("canary"), "{}", run.stderr());
+            assert!(writes(&harness).await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_host_only_onedrive_or_an_unusable_address_refuses_the_release() {
+    let mut host_only = user_source(ALEX, "applied");
+    host_only["includedSources"] = json!("mailbox,site");
+    host_only["siteWebUrl"] = json!("https://contoso-my.sharepoint.example/");
+    // A token-shaped OneDrive would be shown redacted while the digest
+    // covers the real URL; joined from pieces for the public-data lint.
+    let mut token_drive = user_source(ALEX, "applied");
+    token_drive["includedSources"] = json!("mailbox,site");
+    token_drive["siteWebUrl"] = json!([
+        "https://contoso-my.sharepoint.example/personal/",
+        "ey",
+        "Jcanary.a.b"
+    ]
+    .concat());
+    for user in [
+        host_only,
+        token_drive,
+        user_source("canary-no-at", "applied"),
+        user_source("canary@a@contoso.example", "applied"),
+        user_source("canary@contoso..example", "applied"),
+        user_source(".canary@contoso.example", "applied"),
+    ] {
+        let harness = signed_in().await;
+        ready(
+            &harness,
+            policy(),
+            Vec::new(),
+            vec![user.clone()],
+            ResponseTemplate::new(204),
+        )
+        .await;
+        let run = harness.run(&release(&["--json", "--dry-run"])).await;
+        assert_eq!(run.outcome.exit_code, 1, "{user}: {}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "HoldScopeUnverified", "{user}");
+        assert!(!run.stdout().contains("canary"), "{}", run.stdout());
+        assert!(writes(&harness).await.is_empty());
     }
 }

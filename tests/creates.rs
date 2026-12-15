@@ -601,6 +601,194 @@ async fn wrap_untrusted_wraps_a_sent_name_that_holds_a_web_address() {
 // Flow 2: search create.
 
 #[tokio::test]
+async fn names_and_descriptions_a_plan_would_not_show_are_refused() {
+    // Joined from pieces for the public-data lint.
+    let token = ["ey", "Jcanary.def.ghi"].concat();
+    let spaced = "canary\u{a0}orders".to_owned();
+    let flagged: Vec<(Vec<&str>, &str)> = vec![
+        (case_create(&["--name", token.as_str()]), "--name"),
+        (
+            case_create(&["--description", spaced.as_str()]),
+            "--description",
+        ),
+        (
+            vec![
+                "search",
+                "create",
+                CASE,
+                "--name",
+                token.as_str(),
+                "--term",
+                "orders-api",
+                "--participant",
+                "alex@contoso.example",
+            ],
+            "--name",
+        ),
+        (
+            vec![
+                "search",
+                "create",
+                CASE,
+                "--name",
+                "n",
+                "--description",
+                spaced.as_str(),
+                "--term",
+                "orders-api",
+                "--participant",
+                "alex@contoso.example",
+            ],
+            "--description",
+        ),
+        (
+            vec!["review-set", "create", CASE, "--name", token.as_str()],
+            "--name",
+        ),
+    ];
+    for (mut args, what) in flagged {
+        let harness = signed_in().await;
+        args.extend(["--json", "--yes"]);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{args:?}: {}", run.stdout());
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(
+            message.starts_with(&format!("{what} holds ")) && message.contains("which a plan"),
+            "{args:?}: {message}"
+        );
+        assert!(!message.contains("canary"), "{message}");
+        assert!(graph_requests(&harness).await.is_empty(), "{args:?}");
+    }
+    // Rendered from the naming templates, before any request.
+    for (key, args) in [
+        ("case_name", case_create(&["--json", "--yes"])),
+        (
+            "search_description",
+            vec![
+                "search",
+                "create",
+                CASE,
+                "--name",
+                "n",
+                "--term",
+                "orders-api",
+                "--participant",
+                "alex@contoso.example",
+                "--json",
+                "--yes",
+            ],
+        ),
+    ] {
+        let harness = signed_in().await;
+        let mut naming = harness.config()["naming"].clone();
+        if !naming.is_object() {
+            naming = json!({});
+        }
+        naming[key] = json!(token);
+        set_naming(&harness, naming);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{key}: {}", run.stdout());
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(message.contains("which a plan"), "{message}");
+        assert!(message.contains(&format!("naming.{key}")), "{message}");
+        assert!(writes(&harness).await.is_empty(), "{key}");
+    }
+}
+
+/// A description may hold a web address, which a plan shows redacted (its
+/// query as `?REDACTED`, a host alone with `/`); the body sends it as
+/// typed.
+#[tokio::test]
+async fn a_description_with_a_web_address_is_planned_and_sent_as_typed() {
+    // Joined from pieces, so that these lines pass the public-data lint.
+    let query_link = ["see https://", "contoso.example/orders?id=7"].concat();
+    let bare_host = ["https://", "contoso.example"].concat();
+    for link in [query_link, bare_host] {
+        let harness = signed_in().await;
+        mount_get(&harness, CASES, page(Vec::new())).await;
+        let run = harness
+            .run(&case_create(&[
+                "--description",
+                &link,
+                "--json",
+                "--dry-run",
+            ]))
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{link}: {}", run.stdout());
+        let body = &run.json()["results"]["plan"]["body"];
+        assert!(body["description"]
+            .as_str()
+            .unwrap()
+            .contains("contoso.example"));
+        let harness = ready_for_search(created_search("\"orders-api\"")).await;
+        let mut args = search_create(&["--json", "--dry-run"]);
+        args.extend(["--description", link.as_str()]);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 0, "{link}: {}", run.stdout());
+    }
+}
+
+/// A token shape inside a link's query refuses, though the plan would
+/// hide the query.
+#[tokio::test]
+async fn a_description_with_a_token_in_a_link_query_is_refused() {
+    // Joined from pieces, so that this line passes the public-data lint.
+    let link = [
+        "see https://",
+        "contoso.example/view?token=ey",
+        "Jcanary.def.ghi",
+    ]
+    .concat();
+    let harness = signed_in().await;
+    let run = harness
+        .run(&case_create(&["--description", &link, "--json", "--yes"]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.starts_with("--description holds a word shaped like a token"),
+        "{message}"
+    );
+    assert!(!message.contains("canary"), "{message}");
+    assert!(graph_requests(&harness).await.is_empty());
+}
+
+#[tokio::test]
+async fn search_create_refuses_a_query_a_plan_would_not_show_as_sent() {
+    // A token-shaped word is shown redacted and a non-breaking space as a
+    // plain space; joined from pieces for the public-data lint.
+    for term in [
+        ["ey", "Jcanary.def.ghi"].concat(),
+        "canary\u{a0}orders".to_owned(),
+    ] {
+        let kql = format!("participants:alex@contoso.example AND \"{term}\"");
+        for (flags, what) in [
+            (
+                vec!["--term", "orders-api", "--term", term.as_str()],
+                "--term #2",
+            ),
+            (vec!["--kql", kql.as_str()], "--kql"),
+        ] {
+            let harness = signed_in().await;
+            let mut args = vec!["--json", "--yes", "search", "create", CASE, "--name", "n"];
+            args.extend(flags);
+            if what != "--kql" {
+                args.extend(["--participant", "alex@contoso.example"]);
+            }
+            let run = harness.run(&args).await;
+            assert_eq!(run.outcome.exit_code, 1, "{what}: {}", run.stdout());
+            let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+            assert!(
+                message.starts_with(&format!("{what} holds ")) && message.contains("which a plan"),
+                "{message}"
+            );
+            assert!(!message.contains("canary"), "{message}");
+            assert!(graph_requests(&harness).await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_guard_refusal_sends_no_request() {
     let harness = signed_in().await;
     let run = harness

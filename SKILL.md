@@ -124,6 +124,10 @@ When the requester names the people, search only them:
 - Each `--person` is looked up in the directory; the search covers their
   mailboxes only. `--with-onedrive` adds each person's OneDrive, looked up
   too. `--site` adds a SharePoint site and needs a `--person` or `--team`.
+  A site URL is accepted only as plain ASCII (`https://`, a host, path
+  segments of letters, digits, `-`, `.`, `_` and `~`), with no `%` escape,
+  port, query or surrounding white space; a site with another URL is added
+  in the Purview portal.
 - Repeat `--team <group-id-or-mail>` for each team.
 - **Leavers.** The lookup does not filter on whether an account is
   enabled, so a disabled user whose directory record still has a mail
@@ -183,20 +187,31 @@ replaced under the release rule below, with `purview hold create`.
   `--participant`, `--since`, `--until`, `--kind`, `--exclude-from`, `--kql`)
   to keep only what matches. Microsoft clears content that does not match a
   query every seven to fourteen days, so prefer no query, or dates and
-  participants, to keywords. Sites, OneDrives and teams cannot be held with
-  this tool yet.
+  participants, to keywords.
+- `--with-onedrive` adds each person's OneDrive, `--team ADDRESS-OR-ID` a
+  team's group mailbox (which holds its standard-channel posts, not its
+  files), and `--site URL` a
+  SharePoint site, which must be a site's root (`https://<host>`,
+  `/sites/<name>` or `/teams/<name>`); a team needs at least one `--site`,
+  the team's own, which the tool does not check. A hold with a site or
+  OneDrive takes only `--term` and `--kql`, and no `date>=` or `date<=`.
+  Purview accepted these sources on a hold and read them back present in
+  field use, but whether each reaches `applied` is not yet checked: the plan
+  says so, and the result exits 4 when one does not read present. Do not use them for a requester's hold until the live checks
+  pass; use the Purview portal.
 - Approval at a terminal needs the case's display name typed; `--yes` approves
   without it. Show the plan and wait for an explicit yes before `--yes`.
 - `HoldNameInUse` means a hold in this or another case has the name: hold
   names are unique across the tenant. Nothing was created; choose another
   `--name`.
-- Exit 4 lists reasons: `SourcesIncomplete` (a mailbox missing: `purview hold
-  source add <case> --hold-id <id> --person ADDRESS` adds one the hold's list
-  holds, when the result says so; when the hold could not be read in full it
+- Exit 4 lists reasons: `SourcesIncomplete` (a source missing: `purview hold
+  source add <case> --hold-id <id>` with `--person ADDRESS` (and
+  `--onedrive` for their OneDrive), `--team` or `--site` adds one the hold's
+  list holds, when the result says so; when the hold could not be read in full it
   says to run its `hold get` command first), `QueryChanged`, `HoldNotRead`,
   `HoldScopeUnverified`, `HoldNotApplied` or `SourcesUnverified` (the
   description read back no longer holds the hold list, so `hold source add`
-  cannot add to it; add a missing mailbox in the portal only when the hold
+  cannot add to it; add a missing source in the portal only when the hold
   reads `isEnabled: true` and no `QueryChanged` is given).
 - The release rule, which every hold result repeats: never release or remove a
   hold before a replacement is verified. The replacement is made with `purview

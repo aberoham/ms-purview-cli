@@ -1582,10 +1582,12 @@ Settled in PR 7.2 (documents):
 - A document's record has every field above, and `document`: `fileName`,
   `fileExtension`, `originalPath`, `documentLink`, `authors`, `created`, `modified` and
   `nativeSha256`, from the row's `File name`, `File extension`, `Original path`, `SPO
-  document link`, `Doc authors`, `Created`, `Last modified time` and `Native SHA 256`
-  (Observed in PR 7.0's report of documents, the column names as recorded then; only
-  `Original path`, `Last modified time` and `Native SHA 256` have been checked against
-  another record of the header). Each is `null` without a row, or when the column is
+  document link`, `Doc authors`, `Doc date created` (else `Created`), `Last modified
+  time` and `Native SHA 256` (the names Observed in the header of an export's item report
+  in field use of v0.7.1, whose rows held no document; PR 7.0's report of documents filled
+  these fields, Observed). The header has both `Created` and `Doc date created`, and which
+  a document's row fills is not known: `created` takes `Doc date created` when it is not
+  empty, else `Created` (Assumption). Each is `null` without a row, or when the column is
   missing or empty; the two times are `null` when they do not read as `Date` does, and
   the hash when it is not 64 hexadecimal digits, which is lower-cased. A mail item's
   record has no `document`, so it is as before. The document columns are never named as

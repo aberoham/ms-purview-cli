@@ -46,12 +46,14 @@ const COLUMNS: [&str; 14] = [
 /// The columns of `COLUMNS` that only an export's report needs.
 pub const EXPORT_COLUMNS: [&str; 2] = ["Target path", "Status"];
 
-/// The columns a document's row fills (Observed, PR 7.0: a report of
-/// OneDrive documents filled them; the names as recorded then), read for
-/// `export index` and `export read`. A mail report has the same columns,
-/// so they are never reported missing: a report without them gives
-/// documents `null` fields.
-const DOCUMENT_COLUMNS: [&str; 8] = [
+/// The columns of a document's fields, read for `export index` and
+/// `export read`. The names are Observed in the header of an export's item
+/// report in field use of v0.7.1; their values for documents were not seen
+/// there. PR 7.0's report of OneDrive documents filled the file name,
+/// extension, path, link, authors, times and hash (Observed). A mail report
+/// has the same columns, so they are never reported missing: a report
+/// without them gives documents `null` fields.
+const DOCUMENT_COLUMNS: [&str; 9] = [
     "File name",
     "File extension",
     "Original path",
@@ -60,6 +62,7 @@ const DOCUMENT_COLUMNS: [&str; 8] = [
     "Created",
     "Last modified time",
     "Native SHA 256",
+    "Doc date created",
 ];
 
 /// The index of each of `COLUMNS` in one file.
@@ -80,7 +83,7 @@ struct Columns {
     target_path: Option<usize>,
     status: Option<usize>,
     /// The indexes of `DOCUMENT_COLUMNS`.
-    document: [Option<usize>; 8],
+    document: [Option<usize>; 9],
 }
 
 impl Columns {
@@ -183,7 +186,10 @@ pub struct DocumentFields {
     pub document_link: Option<String>,
     /// `Doc authors`, as the report gives them.
     pub authors: Option<String>,
-    /// `Created` and `Last modified time`, when they read as a date.
+    /// `Doc date created` when it is not empty, else `Created`, and `Last
+    /// modified time`, each when it reads as a date. The header has both
+    /// creation columns and which a document's row fills is not known; the
+    /// document's own date is preferred (Assumption).
     pub created: Option<DateTime<Utc>>,
     pub modified: Option<DateTime<Utc>>,
     /// `Native SHA 256`, lower-cased, when it is 64 hexadecimal digits.
@@ -191,7 +197,7 @@ pub struct DocumentFields {
 }
 
 impl DocumentFields {
-    fn read(record: &csv::ByteRecord, columns: &[Option<usize>; 8]) -> Self {
+    fn read(record: &csv::ByteRecord, columns: &[Option<usize>; 9]) -> Self {
         let get = |at: usize| byte_field(record, columns[at]);
         let sha = get(7)
             .filter(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -202,7 +208,7 @@ impl DocumentFields {
             original_path: get(2),
             document_link: get(3),
             authors: get(4),
-            created: get(5).as_deref().and_then(parse_date),
+            created: get(8).or_else(|| get(5)).as_deref().and_then(parse_date),
             modified: get(6).as_deref().and_then(parse_date),
             native_sha256: sha,
         }
@@ -860,6 +866,19 @@ mod tests {
 
     fn one(line: &str) -> ItemRow {
         rows(&format!("{HEADER}\n{line}\n")).remove(0)
+    }
+
+    #[test]
+    fn created_prefers_doc_date_created_and_falls_back_to_created() {
+        let text = "Item class,Created,Doc date created\n\
+                    IPM.File,2026-07-01 08:00:00Z,2026-05-01 09:30:00Z\n\
+                    IPM.File,2026-07-02 08:00:00Z,\n\
+                    IPM.File,,\n";
+        let rows = rows(text);
+        let created = |at: usize| rows[at].document.record()["created"].clone();
+        assert_eq!(created(0), json!("2026-05-01T09:30:00Z"));
+        assert_eq!(created(1), json!("2026-07-02T08:00:00Z"));
+        assert_eq!(created(2), Value::Null);
     }
 
     #[test]

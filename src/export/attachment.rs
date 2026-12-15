@@ -103,7 +103,7 @@ const PDF_ACTIVE: [&str; 7] = [
 /// The active-content markers found in a PDF's bytes as written. Markers
 /// inside compressed object streams are not seen, so an empty list proves
 /// nothing.
-fn pdf_markers(data: &[u8]) -> Vec<&'static str> {
+pub(crate) fn pdf_markers(data: &[u8]) -> Vec<&'static str> {
     PDF_ACTIVE
         .iter()
         .copied()
@@ -262,7 +262,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &AttachmentRequest) -
         .filter(|stem| stem.chars().all(|c| c.is_ascii_alphanumeric()))
         .unwrap_or("item");
     let path = out.join(format!("{stem}-attachment-{index}.{}", kind.extension()));
-    write_new(&path, &attachment.data)?;
+    write_new(&path, &attachment.data, "attachment")?;
     let sha256 = hex(&Sha256::digest(&attachment.data));
     let markers = if kind == Kind::Pdf {
         pdf_markers(&attachment.data)
@@ -313,7 +313,7 @@ fn msg_error(error: MsgError) -> PurviewError {
 
 /// `--out` made absolute: an existing directory, not a link (on Windows,
 /// not any reparse point).
-fn checked_out(out: &Path) -> Result<PathBuf> {
+pub(crate) fn checked_out(out: &Path) -> Result<PathBuf> {
     let out = std::path::absolute(crate::config::normalise(out))?;
     match crate::config::check_dir_kind(&out) {
         Ok(Some(_)) => Ok(out),
@@ -326,9 +326,11 @@ fn checked_out(out: &Path) -> Result<PathBuf> {
     }
 }
 
-/// Writes `data` to a new file at `path`, private to the user on Unix;
+/// Writes `data` to a new file at `path`, mode 0600 on Unix; on Windows it
+/// takes the permissions of its directory, as `config.rs` relies on the
+/// profile directory's default ACL;
 /// an existing file is an error and is left as it is.
-fn write_new(path: &Path, data: &[u8]) -> Result<()> {
+pub(crate) fn write_new(path: &Path, data: &[u8], what: &str) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -339,10 +341,10 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
     let mut file = options.open(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             // The path is not repeated: it holds --out.
-            PurviewError::message(
-                "the file for this attachment exists already in --out and is not replaced; \
-                 move it away first",
-            )
+            PurviewError::message(format!(
+                "the file for this {what} exists already in --out and is not replaced; move it \
+                 away first"
+            ))
         } else {
             error.into()
         }
@@ -357,7 +359,7 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

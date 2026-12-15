@@ -2,8 +2,10 @@
 //! sections 3.5 and 4.8): local, no sign-in. Lists the items entries of an
 //! export's items zips from their central directories, without reading
 //! any message, and joins each to its row of the export's report through
-//! `Target path`. One JSON Lines record per entry, or one document with
-//! `--json`, and a summary on stderr.
+//! `Target path`. Documents (`join::is_document_entry`) are listed and
+//! joined the same way, and their records add `document`. One JSON Lines
+//! record per entry, or one document with `--json`, and a summary on
+//! stderr.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -11,14 +13,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::join::{is_item_entry, is_pst_part_name, Join, Left};
+use super::join::{is_document_entry, is_item_entry, is_pst_part_name, Join, Left};
 use crate::commands::parse::JSON_MAX_RECORDS;
 use crate::commands::Produced;
 use crate::download::manifest::Manifest;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
 use crate::output::OutputOptions;
-use crate::report::items::{self, Filters, ItemRow};
+use crate::report::items::{self, DocumentFields, Filters, ItemRow};
 use crate::report::ReportLimits;
 use crate::zipread::{ZipLimits, ZipReader};
 
@@ -71,6 +73,8 @@ struct Tally {
     unjoined: usize,
     /// Entries that are not items, such as directories.
     skipped: usize,
+    /// Documents listed, of `listed`.
+    documents: usize,
     unprinted: usize,
     /// Copilot conversations not listed, without `--include-copilot`.
     copilot: usize,
@@ -138,6 +142,7 @@ pub fn run(
                 continue;
             }
             tally.listed += 1;
+            tally.documents += usize::from(is_document_entry(name));
             let record = record(name, part, compressed, size, joined, row.as_ref());
             if request.json {
                 buffered.push(record);
@@ -220,7 +225,7 @@ fn open_parts(
         let mut skipped = 0;
         for (index, name) in zip.names().iter().enumerate() {
             match zip.declared_sizes(index) {
-                Some((compressed, size)) if is_item_entry(name) => {
+                Some((compressed, size)) if is_item_entry(name) || is_document_entry(name) => {
                     items.push((name.clone(), compressed, size));
                 }
                 _ => skipped += 1,
@@ -379,14 +384,23 @@ fn identity(path: &Path, _metadata: &std::fs::Metadata) -> Identity {
 }
 
 /// Refuses an items zip that belongs to a PST export: it holds no `.msg`
-/// entry, and either an entry whose name ends in `.pst`, in any ASCII
+/// item, and either an entry whose name ends in `.pst`, in any ASCII
 /// case, or `in_pst_export`, which `Parts::open` reads from the manifest
-/// beside it. Only the names are read, so nothing is decompressed.
+/// beside it. A document's entry (`is_document_entry`) is a user's own
+/// file and never counts either way: a OneDrive can hold a `.msg` or a
+/// `.pst`.
+/// Only the names are read, so nothing is decompressed.
 pub(crate) fn refuse_pst_part(names: &[String], in_pst_export: bool) -> Result<()> {
-    if names.iter().any(|name| ends_with_ascii(name, ".msg")) {
+    let msg_item = names
+        .iter()
+        .any(|name| ends_with_ascii(name, ".msg") && !is_document_entry(name));
+    if msg_item {
         return Ok(());
     }
-    if in_pst_export || names.iter().any(|name| is_pst_entry(name)) {
+    let pst_entry = names
+        .iter()
+        .any(|name| is_pst_entry(name) && !is_document_entry(name));
+    if in_pst_export || pst_entry {
         return Err(pst_export());
     }
     Ok(())
@@ -416,31 +430,37 @@ fn ends_with_ascii(name: &str, suffix: &str) -> bool {
 /// The refusal of a zip or report of a PST export. It names no file.
 pub(crate) fn pst_export() -> PurviewError {
     PurviewError::PstPart(
-        "an items zip or report given belongs to a PST export: export index, export read and \
-         export attachment read exports of .msg items only. Make one with purview export \
-         create --format msg, the default"
+        "an items zip or report given belongs to a PST export: export index, export read, \
+         export attachment and export document read exports of .msg items only. Make one \
+         with purview export create --format msg, the default"
             .to_owned(),
     )
 }
 
 /// Whether a zip's entries include report files (`Items_N_*.csv`,
 /// `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv`) or a zip,
-/// as a report, an estimate or a whole export package would.
+/// as a report, an estimate or a whole export package would. A document's
+/// entry (`is_document_entry`) is a user's own file and is not judged: a
+/// user's `.zip` in OneDrive made a part look like a package (Observed, PR
+/// 7.0).
 fn holds_report_files(names: &[String]) -> bool {
-    names.iter().any(|name| {
-        let base = name.rsplit('/').next().unwrap_or(name);
-        let lower = base.to_ascii_lowercase();
-        // `Items_N_*.csv` with `Items_` in any ASCII case.
-        let items_file = lower.strip_prefix("items_").is_some_and(|rest| {
-            crate::report::items_file_number(&format!("Items_{rest}")).is_some()
-        });
-        items_file
-            || lower.ends_with(".zip")
-            || (lower.ends_with(".csv")
-                && ["locations-", "statistics-", "summary-", "settings-"]
-                    .iter()
-                    .any(|prefix| lower.starts_with(prefix)))
-    })
+    names
+        .iter()
+        .filter(|name| !is_document_entry(name))
+        .any(|name| {
+            let base = name.rsplit('/').next().unwrap_or(name);
+            let lower = base.to_ascii_lowercase();
+            // `Items_N_*.csv` with `Items_` in any ASCII case.
+            let items_file = lower.strip_prefix("items_").is_some_and(|rest| {
+                crate::report::items_file_number(&format!("Items_{rest}")).is_some()
+            });
+            items_file
+                || lower.ends_with(".zip")
+                || (lower.ends_with(".csv")
+                    && ["locations-", "statistics-", "summary-", "settings-"]
+                        .iter()
+                        .any(|prefix| lower.starts_with(prefix)))
+        })
 }
 
 /// Reads the export's report: a zip, by its `.zip` extension in any
@@ -527,7 +547,18 @@ fn record(
             .unwrap_or(Value::Null);
         record.insert(key.into(), value);
     }
+    // A document's record alone has `document`, so that a mail item's is
+    // as before.
+    if is_document_entry(entry) {
+        record.insert("document".into(), document_fields(row));
+    }
     Value::Object(record)
+}
+
+/// A document record's `document`: its row's document fields, every key
+/// `null` without a row. `export read` gives the same.
+pub(crate) fn document_fields(row: Option<&ItemRow>) -> Value {
+    row.map_or_else(DocumentFields::empty_record, |row| row.document.record())
 }
 
 /// The exit-4 reasons, as `{"code", "message"}`, with counts only.
@@ -606,6 +637,14 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
         tally.listed,
         plural(tally.listed, "entry", "entries")
     );
+    if tally.documents > 0 {
+        let _ = write!(
+            log,
+            " ({} {})",
+            tally.documents,
+            plural(tally.documents, "document", "documents")
+        );
+    }
     if joining {
         let _ = write!(
             log,

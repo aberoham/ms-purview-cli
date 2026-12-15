@@ -46,6 +46,25 @@ const COLUMNS: [&str; 14] = [
 /// The columns of `COLUMNS` that only an export's report needs.
 pub const EXPORT_COLUMNS: [&str; 2] = ["Target path", "Status"];
 
+/// The columns of a document's fields, read for `export index` and
+/// `export read`. The names are Observed in the header of an export's item
+/// report in field use of v0.7.1; their values for documents were not seen
+/// there. PR 7.0's report of OneDrive documents filled the file name,
+/// extension, path, link, authors, times and hash (Observed). A mail report
+/// has the same columns, so they are never reported missing: a report
+/// without them gives documents `null` fields.
+const DOCUMENT_COLUMNS: [&str; 9] = [
+    "File name",
+    "File extension",
+    "Original path",
+    "SPO document link",
+    "Doc authors",
+    "Created",
+    "Last modified time",
+    "Native SHA 256",
+    "Doc date created",
+];
+
 /// The index of each of `COLUMNS` in one file.
 #[derive(Debug, Clone, Copy)]
 struct Columns {
@@ -63,10 +82,12 @@ struct Columns {
     location_id: Option<usize>,
     target_path: Option<usize>,
     status: Option<usize>,
+    /// The indexes of `DOCUMENT_COLUMNS`.
+    document: [Option<usize>; 9],
 }
 
 impl Columns {
-    fn of(indexes: &[Option<usize>]) -> Self {
+    fn of(indexes: &[Option<usize>], document: &[Option<usize>]) -> Self {
         Self {
             internet_message_id: indexes[0],
             immutable_id: indexes[1],
@@ -82,6 +103,7 @@ impl Columns {
             location_id: indexes[11],
             target_path: indexes[12],
             status: indexes[13],
+            document: std::array::from_fn(|at| document[at]),
         }
     }
 }
@@ -146,6 +168,95 @@ pub struct ItemRow {
     /// `Status`: `Successful` on every row of the observed export's report
     /// (Observed).
     pub status: Option<String>,
+    /// The document columns, which a document's row fills.
+    pub document: DocumentFields,
+}
+
+/// A document's fields from its report row (`DOCUMENT_COLUMNS`), each
+/// `None` when the column is missing or empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DocumentFields {
+    /// `File name`: the name the file's owner gave it.
+    pub file_name: Option<String>,
+    /// `File extension`, as the report gives it.
+    pub file_extension: Option<String>,
+    /// `Original path`: where the file was.
+    pub original_path: Option<String>,
+    /// `SPO document link`: the file's address in SharePoint or OneDrive,
+    /// with no query or fragment (`link_without_query`).
+    pub document_link: Option<String>,
+    /// `Doc authors`, as the report gives them.
+    pub authors: Option<String>,
+    /// `Doc date created` when it is not empty, else `Created`, and `Last
+    /// modified time`, each when it reads as a date. The header has both
+    /// creation columns and which a document's row fills is not known; the
+    /// document's own date is preferred (Assumption).
+    pub created: Option<DateTime<Utc>>,
+    pub modified: Option<DateTime<Utc>>,
+    /// `Native SHA 256`, lower-cased, when it is 64 hexadecimal digits.
+    pub native_sha256: Option<String>,
+}
+
+/// A document's link as a record gives it: scheme, host and path, with any
+/// user information, query and fragment removed, as every URL in free text
+/// is shown. The output's own redaction would keep the query options it
+/// keeps for Graph's links. A value that is not one web address is kept
+/// as given, and its URLs are redacted as free text on output.
+fn link_without_query(link: &str) -> String {
+    match url::Url::parse(link) {
+        Ok(mut parsed) if matches!(parsed.scheme(), "http" | "https") => {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            parsed.to_string()
+        }
+        _ => link.to_owned(),
+    }
+}
+
+impl DocumentFields {
+    fn read(record: &csv::ByteRecord, columns: &[Option<usize>; 9]) -> Self {
+        let get = |at: usize| byte_field(record, columns[at]);
+        let sha = get(7)
+            .filter(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .map(|text| text.to_ascii_lowercase());
+        Self {
+            file_name: get(0),
+            file_extension: get(1),
+            original_path: get(2),
+            document_link: get(3).map(|link| link_without_query(&link)),
+            authors: get(4),
+            created: get(8).or_else(|| get(5)).as_deref().and_then(parse_date),
+            modified: get(6).as_deref().and_then(parse_date),
+            native_sha256: sha,
+        }
+    }
+
+    /// The fields as a record's `document`; every key is there, `null`
+    /// when the row has no value. `fileName`, `fileExtension`,
+    /// `originalPath`, `documentLink` and `authors` are tenant text, in
+    /// `output::UNTRUSTED_KEYS`.
+    pub fn record(&self) -> Value {
+        let time = |time: &Option<DateTime<Utc>>| {
+            time.map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+        };
+        json!({
+            "fileName": self.file_name,
+            "fileExtension": self.file_extension,
+            "originalPath": self.original_path,
+            "documentLink": self.document_link,
+            "authors": self.authors,
+            "created": time(&self.created),
+            "modified": time(&self.modified),
+            "nativeSha256": self.native_sha256,
+        })
+    }
+
+    /// `record` for a document with no row: every key `null`.
+    pub fn empty_record() -> Value {
+        Self::default().record()
+    }
 }
 
 impl ItemRow {
@@ -200,6 +311,7 @@ impl ItemRow {
             date_unreadable: date_text.is_some() && date.is_none(),
             target_path: get(columns.target_path),
             status: get(columns.status),
+            document: DocumentFields::read(record, &columns.document),
         }
     }
 
@@ -540,7 +652,9 @@ fn read_file(
             tally.missing_columns.insert(column);
         }
     }
-    let columns = Columns::of(&indexes);
+    // The document columns are never reported missing.
+    let (document, _) = table.index(&DOCUMENT_COLUMNS);
+    let columns = Columns::of(&indexes, &document);
     let mut record = csv::ByteRecord::new();
     while table.next_record(&mut record)? {
         tally.rows += 1;
@@ -759,7 +873,8 @@ mod tests {
         )
         .unwrap();
         let (indexes, _) = table.index(&COLUMNS);
-        let columns = Columns::of(&indexes);
+        let (document, _) = table.index(&DOCUMENT_COLUMNS);
+        let columns = Columns::of(&indexes, &document);
         let mut record = csv::ByteRecord::new();
         let mut out = Vec::new();
         while table.next_record(&mut record).unwrap() {
@@ -770,6 +885,69 @@ mod tests {
 
     fn one(line: &str) -> ItemRow {
         rows(&format!("{HEADER}\n{line}\n")).remove(0)
+    }
+
+    #[test]
+    fn a_document_link_keeps_scheme_host_and_path_only() {
+        assert_eq!(
+            link_without_query("https://user:pw@contoso.sharepoint.example/a%20b.docx?$filter=x#f"),
+            "https://contoso.sharepoint.example/a%20b.docx"
+        );
+        assert_eq!(link_without_query("not a link ?x=1"), "not a link ?x=1");
+        assert_eq!(
+            link_without_query("ftp://contoso.example/a?b"),
+            "ftp://contoso.example/a?b"
+        );
+    }
+
+    #[test]
+    fn created_prefers_doc_date_created_and_falls_back_to_created() {
+        let text = "Item class,Created,Doc date created\n\
+                    IPM.File,2026-07-01 08:00:00Z,2026-05-01 09:30:00Z\n\
+                    IPM.File,2026-07-02 08:00:00Z,\n\
+                    IPM.File,,\n";
+        let rows = rows(text);
+        let created = |at: usize| rows[at].document.record()["created"].clone();
+        assert_eq!(created(0), json!("2026-05-01T09:30:00Z"));
+        assert_eq!(created(1), json!("2026-07-02T08:00:00Z"));
+        assert_eq!(created(2), Value::Null);
+    }
+
+    #[test]
+    fn a_document_row_gives_its_document_fields() {
+        let sha = "AB".repeat(32);
+        let text = format!(
+            "Item class,Workload,File name,File extension,Original path,SPO document link,\
+             Doc authors,Created,Last modified time,Native SHA 256\n\
+             IPM.File,SharePoint,Plan.docx,docx,/personal/alex/Documents/Plan.docx,\
+             https://contoso-my.sharepoint.example/personal/alex_contoso_example/Plan.docx,Alex Example,\
+             2026-07-01 08:15:00Z,not a date,{sha}\n\
+             IPM.File,SharePoint,,,,,,,,abc\n"
+        );
+        let rows = rows(&text);
+        let document = &rows[0].document;
+        assert_eq!(document.file_name.as_deref(), Some("Plan.docx"));
+        assert_eq!(document.file_extension.as_deref(), Some("docx"));
+        assert_eq!(
+            document.original_path.as_deref(),
+            Some("/personal/alex/Documents/Plan.docx")
+        );
+        assert_eq!(document.authors.as_deref(), Some("Alex Example"));
+        assert_eq!(document.record()["created"], json!("2026-07-01T08:15:00Z"));
+        // A time that does not read as a date is null, as `date` is.
+        assert_eq!(document.record()["modified"], Value::Null);
+        assert_eq!(
+            document.native_sha256.as_deref(),
+            Some(&*sha.to_lowercase())
+        );
+        // A hash that is not 64 hexadecimal digits is not kept.
+        assert_eq!(rows[1].document, DocumentFields::default());
+        assert_eq!(rows[1].document.record(), DocumentFields::empty_record());
+        // A mail report without the columns reads as before.
+        assert_eq!(
+            one("<m1@contoso.example>,IMM1,IPM.Note,,,S,,,1,Exchange,True,L1").document,
+            DocumentFields::default()
+        );
     }
 
     #[test]

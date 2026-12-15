@@ -621,7 +621,14 @@ codes and ratios are recorded here.
   zip held the same Items, Locations, Settings and Summary files, with the same columns as a
   mail report; every row had `Workload` `SharePoint` and `Item class` `IPM.File`, with the
   file name, extension, original path, document link, document authors, created and modified
-  times and `Native SHA 256` filled. `parse items` read it unchanged, and keyed every row by
+  times and `Native SHA 256` filled. (Observed) The header of an export's item report in
+  field use of v0.7.1 has the columns `File name`, `File extension`, `Original path`, `SPO
+  document link`, `Doc authors`, `Created`, `Last modified time` and `Native SHA 256`,
+  spelled so, and also `Doc date created`, `Original file extension`, `Native MD5`, `File
+  class`, `Compound path`, `Created by` and `Last modified by`; that report held no
+  document, so which of `Created` and `Doc date created` a document's row fills was not
+  seen. (Observed) PR 7.2's readers take `created` from `Doc date created` when it is not
+  empty, else from `Created`. (Assumption) `parse items` read it unchanged, and keyed every row by
   the `Internet message ID` column, which documents fill; what that value is for a file is
   not known. (Observed)
 - **Export of documents** (same search, `exportFormat: msg`, no Teams context): a report

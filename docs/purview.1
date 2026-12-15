@@ -251,6 +251,12 @@
 .Fl -out Ar DIR
 .Ar ITEMS_ZIP
 .Nm
+.Cm export document
+.Fl -entry Ar ENTRY
+.Op Fl -max-entry-bytes Ar SIZE
+.Fl -out Ar DIR
+.Ar ITEMS_ZIP
+.Nm
 .Cm operation list
 .Op Fl -action Cm any | estimate | report | export
 .Op Fl -status Ar S
@@ -374,7 +380,7 @@ Commands fall into four classes:
 .Bl -tag -width Ds -compact
 .It Em local
 Contacts no network endpoint and requires no sign-in
-.Pq Cm version , kql , auth list , auth logout , parse , export index , export read , export attachment .
+.Pq Cm version , kql , auth list , auth logout , parse , export index , export read , export attachment , export document .
 .It Em auth
 Contacts the Microsoft identity platform only and updates local credentials
 and account metadata
@@ -1885,12 +1891,32 @@ or
 Local command.
 List every
 .Pa Exchange/Items/<32 hex>.msg
-entry in one or more item export items zips from their central directories
+entry, and every document entry
+.Pa SharePoint/Items/<32 hex>.<extension> ,
+whatever follows the digits (no extension, a dotted one, or any other
+text without a slash), in one or more item
+export items zips from their central directories
 alone, without decompressing any entry, writing JSON Lines (JSONL) to standard
 output and a summary to standard error.
+A document's record adds
+.Li document :
+.Li fileName , fileExtension , originalPath , documentLink , authors ,
+.Li created , modified
+and
+.Li nativeSha256
+from its report row, each
+.Li null
+without one; a mail item's record has no
+.Li document .
+A zip that holds report files or other zips is refused as a report or a
+whole export package, but a document's own entry, such as a user's
+.Pa .zip
+or
+.Pa .csv ,
+is not judged.
 A part of a Personal Storage Table (PST) export, a zip with no
 .Pa .msg
-entry and an entry whose name ends in
+entry and an entry, other than a document's, whose name ends in
 .Pa .pst ,
 is refused with
 .Li PstPart
@@ -1980,6 +2006,27 @@ and
 are the message's own times, read from the
 .Pa .msg .
 The summary says so when no report was given.
+A document entry, as listed by
+.Cm export index ,
+is not read: its record holds the fields every record has,
+.Li class
+from its report row,
+.Li size
+from the zip's directory,
+.Li document
+as in
+.Cm export index ,
+and a null
+.Li error ;
+it is never dropped by
+.Fl -thread-dedup ,
+and
+.Fl -match
+marks it
+.Li unchecked .
+A
+.Pa .msg
+file among documents is a document.
 Exits 4 when any item has an error, an item read has no report row under
 .Fl -report ,
 or an
@@ -2375,7 +2422,10 @@ Files are named
 where the stem is
 .Li item
 unless the entry's stem is ASCII letters and digits only, are created with
-mode 0600 on Unix, and never replace existing files.
+mode 0600 on Unix, take the permissions of
+.Fl -out
+on Windows, so choose a private directory there, and never replace existing
+files.
 For PDF files, scans uncompressed bytes for active-content markers
 .Pq Li /JavaScript , /JS , /OpenAction , /AA , /Launch , /EmbeddedFile , /EmbeddedFiles
 and reports them in
@@ -2402,6 +2452,82 @@ Required.
 Existing directory
 .Pq not a symbolic link or Windows reparse point
 to write the attachment into.
+.El
+.It Cm export document Ar ITEMS_ZIP
+Local command; reads no configuration file.
+Write one document, a file from OneDrive or SharePoint, from
+.Ar ITEMS_ZIP
+into an existing directory that is not a symbolic link.
+An
+.Fl -entry
+that is not a document entry
+.Pq Pa SharePoint/Items/ , No 32 hexadecimal digits and what follows them
+is refused before the zip is opened, and a part of a PST export with
+.Li PstPart ,
+as by
+.Cm export index ,
+before any entry is read.
+The bytes are written as the export holds them, whatever their kind, to a
+file named
+.Pa <32 hex>.<extension>
+from the entry, never from the document's own name, created with mode 0600
+on Unix and with the permissions of
+.Fl -out
+on Windows, so choose a private directory there, and never replacing an
+existing file.
+When the extension is not 1 to 16 ASCII letters and digits (none, a dotted
+one such as
+.Li .old.zip ,
+or a longer one), the file is named
+.Pa <32 hex>
+alone and the result says so.
+The file is marked as downloaded from elsewhere, as a browser marks a
+download: on Windows a
+.Li Zone.Identifier
+alternate data stream holding
+.Li [ZoneTransfer]
+and
+.Li ZoneId=3 ,
+the Internet zone, which Office Protected View, macro blocking and
+SmartScreen read; on macOS the
+.Li com.apple.quarantine
+extended attribute
+.Pq Li 0081;<hex time>;purview;\& ,
+which Gatekeeper reads; on Linux nothing.
+A marker that cannot be set is a warning on standard error and in the
+result, and the file is kept.
+The caution names the kinds that act when a file browser merely shows them
+or when they are opened
+.Pq shortcuts such as Li .url , .lnk , .scf , .library-ms No and Li .searchConnector-ms ; scripts and HTML applications such as Li .hta No and Li .js ; programs and disk images; macro-enabled Office files ,
+and a further warning is given when the entry's last extension is one of
+them.
+The result gives
+.Li entry , size , sha256 , path ,
+.Li extensionKept ,
+.Li originMark
+.Pq Li null No on Linux, else Li name , set No and on a failure Li error ,
+.Li activeKind ,
+.Li caution ,
+.Li warnings
+and, when the bytes start
+.Li %PDF- ,
+.Li activeContent
+as for
+.Cm export attachment .
+Accepts:
+.Bl -tag -width Ds -compact
+.It Fl -entry Ar ENTRY
+Required.
+Zip entry name of the document.
+.It Fl -max-entry-bytes Ar SIZE
+Maximum document size to read; the document is held in memory.
+Default:
+.Li 64MiB .
+.It Fl -out Ar DIR
+Required.
+Existing directory
+.Pq not a symbolic link or Windows reparse point
+to write the document into.
 .El
 .It Cm operation list Ar CASE
 List operations in
@@ -3946,9 +4072,10 @@ when they download; and
 read by
 .Cm export index
 only.
-.Cm export read
-and
+.Cm export read ,
 .Cm export attachment
+and
+.Cm export document
 read no configuration file and use the built-in limits.
 .It Li volume
 .Li warn_hits
@@ -4679,9 +4806,10 @@ A zip or folder lacks the CSV files expected by the
 subcommand; pass the report archive of the matching operation kind.
 .It Li PstPart
 .Cm export index ,
-.Cm export read
-or
+.Cm export read ,
 .Cm export attachment
+or
+.Cm export document
 received a part or report of a PST export, or
 .Cm export attachment
 received an

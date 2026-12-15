@@ -152,7 +152,7 @@ query (PR 8.2), and `hold release` (PR 8.3). Sites, OneDrives and teams (PR 8.0b
 | `--trace DIR` | `PURVIEW_TRACE_DIR` | Record Graph and download exchanges as JSON (section 4.9) |
 | `-V, --version` | none | Print what `purview version` prints, as plain text, after any command too; `purview --json version` gives JSON |
 | `-h, --help` | none | Help for the command, on stdout, exit 0 |
-| `--wrap-untrusted` | `PURVIEW_WRAP_UNTRUSTED` | In JSON, wrap free text that tenant users or outside senders control as `[UNTRUSTED:<id>]…[/UNTRUSTED:<id>]`, with one random id per document and an `untrustedNotice` in the envelope. It covers every non-empty string under a key in `output::UNTRUSTED_KEYS`, at any depth, in arrays and nested objects too (one exception: `case create`, and `search create` without sources, leave unwrapped the name, description and query they made from the operator's flags, the `naming` settings and the signed-in account's address, where the document repeats them unchanged, #53): names, descriptions, queries and file names, the guard's uncommon words, the location and message fields of report files, and the subject, address, body, header, entry, status and match fields of `export read`, `export index`, `export attachment`, `parse items` and `parse profile`. A JSON Lines run uses one id for the run and prints the notice on stderr; `--results-only` prints the wrapped results without the notice, except where a non-zero exit prints the whole document (exit 3, exit 4, and `download`'s exit 130) |
+| `--wrap-untrusted` | `PURVIEW_WRAP_UNTRUSTED` | In JSON, wrap free text that tenant users or outside senders control as `[UNTRUSTED:<id>]…[/UNTRUSTED:<id>]`, with one random id per document and an `untrustedNotice` in the envelope. It covers every non-empty string under a key in `output::UNTRUSTED_KEYS`, at any depth, in arrays and nested objects too (one exception: `case create`, and `search create` without sources, leave unwrapped the name, description and query they made from the operator's flags, the `naming` settings and the signed-in account's address, where the document repeats them unchanged, #53): names, descriptions, queries and file names, the guard's uncommon words, the location and message fields of report files, the subject, address, body, header, entry, status and match fields of `export read`, `export index`, `export attachment`, `export document`, `parse items` and `parse profile`, and a document's file name, extension, original path, link and authors. A JSON Lines run uses one id for the run and prints the notice on stderr; `--results-only` prints the wrapped results without the notice, except where a non-zero exit prints the whole document (exit 3, exit 4, and `download`'s exit 130) |
 
 `PURVIEW_CONFIG_DIR` is an environment variable only; there is no flag. `--color` is not
 offered: `entra` keeps it only for compatibility, and `purview` has none to keep.
@@ -1171,7 +1171,9 @@ made by the tool, and the rule that lifts report-only mode is still designed.
   zip that holds any `.msg` and `export attachment` today reads whatever entry it is given.
   The `.pst` `--entry` refusal has its own `PstPart` message, saying that the entry given is
   a PST file, which `export attachment` does not read, since the zip may be a `.msg` export's.
-  The refusals name no file. No reader parses a PST, and none decompresses a `.pst` entry.
+  The refusals name no file. No reader parses a PST, and none decompresses a PST export's
+  `.pst` entry; `export document` (PR 7.2) writes out a user's own `.pst` document
+  (`SharePoint/Items/<32 hex>.pst`) as it writes any document, without parsing it.
   The zip refusals read only entry names; the report refusal of `export index` and `export
   read` reads the report's `Target path` column (`export/index.rs`), as today.
 - **Out of scope here.** `--include-partially-indexed` and `--advanced-indexing` (issue #60)
@@ -1570,6 +1572,41 @@ Settled in PR 4.2:
   independent Python join agreed on the sizes and on every field of every record
   (Observed). That export's items zip held no directory entries.
 
+Settled in PR 7.2 (documents):
+- A document entry is `SharePoint/Items/`, 32 hexadecimal digits and whatever follows them
+  up to the end of the name, so long as it holds no `/` (`export::join::is_document_entry`;
+  the layout Observed in PR 7.0,
+  each observed entry a dot and an extension). A document with no extension, a dotted one
+  (`.old.zip`) or a long one is still a document, listed and joined, so that its report
+  row never stays unjoined (Assumption: not observed either way). Neither the report-file
+  test nor the PST test judges such an entry. Only `export document`'s file name keeps
+  the narrow rule (`join::document_file_name`: a dot and 1 to 16 ASCII letters and digits,
+  else the digits alone). A document's row is joined as a mail item's is, its `Target path`
+  assumed to be `<part>\SharePoint\Items\<id>.<extension>` (Assumption, by analogy
+  with mail; PR 7.0 did not record it).
+- A document's record has every field above, and `document`: `fileName`,
+  `fileExtension`, `originalPath`, `documentLink`, `authors`, `created`, `modified` and
+  `nativeSha256`, from the row's `File name`, `File extension`, `Original path`, `SPO
+  document link`, `Doc authors`, `Doc date created` (else `Created`), `Last modified
+  time` and `Native SHA 256` (the names Observed in the header of an export's item report
+  in field use of v0.7.1, whose rows held no document; PR 7.0's report of documents filled
+  these fields, Observed). The header has both `Created` and `Doc date created`, and which
+  a document's row fills is not known: `created` takes `Doc date created` when it is not
+  empty, else `Created` (Assumption). Each is `null` without a row, or when the column is
+  missing or empty; the two times are `null` when they do not read as `Date` does, and
+  the hash when it is not 64 hexadecimal digits, which is lower-cased. A mail item's
+  record has no `document`, so it is as before. The document columns are never named as
+  missing. `--wrap-untrusted` wraps `fileName`, `fileExtension`, `originalPath`,
+  `documentLink` and `authors`; the link, a URL, keeps only its scheme, host and path, as
+  every URL printed. The summary adds `(N documents)` after the count listed when there
+  are any.
+- A zip whose entries include report files or a `.zip` is still refused, but a document's
+  own entry is not judged: a user's `.zip` in OneDrive made PR 7.0's part look like a
+  report package (Observed; a document's `.csv` name could not have matched the report
+  names, Derived from the code). Likewise a document whose name ends in `.pst` does not
+  make a zip without `.msg` entries a part of a PST export; a manifest that lists a
+  `PSTs.*.zip` part still does. `export read` shares both checks.
+
 #### `purview export read <items.zip>... [--report <…>]` (local; phase 5)
 
 Reads headers and body text from each `.msg` and writes one JSONL record per item to stdout
@@ -1944,6 +1981,28 @@ that cut locally, before anyone relies on it.
   was not read. The exit code does not change.
 - Graph's `NEAR` is not built into the guard; the live check the issue proposes is not
   done, and nothing here says how Purview counts proximity.
+
+Settled in PR 7.2 (documents; section 4.11, "Documents"):
+- A document entry (`export index`, "Settled in PR 7.2") gets a record of its metadata
+  alone; nothing of it is read, so it cannot have an entry error. The record has the
+  fields every record has (`entry`, `part`, `joined`, the match fields and the row's
+  `date`, `workload`, `conversationName`, `immutableId`, `locationId` and
+  `exportStatus`), then `class` from the row (there is no `.msg` to give one), `size`
+  as the zip's directory declares it, `document` as in `export index`, and `error` and
+  `errorDetail`, both `null`. It has none of the message fields. A mail record is as
+  before and never has `document`.
+- The document test comes before the `.msg` test, so a user's own `.msg` file in OneDrive
+  is a document, not mail. The selection, the filters on the row and the join apply to
+  documents as to items, and a document with no row counts towards `ItemsUnjoined`.
+- A document takes a permit and keeps its place in zip order, as an item refused before
+  parsing does, and counts towards `--json`'s 10,000 records. `--thread-dedup` never drops
+  one and gives it no `copies`; `--match` and `--match-query` mark it `unchecked`, as no
+  text was read, and it is counted with the other unchecked records.
+- The summary counts documents on a line of their own, `documents: N, each from the
+  zip's directory and its report row, not read`, with the `export document` command, and
+  not among the items read; the skipped entries are then "neither .msg nor documents". A
+  mail-only run's output is unchanged. Text extraction from Office files and PDFs is a
+  later item.
 
 #### Hold commands (phase 8; `hold list` and `hold get` built in PR 8.1)
 
@@ -2998,6 +3057,9 @@ src/
     join.rs      Target path normalisation and join (phase 4)
     index.rs     export index (phase 4)
     read.rs      export read: parse pool, reorder buffer, records (phase 5)
+    attachment.rs export attachment: one attachment of one .msg
+    document.rs  export document: one document (PR 7.2)
+    untrusted_file.rs origin marker and active kinds for a file written out (PR 7.2)
   msg/           phase 5
     cfbread.rs   compound file container access through the cfb crate
     props.rs     MAPI property streams and the fixed-size property table
@@ -3451,9 +3513,13 @@ of megabytes compressed and about eleven times larger uncompressed (Observed). A
 export with several thousand items stayed far below the export entry limit (Observed).
 
 Entry names must pass `zip`'s `enclosed_name()`. A name that fails is `HostileZip`. Entries
-are never extracted to disk, with one designed exception (section 4.12, question 2, not
-built): a deflated `.pst` is decompressed into a temporary file under these limits, with the built-in
-cap on one `.pst` in place of the per-entry byte limit. Report
+are never extracted to disk, with two exceptions. `export attachment` and `export document`
+(PR 7.2) each write one thing the person names into `--out`: an attachment's data, or one
+document entry's bytes, read under the per-entry limit and the ratio, and written to a
+file named from the entry, never from the zip's or the tenant's names (section 4.11). The
+second is designed (section 4.12, question 2, not built): a deflated `.pst` is
+decompressed into a temporary file under these limits, with the built-in cap on one `.pst`
+in place of the per-entry byte limit. Report
 zips are recognised by `Locations-*.csv`,
 `Statistics-*.csv`, `Summary-*.csv`, `Settings-*.csv` and `Items_(\d+)_.*\.csv`. Items files
 are read in numeric order of N. A large report was split into several items files of about
@@ -3829,7 +3895,9 @@ archives, office files with possible macros, scripts starting `#!`) is refused, 
 embedded message and an attachment with no data. Other text, script source among it, is
 written as `.txt`. The attachment's name decides nothing: the file is
 `<entry stem>-attachment-<index>.<extension of the kind found>`, created new with mode 0600
-on Unix, and an existing file is never replaced. The result gives `entry`, `index`,
+on Unix and, on Windows, with the permissions `--out` gives it (no ACL is set, as for
+`config.json`, so the directory should be private), and an existing file is never
+replaced. The result gives `entry`, `index`,
 `attachmentName` and `declaredType` (both wrapped by `--wrap-untrusted`), `type`, `size`,
 `sha256`, `path`, `caution` and, for a PDF, `activeContent`; nothing of the content is
 printed. None of the kinds written is safe to open as such (an image or text can carry a
@@ -3840,6 +3908,46 @@ a marker inside a compressed object stream is not seen, so an empty list proves 
 Abe's decision of 29 November 2026: tell the reader to be careful with every type and to
 read it raw first, rather than refuse PDF. Messages never repeat `--entry` or
 `--index`.
+
+#### `purview export document <items.zip> --entry <entry> --out <dir>` (local; PR 7.2)
+
+Writes one document of an export's items zip into `--out`, an existing directory that is
+not a link (on Windows, not a reparse point), with no sign-in; named by the maintainer on
+15 December 2026 (section 12.8). `--entry` must be a document entry (section 3.5, `export
+index`, "Settled in PR 7.2"), else it is refused before the zip is opened; the zip is
+then opened as `export attachment` opens it, a part of a PST export refused with
+`PstPart` before any entry is read, and the entry matched exactly. It is read under
+`--max-entry-bytes`, default 64 MiB, and held in memory; a larger one is `entryTooLarge`,
+with a hint to raise the flag. Its bytes are written as the export holds them: documents
+are Office files, PDFs, archives and whatever else a OneDrive holds, so no kind is
+refused, unlike `export attachment`. The file is the entry's own name, `<32 hex
+digits>.<extension>`, when the extension is 1 to 16 ASCII letters and digits, else `<32
+hex digits>` alone with `extensionKept: false` and a warning; never the document's `File
+name`. It is created new with mode 0600 on Unix and, on Windows, with the permissions
+`--out` gives it, as for `export attachment`, and an existing file is never replaced. It
+is then marked as downloaded from elsewhere (`export::untrusted_file::mark_origin`): on
+Windows a `Zone.Identifier` alternate data stream, `[ZoneTransfer]` and `ZoneId=3`, which
+Office Protected View, macro blocking and SmartScreen read (Assumption); on macOS the
+`com.apple.quarantine` extended attribute, `0081;<hex seconds>;purview;`, which
+Gatekeeper and Launch Services read (Assumption); on Linux nothing. A marker that cannot be
+set is a warning and `originMark.set: false` with the error's kind; the file is kept.
+The result gives `entry` (wrapped by `--wrap-untrusted`), `size`, `sha256`, `path`,
+`extensionKept`, `originMark` (`null` on Linux, else `name`, `set` and on a failure
+`error`), `activeKind`, `caution`, `warnings` and, when the bytes start `%PDF-`,
+`activeContent` as for `export attachment`; nothing of the content is printed.
+`caution`, also a `warning:` line on stderr, says to look at the file raw first and to
+open it only with macros and scripts off, and names the kinds that act when a file
+browser merely shows them or when they are opened (`.url`, `.lnk`, `.scf`,
+`.library-ms`, `.searchConnector-ms`, `.hta`, `.js`, programs, disk images and
+macro-enabled Office files). `activeKind` is true, with a fixed warning, when the entry's
+last extension is one of them (`untrusted_file::acts_when_shown`). The list and the
+marker are in one module so that `export attachment` can use them later. open it only with macros and scripts off. Whether `sha256` equals the row's `Native SHA
+256` has not been observed. Messages never repeat `--entry`.
+
+**Documents.** An export holds documents from OneDrive and SharePoint in their own
+format beside the `.msg` items (Observed, PR 7.0). `export index` and `export read`
+list them by their entry and report row, and read nothing of them; `export document`
+writes one out. Reading their text is a later item.
 
 `IPM.SkypeTeams.SystemMessage` items failed in `extract-msg` (Observed). Here they produce
 whatever properties can be read, with `error: "unsupportedClass"` when they have no body.
@@ -5960,6 +6068,8 @@ pub struct SlimItem { pub class: Option<String>, pub date: Option<DateTime<Utc>>
                       pub internet_message_id: Option<String>, pub immutable_id: Option<String> }
 // Settled in PR 4.2: `Target path` and `Status` are on the row read (`ItemRow`), not the
 // unique item, and the join keeps the row itself.
+// Settled in PR 7.2: a document's columns are on the row read too (`ItemRow::document`,
+// `DocumentFields`), not the unique item, so `parse items` is unchanged.
 pub struct UniqueAgg { pub first: SlimItem, pub kind: KeyKind, pub copies: u64, locations: Vec<u32>, distinct: usize }
 pub enum KeyKind { InternetMessageId, ImmutableId, Hash }
 pub fn normalise_target_path(p: &str) -> Option<(String /* part */, String /* entry */)>;
@@ -6717,7 +6827,9 @@ approved on 30 November 2026 after the live check of PR 7.0. PR 7.1 built it; se
 - Acceptance: a live named search with a dozen people, their OneDrives and a site, then an
   estimate whose locations match the intended list, and the case closed.
 
-**PR 7.2: Document readers.**
+**PR 7.2: Document readers.** Built: `export index` and `export read` list documents
+(section 3.5, "Settled in PR 7.2" under each), and `export document` writes one (section
+4.11).
 - Scope: `export index` lists `SharePoint/Items/<32 hex>.<extension>` entries and joins
   them to their report rows, and no longer refuses a part because a user's own `.zip`
   document looks like a report package (`refuse_report_files`, which `export read` shares);
@@ -7629,7 +7741,7 @@ the check.
   is `purview export document <items.zip> --entry <name> --out <dir>`, modelled on
   `export attachment`: it writes into an existing directory that is not a link, creates
   the file new at 0600 and never replaces one (named by the maintainer, 15 December 2026).
-  The layout was observed in PR 7.0 (`docs/api-notes.md`).
+  The layout was observed in PR 7.0 (`docs/api-notes.md`). Built in PR 7.2.
 - **Review sets, all of phase 10**: `review-set create` and `review-set add` (PR 10.2,
   with the weaker check of section 12.6, question 8; buildable now, its design
   questions settled), `review-set export`

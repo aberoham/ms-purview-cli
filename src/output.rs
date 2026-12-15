@@ -150,6 +150,12 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     // client gave them.
     "attachmentName",
     "declaredType",
+    // A document's fields in `export index` and `export read` (`fileName`
+    // is above), as its owner and the report gave them.
+    "fileExtension",
+    "originalPath",
+    "documentLink",
+    "authors",
     // `case record`: a mailbox address or site URL read from the intended
     // list in a search's description, which tenant users can edit.
     "namedSource",

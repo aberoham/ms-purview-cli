@@ -1940,6 +1940,8 @@ async fn two_items_files_of_one_number_are_refused() {
             assert!(!run.stdout.contains("2026.csv"), "{}", run.stdout);
         }
     }
+}
+
 /// A recovery recorded by an earlier release without a comparison with
 /// the server's file is not the operation's report; one with
 /// `compared: true` is.

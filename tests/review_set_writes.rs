@@ -1507,3 +1507,92 @@ async fn a_review_set_name_that_cannot_be_read_refuses_and_null_is_confirmed_by_
     );
     assert_eq!(setup.posts().await.len(), 1);
 }
+
+// --- review round 2 ------------------------------------------------------
+
+/// Mounts a running add for the first read of the case's operations, so
+/// that `--after-running` waits once, then the standard preflight.
+async fn after_a_wait(setup: &Setup) {
+    setup
+        .get_first(
+            &case_path("/operations"),
+            1,
+            json!({"value": [
+                {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003", "action": "addToReviewSet", "status": "running", "createdDateTime": "2026-01-05T08:00:00Z"},
+            ]}),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn ctrl_c_during_a_read_after_the_wait_sends_nothing() {
+    // `normal` reads of the review set answer at once; the next fires the
+    // interrupt and answers late: the read after the wait in the plan
+    // (1), then the read after approval (2).
+    for normal in [1, 2] {
+        let setup = Setup::new().await;
+        after_a_wait(&setup).await;
+        let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+        Mock::given(method("GET"))
+            .and(path(set_path("")))
+            .respond_with(json_response(200, review_set(SET, SET_NAME)))
+            .up_to_n_times(normal)
+            .with_priority(1)
+            .mount(&setup.harness.graph)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(set_path("")))
+            .respond_with(FireOn {
+                interrupt: interrupt.clone(),
+                response: json_response(200, review_set(SET, SET_NAME))
+                    .set_delay(Duration::from_millis(500)),
+            })
+            .with_priority(2)
+            .mount(&setup.harness.graph)
+            .await;
+        setup.standard().await;
+        setup.accept().await;
+        setup.get(&operation_path(), setup.succeeded()).await;
+        setup.serve_file().await;
+        let run = setup
+            .add_with(&["--json", "--yes", "--after-running"], |env| {
+                env.interrupt = interrupt.clone();
+            })
+            .await;
+        assert_eq!(run.outcome.exit_code, 130, "{normal}: {}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "Interrupted");
+        assert!(
+            message(&run).contains("nothing was sent"),
+            "{}",
+            message(&run)
+        );
+        assert!(setup.posts().await.is_empty(), "{normal}");
+    }
+}
+
+#[tokio::test]
+async fn download_of_an_add_keeps_the_local_path_under_an_untrusted_key() {
+    let setup = Setup::new().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    setup.serve_file().await;
+    let run = setup
+        .harness
+        .run_with(
+            &["--json", "--wrap-untrusted", "download", CASE, OP],
+            |env, _| setup.configure(env),
+        )
+        .await;
+    assert_eq!(
+        run.outcome.exit_code,
+        0,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    let file = &run.json()["results"][0];
+    assert!(file.get("path").is_none(), "{file}");
+    assert!(
+        file["localPath"].as_str().unwrap().contains("[UNTRUSTED:"),
+        "{file}"
+    );
+}

@@ -166,7 +166,21 @@ pub async fn run(
         std::iter::once(&record),
     );
     let fetched = fetch(session, case, &record, request, context).await?;
-    finish(session, fetched.done, fetched.reasons, fetched.interrupted)
+    // An add's local file names come from the tenant's, so its JSON paths go
+    // under `localPath`, which `--wrap-untrusted` wraps; other actions keep
+    // `path`.
+    let path_key = if super::review_set_write::is_add(&record) {
+        "localPath"
+    } else {
+        "path"
+    };
+    finish(
+        session,
+        fetched.done,
+        fetched.reasons,
+        fetched.interrupted,
+        path_key,
+    )
 }
 
 /// What `fetch` wrote, and why the download is incomplete, if it is.
@@ -752,13 +766,14 @@ fn save_manifest(
 const INTERRUPTED: &str = "interrupted; the files listed were written and recorded, and running \
                            the same command again downloads the rest";
 
-/// Prints what was done: every path, and the reasons for exit 4, or exit
-/// 130 when Ctrl-C ended the run.
+/// Prints what was done: every path (under `path_key` in JSON), and the
+/// reasons for exit 4, or exit 130 when Ctrl-C ended the run.
 fn finish(
     session: &mut Session<'_>,
     done: Vec<Done>,
     reasons: Vec<Value>,
     interrupted: bool,
+    path_key: &str,
 ) -> Result<Produced> {
     let exit_code = if interrupted {
         130
@@ -772,13 +787,14 @@ fn finish(
         let results: Vec<Value> = done
             .iter()
             .map(|done| {
-                json!({
+                let mut entry = json!({
                     "fileName": done.server_name,
-                    "path": done.path.to_string_lossy(),
                     "size": done.bytes,
                     "sha256": done.sha256,
                     "status": done.status.as_str(),
-                })
+                });
+                entry[path_key] = json!(done.path.to_string_lossy());
+                entry
             })
             .collect();
         let mut output = session.output.clone();

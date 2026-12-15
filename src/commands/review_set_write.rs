@@ -644,6 +644,37 @@ pub struct ReviewSetAdd {
     planned: Option<PlannedAdd>,
     /// The end of the recheck, less five minutes.
     since: Option<DateTime<Utc>>,
+    /// Whether an `--after-running` wait ran, so that later reads listen
+    /// for Ctrl-C.
+    waited: bool,
+}
+
+/// What the plan has read when the search check (and any wait) ends.
+struct First {
+    guard: GuardConfig,
+    case: crate::model::valid::CaseRef,
+    set: ReviewSetId,
+    set_record: ReviewSetRecord,
+    checked: Checked,
+    listed: Option<Vec<Active>>,
+}
+
+/// Ctrl-C after an `--after-running` wait, before the add was sent.
+fn interrupted_after_wait(case: CaseId) -> Planned {
+    let message = format!(
+        "interrupted after the wait for the unfinished adds to a review set of case {case}, \
+         before the add was sent; nothing was sent. Run the command again"
+    );
+    Planned::Stopped {
+        exit_code: 130,
+        document: json!({
+            "caseId": case.to_string(),
+            "waitingFor": [],
+            "resume": [],
+            "error": {"code": "Interrupted", "status": 0, "message": message},
+        }),
+        message,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -669,6 +700,7 @@ impl ReviewSetAdd {
             volume: None,
             planned: None,
             since: None,
+            waited: false,
         }
     }
 
@@ -698,181 +730,16 @@ impl ReviewSetAdd {
         )
     }
 
-    /// The search through the action preflight, waiting out unfinished adds
-    /// first under `--after-running`: the search, and the add operations
-    /// the wait read last, or the stopped wait.
-    async fn checked(
-        &self,
-        preflight: &mut Preflight<'_>,
-        case: CaseId,
-        guard: &GuardConfig,
-    ) -> Result<std::result::Result<(Checked, Option<Vec<Active>>), Planned>> {
-        let wait_started = preflight.clock.elapsed();
-        let deadline = wait_started + self.flags.timing.timeout;
-        let mut waited = false;
-        loop {
-            let (interrupt, clock) = (preflight.interrupt, preflight.clock);
-            let email = preflight.account.email.clone();
-            let case_key = CaseKey::Id(case);
-            let read = check_search(
-                preflight.graph,
-                &case_key,
-                &self.flags.search,
-                guard,
-                self.generic_reason(),
-                preflight.log,
-            );
-            let checked = if waited {
-                match super::action::bounded(interrupt, clock, deadline, read).await {
-                    Ok(checked) => checked?,
-                    Err(interrupted) => {
-                        return Ok(Err(super::action::stopped_wait(
-                            &email,
-                            case,
-                            "add to a review set",
-                            interrupted,
-                            clock.elapsed().saturating_sub(wait_started),
-                            &[],
-                        )))
-                    }
-                }
-            } else {
-                read.await?
-            };
-            if !self.flags.after_running || preflight.dry_run {
-                return Ok(Ok((checked, None)));
-            }
-            match super::action::wait_for_active(
-                preflight,
-                case,
-                &ADD_ACTIONS,
-                "add to a review set",
-                self.flags.timing,
-                wait_started,
-            )
-            .await?
-            {
-                super::action::Waited::Stopped(stopped) => return Ok(Err(*stopped)),
-                super::action::Waited::Finished => waited = true,
-                super::action::Waited::Clear(active) => return Ok(Ok((checked, Some(active)))),
-            }
-        }
-    }
-}
-
-/// The plan's lines for the search: its id, name and query in an object,
-/// so that `--wrap-untrusted` wraps the tenant's text, and each named
-/// source in an object under `namedSource`. Fixed text stays in plain
-/// strings, which never hold a name, a query, an address or a URL.
-fn search_lines(checked: &Checked) -> Vec<Value> {
-    let mut lines = Vec::new();
-    if checked.search_by_name {
-        lines.push(matched_line("search", checked.search.id));
-    }
-    lines.push(json!({
-        "search": checked.search.id.to_string(),
-        "displayName": checked.search.record.raw.get("displayName").cloned().unwrap_or(Value::Null),
-        "contentQuery": checked.query,
-        "uncommonWords": checked.uncommon,
-    }));
-    lines.push(Value::String(format!(
-        "search {}: dataSourceScopes {}",
-        checked.search.id,
-        super::action::ALL_TENANT_MAILBOXES
-    )));
-    match &checked.sources {
-        None => lines.push(Value::String(
-            "sources: the custodian, non-custodial and additional source lists are empty".into(),
-        )),
-        Some(list) => {
-            lines.push(Value::String(format!(
-                "sources: the custodian and non-custodial lists are empty, and the additional \
-                 sources, read to the end, equal the intended list in the description: {}",
-                list.summary()
-            )));
-            for (index, source) in list.sources().iter().enumerate() {
-                let label = list.label(index);
-                lines.push(match source {
-                    Intended::Mailbox { id, mail } | Intended::Team { id, mail } => {
-                        json!({"source": label, "id": id, "namedSource": mail})
-                    }
-                    Intended::OneDrive { id, url } => {
-                        json!({"source": label, "id": id, "namedSource": url.as_str()})
-                    }
-                    Intended::Site { url } => json!({"source": label, "namedSource": url.as_str()}),
-                });
-            }
-        }
-    }
-    lines
-}
-
-fn concurrent_message(case: CaseId, active: &[Active]) -> String {
-    format!(
-        "case {case} has {} add{} to a review set not yet finished that may be a duplicate ({}); \
-         nothing was sent. Graph's operation records do not say which review set or search an \
-         add uses (Observed, PR 10.0), so an add to another review set counts too. Wait for {} \
-         with 'purview operation get {case} <op> --wait' or run the command with \
-         --after-running, or, when you know every one listed is another add's, pass \
-         --allow-concurrent to start this one",
-        active.len(),
-        if active.len() == 1 { "" } else { "s" },
-        active
-            .iter()
-            .map(Active::describe)
-            .collect::<Vec<_>>()
-            .join("; "),
-        if active.len() == 1 { "it" } else { "them" },
-    )
-}
-
-#[async_trait]
-impl WriteCommand for ReviewSetAdd {
-    fn check(&mut self, settings: &WriteSettings) -> Result<()> {
-        let (applied, overridden) = settings.guard.split_agreed(&self.flags.agreed_terms);
-        self.flags.agreed_terms = applied;
-        self.overridden_agreed = overridden;
-        self.guard = Some(settings.guard.with_agreed(&self.flags.agreed_terms));
-        self.limits = Some(settings.report);
-        self.volume = Some(settings.volume);
-        Ok(())
-    }
-
-    fn downloads(&self) -> bool {
-        !self.flags.no_download && !self.flags.no_wait
-    }
-
-    fn volume_use(&self) -> VolumeUse {
-        VolumeUse::ExportSize
-    }
-
-    fn expected_digest(&self) -> Option<&str> {
-        self.flags.expect_digest.as_deref()
-    }
-
-    async fn plan(&mut self, preflight: &mut Preflight<'_>) -> Result<Planned> {
-        let guard = self
-            .guard
-            .clone()
-            .ok_or_else(|| PurviewError::message("review-set add ran without its settings"))?;
-        let case = active_case(
-            preflight,
-            &self.flags.case,
-            "nothing can be added to its review sets",
-        )
-        .await?;
-        let (set, set_record, _) = resolve_review_set(
-            preflight.graph,
-            case.id,
-            &ReviewSetKey::Id(self.flags.set.clone()),
-            preflight.log,
-        )
-        .await?;
-        readable_name(&set, &set_record)?;
-        let (checked, listed) = match self.checked(preflight, case.id, &guard).await? {
-            Ok(found) => found,
-            Err(stopped) => return Ok(stopped),
-        };
+    /// The plan after the search check (and any `--after-running` wait).
+    async fn plan_from(&mut self, preflight: &mut Preflight<'_>, first: First) -> Result<Planned> {
+        let First {
+            guard,
+            case,
+            set,
+            set_record,
+            checked,
+            listed,
+        } = first;
         // Under --after-running the wait can be long: the case and the
         // review set are read again, so the plan shows them as they are now
         // and asks for the name the review set has now.
@@ -1054,6 +921,226 @@ impl WriteCommand for ReviewSetAdd {
         });
         self.since = Some(preflight.clock.now() - CLOCK_SKEW);
         Ok(Planned::Write(plan))
+    }
+
+    /// The search through the action preflight, waiting out unfinished adds
+    /// first under `--after-running`: the search, and the add operations
+    /// the wait read last, or the stopped wait.
+    async fn checked(
+        &self,
+        preflight: &mut Preflight<'_>,
+        case: CaseId,
+        guard: &GuardConfig,
+    ) -> Result<std::result::Result<(Checked, Option<Vec<Active>>), Planned>> {
+        let wait_started = preflight.clock.elapsed();
+        let deadline = wait_started + self.flags.timing.timeout;
+        let mut waited = false;
+        loop {
+            let (interrupt, clock) = (preflight.interrupt, preflight.clock);
+            let email = preflight.account.email.clone();
+            let case_key = CaseKey::Id(case);
+            let read = check_search(
+                preflight.graph,
+                &case_key,
+                &self.flags.search,
+                guard,
+                self.generic_reason(),
+                preflight.log,
+            );
+            let checked = if waited {
+                match super::action::bounded(interrupt, clock, deadline, read).await {
+                    Ok(checked) => checked?,
+                    Err(interrupted) => {
+                        return Ok(Err(super::action::stopped_wait(
+                            &email,
+                            case,
+                            "add to a review set",
+                            interrupted,
+                            clock.elapsed().saturating_sub(wait_started),
+                            &[],
+                        )))
+                    }
+                }
+            } else {
+                read.await?
+            };
+            if !self.flags.after_running || preflight.dry_run {
+                return Ok(Ok((checked, None)));
+            }
+            match super::action::wait_for_active(
+                preflight,
+                case,
+                &ADD_ACTIONS,
+                "add to a review set",
+                self.flags.timing,
+                wait_started,
+            )
+            .await?
+            {
+                super::action::Waited::Stopped(stopped) => return Ok(Err(*stopped)),
+                super::action::Waited::Finished => waited = true,
+                super::action::Waited::Clear(active) => return Ok(Ok((checked, Some(active)))),
+            }
+        }
+    }
+}
+
+/// The plan's lines for the search: its id, name and query in an object,
+/// so that `--wrap-untrusted` wraps the tenant's text, and each named
+/// source in an object under `namedSource`. Fixed text stays in plain
+/// strings, which never hold a name, a query, an address or a URL.
+fn search_lines(checked: &Checked) -> Vec<Value> {
+    let mut lines = Vec::new();
+    if checked.search_by_name {
+        lines.push(matched_line("search", checked.search.id));
+    }
+    lines.push(json!({
+        "search": checked.search.id.to_string(),
+        "displayName": checked.search.record.raw.get("displayName").cloned().unwrap_or(Value::Null),
+        "contentQuery": checked.query,
+        "uncommonWords": checked.uncommon,
+    }));
+    lines.push(Value::String(format!(
+        "search {}: dataSourceScopes {}",
+        checked.search.id,
+        super::action::ALL_TENANT_MAILBOXES
+    )));
+    match &checked.sources {
+        None => lines.push(Value::String(
+            "sources: the custodian, non-custodial and additional source lists are empty".into(),
+        )),
+        Some(list) => {
+            lines.push(Value::String(format!(
+                "sources: the custodian and non-custodial lists are empty, and the additional \
+                 sources, read to the end, equal the intended list in the description: {}",
+                list.summary()
+            )));
+            for (index, source) in list.sources().iter().enumerate() {
+                let label = list.label(index);
+                lines.push(match source {
+                    Intended::Mailbox { id, mail } | Intended::Team { id, mail } => {
+                        json!({"source": label, "id": id, "namedSource": mail})
+                    }
+                    Intended::OneDrive { id, url } => {
+                        json!({"source": label, "id": id, "namedSource": url.as_str()})
+                    }
+                    Intended::Site { url } => json!({"source": label, "namedSource": url.as_str()}),
+                });
+            }
+        }
+    }
+    lines
+}
+
+fn concurrent_message(case: CaseId, active: &[Active]) -> String {
+    format!(
+        "case {case} has {} add{} to a review set not yet finished that may be a duplicate ({}); \
+         nothing was sent. Graph's operation records do not say which review set or search an \
+         add uses (Observed, PR 10.0), so an add to another review set counts too. Wait for {} \
+         with 'purview operation get {case} <op> --wait' or run the command with \
+         --after-running, or, when you know every one listed is another add's, pass \
+         --allow-concurrent to start this one",
+        active.len(),
+        if active.len() == 1 { "" } else { "s" },
+        active
+            .iter()
+            .map(Active::describe)
+            .collect::<Vec<_>>()
+            .join("; "),
+        if active.len() == 1 { "it" } else { "them" },
+    )
+}
+
+#[async_trait]
+impl WriteCommand for ReviewSetAdd {
+    fn check(&mut self, settings: &WriteSettings) -> Result<()> {
+        let (applied, overridden) = settings.guard.split_agreed(&self.flags.agreed_terms);
+        self.flags.agreed_terms = applied;
+        self.overridden_agreed = overridden;
+        self.guard = Some(settings.guard.with_agreed(&self.flags.agreed_terms));
+        self.limits = Some(settings.report);
+        self.volume = Some(settings.volume);
+        Ok(())
+    }
+
+    fn downloads(&self) -> bool {
+        !self.flags.no_download && !self.flags.no_wait
+    }
+
+    fn volume_use(&self) -> VolumeUse {
+        VolumeUse::ExportSize
+    }
+
+    fn expected_digest(&self) -> Option<&str> {
+        self.flags.expect_digest.as_deref()
+    }
+
+    async fn plan(&mut self, preflight: &mut Preflight<'_>) -> Result<Planned> {
+        let guard = self
+            .guard
+            .clone()
+            .ok_or_else(|| PurviewError::message("review-set add ran without its settings"))?;
+        let case = active_case(
+            preflight,
+            &self.flags.case,
+            "nothing can be added to its review sets",
+        )
+        .await?;
+        let (set, set_record, _) = resolve_review_set(
+            preflight.graph,
+            case.id,
+            &ReviewSetKey::Id(self.flags.set.clone()),
+            preflight.log,
+        )
+        .await?;
+        readable_name(&set, &set_record)?;
+        let (checked, listed) = match self.checked(preflight, case.id, &guard).await? {
+            Ok(found) => found,
+            Err(stopped) => return Ok(stopped),
+        };
+        let waited = listed.is_some();
+        let first = First {
+            guard,
+            case,
+            set,
+            set_record,
+            checked,
+            listed,
+        };
+        if !waited {
+            return self.plan_from(preflight, first).await;
+        }
+        // The wait installed tokio's Ctrl-C handler, which stays after the
+        // wait ends, so Ctrl-C no longer ends the process: every read left
+        // before the send listens for it, here and in the check after
+        // approval, and stops with nothing sent.
+        self.waited = true;
+        let interrupt = preflight.interrupt;
+        let case = first.case.id;
+        tokio::select! {
+            biased;
+            () = interrupt.wait() => Ok(interrupted_after_wait(case)),
+            planned = self.plan_from(preflight, first) => planned,
+        }
+    }
+
+    /// The check after approval, listening for Ctrl-C once an
+    /// `--after-running` wait has run (see `plan`).
+    async fn recheck_or_stop(&mut self, preflight: &mut Preflight<'_>) -> Result<Option<Planned>> {
+        if !self.waited {
+            return self.recheck(preflight).await.map(|()| None);
+        }
+        let interrupt = preflight.interrupt;
+        let case = self
+            .planned
+            .as_ref()
+            .map(|planned| planned.case)
+            .ok_or_else(|| PurviewError::message("review-set add was approved without a plan"))?;
+        tokio::select! {
+            biased;
+            () = interrupt.wait() => Ok(Some(interrupted_after_wait(case))),
+            checked = self.recheck(preflight) => checked.map(|()| None),
+        }
     }
 
     /// After approval: the case still active, the review set with the same

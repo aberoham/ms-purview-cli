@@ -599,9 +599,10 @@ impl ExportDetail {
 /// (Observed, PR 10.0).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AddDetail {
-    /// The property as Graph sent it: absent and `null` are `None`, and
-    /// so is a value that is not a string, which `option_set` reads as
-    /// unreadable.
+    /// The property as Graph sent it: absent and `null` are `None`; any
+    /// other value is kept, including one that is not a string, which
+    /// `option_set` then reads as unreadable. The same holds for
+    /// `additional_data_options`.
     pub items_to_include: Option<Value>,
     pub additional_data_options: Option<Value>,
     pub report_file_metadata: Vec<FileRecord>,

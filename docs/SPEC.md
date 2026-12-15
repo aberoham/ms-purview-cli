@@ -2662,8 +2662,10 @@ preserved between the two holds, and promises no unbroken protection.
 
 `review-set list` and `review-set get` are built (PR 10.1), read-only, as their subsections
 below describe; `--review-set-id`, the `<review-set>` resolution, `ReviewSetId` and the
-three read routes are built with them. `review-set create`, `review-set add`, `review-set
-export`, saved queries and tags, and every write rule here are designed, not built. This
+three read routes are built with them. `review-set create` and `review-set add` are built
+(PR 10.2), with the write rules here that apply to them; their live acceptance check has
+not run. `review-set export`, saved queries and tags, and the write rules for them are
+designed, not built. This
 is the design for phase 10 (section 11), which replaces section
 1's non-goal for review sets (issue #62); analytics stay a non-goal. In field use of
 v0.9.0, operations that add a search's results to a review set appeared in roughly half of

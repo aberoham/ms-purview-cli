@@ -5068,19 +5068,7 @@ async fn run_write(
             document,
             message,
         } => {
-            // The whole document, whatever --results-only says: it is not
-            // a success envelope.
-            if json {
-                return Ok(Outcome {
-                    exit_code,
-                    stdout_value: Some(redactor.redact_value(&document)),
-                });
-            }
-            writeln!(env.stderr, "{}", sanitize(&message))?;
-            return Ok(Outcome {
-                exit_code,
-                stdout_value: None,
-            });
+            return stopped_outcome(env, json, &redactor, exit_code, &document, &message);
         }
         Planned::Existing { result, notice } => {
             if json {
@@ -5189,8 +5177,8 @@ async fn run_write(
             if write.by_flag() && !json {
                 write.plan().write_text(&mut env.stderr, &redactor)?;
             }
-            command
-                .recheck(&mut Preflight {
+            let stopped = command
+                .recheck_or_stop(&mut Preflight {
                     graph,
                     account,
                     log: &mut env.stderr,
@@ -5201,6 +5189,14 @@ async fn run_write(
                     stderr_is_terminal,
                 })
                 .await?;
+            if let Some(Planned::Stopped {
+                exit_code,
+                document,
+                message,
+            }) = stopped
+            {
+                return stopped_outcome(env, json, &redactor, exit_code, &document, &message);
+            }
             // A series sends its create, then each source request bound to
             // the search or hold the create made, once each, from this one
             // call site; the first source that does not succeed stops it.
@@ -5348,6 +5344,30 @@ async fn run_write(
             print_applied(env, output, &redactor, &plan, result, reasons)
         }
     }
+}
+
+/// The outcome of a write that stopped before anything was sent: the whole
+/// document, whatever --results-only says, since it is not a success
+/// envelope, or the message on stderr.
+fn stopped_outcome(
+    env: &mut Env,
+    json: bool,
+    redactor: &crate::redact::Redactor,
+    exit_code: i32,
+    document: &Value,
+    message: &str,
+) -> Result<Outcome> {
+    if json {
+        return Ok(Outcome {
+            exit_code,
+            stdout_value: Some(redactor.redact_value(document)),
+        });
+    }
+    writeln!(env.stderr, "{}", sanitize(message))?;
+    Ok(Outcome {
+        exit_code,
+        stdout_value: None,
+    })
 }
 
 /// Whose text a write's error leaves out, for its fixed wording.

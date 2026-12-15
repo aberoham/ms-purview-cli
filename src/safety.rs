@@ -1285,6 +1285,13 @@ pub trait WriteCommand: Send {
         Ok(())
     }
 
+    /// `recheck`, or a stop with nothing sent: a command whose earlier wait
+    /// installed the Ctrl-C handler listens for it here and returns
+    /// `Planned::Stopped`, which the runner prints as it prints a plan's.
+    async fn recheck_or_stop(&mut self, preflight: &mut Preflight<'_>) -> Result<Option<Planned>> {
+        self.recheck(preflight).await.map(|()| None)
+    }
+
     /// Whether the command downloads files after its write, so that the
     /// runner sets up the download client.
     fn downloads(&self) -> bool {

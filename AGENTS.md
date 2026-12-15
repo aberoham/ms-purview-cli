@@ -363,6 +363,10 @@ run with `python3`.
   `searchId` and `relationships` (`shown_relationships`), and `--check`
   downloads its files without reading them, naming each on stderr by
   position, never by name; its human view shows `createdBy.user.id`.
+  `download` on an add puts each path under `localPath` in JSON. After an
+  `--after-running` wait, the rest of the plan and the check after
+  approval (`WriteCommand::recheck_or_stop`) listen for Ctrl-C, since
+  tokio's handler stays installed, and stop with exit 130, nothing sent.
 - `src/holds.rs` is a hold's intended list and state: `HoldList` and
   `find` (`[[purview-hold-sources v1: …]]`, the entry format of
   `sources::Intended`, sites alone allowed, an optional first `query

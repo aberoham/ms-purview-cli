@@ -2904,9 +2904,9 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   (`Reports-…-AddToReview-….zip`, Observed, PR 10.2), and held Items, Locations, Settings
   and Summary files as an item report does, but its items files are named
   `Items_1-<date>.csv` (and `Items_2-…`), not `Items_N_*.csv`, so `parse items` refuses
-  it (Observed, PR 10.2). Whether the tool's download of it passes the zip
-  central-directory check is Not checked: the download that ran stopped on the size
-  comparison first. `collection` stays `unchecked`; no report parser is applied to these
+  it (Observed, PR 10.2). Without the comparison with Graph's `size`, the tool's download
+  of both add report files passed the `Content-Length` check, the zip central-directory
+  check and the size limits (Observed, PR 10.2). `collection` stays `unchecked`; no report parser is applied to these
   files. `operation get --check`
   uses the same rule, and `manifest.json` records the files with the operation's action,
   so that `parse`, `case record` and the PR 4.1 report lookup, whose rule names only
@@ -2948,8 +2948,8 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   `search` ids when Graph gives them, else `null` with `relationships: "unread"`, and
   downloads the evidence files only after the action and detail agree; it never refuses
   an operation for an unreadable relationship. The `reviewSetId` and `searchId` keys it
-  adds are the tool's own: whether Graph's add record carries keys of those names, and
-  what they hold, is Not checked. `--check` knows only the operation id, so
+  adds are the tool's own: Graph's answer for an add carries no keys of those names, nor
+  `collection` (Observed, PR 10.2, from a trace). `--check` knows only the operation id, so
   it checks the action and detail alone; it does not know the recheck's time, the
   options or output name sent, or the ids sent. After the second stage the operator
   makes those checks: the operation id is the one the submitted result names (from the
@@ -7445,8 +7445,7 @@ and the tests below. Its live acceptance check ran in field use of the tool buil
 
 Open: an add's items files are named `Items_1-<date>.csv`, not `Items_N_*.csv`, so
 `parse items` refuses its report (Observed); the readers never read an add's files by
-design, and no PR is assigned to read them. Whether an add's report file passes the zip
-central-directory check through the tool is Not checked.
+design, and no PR is assigned to read them.
 - Scope: `WriteRoute::CreateReviewSet` and `AddToReviewSet`, their typed plans,
   `WriteRoute` losing `Copy` and `ALL` becoming `all()` (`ReviewSetId` holds a `String`,
   as `HoldId` does) and `decide`'s prompt text made a parameter of the plan, each only if

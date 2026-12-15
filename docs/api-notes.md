@@ -1300,10 +1300,10 @@ search (each point Observed unless labelled otherwise):
   `cloudAttachmentVersion`, `completedDateTime`, `createdBy`, `createdDateTime`,
   `documentVersion`, `id`, `itemsToInclude`, `percentProgress`, `reportFileMetadata` and
   `status`, with the `@odata` keys; `reviewSet` and `search` were not returned, so the
-  tool's result read `relationships: "unread"`. The key list as read also held
-  `collection`, `reviewSetId` and `searchId`, which `operation get` adds to an add's
-  record itself, so whether Graph's own record carries keys named `reviewSetId` or
-  `searchId`, and what they hold, is Not checked; a trace of the read would show it.
+  tool's result read `relationships: "unread"`. A trace of the operation read showed
+  Graph's answer held exactly those keys with `@odata.context` and `@odata.type`, and no
+  `reviewSetId`, `searchId` or `collection`: `operation get` adds those three to an add's
+  record itself, so they hold nothing of Graph's.
 - With no `additionalDataOptions` sent, Graph echoed `"additionalDataOptions": "0"`, a
   string. The tool's operation check, which counted only absent, `null`, empty and `none`
   as no option, refused that add with `UnexpectedLocation` ("not the add that was
@@ -1326,5 +1326,6 @@ search (each point Observed unless labelled otherwise):
   one meeting; no item was only in the add without Teams context. So
   `messageConversationExpansion` gives a review set the messages around Teams hits, as an
   export's Teams context does (Derived from these two adds).
-- Not checked: whether the tool's download of an add's report file passes the zip
-  central-directory check, since the run that compared it with `size` stopped first.
+- A build with only the comparison with Graph's `size` removed downloaded both add report
+  files in full: the `Content-Length` check, the zip central-directory check and the size
+  limits passed, and the files were published.

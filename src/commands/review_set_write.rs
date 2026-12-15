@@ -231,9 +231,15 @@ impl WriteCommand for ReviewSetCreate {
             .marker
             .clone()
             .ok_or_else(|| PurviewError::message("review-set create ran without its checks"))?;
+        // Checked whole, as sent, before any read: `--description` and the
+        // marker were each checked alone.
+        let description = with_marker(self.description.clone().unwrap_or_default(), &marker);
+        check_sent_text(
+            "the review set description with naming.marker",
+            &description,
+        )?;
         let case = active_case(preflight, &self.case, "no review set can be made in it").await?;
         let listed = name_free(preflight, case.id, &self.name).await?;
-        let description = with_marker(self.description.clone().unwrap_or_default(), &marker);
         let plan = WritePlan::create_review_set(
             PlanText {
                 command: "review-set create",

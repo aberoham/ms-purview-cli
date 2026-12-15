@@ -1466,6 +1466,8 @@ async fn a_source_url_that_is_not_a_site_url_refuses_the_release() {
         &["https://contoso.example/sites/canary", "%", "zz"].concat(),
         // Shown with its final segment withheld, as a group directory path.
         "https://contoso.example/personal/groups/",
+        // A subsite: its hold is placed on the parent site (Docs).
+        "https://contoso.example/sites/orders/canary-sub",
     ];
     for bad in bad_urls {
         for site_source in [false, true] {
@@ -1503,11 +1505,19 @@ async fn a_source_url_that_is_not_a_site_url_refuses_the_release() {
             } else {
                 "siteWebUrl"
             };
+            let message = error["message"].as_str().unwrap();
+            let subsite = bad.ends_with("canary-sub");
             assert!(
-                error["message"].as_str().unwrap().contains(&format!(
-                    "has a {field} that is not a {} URL",
-                    if site_source { "site" } else { "OneDrive" }
-                )),
+                if site_source && subsite {
+                    message.contains(
+                        "has a site.webUrl that names neither a site's root nor a OneDrive",
+                    )
+                } else {
+                    message.contains(&format!(
+                        "has a {field} that is not a {} URL",
+                        if site_source { "site" } else { "OneDrive" }
+                    ))
+                },
                 "{error}"
             );
             assert!(!run.stdout().contains("canary"), "{}", run.stdout());

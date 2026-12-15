@@ -252,22 +252,6 @@ fn hold_source(source: &Intended) -> HoldSource<'_> {
     }
 }
 
-/// Whether a `--site` URL names a site's root, as `hold create` and `hold
-/// source add` require (`docs/SPEC.md` section 3.5): in `SiteUrl` form, a
-/// path that is empty or exactly two segments whose first is `sites` or
-/// `teams` (ignoring ASCII case). `SiteUrl` holds no percent escape, so
-/// each `/` is a segment boundary. A
-/// subsite is refused because a hold on one is placed on its parent site
-/// (Docs), so the plan would name a narrower location than the one held.
-fn site_root(url: &SiteUrl) -> bool {
-    let segments: Vec<&str> = url.path().split('/').skip(1).collect();
-    match segments.as_slice() {
-        [""] => true,
-        [first, _] => first.eq_ignore_ascii_case("sites") || first.eq_ignore_ascii_case("teams"),
-        _ => false,
-    }
-}
-
 /// The refusal of a `--site` that does not name a site's root.
 fn not_site_root(flag: &str) -> PurviewError {
     PurviewError::SourceRefused(format!(
@@ -282,7 +266,7 @@ fn not_site_root(flag: &str) -> PurviewError {
 /// the site-root rule, naming `--site #N`.
 fn checked_hold_sites(sites: &[String]) -> Result<Vec<SiteUrl>> {
     let checked = super::search::checked_sites(sites)?;
-    if let Some(index) = checked.iter().position(|url| !site_root(url)) {
+    if let Some(index) = checked.iter().position(|url| !url.is_site_root()) {
         return Err(not_site_root(&format!("--site #{}", index + 1)));
     }
     Ok(checked)
@@ -1473,7 +1457,7 @@ impl AddedSource {
                         crate::sources::SITE_FORM_TEXT
                     ))
                 })?;
-                if !site_root(&url) {
+                if !url.is_site_root() {
                     return Err(not_site_root("--site"));
                 }
                 Ok(Self::Site(url))

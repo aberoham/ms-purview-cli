@@ -693,7 +693,11 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   (`docs/api-notes.md`, PR 7.0). Each address must be a full address and none may repeat
   another, ignoring case; each URL must be of the allowed form and none may repeat another.
   These checks run before sign-in. Repeatable `--team TEAM` accepts a group object id or
-  full mail address, with case-insensitive duplicates refused. A team suffices for
+  full mail address, with case-insensitive duplicates refused. As in a hold's list, two
+  mailbox or team entries that give one address, ignoring ASCII case (a `--person` and a
+  `--team` whose mail is that address), are a repeat (`Intended::same_mail`): the
+  directory's answers are refused with `SourceRefused`, in the plan and after approval,
+  and a list holding such entries is malformed. A team suffices for
   `--site`. Only a person qualifies for `--with-onedrive`.
 - **Text shown as sent.** Every text the tool sends, from a flag or rendered from the
   `naming` templates, must be shown by a plan exactly as it is sent
@@ -705,8 +709,9 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   create`, and the query built from them; `--name`, `--description`, `--topic`,
   `--requester`, `--reason` and `--agreed-term`; and the rendered names and descriptions
   of a case, search, hold, review set and export (`naming.case_name`,
-  `naming.search_description`, `naming.hold_name` and the others), each checked whole
-  before the plan. A refusal names the flag, its position or the setting, never the value.
+  `naming.search_description`, `naming.hold_name` and the others), each checked whole,
+  as sent, after `naming.marker` or the list of intended sources is added and before the
+  plan. A refusal names the flag, its position or the setting, never the value.
   `hold source add` refuses a hold whose stored query fails the same check
   (`HoldNotAddable`).
 - **Directory lookup, in preflight** (`commands/directory.rs`). Each `--person` is resolved
@@ -788,7 +793,13 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   mailbox or team) leaves it neither present nor absent, and the command refuses with
   `SourcesUnverified`, in the plan and after approval, rather than add a second. After
   approval it reads the search and its sources again: a list other than the plan's, or
-  the source now present, refuses with `SearchChanged`.
+  the source now present, refuses with `SearchChanged`. An entry of the additional sources
+  that is not an object, has no `@odata.type` or one of another type, is unreadable in the
+  same way for every listed source, and so is the listed user's source with no readable
+  `includedSources`. A listed OneDrive that a user source may hold already
+  (`sources::onedrive_in_user_source`: its `includedSources` names `site` and its
+  `siteWebUrl` is that OneDrive's URL or cannot be read) is refused with `SourceRefused`,
+  in the plan and after approval, since adding it as a site could hold it twice.
   Its result is Graph's answer with `readBack`; exit 4 when the read does not show the
   source. After an unclear outcome it reads the sources and says whether the source is
   present.
@@ -2471,9 +2482,12 @@ Places one hold policy and adds every named source to it under one approval.
   searching an inactive mailbox in the portal; holds get their own: such a person cannot
   be named here, and a hold on their inactive mailbox is placed in the Purview portal. `--site` is checked locally only (the URL form of
   `sources::SiteUrl`); no directory or site read confirms it exists. It must name a site's
-  root: in `SiteUrl` form, a path that is empty or exactly two segments whose first is
+  root (`SiteUrl::is_site_root`): in `SiteUrl` form, a path that is empty or exactly two segments whose first is
   `sites` or `teams` (ignoring ASCII case); `SiteUrl` holds no percent escape, so each `/`
-  is a segment boundary. Any other
+  is a segment boundary. The same rule applies on read-back: a hold's site source whose
+  `site.webUrl` names neither a site's root nor a OneDrive (`/personal/<one segment>`)
+  leaves the hold's scope unestablished (`hold get` `scope: null`, `hold release` and
+  `hold source add` `HoldScopeUnverified`). Any other
   path, a subsite's included, is refused
   (`SourceRefused`, naming `--site #N`), because selecting a subsite places the hold on the
   parent site instead (Docs, above), so the plan would name a narrower location than the one

@@ -137,6 +137,24 @@ impl SiteUrl {
             .is_some_and(|name| !name.is_empty() && !name.contains('/'))
     }
 
+    /// Whether the URL names a site's root, as a hold's site source must
+    /// (`docs/SPEC.md` section 3.5): a path that is empty or exactly two
+    /// segments whose first is `sites` or `teams` (ignoring ASCII case).
+    /// A `SiteUrl` holds no percent escape, so each `/` is a segment
+    /// boundary. A subsite is refused because a hold on one is placed on
+    /// its parent site (Docs), so the plan, or a hold's scope read back,
+    /// would name a narrower location than the one held.
+    pub fn is_site_root(&self) -> bool {
+        let segments: Vec<&str> = self.path().split('/').skip(1).collect();
+        match segments.as_slice() {
+            [""] => true,
+            [first, _] => {
+                first.eq_ignore_ascii_case("sites") || first.eq_ignore_ascii_case("teams")
+            }
+            _ => false,
+        }
+    }
+
     /// The path, `/` for a host alone.
     pub fn path(&self) -> &str {
         let rest = &self.0["https://".len()..];
@@ -249,6 +267,24 @@ impl Intended {
         }
     }
 
+    /// Whether this entry and `other` are mailbox or team entries giving
+    /// one address, ignoring ASCII case: a user source is matched by its
+    /// address too, so such a list would read one source as both present
+    /// and absent.
+    pub fn same_mail(&self, other: &Intended) -> bool {
+        self.mail()
+            .zip(other.mail())
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
+
+    /// The address of a mailbox or team entry.
+    pub(crate) fn mail(&self) -> Option<&str> {
+        match self {
+            Self::Mailbox { mail, .. } | Self::Team { mail, .. } => Some(mail),
+            Self::OneDrive { .. } | Self::Site { .. } => None,
+        }
+    }
+
     /// The place of the entry's kind in send order: people's mailboxes,
     /// teams, OneDrives, then sites.
     pub(crate) fn rank(&self) -> u8 {
@@ -313,16 +349,18 @@ pub struct IntendedList(Vec<Intended>);
 impl IntendedList {
     /// The list in send order. `None` when it holds no mailbox, since a
     /// search with sites alone still searches every mailbox (Observed,
-    /// PR 7.0), or when two entries name one source.
+    /// PR 7.0), or when two entries name one source or give one address
+    /// (`Intended::same_mail`), the hold list's rule.
     pub fn new(mut sources: Vec<Intended>) -> Option<Self> {
         sources.sort_by_key(Intended::rank);
         let has_mailbox = sources
             .iter()
             .any(|source| matches!(source, Intended::Mailbox { .. } | Intended::Team { .. }));
-        let repeated = sources
-            .iter()
-            .enumerate()
-            .any(|(index, a)| sources[index + 1..].iter().any(|b| a.same(b)));
+        let repeated = sources.iter().enumerate().any(|(index, a)| {
+            sources[index + 1..]
+                .iter()
+                .any(|b| a.same(b) || a.same_mail(b))
+        });
         (has_mailbox && !repeated).then_some(Self(sources))
     }
 
@@ -546,22 +584,43 @@ pub fn user_source_present(id: &str, items: &[Value]) -> bool {
 }
 
 /// Whether a source in `items` could be `intended` but cannot be read to
-/// tell: a site source whose URL `SiteUrl::from_graph` refuses, for a
-/// listed OneDrive or site, or a user source with no readable id, for a
-/// listed mailbox or team. Such a source leaves `intended` neither present
-/// nor absent.
+/// tell, so that `intended` is neither present nor absent: an entry that
+/// is not an object, or has no `@odata.type` or one of another type (it
+/// may name any source); a site source whose URL `SiteUrl::from_graph`
+/// refuses, for a listed OneDrive or site; a user source with no readable
+/// id, or the listed user's with no readable `includedSources`, for a
+/// listed mailbox or team.
 pub fn unreadable_for(intended: &Intended, items: &[Value]) -> bool {
+    items.iter().any(|item| match (intended, present(item).0) {
+        (_, Present::Other) => true,
+        (Intended::OneDrive { .. } | Intended::Site { .. }, Present::Site { url }) => url.is_none(),
+        (
+            Intended::Mailbox { id, .. } | Intended::Team { id, .. },
+            Present::User {
+                id: found,
+                included,
+                ..
+            },
+        ) => found.is_none() || (found.as_deref() == Some(id.as_str()) && included.is_none()),
+        _ => false,
+    })
+}
+
+/// Whether a user source in `items` could hold the listed OneDrive
+/// `intended` without being a site source: one whose `includedSources`
+/// names `site` and whose `siteWebUrl` is the OneDrive's URL, or cannot
+/// be read as one. Adding the OneDrive as a site could then add it twice.
+pub fn onedrive_in_user_source(intended: &Intended, items: &[Value]) -> bool {
+    let Intended::OneDrive { url, .. } = intended else {
+        return false;
+    };
     items.iter().any(|item| {
-        matches!(
-            (intended, present(item).0),
-            (
-                Intended::OneDrive { .. } | Intended::Site { .. },
-                Present::Site { url: None }
-            ) | (
-                Intended::Mailbox { .. } | Intended::Team { .. },
-                Present::User { id: None, .. }
-            )
-        )
+        let included = item["includedSources"].as_str().unwrap_or_default();
+        included.split(',').any(|part| part.trim() == "site")
+            && item["siteWebUrl"]
+                .as_str()
+                .and_then(SiteUrl::from_graph)
+                .is_none_or(|found| found.same(url))
     })
 }
 
@@ -767,6 +826,116 @@ mod tests {
         assert!(unreadable_for(&mailbox, std::slice::from_ref(&bad_user)));
         assert!(!unreadable_for(&site, std::slice::from_ref(&bad_user)));
         assert!(!unreadable_for(&mailbox, std::slice::from_ref(&good_user)));
+        // An entry of no known type may be any source.
+        let untyped =
+            json!({"site": {"webUrl": "https://contoso.sharepoint.example/sites/orders"}});
+        for other in [untyped, json!("x"), json!({"@odata.type": "#other"})] {
+            assert!(
+                unreadable_for(&site, std::slice::from_ref(&other)),
+                "{other}"
+            );
+            assert!(
+                unreadable_for(&mailbox, std::slice::from_ref(&other)),
+                "{other}"
+            );
+        }
+        // The listed user's source with no readable includedSources.
+        let mut unscoped = good_user.clone();
+        unscoped["id"] = json!(ALEX);
+        unscoped["includedSources"] = json!(null);
+        assert!(unreadable_for(&mailbox, std::slice::from_ref(&unscoped)));
+        unscoped["id"] = json!(SAM);
+        assert!(!unreadable_for(&mailbox, std::slice::from_ref(&unscoped)));
+    }
+
+    #[test]
+    fn a_user_source_with_the_users_site_may_hold_a_listed_onedrive() {
+        let drive = "https://contoso-my.sharepoint.example/personal/alex_contoso_example";
+        let onedrive = Intended::OneDrive {
+            id: ALEX.into(),
+            url: site(drive),
+        };
+        let mut user = json!({"@odata.type": "#microsoft.graph.security.userSource",
+                              "id": ALEX, "includedSources": "mailbox, site",
+                              "siteWebUrl": format!("{drive}/")});
+        assert!(onedrive_in_user_source(
+            &onedrive,
+            std::slice::from_ref(&user)
+        ));
+        user["siteWebUrl"] = json!("not a url");
+        assert!(onedrive_in_user_source(
+            &onedrive,
+            std::slice::from_ref(&user)
+        ));
+        user["siteWebUrl"] =
+            json!("https://contoso-my.sharepoint.example/personal/sam_contoso_example");
+        assert!(!onedrive_in_user_source(
+            &onedrive,
+            std::slice::from_ref(&user)
+        ));
+        user["siteWebUrl"] = json!(drive);
+        user["includedSources"] = json!("mailbox");
+        assert!(!onedrive_in_user_source(
+            &onedrive,
+            std::slice::from_ref(&user)
+        ));
+        let mailbox = Intended::Mailbox {
+            id: ALEX.into(),
+            mail: "alex@contoso.example".into(),
+        };
+        user["includedSources"] = json!("site");
+        assert!(!onedrive_in_user_source(
+            &mailbox,
+            std::slice::from_ref(&user)
+        ));
+    }
+
+    #[test]
+    fn two_entries_with_one_address_are_a_repeat() {
+        let alex = Intended::Mailbox {
+            id: ALEX.into(),
+            mail: "alex@contoso.example".into(),
+        };
+        let team = Intended::Team {
+            id: SAM.into(),
+            mail: "ALEX@contoso.example".into(),
+        };
+        let other = Intended::Mailbox {
+            id: SAM.into(),
+            mail: "Alex@Contoso.example".into(),
+        };
+        assert!(IntendedList::new(vec![alex.clone(), team]).is_none());
+        assert!(IntendedList::new(vec![alex.clone(), other]).is_none());
+        let sam = Intended::Mailbox {
+            id: SAM.into(),
+            mail: "sam@contoso.example".into(),
+        };
+        assert!(IntendedList::new(vec![alex, sam]).is_some());
+        let text = format!(
+            "[[purview-sources v1: mailbox {ALEX} alex@contoso.example; team {SAM} \
+             ALEX@contoso.example]]"
+        );
+        assert!(matches!(find(Some(&text)), Found::Malformed));
+    }
+
+    #[test]
+    fn a_site_root_is_the_host_or_one_site_or_team() {
+        let host = "https://contoso.sharepoint.example";
+        for (path, root) in [
+            ("/", true),
+            ("/sites/orders", true),
+            ("/Teams/orders/", true),
+            ("/sites", false),
+            ("/sites/orders/sub", false),
+            ("/other/orders", false),
+            ("/personal/alex", false),
+        ] {
+            assert_eq!(
+                site(&format!("{host}{path}")).is_site_root(),
+                root,
+                "{path}"
+            );
+        }
     }
 
     #[test]

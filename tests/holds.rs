@@ -1806,6 +1806,60 @@ async fn a_source_url_that_is_not_a_site_url_leaves_the_scope_unverified() {
 }
 
 #[tokio::test]
+async fn a_site_source_that_is_not_a_site_root_or_onedrive_leaves_the_scope_unverified() {
+    let harness = signed_in().await;
+    for (url, root) in [
+        (
+            "https://contoso.sharepoint.example/sites/orders/canary-sub",
+            false,
+        ),
+        (
+            "https://contoso.sharepoint.example/teams/orders/canary-sub/deeper",
+            false,
+        ),
+        (
+            "https://contoso.sharepoint.example/canary-path/orders",
+            false,
+        ),
+        ("https://contoso.sharepoint.example/sites", false),
+        ("https://contoso.sharepoint.example/sites/orders", true),
+        ("https://contoso.sharepoint.example/TEAMS/orders/", true),
+        ("https://contoso.sharepoint.example/", true),
+        (
+            "https://contoso-my.sharepoint.example/personal/alex_contoso_example",
+            true,
+        ),
+    ] {
+        harness.graph.reset().await;
+        mount_hold(
+            &harness,
+            vec![hold(HOLD_A, "Weekly")],
+            hold(HOLD_A, "Weekly"),
+            page(vec![]),
+            page(vec![site_source("s1", url)]),
+        )
+        .await;
+        let run = harness
+            .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        let results = &run.json()["results"];
+        if root {
+            assert!(results["scope"].is_object(), "{url}: {results}");
+        } else {
+            assert_eq!(results["scope"], Value::Null, "{url}");
+            let found = results["scopeReason"].as_str().unwrap();
+            assert!(
+                found.starts_with("site source #1 has a site.webUrl that names neither"),
+                "{url}: {found}"
+            );
+            assert!(!found.contains("canary"), "{found}");
+            assert_eq!(results["effective"], false, "{url}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_host_only_onedrive_or_an_unusable_address_leaves_the_scope_unverified() {
     let harness = signed_in().await;
     let root = "https://contoso-my.sharepoint.example/";

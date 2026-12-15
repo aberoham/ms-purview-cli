@@ -1285,10 +1285,20 @@ async fn source_add_sends_a_missing_listed_source_once() {
 
 #[tokio::test]
 async fn source_add_refuses_while_an_unreadable_source_could_be_the_listed_one() {
-    // Shown with its final segment withheld, so `from_graph` refuses it.
-    let unreadable = site_source("https://contoso.sharepoint.example/sites/groups/");
+    // Shown with its final segment withheld, so `from_graph` refuses it;
+    // an entry with no `@odata.type` naming the listed site; one of
+    // another type; and one that is not an object.
+    let unreadables = [
+        site_source("https://contoso.sharepoint.example/sites/groups/"),
+        json!({"id": "x", "site": {"webUrl": SITE}, "holdStatus": "0"}),
+        json!({"@odata.type": "#microsoft.graph.security.unifiedGroupSource", "id": "x"}),
+        json!("canary"),
+    ];
     // In the plan's read, and only in the read after approval.
-    for reads_before_change in [0, 1] {
+    for (reads_before_change, unreadable) in [0, 1]
+        .into_iter()
+        .flat_map(|reads| unreadables.iter().map(move |item| (reads, item.clone())))
+    {
         let harness = signed_in().await;
         get(
             &harness,
@@ -1346,6 +1356,136 @@ async fn source_add_refuses_while_an_unreadable_source_could_be_the_listed_one()
         );
         assert!(writes(&harness).await.is_empty(), "{reads_before_change}");
     }
+}
+
+#[tokio::test]
+async fn source_add_refuses_a_onedrive_a_user_source_may_hold_already() {
+    let listed = list(&format!(
+        "mailbox {ALEX_ID} {ALEX}; onedrive {ALEX_ID} {ALEX_DRIVE}"
+    ));
+    let mut with_site = user_source(ALEX_ID, ALEX);
+    with_site["includedSources"] = json!("mailbox,site");
+    let mut unreadable_site = with_site.clone();
+    with_site["siteWebUrl"] = json!(format!("{ALEX_DRIVE}/"));
+    unreadable_site["siteWebUrl"] = json!("canary");
+    for (approval, holder) in [
+        ("--dry-run", with_site.clone()),
+        ("--dry-run", unreadable_site),
+        ("--yes", with_site),
+    ] {
+        let harness = signed_in().await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}"),
+            graph_fixture("case-get.json", &harness.graph.uri()),
+        )
+        .await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}/searches/{SEARCH}"),
+            search_record(Some(&listed)),
+        )
+        .await;
+        person(&harness, ALEX, ALEX_ID, Some(ALEX_DRIVE)).await;
+        // Under --yes the plan sees no source, the read after approval the
+        // user source.
+        let first = if approval == "--yes" {
+            Vec::new()
+        } else {
+            vec![holder.clone()]
+        };
+        get_n_then(
+            &harness,
+            &sources_path(SEARCH),
+            1,
+            page(first),
+            page(vec![holder]),
+        )
+        .await;
+        post(
+            &harness,
+            &sources_path(SEARCH),
+            json_response(200, json!({"id": "x"})),
+        )
+        .await;
+        let run = harness
+            .run(&[
+                "search",
+                "source",
+                "add",
+                CASE,
+                SEARCH,
+                "--person",
+                ALEX,
+                "--onedrive",
+                "--json",
+                approval,
+            ])
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{approval}: {}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "SourceRefused", "{error}");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("may be held by a user source"),
+            "{error}"
+        );
+        assert!(!error.to_string().contains("canary"), "{error}");
+        assert!(writes(&harness).await.is_empty(), "{approval}");
+    }
+}
+
+#[tokio::test]
+async fn a_person_and_a_team_with_one_address_are_refused() {
+    let harness = signed_in().await;
+    ready(&harness).await;
+    person(&harness, ALEX, ALEX_ID, None).await;
+    // The team's mail is Alex's address in another case.
+    let upper = ALEX.to_ascii_uppercase();
+    get(
+        &harness,
+        &format!("/v1.0/groups/{TEAM_ID}"),
+        json!({
+            "id": TEAM_ID,
+            "mail": upper,
+            "displayName": "Orders",
+            "groupTypes": ["Unified"],
+            "resourceProvisioningOptions": ["Team"],
+        }),
+    )
+    .await;
+    post(&harness, &searches_path(), created(Some(NEW_SEARCH))).await;
+    let run = harness
+        .run(&[
+            "search",
+            "create",
+            CASE,
+            "--name",
+            "named",
+            "--term",
+            "retention",
+            "--person",
+            ALEX,
+            "--team",
+            TEAM_ID,
+            "--json",
+            "--yes",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "SourceRefused", "{error}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("two sources give one mail address"),
+        "{error}"
+    );
+    assert!(!error.to_string().contains("@contoso"), "{error}");
+    assert!(writes(&harness).await.is_empty());
 }
 
 #[tokio::test]

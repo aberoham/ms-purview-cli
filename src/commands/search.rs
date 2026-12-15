@@ -592,9 +592,16 @@ impl SearchCreate {
             }
             sources.push(Intended::Site { url: url.clone() });
         }
-        // Every repeat is refused above by position; this cannot fail.
-        let list = IntendedList::new(sources)
-            .ok_or_else(|| PurviewError::message("the intended sources could not be listed"))?;
+        // Repeats of one user, group or URL are refused above by position;
+        // a list that still repeats an address (a person and a team with one
+        // mail) is not one the source check can read.
+        let list = IntendedList::new(sources).ok_or_else(|| {
+            PurviewError::SourceRefused(
+                "two sources give one mail address in the directory (a --person and a --team, or \
+                 two of either); nothing was sent"
+                    .to_owned(),
+            )
+        })?;
         Ok((list, names))
     }
 }
@@ -1362,6 +1369,13 @@ async fn sources_to_add_to(
 /// shape on the search: Graph refuses a second user source for the same
 /// mailbox (Observed), and the existing one does not match the list.
 fn conflicting_user_source(list: &IntendedList, index: usize, items: &[Value]) -> Result<()> {
+    if crate::sources::onedrive_in_user_source(&list.sources()[index], items) {
+        return Err(PurviewError::SourceRefused(format!(
+            "{} may be held by a user source on the search already (one that includes the \
+             user's site), so adding it would add it twice; nothing was sent. Create a new search",
+            list.label(index)
+        )));
+    }
     if let Intended::Mailbox { id, .. } | Intended::Team { id, .. } = &list.sources()[index] {
         if crate::sources::user_source_present(id, items) {
             return Err(PurviewError::SourceRefused(format!(

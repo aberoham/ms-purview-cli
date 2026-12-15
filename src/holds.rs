@@ -61,7 +61,7 @@ impl HoldList {
         let repeated = sources.iter().enumerate().any(|(index, a)| {
             sources[index + 1..]
                 .iter()
-                .any(|b| a.same(b) || same_mail(a, b))
+                .any(|b| a.same(b) || a.same_mail(b))
         });
         (!sources.is_empty() && !repeated).then_some(Self {
             query: None,
@@ -126,21 +126,6 @@ impl HoldList {
         entries.extend(self.sources.iter().map(Intended::encode));
         entries.join("; ")
     }
-}
-
-/// The address of a mailbox or team entry.
-fn mail_of(intended: &Intended) -> Option<&str> {
-    match intended {
-        Intended::Mailbox { mail, .. } | Intended::Team { mail, .. } => Some(mail),
-        Intended::OneDrive { .. } | Intended::Site { .. } => None,
-    }
-}
-
-/// Whether two entries give one address, ignoring ASCII case.
-fn same_mail(a: &Intended, b: &Intended) -> bool {
-    mail_of(a)
-        .zip(mail_of(b))
-        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
 /// What a hold's description holds.
@@ -409,9 +394,18 @@ fn held(kind: Kind, position: usize, item: &Value) -> Result<Held, String> {
             // The raw value is kept, for the subject and the release's
             // digest; a value that is not a usable URL leaves the scope
             // unestablished rather than resting on it.
-            if SiteUrl::from_graph(web_url).is_none() {
+            let Some(url) = SiteUrl::from_graph(web_url) else {
                 return Err(format!(
                     "{} has a site.webUrl that is not a site URL of the allowed form",
+                    at()
+                ));
+            };
+            // The rule placement uses: a site's root or a OneDrive. A
+            // subsite's hold is placed on its parent site (Docs), so the
+            // URL read back would name less than is held.
+            if !url.is_site_root() && !url.is_onedrive() {
+                return Err(format!(
+                    "{} has a site.webUrl that names neither a site's root nor a OneDrive",
                     at()
                 ));
             }
@@ -764,7 +758,7 @@ fn matches(intended: &Intended, kind: Kind, item: &Value) -> bool {
     }
     match kind {
         Kind::User => {
-            mail_of(intended).is_some()
+            intended.mail().is_some()
                 && included_sources(item).is_some_and(|set| set == BTreeSet::from(["mailbox"]))
         }
         Kind::Site => true,
@@ -778,7 +772,7 @@ fn matches(intended: &Intended, kind: Kind, item: &Value) -> bool {
 /// (`commands/search.rs`).
 fn same_address(intended: &Intended, kind: Kind, item: &Value) -> bool {
     kind == Kind::User
-        && mail_of(intended).is_some()
+        && intended.mail().is_some()
         && item.is_object()
         && type_agrees(item, kind)
         && names(intended, kind, item)

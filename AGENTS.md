@@ -210,7 +210,11 @@ run with `python3`.
   `WriteCommand` of `search source add`: one listed source that a complete
   read shows missing, refused with `SourcesUnverified` in the plan and the
   recheck while an additional source that could be it cannot be read
-  (`sources::unreadable_for`). A
+  (`sources::unreadable_for`, which counts any entry of no known type),
+  and with `SourceRefused` for a listed OneDrive that a user source
+  including the user's site may hold (`sources::onedrive_in_user_source`).
+  Two mailbox or team entries with one address are a repeat in a
+  search's list as in a hold's (`Intended::same_mail`). A
   `<case>` or `<search>` that is an id is used as given, with no read; a
   name is matched exactly against the whole list, which must reach its
   last page. A command returns `Produced { exit_code, document }`, and
@@ -435,7 +439,8 @@ run with `python3`.
   `@odata.type` optional but never another type; a user source's `email`
   under `sources::usable_address`, `includedSources` as a set of
   `mailbox` and `site`, and `siteWebUrl`, a OneDrive URL, when it includes
-  `site`; a site source's `site.webUrl` in `SiteUrl` form), `not_effective`
+  `site`; a site source's `site.webUrl` in `SiteUrl` form and a site's root
+  or a OneDrive, `SiteUrl::is_site_root`, the rule placement uses), `not_effective`
   (fixed reasons, failing closed; `holdStatus` matched exactly) and
   `source_check` (`present`, `conflicting`, including a listed OneDrive
   that a user source's `siteWebUrl` covers, `absent` only when both lists

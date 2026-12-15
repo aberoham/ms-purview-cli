@@ -1281,8 +1281,12 @@ tag or a release.
 
 ## Build directories and disk space
 
-A target directory with debug and test builds takes gigabytes, and every
-worktree has its own. Remove them as soon as they are not needed:
+A target directory with debug and test builds takes gigabytes, and by
+default every worktree has its own. These rules assume that default: with
+`CARGO_TARGET_DIR` set to a shared directory, `cargo clean` would also
+remove other checkouts' builds, so clean only a worktree's own `target/`.
+
+Remove them as soon as they are not needed:
 
 - A worktree made for a pull request runs `cargo clean` as its last step,
   once its commits are made and its checks have passed, and before its

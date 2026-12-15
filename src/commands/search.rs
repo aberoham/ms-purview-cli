@@ -767,10 +767,12 @@ fn sources_outcome(
         }
         entries.push(entry);
     }
+    let mut unlisted = false;
     if let Some(items) = &read {
         // Sources the list does not hold, or on hold.
         for problem in crate::sources::differences(list, items) {
             if problem.starts_with("source #") {
+                unlisted = true;
                 reasons.push(json!({"code": "SourcesIncomplete", "message": problem}));
             }
         }
@@ -780,7 +782,14 @@ fn sources_outcome(
         // listed source absent and none unread: otherwise it would refuse,
         // or the source may be there already.
         let repairable = states.contains(&"absent") && !states.contains(&"unread");
-        let message = if repairable {
+        let complete = !unlisted && states.iter().all(|state| *state == "present");
+        let message = if complete {
+            // A request that did not succeed is a reason above, but the
+            // read shows the search as intended: nothing is missing.
+            "a complete read shows every listed source present and no other, so estimate, \
+             report and export accept the search; the request reported above did not succeed, \
+             and nothing needs to be added"
+        } else if repairable {
             "until the search's sources equal its intended list, estimate, report and export \
              refuse it (SourcesUnverified); add a missing source with 'purview search source \
              add', or create a new search"

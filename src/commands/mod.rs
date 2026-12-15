@@ -554,21 +554,19 @@ pub enum Unshown {
 }
 
 /// How `text` would be shown differently from the text sent, if at all.
-/// With `addresses_allowed`, free text such as a description may hold a
+/// A token shape anywhere in the text as typed refuses, inside a web
+/// address's query too, which the display would hide. With
+/// `addresses_allowed`, free text such as a description may then hold a
 /// web address that the plan shows redacted (its query as `?REDACTED`, a
-/// host alone with `/`): the redaction is compared with the URL display
-/// applied to both sides, so only a change outside an address counts.
+/// host alone with `/`); without it, any change by the URL display
+/// refuses.
 pub fn unshown(text: &str, addresses_allowed: bool) -> Option<Unshown> {
     let redactor = crate::redact::Redactor::new();
-    let shown = crate::redact::shown(text, &redactor);
     let without_returns = text.replace('\r', "");
-    if addresses_allowed {
-        if shown != crate::redact::urls_in_text(text, &redactor) {
-            return Some(Unshown::Redacted);
-        }
-    } else if redactor.redact(text) != text {
+    if redactor.redact(text) != text {
         return Some(Unshown::Redacted);
-    } else if shown != text {
+    }
+    if !addresses_allowed && crate::redact::shown(text, &redactor) != text {
         return Some(Unshown::Address);
     }
     (crate::output::sanitize_multiline(&without_returns) != without_returns)
@@ -702,9 +700,27 @@ mod tests {
                 .starts_with("--term #1 holds a web address"),
             "{error}"
         );
-        // A token outside an address, and a special space, still refuse.
+        // A token outside an address, or inside its query, and a special
+        // space still refuse.
         let token = ["notes ey", "Jabc.def.ghi and ", &query_link].concat();
         assert_eq!(super::unshown(&token, true), Some(super::Unshown::Redacted));
+        let in_query = [
+            "see https://",
+            "contoso.example/view?token=ey",
+            "Jabc.def.ghi",
+        ]
+        .concat();
+        assert_eq!(
+            super::unshown(&in_query, true),
+            Some(super::Unshown::Redacted)
+        );
+        let error = super::check_sent_text("--description", &in_query).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("--description holds a word shaped like a token"),
+            "{error}"
+        );
         assert_eq!(
             super::unshown("a\u{a0}b", true),
             Some(super::Unshown::Character)

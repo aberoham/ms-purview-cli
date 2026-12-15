@@ -134,16 +134,18 @@ const TEAM_WARNING: &str = "a team's group mailbox holds its standard-channel po
      own SharePoint site (Docs), which the team's site does not cover (Derived) and which is held \
      only when given with --site. This tool does not check that a --site is the team's site";
 
-/// The plan warning of a hold with a team, until PR 8.0c.
-const TEAM_UNCHECKED: &str = "whether Graph accepts a team's group mailbox as a hold's user \
-     source and reads it back with the group's mail is not checked yet (Assumption until PR \
-     8.0c); the result reads the hold once and exits 4 when the source does not read present";
+/// The plan warning of a hold with a team, until PR 8.0c finishes.
+const TEAM_UNCHECKED: &str = "Graph accepted a team's group mailbox as a hold's user source in \
+     the form sent and read it back present at once (Observed in field use); whether it then \
+     reaches applied is not checked yet (PR 8.0c). The result reads the hold once and exits 4 \
+     when the source does not read present";
 
-/// The plan warning of a hold with a site or OneDrive, until PR 8.0b.
-const SITE_UNCHECKED: &str = "whether Graph accepts a site or OneDrive as a hold's site source \
-     in the form sent ({\"site\": {\"webUrl\": …}}), and reads it back with site.webUrl, is not \
-     checked yet (Assumption until PR 8.0b); the result reads the hold once and exits 4 when the \
-     source does not read present";
+/// The plan warning of a hold with a site or OneDrive, until PR 8.0b
+/// finishes.
+const SITE_UNCHECKED: &str = "Graph accepted a site and a OneDrive as a hold's site sources in \
+     the form sent ({\"site\": {\"webUrl\": …}}) and read each back present at once (Observed \
+     in field use); whether each then reaches applied is not checked yet (PR 8.0b). The result \
+     reads the hold once and exits 4 when a source does not read present";
 
 /// The plan warning of a query hold with a site or OneDrive.
 const FILES_QUERY_WARNING: &str = "sent, participants:, from:, to:, cc:, bcc: and kind: in a \

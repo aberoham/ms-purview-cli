@@ -416,6 +416,9 @@ async fn an_unreadable_source_after_the_series_is_unread_and_no_repair_is_advise
             advised,
             "{state}: {reasons}"
         );
+        // A source the list does not hold keeps the search from being
+        // accepted, so the read is never called complete.
+        assert!(!reasons.contains("and no other"), "{state}: {reasons}");
     }
 }
 
@@ -1730,6 +1733,18 @@ async fn a_source_refused_but_present_still_exits_4() {
     let outcomes = &run.json()["results"]["result"]["sourceOutcomes"];
     assert_eq!(outcomes[1]["sent"], "refused");
     assert_eq!(outcomes[1]["readBack"], "present");
+    // The failed send stays a reason, but nothing is said to be missing.
+    let reasons = run.json()["outcome"]["reasons"].to_string();
+    assert!(
+        reasons.contains("mailbox #2: refused (BadRequest, HTTP 400)"),
+        "{reasons}"
+    );
+    assert!(
+        reasons.contains("a complete read shows every listed source present and no other"),
+        "{reasons}"
+    );
+    assert!(!reasons.contains("search source add"), "{reasons}");
+    assert!(!reasons.contains("create a new search"), "{reasons}");
 }
 
 #[tokio::test]

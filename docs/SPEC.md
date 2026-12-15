@@ -705,7 +705,9 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   `naming` templates, must be shown by a plan as it is sent (`commands::unshown`: the
   Redactor, a fresh one, the URL display and `sanitize_multiline`, carriage returns
   aside). A token-shaped word would be shown redacted and a non-breaking space as a plain
-  space; both are refused everywhere, each with its own message. Free text
+  space; both are refused everywhere, each with its own message. The token check runs on
+  the text as typed, so a token shape inside a web address's query refuses too, though
+  the display would hide the query. Free text
   (`commands::check_sent_text`: `--name`, `--description`, `--topic`, `--requester`,
   `--reason` and `--agreed-term`, and the rendered names and descriptions of a case,
   search, hold, review set, item report and export) may hold a web address, which a plan
@@ -788,7 +790,9 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   source is not present, with an `outcome` reason for each. `readBack` is `unread`, never
   `absent`, when the read failed or a source that could be this one cannot be read (the
   checks of `search source add`), and the reasons advise `search source add` only when a
-  complete read shows a listed source absent and none unread.
+  complete read shows a listed source absent and none unread. When a source request did
+  not succeed but a complete read shows every listed source present and no other, the
+  exit stays 4 for the failed request and the last reason says nothing needs to be added.
 - **`search source add <case> <search> (--person ADDRESS [--onedrive] | --team TEAM | --site URL)`**
   adds one missing source to a search whose description holds an intended list that
   contains it, under its own approval: the mailbox, or with `--onedrive` that person's
@@ -2707,9 +2711,10 @@ As built with the rest of PR 8.2 (`src/commands/hold_write.rs`), ahead of PR 8.0
 - The effects name each source by kind, position and directory object id; a site is "a
   site given with --site". Addresses and URLs reach the plan only in the request bodies
   and the description, under keys `--wrap-untrusted` wraps.
-- A plan with a team carries section 6.10's team warning and one saying that a group
-  mailbox on a hold is an Assumption until PR 8.0c; a plan with a site or OneDrive one
-  saying that a hold's site source is an Assumption until PR 8.0b, and with a query the
+- A plan with a team carries section 6.10's team warning and one saying that Graph
+  accepted a group mailbox on a hold and read it back present (Observed in field use) and
+  that whether it reaches `applied` is not checked yet (PR 8.0c); a plan with a site or
+  OneDrive one saying the same of a hold's site sources (PR 8.0b), and with a query the
   warning that mail-only restrictions in `--kql` keep no file.
 - A mail-only query flag on a hold with a site or OneDrive is refused naming the first of
   `--participant`, `--exclude-from`, `--kind`, `--since` and `--until` given; a `date>=` or

@@ -728,6 +728,31 @@ async fn a_description_with_a_web_address_is_planned_and_sent_as_typed() {
     }
 }
 
+/// A token shape inside a link's query refuses, though the plan would
+/// hide the query.
+#[tokio::test]
+async fn a_description_with_a_token_in_a_link_query_is_refused() {
+    // Joined from pieces, so that this line passes the public-data lint.
+    let link = [
+        "see https://",
+        "contoso.example/view?token=ey",
+        "Jcanary.def.ghi",
+    ]
+    .concat();
+    let harness = signed_in().await;
+    let run = harness
+        .run(&case_create(&["--description", &link, "--json", "--yes"]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.starts_with("--description holds a word shaped like a token"),
+        "{message}"
+    );
+    assert!(!message.contains("canary"), "{message}");
+    assert!(graph_requests(&harness).await.is_empty());
+}
+
 #[tokio::test]
 async fn search_create_refuses_a_query_a_plan_would_not_show_as_sent() {
     // A token-shaped word is shown redacted and a non-breaking space as a

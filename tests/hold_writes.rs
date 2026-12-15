@@ -2818,9 +2818,10 @@ async fn an_unclear_source_add_names_the_account_in_both_check_commands() {
 }
 
 // Sites, OneDrives and teams (`docs/SPEC.md` section 3.5, the rest of PR
-// 8.2). What Graph does with a hold's site source and a team's group
-// mailbox is an Assumption until PR 8.0b and 8.0c; these flows check the
-// tool's side against Docs shapes.
+// 8.2). Graph's acceptance of a hold's site source and a team's group
+// mailbox in these forms is Observed in field use; whether each reaches
+// applied is Not checked until PR 8.0b and 8.0c finish. These flows check
+// the tool's side against Docs shapes.
 
 const ALEX_DRIVE: &str = "https://contoso-my.sharepoint.example/personal/alex_contoso_example";
 const SITE: &str = "https://contoso.sharepoint.example/sites/orders";
@@ -2952,8 +2953,13 @@ async fn a_hold_of_every_kind_plans_one_request_per_source_in_list_order() {
     assert!(effects.contains("1 mailbox, 1 team's group mailbox, 1 OneDrive and 1 site"));
     let warnings = plan["warnings"].to_string();
     assert!(warnings.contains("standard-channel posts"), "{warnings}");
-    assert!(warnings.contains("Assumption until PR 8.0b"), "{warnings}");
-    assert!(warnings.contains("Assumption until PR 8.0c"), "{warnings}");
+    for pr in ["8.0b", "8.0c"] {
+        assert!(
+            warnings.contains(&format!("reaches applied is not checked yet (PR {pr})")),
+            "{warnings}"
+        );
+    }
+    assert!(!warnings.contains("Assumption"), "{warnings}");
     assert!(!warnings.contains("do not select files"), "{warnings}");
     let preflight = plan["preflight"].to_string();
     assert!(preflight.contains("no read confirms"), "{preflight}");

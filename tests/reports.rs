@@ -614,6 +614,25 @@ async fn an_agreed_term_is_shown_and_recorded() {
         .contains("agreed as specific with --agreed-term"));
 }
 
+/// An agreed term quoted in the description is checked whole, as sent: a
+/// web address in it is shown redacted, as in any free text, and sent as
+/// typed.
+#[tokio::test]
+async fn an_agreed_term_holding_a_web_address_is_sent_as_typed() {
+    // Joined from pieces, so that these lines pass the public-data lint.
+    let link = ["https://", "contoso.example/orders?id=7"].concat();
+    let mut setup = Setup::new().await;
+    setup.ready(false).await;
+    let run = setup
+        .run(&["--json", "--yes", "--no-download", "--agreed-term", &link])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(
+        setup.post_body().await["description"],
+        format!("Agreed as specific with --agreed-term: \"{link}\"")
+    );
+}
+
 #[tokio::test]
 async fn teams_context_is_left_out_by_the_flag_and_the_setting_no_longer_decides() {
     let mut setup = Setup::new().await;

@@ -120,8 +120,18 @@ impl SiteUrl {
         // The raw value is kept and shown too (a hold's scope, a release's
         // preflight), so it must also be shown exactly as Graph gave it:
         // `/sites/groups/` reads as a group directory path, whose last,
-        // empty segment the display withholds.
-        Self::parse(text).filter(|_| shown_unchanged(text))
+        // empty segment the display withholds. A root site's `webUrl` is
+        // documented without its final `/` (Docs), which the display adds,
+        // so a host alone is compared with that `/` added; the raw value
+        // is kept as Graph gave it.
+        let url = Self::parse(text)?;
+        let host_alone = url.path() == "/" && !text["https://".len()..].contains('/');
+        let shown = if host_alone {
+            format!("{text}/")
+        } else {
+            text.to_owned()
+        };
+        shown_unchanged(&shown).then_some(url)
     }
 
     /// Whether the URL is a OneDrive's: a path of exactly `/personal/`
@@ -890,11 +900,18 @@ mod tests {
         assert!(SiteUrl::from_graph(&canonical).is_some());
         // A form the display rewrites is refused from Graph only.
         for rewritten in [
-            "HTTPS://contoso.sharepoint.example/sites/a".to_owned(),
-            host.to_owned(),
+            "HTTPS://contoso.sharepoint.example/sites/a",
+            "HTTPS://contoso.sharepoint.example",
         ] {
-            assert!(SiteUrl::parse(&rewritten).is_some(), "{rewritten}");
-            assert!(SiteUrl::from_graph(&rewritten).is_none(), "{rewritten}");
+            assert!(SiteUrl::parse(rewritten).is_some(), "{rewritten}");
+            assert!(SiteUrl::from_graph(rewritten).is_none(), "{rewritten}");
+        }
+        // A root site's webUrl, documented without its final `/`, is the
+        // host's root either way.
+        for root in [host.to_owned(), format!("{host}/")] {
+            let url = SiteUrl::from_graph(&root).unwrap();
+            assert_eq!(url.as_str(), format!("{host}/"), "{root}");
+            assert!(url.is_site_root(), "{root}");
         }
         let drive = "https://contoso-my.sharepoint.example/personal/alex/";
         assert!(SiteUrl::from_graph(drive).is_some());

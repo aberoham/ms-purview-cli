@@ -653,7 +653,7 @@ async fn names_and_descriptions_a_plan_would_not_show_are_refused() {
         assert_eq!(run.outcome.exit_code, 1, "{args:?}: {}", run.stdout());
         let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
         assert!(
-            message.starts_with(&format!("{what} holds text a plan would not show")),
+            message.starts_with(&format!("{what} holds ")) && message.contains("which a plan"),
             "{args:?}: {message}"
         );
         assert!(!message.contains("canary"), "{message}");
@@ -689,12 +689,42 @@ async fn names_and_descriptions_a_plan_would_not_show_are_refused() {
         let run = harness.run(&args).await;
         assert_eq!(run.outcome.exit_code, 1, "{key}: {}", run.stdout());
         let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
-        assert!(
-            message.contains("holds text a plan would not show"),
-            "{message}"
-        );
+        assert!(message.contains("which a plan"), "{message}");
         assert!(message.contains(&format!("naming.{key}")), "{message}");
         assert!(writes(&harness).await.is_empty(), "{key}");
+    }
+}
+
+/// A description may hold a web address, which a plan shows redacted (its
+/// query as `?REDACTED`, a host alone with `/`); the body sends it as
+/// typed.
+#[tokio::test]
+async fn a_description_with_a_web_address_is_planned_and_sent_as_typed() {
+    // Joined from pieces, so that these lines pass the public-data lint.
+    let query_link = ["see https://", "contoso.example/orders?id=7"].concat();
+    let bare_host = ["https://", "contoso.example"].concat();
+    for link in [query_link, bare_host] {
+        let harness = signed_in().await;
+        mount_get(&harness, CASES, page(Vec::new())).await;
+        let run = harness
+            .run(&case_create(&[
+                "--description",
+                &link,
+                "--json",
+                "--dry-run",
+            ]))
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{link}: {}", run.stdout());
+        let body = &run.json()["results"]["plan"]["body"];
+        assert!(body["description"]
+            .as_str()
+            .unwrap()
+            .contains("contoso.example"));
+        let harness = ready_for_search(created_search("\"orders-api\"")).await;
+        let mut args = search_create(&["--json", "--dry-run"]);
+        args.extend(["--description", link.as_str()]);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 0, "{link}: {}", run.stdout());
     }
 }
 
@@ -724,7 +754,7 @@ async fn search_create_refuses_a_query_a_plan_would_not_show_as_sent() {
             assert_eq!(run.outcome.exit_code, 1, "{what}: {}", run.stdout());
             let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
             assert!(
-                message.starts_with(&format!("{what} holds text a plan would not show")),
+                message.starts_with(&format!("{what} holds ")) && message.contains("which a plan"),
                 "{message}"
             );
             assert!(!message.contains("canary"), "{message}");

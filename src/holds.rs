@@ -55,7 +55,10 @@ impl HoldList {
     /// name one source, or when two mailbox or team entries give one
     /// address (ignoring ASCII case) under different object ids: the
     /// source check matches user sources by address, so such a list would
-    /// read one source as both present and absent.
+    /// read one source as both present and absent. Also `None` when a site
+    /// entry does not name a site's root (`SiteUrl::is_site_root`), the
+    /// rule `--site` follows: the tool never writes one, and a hold on a
+    /// subsite is placed on its parent (Docs).
     pub fn new(mut sources: Vec<Intended>) -> Option<Self> {
         sources.sort_by_key(Intended::rank);
         let repeated = sources.iter().enumerate().any(|(index, a)| {
@@ -63,7 +66,10 @@ impl HoldList {
                 .iter()
                 .any(|b| a.same(b) || a.same_mail(b))
         });
-        (!sources.is_empty() && !repeated).then_some(Self {
+        let subsite = sources
+            .iter()
+            .any(|source| matches!(source, Intended::Site { url } if !url.is_site_root()));
+        (!sources.is_empty() && !repeated && !subsite).then_some(Self {
             query: None,
             sources,
         })
@@ -1270,6 +1276,29 @@ mod tests {
              00000000-0000-4000-8000-000000000002 Alex@contoso.example{LIST_END}"
         );
         assert_eq!(find(Some(&description)), HoldFound::Malformed);
+    }
+
+    #[test]
+    fn a_hold_list_refuses_a_site_that_is_not_a_site_root() {
+        let host = "https://contoso.sharepoint.example";
+        for (path, root) in [
+            ("/sites/orders", true),
+            ("/", true),
+            ("/sites/orders/sub", false),
+        ] {
+            let url = site(&format!("{host}{path}"));
+            let list = HoldList::new(vec![mailbox(), Intended::Site { url: url.clone() }]);
+            assert_eq!(list.is_some(), root, "{path}");
+            let description = format!(
+                "{LIST_START} mailbox {ALEX} alex@contoso.example; site {}{LIST_END}",
+                url.as_str()
+            );
+            assert_eq!(
+                matches!(find(Some(&description)), HoldFound::One(_)),
+                root,
+                "{path}"
+            );
+        }
     }
 
     #[test]

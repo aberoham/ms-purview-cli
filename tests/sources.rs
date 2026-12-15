@@ -364,6 +364,61 @@ async fn a_source_that_fails_part_way_stops_the_rest() {
     );
 }
 
+/// A read after the series that holds an entry of no known type leaves
+/// every listed source not shown present `unread`, and `search source add`
+/// is advised only when a complete read shows a source absent.
+#[tokio::test]
+async fn an_unreadable_source_after_the_series_is_unread_and_no_repair_is_advised() {
+    let untyped = json!({"id": "x", "site": {"webUrl": SITE}, "holdStatus": "0"});
+    let mut present = all_present();
+    present.pop();
+    for (read_back, state, advised) in [
+        (
+            vec![untyped.clone()]
+                .into_iter()
+                .chain(present.clone())
+                .collect::<Vec<_>>(),
+            "unread",
+            false,
+        ),
+        (present, "absent", true),
+        // Every listed source present, and one the list does not hold:
+        // nothing to add.
+        (
+            all_present()
+                .into_iter()
+                .chain([site_source(
+                    "https://contoso.sharepoint.example/sites/other",
+                )])
+                .collect(),
+            "present",
+            false,
+        ),
+    ] {
+        let harness = signed_in().await;
+        ready_for_named(&harness, created(Some(NEW_SEARCH)), read_back).await;
+        let run = harness
+            .run(&named_create(&[
+                "--with-onedrive",
+                "--site",
+                SITE,
+                "--json",
+                "--yes",
+            ]))
+            .await;
+        assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+        let document = run.json();
+        let outcomes = &document["results"]["result"]["sourceOutcomes"];
+        assert_eq!(outcomes[4]["readBack"], state, "{outcomes}");
+        let reasons = document["outcome"]["reasons"].to_string();
+        assert_eq!(
+            reasons.contains("search source add"),
+            advised,
+            "{state}: {reasons}"
+        );
+    }
+}
+
 /// A person whose directory record has names, found by `mail`.
 async fn named_person(harness: &Harness, address: &str, id: &str, names: [&str; 3]) {
     let [display, given, surname] = names;
@@ -1563,6 +1618,36 @@ async fn search_create_reads_the_directory_again_after_approval() {
     let error = &run.json()["error"];
     assert_eq!(error["code"], "SearchChanged", "{error}");
     assert!(!error.to_string().contains("@contoso"), "{error}");
+    assert!(writes(&harness).await.is_empty());
+}
+
+/// A root site's `webUrl`, documented without its final `/` (Docs), reads
+/// as the listed host root: present, so nothing is sent.
+#[tokio::test]
+async fn a_root_site_read_back_without_its_final_slash_is_present() {
+    let host = "https://contoso.sharepoint.example";
+    let harness = signed_in().await;
+    ready_for_add(
+        &harness,
+        Some(&list(&format!("mailbox {ALEX_ID} {ALEX}; site {host}/"))),
+        vec![user_source(ALEX_ID, ALEX), site_source(host)],
+        Vec::new(),
+    )
+    .await;
+    let run = harness
+        .run(&[
+            "search", "source", "add", CASE, SEARCH, "--site", host, "--json", "--yes",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("present already"),
+        "{error}"
+    );
     assert!(writes(&harness).await.is_empty());
 }
 

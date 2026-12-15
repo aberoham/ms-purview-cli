@@ -834,7 +834,7 @@ async fn an_id_a_plan_would_show_otherwise_is_refused_before_any_request() {
         let run = harness.run(&args).await;
         assert_eq!(run.outcome.exit_code, 1, "{args:?}: {}", run.stdout());
         let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
-        assert!(message.contains("a token-shaped word"), "{message}");
+        assert!(message.contains("a plan would show otherwise"), "{message}");
         assert!(!message.contains("canary"), "{message}");
         assert!(
             harness.graph.received_requests().await.unwrap().is_empty(),

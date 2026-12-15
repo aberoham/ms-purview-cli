@@ -56,7 +56,9 @@ list, create, add a search, export) are such designs, written for review.
 PR 8.1 (`hold list` and `hold get`, read-only), PR 8.2 (`hold create` and
 `hold source add`, with or without a query; its sites, OneDrives and teams
 built ahead of the live checks PR 8.0b and 8.0c, which run from that build,
-so what Graph does with them stays an Assumption until they pass), PR 8.3 (`hold release`), PR 9.1 (`export create --format`, in
+placed and read back present in field use, while what Graph does after
+placement stays Not checked until they finish; released ahead of them by
+the maintainer's decision of 15 December 2026), PR 8.3 (`hold release`), PR 9.1 (`export create --format`, in
 report-only mode), PR 9.8 (`export create --include-partially-indexed`
 and `--advanced-indexing`, pending its live check), PR 10.1 (`review-set list` and `review-set get`,
 read-only) and PR 10.2 (`review-set create` and `review-set add`, with
@@ -151,13 +153,15 @@ run with `python3`.
   character, refused; the query built) and handed to `write_command`.
   `checked_query_flags` and `built_query` are the query checks of
   `search create` and `hold create`: each raw `--term`, `--participant`
-  and `--exclude-from` checked with `check_sent_text` (which also needs
-  `commands::shown_as_sent`: the plan would show it as sent, as for
-  every flag and rendered name or description sent) by flag and
+  and `--exclude-from` checked with `check_sent_text` (free text: no
+  token-shaped word or special space, `commands::unshown`, a web
+  address allowed and shown redacted, as for every flag and rendered
+  name or description sent) and `check_query_shown` (strict, a web
+  address refused too) by flag and
   position before building, `--kql` trimmed and checked as `KqlText` says (`Strict`,
   `sent_text`, for `hold create`; `Separators`, `sent_query_text`, which
   keeps tabs and line breaks inside, for `search create`), then
-  `check_query_shown` on `--kql`, and the built query under those flags' names. `purview kql` builds its query without
+  `check_query_shown` on `--kql`, and the built query, both checks, under those flags' names. `purview kql` builds its query without
   them and prints `--kql` as given.
   A write resolves a `<case>` or `<search>` given by name with
   `resolve_case_quietly`, `case_id_quietly` or `resolve_search_quietly`
@@ -436,7 +440,8 @@ run with `python3`.
   tokio's handler stays installed, and stop with exit 130, nothing sent.
 - `src/holds.rs` is a hold's intended list and state: `HoldList` and
   `find` (`[[purview-hold-sources v1: …]]`, the entry format of
-  `sources::Intended`, sites alone allowed, an optional first `query
+  `sources::Intended`, sites alone allowed but each a site's root
+  (`SiteUrl::is_site_root`), an optional first `query
   sha256:<hex>` entry, and `render`), `query_state` (`sourceCheck.query`),
   `placement_problems` (the exit-4 reasons of a hold's result), `subject`
   (what `hold source add` compares after approval), `scope` (each source's kind from its collection;

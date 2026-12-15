@@ -730,12 +730,14 @@ fn sources_outcome(
                         create a new search",
         }));
     }
+    let mut states = Vec::new();
     for (index, (intended, send)) in list.sources().iter().zip(&series.sends).enumerate() {
-        let read_back = match &read {
-            Some(items) if crate::sources::is_present(intended, items) => "present",
-            Some(_) => "absent",
-            None => "unread",
-        };
+        // `unread` when the read failed, or when a source that could be
+        // this one cannot be read (`read_back`): never `absent` then.
+        let read_back = read
+            .as_deref()
+            .map_or("unread", |items| read_back(intended, items));
+        states.push(read_back);
         let label = list.label(index);
         let mut entry = json!({
             "source": label,
@@ -774,12 +776,20 @@ fn sources_outcome(
         }
     }
     if !reasons.is_empty() && series.search().is_some() {
-        reasons.push(json!({
-            "code": "SourcesIncomplete",
-            "message": "until the search's sources equal its intended list, estimate, report and \
-                        export refuse it (SourcesUnverified); add a missing source with 'purview \
-                        search source add', or create a new search",
-        }));
+        // `search source add` is advised only when a complete read shows a
+        // listed source absent and none unread: otherwise it would refuse,
+        // or the source may be there already.
+        let repairable = states.contains(&"absent") && !states.contains(&"unread");
+        let message = if repairable {
+            "until the search's sources equal its intended list, estimate, report and export \
+             refuse it (SourcesUnverified); add a missing source with 'purview search source \
+             add', or create a new search"
+        } else {
+            "until the search's sources equal its intended list, estimate, report and export \
+             refuse it (SourcesUnverified); whether a source is missing is not established, so \
+             check the search in the Purview portal or create a new search"
+        };
+        reasons.push(json!({"code": "SourcesIncomplete", "message": message}));
     }
     let result = match body {
         Value::Object(mut object) => {

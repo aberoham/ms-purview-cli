@@ -1992,11 +1992,18 @@ impl WriteCommand for HoldSourceAdd {
         let read_back = entry["state"].as_str().unwrap_or("unread").to_owned();
         let label = planned.list.label(planned.index);
         if read_back == "unread" {
+            // With both lists read to their last pages, an entry that could
+            // be the source could not be read; otherwise a list stopped.
+            let why = if read.users.is_some() && read.sites.is_some() {
+                "the hold's sources were read in full afterwards, but an entry that could be it \
+                 cannot be read"
+            } else {
+                "the hold's sources could not be read in full afterwards"
+            };
             reasons.push(json!({
                 "code": "SourcesIncomplete",
                 "message": format!(
-                    "Graph accepted {label} (HTTP {}), but the hold's sources could not be read \
-                     in full afterwards, so it is not shown present",
+                    "Graph accepted {label} (HTTP {}), but {why}, so it is not shown present",
                     response.status
                 ),
             }));
@@ -2131,6 +2138,12 @@ impl WriteCommand for HoldSourceAdd {
                 "A complete read shows {label} absent from hold {}; 'purview hold source add' \
                  sends it only after a complete read shows it absent again.",
                 planned.hold
+            ),
+            _ if complete => format!(
+                "A complete read of hold {}'s sources holds an entry that cannot be read and \
+                 could be {label}, so whether it was added is unknown; check with '{}'.",
+                planned.hold,
+                hold_get_command(&preflight.account.email, planned.case, &planned.hold)
             ),
             _ => format!(
                 "The hold's sources could not be read to their end; check with '{}'.",

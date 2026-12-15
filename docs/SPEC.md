@@ -666,9 +666,10 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   sign-in cannot be checked before it; output still redacts them. A Graph URL is kept raw
   for a hold's scope and a release's preflight, so `from_graph` also needs the raw text
   shown unchanged by `redact::shown` (`…/sites/groups/` would lose its final segment as a
-  group directory path; an upper-case scheme and a host with no `/` would be rewritten); one that
-  fails leaves the source unestablished. Whether Graph gives a root site's `webUrl` with
-  its final `/` is Not checked; without it, a root site source reads unestablished.
+  group directory path; an upper-case scheme would be rewritten); one that fails leaves
+  the source unestablished. A root site's `webUrl` is documented without its final `/`
+  (Docs), which the display adds, so a host alone from Graph is compared with that `/`
+  added and reads as the host's root; the raw value is kept for the digest.
   SharePoint site and OneDrive URLs
   are ASCII slugs of this form (Observed on one tenant's team site and OneDrive;
   Assumption beyond); a site whose URL has another form is held or searched in the Purview
@@ -685,7 +686,8 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   `mailbox` and `team` entries, and the `mail` the directory gives for a person or team
   (`sources::mail_address`), so the tool never places an address it would refuse on
   read-back. A list whose entries are not each in the form the tool writes is malformed,
-  with no reading of older forms. Compared in one form (`sources::SiteUrl`: lower-case host,
+  with no reading of older forms; so is a hold's list with a `site` entry that is not a
+  site's root, which `hold create` never writes. Compared in one form (`sources::SiteUrl`: lower-case host,
   the path as written, a final `/` removed, a host alone as `https://<host>/`, compared
   without regard to case,
   Assumption). A search with any source must have at least one `--person` or `--team`, because a site
@@ -700,19 +702,24 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   and a list holding such entries is malformed. A team suffices for
   `--site`. Only a person qualifies for `--with-onedrive`.
 - **Text shown as sent.** Every text the tool sends, from a flag or rendered from the
-  `naming` templates, must be shown by a plan exactly as it is sent
-  (`commands::check_sent_text`, which adds `commands::shown_as_sent` to the control and
-  invisible character check: `redact::shown` with a fresh Redactor and
-  `sanitize_multiline` leave it unchanged, carriage returns aside). A token-shaped word
-  would be shown redacted and a non-breaking space as a plain space. This covers each
-  `--term`, `--participant`, `--exclude-from` and `--kql` of `search create` and `hold
-  create`, and the query built from them; `--name`, `--description`, `--topic`,
-  `--requester`, `--reason` and `--agreed-term`; and the rendered names and descriptions
-  of a case, search, hold, review set and export (`naming.case_name`,
-  `naming.search_description`, `naming.hold_name` and the others), each checked whole,
-  as sent, after `naming.marker` or the list of intended sources is added and before the
-  plan. A refusal names the flag, its position or the setting, never the value.
-  `hold source add` refuses a hold whose stored query fails the same check
+  `naming` templates, must be shown by a plan as it is sent (`commands::unshown`: the
+  Redactor, a fresh one, the URL display and `sanitize_multiline`, carriage returns
+  aside). A token-shaped word would be shown redacted and a non-breaking space as a plain
+  space; both are refused everywhere, each with its own message. Free text
+  (`commands::check_sent_text`: `--name`, `--description`, `--topic`, `--requester`,
+  `--reason` and `--agreed-term`, and the rendered names and descriptions of a case,
+  search, hold, review set, item report and export) may hold a web address, which a plan
+  shows redacted, its query as `?REDACTED` and a host alone with `/` (maintainer's
+  decision, 15 December 2026): the check compares after the URL display on both sides, so
+  only a change outside an address refuses. Queries, site URLs and ids are strict
+  (`commands::check_query_shown`, `commands::shown_as_sent`): each `--term`,
+  `--participant`, `--exclude-from` and `--kql` of `search create` and `hold create`, and
+  the query built from them, is refused when a plan would show it differently at all, a
+  web address included. Assembled text is checked whole, as sent: a description after
+  `naming.marker` or the list of intended sources is added, and an item report's or
+  export's description built from `--reason` and each quoted `--agreed-term`, before
+  sign-in. A refusal names the flag, its position or the setting, never the value.
+  `hold source add` refuses a hold whose stored query fails the strict check
   (`HoldNotAddable`).
 - **Directory lookup, in preflight** (`commands/directory.rs`). Each `--person` is resolved
   to one user: `GET /users?$filter=mail eq
@@ -778,7 +785,10 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
 - **The guard** on `search create --person` or `--team` follows section 6.3's named rule.
 - **The result** is Graph's search record with `sourceOutcomes`: one entry per intended
   source, `{"source": "mailbox #1", "sent", "status"?, "code"?, "readBack"}`. Exit 4 when any
-  source is not present, with an `outcome` reason for each.
+  source is not present, with an `outcome` reason for each. `readBack` is `unread`, never
+  `absent`, when the read failed or a source that could be this one cannot be read (the
+  checks of `search source add`), and the reasons advise `search source add` only when a
+  complete read shows a listed source absent and none unread.
 - **`search source add <case> <search> (--person ADDRESS [--onedrive] | --team TEAM | --site URL)`**
   adds one missing source to a search whose description holds an intended list that
   contains it, under its own approval: the mailbox, or with `--onedrive` that person's
@@ -6090,7 +6100,11 @@ overrides. `report` reads only `volume.max_export_size` and
 
 `hold create` and `hold source add`, with or without a query, are built (PR 8.2), and so is
 `hold release` (PR 8.3). The rules for sites, OneDrives and teams are built ahead of the
-live checks PR 8.0b and 8.0c, whose Graph behaviour stays an Assumption until they pass.
+live checks PR 8.0b and 8.0c. Placement in the forms sent is Observed in field use
+(`docs/api-notes.md`, "PR 8.0b and 8.0c"); what Graph does after it (each source reaching
+`applied`, and a query hold on a site) stays Not checked until those checks finish, and
+the maintainer decided on 15 December 2026 to release them ahead of that (section 11,
+PR 8.2).
 This section replaces section 6.5's rule that no write route
 touches holds, and section 1's non-goal. The commands, the effective scope,
 and the replacement procedure are in section 3.5.
@@ -7476,15 +7490,20 @@ is: it already asks for the case name, so making it a parameter is left to PR 8.
   unit tests (`the_write_routes_are_exactly_the_twelve_posts_and_the_release`,
   `all_lists_every_variant_once`) and in the doc comment of `tests/write_allow_list.rs`
   updated for the three hold `POST` routes, with `DELETE` only for the release.
-- Ships only after PR 8.0a; `--with-onedrive` and `--site` only after PR 8.0b, and
-  `--team` only after both PR 8.0b and PR 8.0c, since a `--team` needs a `--site`. They
-  are built on the branch first, so that PR 8.0b and 8.0c run from its release build;
-  the branch merges only after those checks, with any rule they change. Query
-  flags on a hold with a site or OneDrive source ship only if PR 8.0b's query hold on a
-  site is accepted, echoes its query and reaches `Success`; in such a query, `date>=` and
-  `date<=` are refused, since PR 8.0b does not run the date comparison (decided by the
-  maintainer, 15 December 2026), until a later comparison over known documents on both
-  sides of a cutoff passes that operator.
+- Ships after PR 8.0a. `--with-onedrive`, `--site` and `--team` were built on the branch
+  first, so that PR 8.0b and 8.0c run from its release build. The maintainer decided on
+  15 December 2026 to merge and release them ahead of those checks' read-back stages
+  (whether each source reaches `applied`, and the query hold on a site), after one hold
+  with a mailbox, a team's group mailbox, a OneDrive and a team site was placed from that
+  build, each source answered `201` and read back present (Observed, `docs/api-notes.md`,
+  "PR 8.0b and 8.0c"). If the later reads show behaviour these docs do not describe, a
+  point release changes the rule. What Graph does after placement stays Not checked until
+  then, and each plan says so. Query flags on a hold with a site or OneDrive source ship
+  under the same decision, with the plan's warning, until PR 8.0b's query hold on a site
+  shows whether it is accepted, echoes its query and reaches `Success`; in such a query,
+  `date>=` and `date<=` are refused, since PR 8.0b does not run the date comparison
+  (decided by the maintainer, 15 December 2026), until a later comparison over known
+  documents on both sides of a cutoff passes that operator.
 
 **PR 8.3: `hold release`.** Built, with the scope and tests below. The live acceptance check
 is done: in field use of v0.9.0, `hold release --yes --expect-digest --wait` released the

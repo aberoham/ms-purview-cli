@@ -1204,6 +1204,21 @@ hold with no query, one mailbox each):
   records no query, so a hold with one cannot be shown to match it (`docs/SPEC.md` section
   3.5, "Query check"). (Derived)
 
+### PR 8.0b and 8.0c: placing a hold on a site, OneDrive and team
+
+In field use of a build of PR 8.2's sites, OneDrives and teams, before its release, one
+`hold create` placed a hold with four sources: a person's mailbox, a team's group mailbox,
+a OneDrive and a team site.
+
+- Graph answered `201` to the hold and to each source `POST`, in the forms the tool sends:
+  `{"email": …, "includedSources": "mailbox"}` for both mailboxes, the team's group
+  mailbox included, and `{"site": {"webUrl": …}}` for both sites, the OneDrive included.
+  (Observed)
+- The read back at once showed each source present, with `holdStatus` `notApplied`.
+  (Observed)
+- Whether each source reaches `applied`, and whether a query hold on a site is accepted,
+  echoes its query and reaches `Success`, are Not checked yet.
+
 ### PR 10.0 (partial): a review set, adds and their operations
 
 In field use of v0.9.0, in a case made for the check (each point Observed unless labelled

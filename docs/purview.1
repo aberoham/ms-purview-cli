@@ -954,9 +954,10 @@ their address; OneDrives and sites go to its site sources as
 the shape of the
 .Dq Create siteSource
 example (Docs).
-Whether Graph accepts a site source or a team's group mailbox on a hold, and
-reads it back with its URL or address, is not yet checked against the service;
-the plan warns of it, and the result exits 4 when a source does not read
+In field use Graph accepted a site, a OneDrive and a team's group mailbox on a
+hold in these forms and read each back present; whether each source reaches
+applied, and how a query hold applies to a site, is not yet checked.
+The plan warns of it, and the result exits 4 when a source does not read
 present.
 Each address and team is looked up in the directory as for
 .Cm search create ;
@@ -3781,10 +3782,13 @@ refuse a value of any of these flags, or the built query, that a plan would
 not show as it is sent: a token-shaped word, which the plan shows redacted,
 or a non-breaking or other special space, which it shows as a plain space.
 The refusal names the flag and its position, never the value.
-The same rule applies to every name and description sent, from a flag or
-rendered from the
+A web address in a query is refused too, since the plan would show it
+redacted.
+Names and descriptions sent, from a flag or rendered from the
 .Cm naming
-settings.
+settings, are refused for a token-shaped word or a special space, but may
+hold a web address: the plan shows it with its query redacted, and the
+request sends it as typed.
 .Bl -tag -width Ds
 .It Fl -term Ar TEXT
 Repeatable.

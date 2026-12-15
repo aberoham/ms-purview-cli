@@ -1453,6 +1453,35 @@ async fn a_wait_read_that_ends_after_the_deadline_does_not_count() {
     }
 }
 
+/// A root site's `webUrl`, documented without its final `/` (Docs),
+/// establishes the scope with or without it, so the release is planned.
+#[tokio::test]
+async fn a_root_site_without_its_final_slash_establishes_the_scope() {
+    for root in ["https://contoso.example", "https://contoso.example/"] {
+        let harness = signed_in().await;
+        ready(
+            &harness,
+            policy(),
+            Vec::new(),
+            vec![user_source(ALEX, "applied")],
+            ResponseTemplate::new(204),
+        )
+        .await;
+        let site = json!({"id": "s1", "site": {"webUrl": root}, "holdStatus": "applied"});
+        get_first(
+            &harness,
+            &hold_path("/siteSources"),
+            json_response(200, page(vec![site])),
+            10,
+            1,
+        )
+        .await;
+        let run = harness.run(&release(&["--json", "--dry-run"])).await;
+        assert_eq!(run.outcome.exit_code, 0, "{root}: {}", run.stdout());
+        assert!(writes(&harness).await.is_empty());
+    }
+}
+
 /// A scope field that is not a usable site URL leaves the scope
 /// unestablished: the release refuses before any plan, and its text, a
 /// canary, is never shown.

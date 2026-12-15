@@ -195,9 +195,9 @@ replaced under the release rule below, with `purview hold create`.
   `/sites/<name>` or `/teams/<name>`); a team needs at least one `--site`,
   the team's own, which the tool does not check. A hold with a site or
   OneDrive takes only `--term` and `--kql`, and no `date>=` or `date<=`.
-  Whether Purview accepts these sources on a hold is not yet checked against
-  the service: the plan says so, and the result exits 4 when one does not
-  read present. Do not use them for a requester's hold until the live checks
+  Purview accepted these sources on a hold and read them back present in
+  field use, but whether each reaches `applied` is not yet checked: the plan
+  says so, and the result exits 4 when one does not read present. Do not use them for a requester's hold until the live checks
   pass; use the Purview portal.
 - Approval at a terminal needs the case's display name typed; `--yes` approves
   without it. Show the plan and wait for an explicit yes before `--yes`.

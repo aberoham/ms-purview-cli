@@ -1470,6 +1470,9 @@ when Graph gave no review set or search to compare
 (the review set and search ids and the options), and
 .Li collection: unchecked :
 the add's report files are downloaded and not read.
+Each file also has
+.Li declaredSize ,
+the size Graph gives, which is not the file's length.
 A run stopped by
 .Fl -no-wait ,
 the deadline or Ctrl-C adds
@@ -1485,7 +1488,7 @@ The review set's id; never a name.
 Send, or leave out,
 .Li additionalDataOptions: messageConversationExpansion .
 Exactly one is required.
-That it adds the messages around Teams hits is an assumption until a live check.
+Teams context adds the messages around Teams hits.
 .It Fl -include-partially-indexed
 Send
 .Li itemsToInclude: searchHits,partiallyIndexed ;
@@ -2898,6 +2901,15 @@ Algorithm 256 (SHA-256) digest in
 Already verified files are skipped unless
 .Fl -overwrite
 is given.
+An add to a review set's files are checked against
+.Li Content-Length ,
+or without it the limit for a file of unknown size, not against the size
+Graph gives them, which is not their length; under
+.Fl -json
+each such file also has
+.Li declaredSize ,
+that size, and its path is under
+.Li localPath .
 If the download service answers HTTP 400 on a file of an item report or item
 export at least two weeks old
 .Pq or of unknown age ,

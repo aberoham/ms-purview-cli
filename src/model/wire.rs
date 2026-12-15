@@ -623,10 +623,11 @@ impl AddDetail {
 }
 
 /// The values of an add's option property as a set: a comma-separated
-/// string split and trimmed, with absent, `null`, empty and `none` all the
-/// empty set (`docs/SPEC.md` section 3.5: `exportReport` echoed
-/// `additionalOptions: none`, Observed, PR 2.5). `None` for a value that is
-/// not a string, which cannot be compared.
+/// string split and trimmed, with absent, `null`, empty, `none` and `0`
+/// all the empty set (`docs/SPEC.md` section 3.5: `exportReport` echoed
+/// `additionalOptions: none`, Observed, PR 2.5; an add sent with no
+/// `additionalDataOptions` echoed `"0"`, Observed, PR 10.2). `None` for a
+/// value that is not a string, which cannot be compared.
 pub fn option_set(value: Option<&Value>) -> Option<std::collections::BTreeSet<String>> {
     let text = match value {
         None | Some(Value::Null) => return Some(Default::default()),
@@ -636,7 +637,7 @@ pub fn option_set(value: Option<&Value>) -> Option<std::collections::BTreeSet<St
     Some(
         text.split(',')
             .map(str::trim)
-            .filter(|part| !part.is_empty() && *part != "none")
+            .filter(|part| !part.is_empty() && *part != "none" && *part != "0")
             .map(str::to_owned)
             .collect(),
     )

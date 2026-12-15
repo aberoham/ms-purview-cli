@@ -249,7 +249,10 @@ Download an operation's files. The operation is read again for current \
 download addresses, and each file is streamed to a temporary file, checked \
 (its size, and that it is a zip), then published under a name made safe for \
 the file system. manifest.json in the directory records each file's size \
-and SHA-256; a file already recorded and unchanged is not fetched again.
+and SHA-256; a file already recorded and unchanged is not fetched again. \
+An add to a review set's file is checked against Content-Length, not the \
+size Graph gives, which is not its length; JSON gives that size as \
+declaredSize.
 
 Files go to cases/<case-id>/<operation-id>/ under the user data directory \
 (config.json defaults.data_dir changes it), or to --out. An existing file \

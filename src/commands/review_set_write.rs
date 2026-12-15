@@ -846,14 +846,6 @@ impl ReviewSetAdd {
                     .into(),
             );
         }
-        if options.teams_context {
-            warnings.push(
-                "that messageConversationExpansion gives a review set the messages around each \
-                 Teams hit, as an export's Teams context does, is an Assumption until a live \
-                 add shows it"
-                    .into(),
-            );
-        }
         for operation in &active {
             warnings.push(format!(
                 "add to a review set {} in the case may be a duplicate: the operation list does \
@@ -1351,8 +1343,18 @@ impl WriteCommand for ReviewSetAdd {
             "collection": finished.collection.as_str(),
             "files": finished.files,
         });
+        let mut notes = Vec::new();
         if relationships == "unread" {
-            result["notes"] = json!([UNREAD_NOTE]);
+            notes.push(UNREAD_NOTE);
+        }
+        if result["files"]
+            .as_array()
+            .is_some_and(|files| files.iter().any(|file| file.get("declaredSize").is_some()))
+        {
+            notes.push(super::download::DECLARED_SIZE_NOTE);
+        }
+        if !notes.is_empty() {
+            result["notes"] = json!(notes);
         }
         Ok(Applied::Result {
             result,
@@ -1458,9 +1460,15 @@ mod tests {
             Some(Value::Null),
             Some(json!("")),
             Some(json!("none")),
+            // An add sent with no additionalDataOptions echoed "0"
+            // (Observed, PR 10.2).
+            Some(json!("0")),
+            Some(json!(" 0 ")),
         ] {
             assert!(off.echoed(Some(&json!("searchHits")), additional.as_ref()));
         }
+        assert!(!off.echoed(Some(&json!("searchHits")), Some(&json!(0))));
+        assert!(!off.echoed(Some(&json!("0")), None));
         assert!(!off.echoed(
             Some(&json!("searchHits")),
             Some(&json!("messageConversationExpansion"))
@@ -1477,6 +1485,10 @@ mod tests {
         assert!(!on.echoed(
             Some(&json!("searchHits")),
             Some(&json!("messageConversationExpansion"))
+        ));
+        assert!(!on.echoed(
+            Some(&json!("partiallyIndexed,searchHits")),
+            Some(&json!("0"))
         ));
         assert!(!on.echoed(
             Some(&json!("searchHits,partiallyIndexed")),

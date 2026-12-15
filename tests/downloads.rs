@@ -1713,3 +1713,55 @@ async fn a_new_file_takes_over_a_stale_entry_for_the_same_file() {
     let left = manifest(&out)["files"].as_array().unwrap().len();
     assert_eq!(left, if insensitive { 1 } else { 2 });
 }
+
+/// Only an add to a review set's `size` is not its file's length (Observed,
+/// PR 10.2): an export part, or an estimate's file, whose body is shorter
+/// than the size Graph gave is still refused and not published.
+#[tokio::test]
+async fn a_body_shorter_than_the_size_graph_gave_is_refused_outside_an_add() {
+    let body = zip_bytes("Job ID,j\r\n");
+    let declared = body.len() as u64 * 20;
+    for export in [true, false] {
+        let setup = Setup::new().await;
+        if export {
+            setup.harness.graph.reset().await;
+            let record = json!({
+                "@odata.type": "#microsoft.graph.security.ediscoverySearchExportOperation",
+                "id": OP,
+                "action": "exportResult",
+                "status": "succeeded",
+                "createdDateTime": "2026-01-05T09:00:00Z",
+                "exportFileMetadata": [file(NAME, declared, &setup.file_url())],
+            });
+            Mock::given(method("GET"))
+                .and(path(format!("{CASES}/{CASE}/operations/{OP}")))
+                .respond_with(json_response(200, record))
+                .mount(&setup.harness.graph)
+                .await;
+        } else {
+            setup
+                .operation(
+                    "succeeded",
+                    json!([file(NAME, declared, &setup.file_url())]),
+                )
+                .await;
+        }
+        setup.serve(body.clone()).await;
+        let run = setup.run(&["download", CASE, OP]).await;
+        assert_eq!(
+            run.outcome.exit_code,
+            1,
+            "export {export}: {}",
+            run.stdout()
+        );
+        assert!(
+            run.stderr().contains(&format!(
+                "the download ended after {} bytes, but the size Graph gave is {declared}",
+                body.len()
+            )),
+            "export {export}: {}",
+            run.stderr()
+        );
+        assert_eq!(entries(&setup.target_dir()), Vec::<String>::new());
+    }
+}

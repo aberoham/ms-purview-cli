@@ -39,6 +39,13 @@ use crate::routes::{CaseId, OperationId, Query, ReadRoute};
 /// youngest age at which the advice matches what was seen (Derived).
 const EXPIRY_MIN_AGE: chrono::TimeDelta = chrono::TimeDelta::days(14);
 
+/// Why an add's files carry `declaredSize`: Graph's `size` for them is not
+/// the file's length, which is checked against Content-Length instead.
+pub const DECLARED_SIZE_NOTE: &str =
+    "declaredSize is the size Graph gives an add to a review set's file; it is not the file's \
+     length, which was about 5% of it while declaredSize was about the search estimate's indexed \
+     size (Observed, PR 10.2), so the download is checked against Content-Length instead";
+
 /// The table `download` prints.
 pub const COLUMNS: &[&str] = &["STATUS", "SIZE", "PATH"];
 
@@ -119,6 +126,9 @@ pub struct Done {
     pub path: PathBuf,
     pub bytes: u64,
     pub sha256: String,
+    /// For an add to a review set, the `size` Graph gave, which is not the
+    /// file's length (`DownloadableFile::declared_size`).
+    pub declared_size: Option<u64>,
     status: Status,
 }
 
@@ -205,6 +215,7 @@ pub async fn fetch(
     let detail = record.detail();
     let export_detail = matches!(detail, Some(OperationDetail::SearchExport(_)));
     let files: Vec<FileRecord> = detail
+        .as_ref()
         .map(|detail| detail.files().to_vec())
         .unwrap_or_default();
     if let Some(wanted) = &request.file {
@@ -230,12 +241,19 @@ pub async fn fetch(
         let message = shown(session, reason["message"].as_str().unwrap_or_default());
         reasons.push(json!({"code": reason["code"], "message": message}));
     }
+    // An add's `size` is not its file's length (Observed, PR 10.2), so the
+    // download is checked against Content-Length and the size limits alone.
+    let size_is_length = !(super::review_set_write::is_add(record)
+        && matches!(detail, Some(OperationDetail::AddToReviewSet(_))));
     let candidates = downloadable(
         context.client.rule(),
         &session.env.redactor,
         &files,
-        request.file.as_deref(),
-        request.keep,
+        Listing {
+            wanted: request.file.as_deref(),
+            keep: request.keep,
+            size_is_length,
+        },
         &mut reasons,
     );
     if candidates.is_empty() {
@@ -395,6 +413,7 @@ pub async fn fetch(
             path: staged.target().to_path_buf(),
             bytes: staged.bytes,
             sha256: staged.sha256.clone(),
+            declared_size: file.declared_size,
             status: Status::Downloaded,
         };
         let recorded = entry(&ids, &finished, &session.env.clock.now(), false);
@@ -459,8 +478,24 @@ pub fn listing_reasons(
     keep: Keep,
 ) -> Vec<Value> {
     let mut reasons = Vec::new();
-    downloadable(rule, redactor, files, None, keep, &mut reasons);
+    let listing = Listing {
+        wanted: None,
+        keep,
+        size_is_length: true,
+    };
+    downloadable(rule, redactor, files, listing, &mut reasons);
     reasons
+}
+
+/// Which files `downloadable` keeps, and how it reads their sizes.
+#[derive(Debug, Clone, Copy)]
+struct Listing<'a> {
+    /// A server file name, matched exactly.
+    wanted: Option<&'a str>,
+    keep: Keep,
+    /// Whether Graph's `size` is the file's length; false for an add to a
+    /// review set, whose `size` goes to `declared_size` instead.
+    size_is_length: bool,
 }
 
 /// The files that can be downloaded, with their local names; a reason for
@@ -470,10 +505,14 @@ fn downloadable(
     rule: &download::DownloadRule,
     redactor: &crate::redact::Redactor,
     files: &[FileRecord],
-    wanted: Option<&str>,
-    keep: Keep,
+    listing: Listing<'_>,
     reasons: &mut Vec<Value>,
 ) -> Vec<(DownloadableFile, String)> {
+    let Listing {
+        wanted,
+        keep,
+        size_is_length,
+    } = listing;
     let named: Vec<&str> = files
         .iter()
         .filter_map(|file| file.file_name.as_deref())
@@ -534,7 +573,8 @@ fn downloadable(
                     server_name: server_name.to_owned(),
                     url,
                     origin,
-                    size: file.size,
+                    size: file.size.filter(|_| size_is_length),
+                    declared_size: file.size.filter(|_| !size_is_length),
                 },
                 name,
             )),
@@ -676,6 +716,7 @@ fn plan(
             let (bytes, sha256) = digest_file(&path)?;
             if bytes == entry.size && sha256 == entry.sha256 {
                 return Ok(Plan::Done(Done {
+                    declared_size: file.declared_size,
                     server_name: file.server_name,
                     path,
                     bytes,
@@ -692,6 +733,7 @@ fn plan(
                 let (bytes, sha256) = digest_file(&path)?;
                 if file.size.is_none_or(|size| size == bytes) {
                     return Ok(Plan::Done(Done {
+                        declared_size: file.declared_size,
                         server_name: file.server_name,
                         path,
                         bytes,
@@ -794,9 +836,13 @@ fn finish(
                     "status": done.status.as_str(),
                 });
                 entry[path_key] = json!(done.path.to_string_lossy());
+                if let Some(declared) = done.declared_size {
+                    entry["declaredSize"] = json!(declared);
+                }
                 entry
             })
             .collect();
+        let declared = done.iter().any(|done| done.declared_size.is_some());
         let mut output = session.output.clone();
         if exit_code != 0 {
             // Exit 4 prints the whole envelope, so that the outcome has
@@ -806,6 +852,9 @@ fn finish(
         let mut document =
             output.untrusted_json_value(Value::Array(results), count, &session.env.redactor)?;
         if let Value::Object(object) = &mut document {
+            if declared {
+                object.insert("notes".into(), json!([DECLARED_SIZE_NOTE]));
+            }
             if !reasons.is_empty() {
                 object.insert(
                     "outcome".into(),
@@ -835,6 +884,9 @@ fn finish(
         })
         .collect();
     write_rows(&mut session.env.stdout, session.output, COLUMNS, &rows)?;
+    if done.iter().any(|done| done.declared_size.is_some()) {
+        let _ = writeln!(session.env.stderr, "notice: {DECLARED_SIZE_NOTE}");
+    }
     for reason in &reasons {
         let _ = writeln!(
             session.env.stderr,

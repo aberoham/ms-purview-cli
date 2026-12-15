@@ -1741,3 +1741,203 @@ async fn a_case_and_operation_must_be_ids() {
     .await;
     assert_eq!(run.code, 1);
 }
+
+/// An add to a review set's report, as the field's were shaped (Observed,
+/// PR 10.2): items files named `Items_N-<date>.csv`, numbered so that a
+/// text sort would read them the wrong way round, with Locations,
+/// Settings and Summary files. The rows and the Settings are synthetic.
+fn add_report(dir: &Path) -> PathBuf {
+    let file = |rows: &[(&str, u32)]| {
+        let mut text = format!("\u{feff}{HEADER}\n");
+        for (id, loc) in rows {
+            text.push_str(&row(
+                id,
+                "",
+                "IPM.Note",
+                "2026-07-02 08:00:00Z",
+                "Alex <alex@contoso.example>",
+                "Orders",
+                "",
+                *loc,
+            ));
+        }
+        text
+    };
+    zip_of(
+        dir,
+        &[
+            (
+                "Items_10-2026-07-04.csv",
+                file(&[("<m3@contoso.example>", 1)]),
+            ),
+            (
+                "Items_1-2026-07-04.csv",
+                file(&[("<m1@contoso.example>", 1), ("<m1@contoso.example>", 2)]),
+            ),
+            (
+                "Items_2-2026-07-04.CSV",
+                file(&[("<m2@contoso.example>", 3)]),
+            ),
+            (
+                "Locations-2026-07-04.csv",
+                format!(
+                    "\u{feff}{LOCATIONS}Exchange,Mailbox,alex@contoso.example,1,Mailbox,\
+                     PrimaryMailBox,3,2048,Succeeded,,q\n"
+                ),
+            ),
+            (
+                "Settings-2026-07-04.csv",
+                "\u{feff}\"Setting Name\",\"Value\",\"Description\"\nSample,on,x\n".to_owned(),
+            ),
+            (
+                "Summary-2026-07-04.csv",
+                "\u{feff}LocationCount,1,x\n".to_owned(),
+            ),
+        ],
+    )
+}
+
+/// `Items_N-*.csv` files are an item report's too, read in order of `N`,
+/// from the zip and from a folder of its files alike, and the other
+/// readers read the add's other files.
+#[tokio::test]
+async fn an_adds_report_is_read_as_an_item_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = add_report(dir.path());
+    let rows = run(
+        dir.path(),
+        &["parse", "items", zip.to_str().unwrap(), "--all-rows"],
+    )
+    .await;
+    assert_eq!(rows.code, 0, "{}", rows.stderr);
+    let keys: Vec<Value> = rows
+        .lines()
+        .iter()
+        .map(|line| line["key"].clone())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "<m1@contoso.example>",
+            "<m1@contoso.example>",
+            "<m2@contoso.example>",
+            "<m3@contoso.example>"
+        ]
+    );
+    let unique = run(dir.path(), &["parse", "items", zip.to_str().unwrap()]).await;
+    assert_eq!(unique.code, 0, "{}", unique.stderr);
+    assert_eq!(unique.lines()[0]["copies"], 2);
+    let summary = run(
+        dir.path(),
+        &["--json", "parse", "summary", zip.to_str().unwrap()],
+    )
+    .await;
+    assert_eq!(summary.code, 0, "{}", summary.stdout);
+    let results = &summary.document.as_ref().unwrap()["results"];
+    assert_eq!(results["settings"][0]["name"], "Sample", "{results}");
+    let folder = unzipped(&zip);
+    let (zip, folder) = (zip.to_str().unwrap(), folder.to_str().unwrap());
+    for args in [
+        &["parse", "items", "--all-rows"][..],
+        &["--json", "parse", "items"],
+        &["--json", "parse", "profile"],
+        &["--json", "parse", "locations"],
+        &["--json", "parse", "failures"],
+        &["--json", "parse", "summary"],
+    ] {
+        let mut from_zip = args.to_vec();
+        from_zip.push(zip);
+        let mut from_folder = args.to_vec();
+        from_folder.push(folder);
+        let (a, b) = (
+            run(dir.path(), &from_zip).await,
+            run(dir.path(), &from_folder).await,
+        );
+        assert_eq!(a.code, 0, "{args:?}: {} {}", a.stdout, a.stderr);
+        assert_eq!(b.code, a.code, "{args:?}: {}", b.stderr);
+        assert_eq!(b.stdout, a.stdout, "{args:?}");
+        assert_eq!(b.stderr, a.stderr, "{args:?}");
+    }
+}
+
+/// Two items files of one `N`, in either form or both, leave the order of
+/// the rows unknown: the zip is refused with fixed text that names no
+/// file. Different numbers in the two forms are read.
+#[tokio::test]
+async fn two_items_files_of_one_number_are_refused() {
+    let body = format!(
+        "\u{feff}{HEADER}\n{}",
+        row(
+            "<m1@contoso.example>",
+            "",
+            "IPM.Note",
+            "2026-07-02 08:00:00Z",
+            "Alex <alex@contoso.example>",
+            "Orders",
+            "",
+            1
+        )
+    );
+    let canary = "CANARYfabrikam";
+    for (names, refused) in [
+        (
+            [
+                "Items_1_2026.csv".to_owned(),
+                format!("Items_1-{canary}.csv"),
+            ],
+            true,
+        ),
+        (
+            [
+                "Items_1-2026.csv".to_owned(),
+                format!("Items_01-{canary}.csv"),
+            ],
+            true,
+        ),
+        (
+            [
+                "Items_1_2026.csv".to_owned(),
+                format!("Items_1_{canary}.csv"),
+            ],
+            true,
+        ),
+        (
+            [
+                "Items_1_2026.csv".to_owned(),
+                format!("Items_2-{canary}.csv"),
+            ],
+            false,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = zip_of(
+            dir.path(),
+            &[(&names[0], body.clone()), (&names[1], body.clone())],
+        );
+        let zip = zip.to_str().unwrap();
+        for args in [
+            &["--json", "parse", "items"][..],
+            &["--json", "parse", "profile"],
+        ] {
+            let mut args = args.to_vec();
+            args.push(zip);
+            let run = run(dir.path(), &args).await;
+            if !refused {
+                assert_eq!(run.code, 0, "{names:?}: {}", run.stdout);
+                continue;
+            }
+            assert_eq!(run.code, 1, "{names:?}: {}", run.stdout);
+            let error = &run.document.as_ref().unwrap()["error"];
+            assert_eq!(error["code"], "NotAReportZip");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("the zip has two items files of one number N"),
+                "{error}"
+            );
+            assert!(!run.stdout.contains(canary) && !run.stderr.contains(canary));
+            assert!(!run.stdout.contains("2026.csv"), "{}", run.stdout);
+        }
+    }
+}

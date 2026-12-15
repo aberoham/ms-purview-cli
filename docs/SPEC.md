@@ -1321,7 +1321,9 @@ again, unless `--overwrite` is given. A URL cannot be passed on the command line
 #### `purview parse <subcommand> <zip>` (local)
 
 No sign-in. The kind of zip is detected from its entry names: `Statistics-*.csv` means an
-estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
+estimate, an items file (`Items_N_*.csv`, or `Items_N-*.csv` as an add to a review set's
+report names them, Observed, PR 10.2) without an `Items.*.zip` sibling means an item
+report.
 
 - `parse locations <zip> [--top N] [--with-hits] [--subtype primary|archive|system]`: sorted
   by `Count` descending, ties broken by `Location` ascending, then `LocationSubType`.
@@ -1438,9 +1440,12 @@ estimate, `Items_N_*.csv` without an `Items.*.zip` sibling means an item report.
     absent, so it matches no pattern.
   - Items are aggregated by key kind and key, so that an Internet message ID and an
     Immutable ID with the same text stay two items.
-  - An `Items_N_*.csv` name has ASCII digits for `N` and `.csv` in any ASCII case; `Kind`
-    and the reader share that rule, and a zip is an estimate only with a
-    `Statistics-*.csv`.
+  - An items file's name is `Items_N_*.csv` or `Items_N-*.csv` (an add to a review set's
+    report, Observed, PR 10.2), with ASCII digits for `N` and `.csv` in any ASCII case;
+    `Kind` and the reader share that rule, and a zip is an estimate only with a
+    `Statistics-*.csv`. Two items files of one `N` (leading zeros ignored), in either form
+    or both, are refused with `NotAReportZip` and fixed text that names no file, since
+    nothing says which file's rows come first.
   - The stderr summary has counts and column names only: rows, files, rows matched, unique
     items, those keyed by hash, rows with an unreadable `Date`, and missing columns.
   - `--wrap-untrusted` wraps `title`, `key` and `senderDomain` too (with `sender`, `class`
@@ -1532,7 +1537,7 @@ Settled in PR 4.2:
   when the zip is opened.
 - An item entry is `Exchange/Items/` and 32 hexadecimal digits, `.msg`, as written; other
   entries, such as directories, are counted and skipped. A zip given as an items zip that
-  holds `Items_N_*.csv`, `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv` (in any ASCII case; `N` is
+  holds `Items_N_*.csv` or `Items_N-*.csv`, `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv` (in any ASCII case; `N` is
   digits), or a
   `.zip`, is refused: it is a report, an estimate or a whole export package.
 - Neither `export index` nor `export read` reads PST, and each refuses a PST export's
@@ -2902,15 +2907,18 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   that it is not the file's length; every other action's files are still compared with
   the `size` Graph gives. The add's report file was a zip by name
   (`Reports-…-AddToReview-….zip`, Observed, PR 10.2), and held Items, Locations, Settings
-  and Summary files as an item report does, but its items files are named
-  `Items_1-<date>.csv` (and `Items_2-…`), not `Items_N_*.csv`, so `parse items` refuses
-  it (Observed, PR 10.2). Without the comparison with Graph's `size`, the tool's download
+  and Summary files as an item report does, its items files having the item report's
+  columns, `Item class` and an id column among them, but named `Items_1-<date>.csv`
+  (and `Items_2-…`), not `Items_N_*.csv` (Observed, PR 10.2). The report reader takes
+  both names, so `parse` reads the add's report when given its path, as a zip or a
+  folder of its files. Without the comparison with Graph's `size`, the tool's download
   of both add report files passed the `Content-Length` check, the zip central-directory
   check and the size limits (Observed, PR 10.2). `collection` stays `unchecked`; no report parser is applied to these
   files. `operation get --check`
   uses the same rule, and `manifest.json` records the files with the operation's action,
   so that `parse`, `case record` and the PR 4.1 report lookup, whose rule names only
-  `estimate`, `report` and `export`, never take one as a search's report.
+  `estimate`, `report` and `export`, never take one as a search's report: `parse` on a
+  case id and an add's operation id stays `ReportNotDownloaded`.
 - **Unclear outcome.** As for `report`, when the `POST` itself has no clear answer
   (`WriteOutcomeUnknown`): candidates by `createdBy` and time (`started_since`, from five
   minutes before the end of the recheck) over `addToReviewSet` operations, each read and
@@ -3573,8 +3581,9 @@ second is designed (section 4.12, question 2, not built): a deflated `.pst` is
 decompressed into a temporary file under these limits, with the built-in cap on one `.pst`
 in place of the per-entry byte limit. Report
 zips are recognised by `Locations-*.csv`,
-`Statistics-*.csv`, `Summary-*.csv`, `Settings-*.csv` and `Items_(\d+)_.*\.csv`. Items files
-are read in numeric order of N. A large report was split into several items files of about
+`Statistics-*.csv`, `Summary-*.csv`, `Settings-*.csv` and `Items_(\d+)[_-].*\.csv` (the `-`
+form an add to a review set's report uses, Observed, PR 10.2). Items files are read in
+numeric order of N; two of one N are refused. A large report was split into several items files of about
 200 MB each (Observed). Zip64 and the compression methods used by real exports are recorded
 in PR 4.1 (one small export: items stored, report deflated, Zip64 end records, and 296
 bytes after the items part's end record; `docs/api-notes.md`); the `zip` crate's `deflate`
@@ -7448,9 +7457,10 @@ and the tests below. Its live acceptance check ran in field use of the tool buil
   meeting, and none only in the add without it (Observed, by item id). So
   `messageConversationExpansion` gives Teams context, and `--teams-context` stays.
 
-Open: an add's items files are named `Items_1-<date>.csv`, not `Items_N_*.csv`, so
-`parse items` refuses its report (Observed); the readers never read an add's files by
-design, and no PR is assigned to read them.
+Settled after PR 10.2: an add's items files are named `Items_1-<date>.csv`, not
+`Items_N_*.csv` (Observed), and the report reader now takes `Items_N-*.csv` too, so
+`parse` reads an add's report given by its path. Found by ids, an add's files are still
+never read as a search's report.
 - Scope: `WriteRoute::CreateReviewSet` and `AddToReviewSet`, their typed plans,
   `WriteRoute` losing `Copy` and `ALL` becoming `all()` (`ReviewSetId` holds a `String`,
   as `HoldId` does) and `decide`'s prompt text made a parameter of the plan, each only if
@@ -7499,7 +7509,8 @@ design, and no PR is assigned to read them.
   canary text in the review set's and search's names, the query and a named source's
   address and URL in the plan under `--wrap-untrusted`, none in a plain string line;
   candidates listed by id, status and date only; the Teams context flags
-  required; `parse` and `case record` never reading an add's file as a search's report.
+  required; `parse` and `case record` never reading an add's file as a search's report
+  by ids, while `parse` reads it by its path.
 - Gate: PR 10.0 had to show, for an add, a `202` whose `Location` header passes section
   4.4's rule, and a read of the operation. Both were observed (`docs/api-notes.md`, "PR
   10.0 (partial)"); the notes did not record the route of that read, and the acceptance

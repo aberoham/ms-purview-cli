@@ -3118,7 +3118,9 @@ Local command; see
 .Sx PARSE INPUTS .
 Read the
 .Pa Items_N_*.csv
-files of an item report in numeric order of
+files of an item report, or the
+.Pa Items_N-*.csv
+files of an add to a review set's report, in numeric order of
 .Ar N ,
 deduplicate copies across mailboxes
 .Pq by Internet message ID, else Immutable ID, else SHA-256 of five fields ,
@@ -3778,6 +3780,12 @@ while the folder is read fails with
 The output matches that of a zip containing the same files.
 If two files of one kind are present, a warning is printed and the first by
 name is read.
+Two items files of one
+.Ar N
+fail with
+.Li NotAReportZip .
+An add to a review set's report is read only when given as
+.Ar ZIP .
 .Pp
 When given
 .Ar CASE OP ,

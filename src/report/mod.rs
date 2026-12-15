@@ -24,7 +24,8 @@ use summary::{Setting, SummaryFile};
 pub enum Kind {
     /// It has `Statistics-*.csv`.
     Estimate,
-    /// It has `Items_N_*.csv` and no `Items.*.zip`.
+    /// It has an items file (`Items_N_*.csv` or `Items_N-*.csv`) and no
+    /// `Items.*.zip`.
     ItemReport,
     /// Neither.
     Other,
@@ -64,13 +65,16 @@ fn is_csv(name: &str) -> bool {
     bytes.len() > 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".csv")
 }
 
-/// The `N` of an `Items_N_*.csv` file name, as written: ASCII digits only,
-/// and `.csv` in any ASCII case. The one rule for which files are an item
-/// report's, shared by `Kind` and the item reader.
+/// The `N` of an items file name, as written: `Items_N_*.csv`, as an item
+/// report names them, or `Items_N-*.csv`, as an add to a review set's
+/// report does (Observed, PR 10.2); ASCII digits only, and `.csv` in any
+/// ASCII case. The one rule for which files are an item report's, shared
+/// by `Kind` and the item reader.
 pub(crate) fn items_file_number(name: &str) -> Option<&str> {
     let rest = name.strip_prefix("Items_")?;
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    (digits > 0 && rest[digits..].starts_with('_') && is_csv(name)).then(|| &rest[..digits])
+    let separated = rest[digits..].starts_with('_') || rest[digits..].starts_with('-');
+    (digits > 0 && separated && is_csv(name)).then(|| &rest[..digits])
 }
 
 /// The limits for reading report files, from `config.json`'s `limits`.
@@ -340,6 +344,15 @@ mod tests {
             Kind::Other
         );
         assert_eq!(items_file_number("Items__x.csv"), None);
+        assert_eq!(items_file_number("Items_1-2026.csv"), Some("1"));
+        assert_eq!(items_file_number("Items_1-2026.CSV"), Some("1"));
+        assert_eq!(items_file_number("Items_-2026.csv"), None);
+        assert_eq!(items_file_number("Items_1.csv"), None);
+        assert_eq!(items_file_number("Items_1+2026.csv"), None);
+        assert_eq!(
+            Kind::of(&names(&["Items_1-2026.csv", "Settings-2026.csv"])),
+            Kind::ItemReport
+        );
         assert_eq!(
             Kind::of(&names(&["Items_0_2026.csv", "Items.1.001.x.zip"])),
             Kind::Other

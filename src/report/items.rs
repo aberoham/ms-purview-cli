@@ -606,12 +606,18 @@ fn read_source(
 ) -> Result<Tally> {
     if Kind::of(zip.names()) != Kind::ItemReport {
         return Err(PurviewError::NotAReportZip(format!(
-            "the {noun} has no Items_N_*.csv, or is an export package, so it is not an item \
-             report {noun}"
+            "the {noun} has no Items_N_*.csv or Items_N-*.csv, or is an export package, so it \
+             is not an item report {noun}"
         )));
     }
+    let files = item_files(zip.names()).ok_or_else(|| {
+        PurviewError::NotAReportZip(format!(
+            "the {noun} has two items files of one number N (Items_N_*.csv or \
+             Items_N-*.csv), so the order of its rows is not known"
+        ))
+    })?;
     let mut tally = Tally::default();
-    for index in item_files(zip.names()) {
+    for index in files {
         zip.read_entry(index, |reader| {
             read_file(reader, limits, filters, &mut tally, &mut each)
         })?;
@@ -678,22 +684,26 @@ fn read_file(
     Ok(())
 }
 
-/// The indexes of the `Items_N_*.csv` entries, by `N` as a number, then by
-/// name.
-fn item_files(names: &[String]) -> Vec<usize> {
+/// The indexes of the items entries (`Items_N_*.csv` or `Items_N-*.csv`),
+/// by `N` as a number; `None` when two have one `N`, in either form, since
+/// nothing then says which file's rows come first.
+fn item_files(names: &[String]) -> Option<Vec<usize>> {
     // By the number's digits without leading zeros: shorter is smaller,
     // and digits of one length compare as text, at any length.
-    let mut files: Vec<(usize, &str, &str, usize)> = names
+    let mut files: Vec<(usize, &str, usize)> = names
         .iter()
         .enumerate()
         .filter_map(|(index, name)| {
             let base = name.rsplit('/').next().unwrap_or(name);
             let digits = super::items_file_number(base)?.trim_start_matches('0');
-            Some((digits.len(), digits, base, index))
+            Some((digits.len(), digits, index))
         })
         .collect();
     files.sort();
-    files.into_iter().map(|(_, _, _, index)| index).collect()
+    if files.windows(2).any(|pair| pair[0].1 == pair[1].1) {
+        return None;
+    }
+    Some(files.into_iter().map(|(_, _, index)| index).collect())
 }
 
 /// One unique item: the first row's fields, the rows counted, and the
@@ -1256,6 +1266,22 @@ mod tests {
         .iter()
         .map(|name| (*name).to_owned())
         .collect();
-        assert_eq!(item_files(&names), vec![3, 2, 7, 0, 6, 5]);
+        assert_eq!(item_files(&names), Some(vec![3, 2, 7, 0, 6, 5]));
+    }
+
+    #[test]
+    fn item_files_of_an_add_are_ordered_and_repeats_refused() {
+        let of = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+            item_files(&names)
+        };
+        assert_eq!(
+            of(&["Items_10-2026.csv", "Items_2-2026.CSV", "Items_1_2026.csv"]),
+            Some(vec![2, 1, 0])
+        );
+        assert_eq!(of(&["Items_1-a.csv", "Items_1_a.csv"]), None);
+        assert_eq!(of(&["Items_1-a.csv", "Items_1-b.csv"]), None);
+        assert_eq!(of(&["Items_1_a.csv", "x/Items_01_b.csv"]), None);
+        assert_eq!(of(&["Items_1-a.csv", "Items_1.csv"]), Some(vec![0]));
     }
 }

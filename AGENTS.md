@@ -670,7 +670,9 @@ run with `python3`.
   budget, `RecordTooLarge`), `estimate.rs` (Locations, Statistics errors,
   their union as failed locations, `Collection`), `summary.rs` (Summary
   groups split at blank lines outside quotes, known keys, Settings),
-  `items.rs` (the `Items_N_*.csv` files in order of `N`, read a byte
+  `items.rs` (the `Items_N_*.csv` files, and the `Items_N-*.csv` of an
+  add to a review set's report, in order of `N`, two of one `N` refused
+  as `NotAReportZip` with fixed text, read a byte
   record at a time; the key by Internet message ID, Immutable ID or a
   SHA-256 of five fields; `Filters`; `Dedup`, with copies, interned
   distinct `Location ID`s and `TooManyUnique`; `Tally::absorb` and
@@ -963,8 +965,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   recheck refusals, the operation check with the `"0"` echo, the stopped
   runs, `operation get --check` on an add, `download` of an add's file
   shorter than its `size`, cut off, or with no Content-Length,
-  reconciliation, the wrapping, and `parse` and `case record` leaving an
-  add's file alone); `tests/records.rs` runs `case record` with a data directory holding
+  reconciliation, the wrapping, `parse` and `case record` leaving an
+  add's file alone when found by ids, and `parse items` reading it by its
+  path); `tests/records.rs` runs `case record` with a data directory holding
   a hand-written `manifest.json` and an estimate zip built in the test; `tests/actions.rs` runs `estimate` and `operation get
   --check` against the mock Graph and a mock download origin (flows 3, 4
   and 5); `tests/reports.rs` runs `report` the same way, and

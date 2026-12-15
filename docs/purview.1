@@ -5017,7 +5017,8 @@ Exit 4 reason: an operation listed a file with no name, no
 or a disallowed host; inspect with
 .Cm operation get Fl -json .
 As an exit 1 error: the operation's action and type disagree about
-whether it is an add to a review set, so nothing was downloaded.
+whether it is an add to a review set, or an add's type is missing or
+unknown, so nothing was downloaded.
 .It Li ForeignOrigin
 Microsoft Graph returned a paging or follow-up URL outside
 .Li https://graph.microsoft.com:443/v1.0/ ;

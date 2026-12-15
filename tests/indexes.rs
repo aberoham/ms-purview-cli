@@ -1035,3 +1035,31 @@ async fn the_pst_refusal_names_every_msg_reader_and_export_create_format_msg() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_uncompared_recovered_entry_does_not_name_the_part() {
+    // Recorded by an earlier release without a check against the server.
+    let dir = tempfile::tempdir().unwrap();
+    let saved = items_zip(dir.path(), "saved.zip", &[1]);
+    let size = std::fs::metadata(&saved).unwrap().len();
+    manifest(dir.path(), "saved.zip", PART, size);
+    let path_of = dir.path().join("manifest.json");
+    let mut recorded: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path_of).unwrap()).unwrap();
+    recorded["files"][0]["recovered"] = serde_json::json!(true);
+    std::fs::write(&path_of, recorded.to_string()).unwrap();
+    let run = run(dir.path(), &["export", "index", path(&saved)]).await;
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.records()[0]["part"], "saved.zip");
+    assert!(
+        run.stderr
+            .contains("was recovered by an earlier release without a check against the server"),
+        "{}",
+        run.stderr
+    );
+    // Compared, it names the part.
+    recorded["files"][0]["compared"] = serde_json::json!(true);
+    std::fs::write(&path_of, recorded.to_string()).unwrap();
+    let run = self::run(dir.path(), &["export", "index", path(&saved)]).await;
+    assert_eq!(run.records()[0]["part"], PART);
+}

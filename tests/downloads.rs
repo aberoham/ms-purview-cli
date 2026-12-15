@@ -1951,10 +1951,8 @@ async fn an_entry_of_another_action_whose_file_differs_from_the_server_s_is_refu
     assert_eq!(run.json()["error"]["code"], "TargetExists");
     assert_eq!(Setup::requests(&setup.alpha).await.len(), 1);
     assert_eq!(std::fs::read(setup.target_dir().join(NAME)).unwrap(), body);
-    assert_eq!(
-        manifest(&setup.target_dir())["files"][0]["action"],
-        "report"
-    );
+    // The entry the comparison disproved no longer reaches the file.
+    assert_eq!(manifest(&setup.target_dir())["files"], json!([]));
 }
 
 #[tokio::test]
@@ -1990,7 +1988,21 @@ async fn an_operation_whose_action_and_type_disagree_about_an_add_is_refused() {
     add_as_estimate["@odata.type"] = json!(add_type);
     let mut add_without_action = add_as_estimate.clone();
     add_without_action.as_object_mut().unwrap().remove("action");
-    for mut record in [estimate_as_add, add_as_estimate, add_without_action] {
+    // An add whose type is not one the tool knows, or is missing.
+    let mut add_of_unknown_type = estimate_as_add.clone();
+    add_of_unknown_type["@odata.type"] = json!("#microsoft.graph.security.somethingElse");
+    let mut add_without_type = estimate_as_add.clone();
+    add_without_type
+        .as_object_mut()
+        .unwrap()
+        .remove("@odata.type");
+    for mut record in [
+        estimate_as_add,
+        add_as_estimate,
+        add_without_action,
+        add_of_unknown_type,
+        add_without_type,
+    ] {
         let setup = Setup::new().await;
         record["reportFileMetadata"] = json!([file(NAME, 0, &setup.file_url())]);
         mount_record(&setup, record.clone()).await;
@@ -2132,4 +2144,26 @@ async fn a_refused_comparison_keeps_the_files_recovered_before_it() {
         std::fs::read(setup.target_dir().join("Second.zip")).unwrap(),
         other
     );
+}
+
+#[tokio::test]
+async fn ctrl_c_during_the_hash_of_the_file_found_records_nothing() {
+    let setup = Setup::new().await;
+    let body = zip_bytes("same\n");
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    setup.serve(body.clone()).await;
+    plant(&setup, &body);
+    let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+    let fired = interrupt.clone();
+    let run = setup
+        .run_with(&["--json", "download", CASE, OP], |env| {
+            env.interrupt = interrupt.clone();
+            env.download_faults.before_compare_hash = Some(Arc::new(move |_: &Path| fired.fire()));
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 130, "{}", run.stdout());
+    assert_eq!(run.json()["count"], 0);
+    assert_eq!(entries(&setup.target_dir()), [NAME]);
 }

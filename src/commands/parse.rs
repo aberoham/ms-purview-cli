@@ -139,6 +139,7 @@ pub fn downloaded(root: &Path, case: &Path, op: &str, limits: ReportLimits) -> R
     let (case, op) = (case.to_string(), op.to_string());
     let mut found: Vec<(PathBuf, EvidenceOf)> = Vec::new();
     let mut changed = false;
+    let mut uncompared = false;
     for entry in &manifest.files {
         if !entry.case_id.eq_ignore_ascii_case(&case)
             || !entry.operation_id.eq_ignore_ascii_case(&op)
@@ -154,6 +155,13 @@ pub fn downloaded(root: &Path, case: &Path, op: &str, limits: ReportLimits) -> R
             _ => continue,
         };
         if entry.server_file_name.is_empty() || !keep.allows(&entry.server_file_name) {
+            continue;
+        }
+        // A recovery an earlier release recorded without comparing the
+        // file with the server's is not evidence, as `download` does not
+        // reuse it either.
+        if entry.recovered && !entry.compared {
+            uncompared = true;
             continue;
         }
         // A manifest names files of its own directory only.
@@ -184,6 +192,10 @@ pub fn downloaded(root: &Path, case: &Path, op: &str, limits: ReportLimits) -> R
         0 if changed => Err(refused(
             "the downloaded report is not the size its manifest records; move it aside and \
              download it again with 'purview operation get <case> <op> --check'",
+        )),
+        0 if uncompared => Err(refused(
+            "the downloaded report was recorded by an earlier release without a check against \
+             the server; check it with 'purview operation get <case> <op> --check'",
         )),
         0 => Err(missing("no report of this operation is downloaded")),
         1 => Ok(found.remove(0).0),

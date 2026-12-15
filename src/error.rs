@@ -218,7 +218,7 @@ pub enum PurviewError {
     /// local name is made from the tenant's.
     #[error(
         "file {file} of the {of} to download already exists in the download directory and is \
-         not a verified download of it; pass --overwrite to replace it"
+         not a verified download of it; pass --overwrite to replace it with the server's file"
     )]
     TargetExists { file: usize, of: usize },
 
@@ -244,7 +244,7 @@ pub enum PurviewError {
     #[error(
         "file {file} of the {of} to download was downloaded and verified, but manifest.json could \
          not be updated ({reason}); the next download in that directory checks it against the \
-         server and records it"
+         server and records it, and if that check refuses, --overwrite downloads it again"
     )]
     ManifestWriteFailed {
         file: usize,

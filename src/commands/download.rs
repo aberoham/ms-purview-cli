@@ -234,11 +234,11 @@ pub async fn fetch(
     let detail = record.detail();
     let export_detail = matches!(detail, Some(OperationDetail::SearchExport(_)));
     // An add's `size` is not its file's length (Observed, PR 10.2), so an
-    // operation whose action and type disagree about being an add cannot
-    // say how its files are to be checked. Its type gives its files, so
-    // with no type there is nothing to download and nothing to refuse.
+    // operation whose action and type disagree about being an add, or an
+    // add whose type is missing or not recognised, cannot say how its
+    // files are to be checked.
     let add_detail = matches!(detail, Some(OperationDetail::AddToReviewSet(_)));
-    if detail.is_some() && add_detail != super::review_set_write::is_add(record) {
+    if add_detail != super::review_set_write::is_add(record) {
         return Err(PurviewError::FileNotDownloadable(MIXED_ADD.to_owned()));
     }
     let files: Vec<FileRecord> = detail
@@ -406,10 +406,20 @@ pub async fn fetch(
                 break;
             }
             Err(error) => {
-                // The files already matched stay recorded, so that the next
-                // run does not download them again; the refusal is what the
-                // command reports, even if that write fails too.
-                if recovered {
+                // A file shown to differ from the server's loses any entry
+                // that reaches it, so that no reader takes it for this
+                // file. The files already matched stay recorded, so that
+                // the next run does not download them again. The refusal is
+                // what the command reports, even if that write fails too.
+                let mut dirty = recovered;
+                if error.metadata().0 == "TargetExists" {
+                    let stale = owners(&dir, &manifest, name);
+                    dirty |= !stale.is_empty();
+                    manifest
+                        .files
+                        .retain(|entry| !stale.contains(&entry.file_name));
+                }
+                if dirty {
                     let _ = save_manifest(&manifest, &dir, session, context, Saving::Recovered);
                 }
                 return Err(error);
@@ -609,9 +619,17 @@ async fn compare(
     if crate::config::is_link_like(&metadata) || !metadata.is_file() {
         return Err(target.exists());
     }
+    if let Some(hook) = &context.faults.before_compare_hash {
+        hook(&path);
+    }
     let (bytes, sha256) = digest_file(&path)?;
     if bytes != staged.bytes || sha256 != staged.sha256 {
         return Err(target.exists());
+    }
+    // A Ctrl-C during the hash of the file found ends the run here, before
+    // it is recorded. The listener stays ready once fired.
+    if download::fired(interrupted).await {
+        return Ok(None);
     }
     Ok(Some(Done {
         server_name: file.server_name.clone(),

@@ -1333,3 +1333,14 @@ search (each point Observed unless labelled otherwise):
 - A build with only the comparison with Graph's `size` removed downloaded both add report
   files in full: the `Content-Length` check, the zip central-directory check and the size
   limits passed, and the files were published.
+
+### Downloading a file twice
+
+In field use of the tool built from `main` (#188), from a case already closed: an
+estimate's report file and an add to a review set's report file were each downloaded
+twice in a row, and both downloads of each gave the same length and SHA-256 (Observed).
+`download` relies on this when it records a file found on disk only after a fresh
+download of it matches (`docs/SPEC.md` section 4.7, "Recovery"). Whether an export's
+parts and an item report's file are the same bytes on a second download is Not checked;
+if they were not, recovery would refuse with `TargetExists` and `--overwrite` would
+download the file again.

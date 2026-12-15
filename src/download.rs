@@ -550,6 +550,9 @@ pub struct DownloadFaults {
     /// Called with the final path when a file has been fetched, before its
     /// zip check.
     pub before_zip_check: Option<PathHook>,
+    /// Called with the path of a file found at a target, just before its
+    /// SHA-256 is read for the comparison with a fresh download.
+    pub before_compare_hash: Option<PathHook>,
     /// Makes every manifest write after a publication fail.
     pub manifest_write: bool,
     /// Makes publishing by hard link fail as on a file system without
@@ -563,6 +566,7 @@ impl std::fmt::Debug for DownloadFaults {
             .debug_struct("DownloadFaults")
             .field("before_publish", &self.before_publish.is_some())
             .field("before_zip_check", &self.before_zip_check.is_some())
+            .field("before_compare_hash", &self.before_compare_hash.is_some())
             .field("manifest_write", &self.manifest_write)
             .field("no_hard_links", &self.no_hard_links)
             .finish()
@@ -670,12 +674,7 @@ pub async fn stage(
     // A Ctrl-C during the sync or the zip check ends the run here, before
     // anything is published or recorded. The listener stays ready once
     // fired, so this one check sees it.
-    let interrupted_now = tokio::select! {
-        biased;
-        () = interrupted.as_mut() => true,
-        () = std::future::ready(()) => false,
-    };
-    if interrupted_now {
+    if fired(interrupted).await {
         drop(guard);
         return Ok(None);
     }
@@ -685,6 +684,15 @@ pub async fn stage(
         bytes: fetched.bytes,
         sha256: fetched.sha256,
     }))
+}
+
+/// Whether Ctrl-C has come, without waiting for it.
+pub async fn fired(interrupted: &mut Interrupted<'_>) -> bool {
+    tokio::select! {
+        biased;
+        () = interrupted.as_mut() => true,
+        () = std::future::ready(()) => false,
+    }
 }
 
 impl Staged {

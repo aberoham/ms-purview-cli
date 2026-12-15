@@ -1302,7 +1302,8 @@ again, unless `--overwrite` is given. A URL cannot be passed on the command line
   `action` and `@odata.type` disagree about being an add to a review set (one says add and
   the other does not, or the action is missing beside an add's type) is refused with
   `FileNotDownloadable` before anything is planned, because the two decide whether Graph's
-  `size` is the file's length.
+  `size` is the file's length. An add whose `@odata.type` is missing or not one the tool
+  knows is refused the same way.
 - A command holds an exclusive lock on the directory (`.purview-download.lock`) from
   reading the manifest to its last write, so two commands writing into one directory never
   lose each other's entries. A command waits up to 30 seconds for the lock, then fails.
@@ -3540,11 +3541,20 @@ the bytes the service sent.
   `TargetExists` with no request. Every other one is downloaded again into a temporary
   file, under the usual checks of steps 3 to 7, and the file found is recorded, with
   `recovered: true` and `compared: true`, only when the two have the same length and
-  SHA-256; otherwise the command refuses with `TargetExists`. The temporary file is
+  SHA-256; otherwise the command refuses with `TargetExists`, and `--overwrite` replaces
+  the file with the new download. This relies on a second download giving the same bytes:
+  Observed for an estimate's and an add's report file (`docs/api-notes.md`, "Downloading a
+  file twice"); Not checked for an export's parts and an item report's file, for which a
+  difference would make recovery refuse. The temporary file is
   removed either way, and the file found is never replaced without `--overwrite`. This
   holds for every action, adds included: local checks alone would let an unrelated zip of
   the same name and length, or any zip when the length is unknown, be recorded as the
-  server's file, and an export's `ItemsGate` would then trust its row counts.
+  server's file, and an export's `ItemsGate` would then trust its row counts. A comparison
+  that refuses also drops every entry that reached the file, so no reader takes it for
+  this file. `ItemsGate` counts the report parts by path, then reads each part's length
+  and SHA-256 again and treats the count as unknown when any part differs from what its
+  download or comparison verified. `parse` and `case record`, finding a report through the
+  manifest, skip a `recovered` entry without `compared: true` and say so.
 - **Status.** Only `200` is a whole file. The tool never asks for a range, so any other
   success, a `206 Partial Content` included, whose `Content-Length` describes a part, is
   refused.
@@ -3636,7 +3646,16 @@ it is. When the report is missing or changed, the message names `purview operati
 fetch an export's items parts too. The other refusals say what is wrong with the
 directory, or to give the path of the file to read. The manifest has no record of the operation's detail,
 so the lookup goes by the recorded action alone. The file's SHA-256 is not checked again;
-`operation get --check` does that.
+`operation get --check` does that. An entry marked `recovered: true` without
+`compared: true`, which an earlier release recorded without checking the file against the
+server (section 4.7, "Recovery"), is never the report: when no other entry is, the
+command refuses with `ReportNotDownloaded` naming `purview operation get <case> <op>
+--check`, which compares the file with a fresh download and records it again. `case
+record` reads the report this way, so such an operation is unmatched with its local
+report `unusable` and that command as `checkCommand`. `export index`, `export read`,
+`export attachment` and `export document` do not take an items part's name from such an
+entry either: the zip's own file name is its part name, with a warning on stderr, as for
+an entry of another size.
 
 **Several reports as one set.** `parse items` and `parse profile` take `--also <ZIP>`, any
 number of times: each names another item report of the case (a zip or a folder, by path

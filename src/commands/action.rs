@@ -1248,6 +1248,13 @@ pub(crate) fn export_count_notice(
     )
 }
 
+/// A report part as verified: its path, length and SHA-256.
+struct Verified<'a> {
+    path: &'a std::path::Path,
+    bytes: u64,
+    sha256: &'a str,
+}
+
 /// An export's counts, read before its items parts are downloaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ExportCount {
@@ -1308,16 +1315,42 @@ impl ExportCount {
             count.set_unknown("no report part was downloaded");
             return count;
         }
-        let mut paths = Vec::with_capacity(names.len());
+        let mut parts = Vec::with_capacity(names.len());
         for name in &names {
             let Some(report) = done.iter().find(|done| done.server_name == *name) else {
                 count.set_unknown("a report part was not downloaded");
                 return count;
             };
-            paths.push(report.path.as_path());
+            parts.push(Verified {
+                path: report.path.as_path(),
+                bytes: report.bytes,
+                sha256: &report.sha256,
+            });
         }
-        count.count_parts(&paths, limits, crate::report::items::DEFAULT_MAX_UNIQUE);
+        count.count_verified(&parts, limits, crate::report::items::DEFAULT_MAX_UNIQUE);
         count
+    }
+
+    /// Counts the report parts as `count_parts` does, then reads each
+    /// again and keeps the counts only when every part still has the
+    /// length and SHA-256 its download or comparison verified. The parts
+    /// are read by path, so a file replaced after it was verified could
+    /// otherwise lend its rows to the item limit.
+    fn count_verified(&mut self, parts: &[Verified<'_>], limits: ReportLimits, max_unique: usize) {
+        let paths: Vec<&std::path::Path> = parts.iter().map(|part| part.path).collect();
+        self.count_parts(&paths, limits, max_unique);
+        let unchanged = parts.iter().all(|part| {
+            crate::download::digest_file(part.path)
+                .is_ok_and(|(bytes, sha256)| bytes == part.bytes && sha256 == part.sha256)
+        });
+        if !unchanged {
+            *self = Self {
+                parts: self.parts,
+                bytes: self.bytes,
+                ..Self::default()
+            };
+            self.set_unknown("a report part changed after it was verified");
+        }
     }
 
     /// Both counts unknown, for `why`.
@@ -2121,6 +2154,32 @@ mod tests {
 
     fn limits() -> ReportLimits {
         ReportLimits::from_config(&Default::default()).unwrap()
+    }
+
+    #[test]
+    fn a_part_that_changed_after_it_was_verified_leaves_the_count_unknown() {
+        let part = report_part(&[("a", "IPM.Note"), ("b", "IPM.Note")]);
+        let (bytes, sha256) = crate::download::digest_file(part.path()).unwrap();
+        let verified = |sha256| Verified {
+            path: part.path(),
+            bytes,
+            sha256,
+        };
+        let mut count = ExportCount::default();
+        count.count_verified(&[verified(&sha256)], limits(), 10);
+        assert_eq!(count.items, Some(2));
+        let mut count = ExportCount {
+            parts: 1,
+            ..ExportCount::default()
+        };
+        count.count_verified(&[verified("00")], limits(), 10);
+        assert_eq!(count.items, None);
+        assert_eq!(count.unique, None);
+        assert_eq!(count.parts, 1);
+        assert_eq!(
+            count.why.as_deref(),
+            Some("a report part changed after it was verified")
+        );
     }
 
     #[test]

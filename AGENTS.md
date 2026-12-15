@@ -391,8 +391,9 @@ run with `python3`.
   `max_size`, checks the body against Content-Length and the zip check,
   and `download`'s JSON adds `declaredSize` and the note; every other
   action's files are still compared with Graph's `size`. An operation
-  whose action and type disagree about being an add is refused with
-  `FileNotDownloadable` (`MIXED_ADD`) before planning. After an
+  whose action and type disagree about being an add, or an add whose
+  type is missing or unknown, is refused with `FileNotDownloadable`
+  (`MIXED_ADD`) before planning. After an
   `--after-running` wait, the rest of the plan and the check after
   approval (`WriteCommand::recheck_or_stop`) listen for Ctrl-C, since
   tokio's handler stays installed, and stop with exit 130, nothing sent.
@@ -627,7 +628,8 @@ run with `python3`.
   written as one JSON Lines record (or one `--json` document), exit 4 when
   any item has an error, an item has no report row, or an `--entry` or
   `--immutable-id` matched nothing. Every zip is opened through
-  `export::index::Parts` (part names from `manifest.json`) and checked,
+  `export::index::Parts` (part names from `manifest.json`, never from an
+  uncompared `recovered` entry, which is a warning) and checked,
   and `--report` read whole through `export::index::read_report` under the
   built-in report limits, before anything is written. It is the pipeline
   of `docs/SPEC.md` section 4.11 under `std::thread::scope`, never tokio:
@@ -918,7 +920,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   trusted entry reaches and that passes the local checks: it downloads
   it again to a `.part` file and records the file found (`recovered`,
   `compared`) only when length and SHA-256 match, else `TargetExists`,
-  never replacing it. The comparisons all run before any new download.
+  never replacing it, and dropping every entry that reached it. A
+  Ctrl-C during the comparison's hash records nothing
+  (`download::fired`). The comparisons all run before any new download.
   `TargetExists` and `ManifestWriteFailed` name a file by its position
   among the files to download, never by its local name. It exits
   4 when a file cannot be downloaded or the operation did

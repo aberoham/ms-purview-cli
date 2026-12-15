@@ -274,6 +274,9 @@ pub(crate) struct Parts {
     seen: Vec<Identity>,
     unreadable: bool,
     mismatched: bool,
+    /// An entry recovered by an earlier release without a check against
+    /// the server's file was found, and not trusted.
+    uncompared: bool,
 }
 
 impl Parts {
@@ -320,6 +323,11 @@ impl Parts {
                     self.mismatched = true;
                     file_name
                 }
+                // `download` does not reuse such an entry either.
+                Some(entry) if entry.recovered && !entry.compared => {
+                    self.uncompared = true;
+                    file_name
+                }
                 Some(entry) => {
                     // Its operation's own files, as downloaded beside it:
                     // a part of PST files among them makes it a PST export.
@@ -358,6 +366,15 @@ impl Parts {
             warnings.push(
                 "a manifest.json entry for an items zip records another size than the file has; \
                  the zip's own file name is used as its part name"
+                    .into(),
+            );
+        }
+        if self.uncompared {
+            warnings.push(
+                "a manifest.json entry for an items zip was recovered by an earlier release \
+                 without a check against the server; the zip's own file name is used as its part \
+                 name, and 'purview operation get <case> <op> --check' or 'purview download' \
+                 checks it"
                     .into(),
             );
         }

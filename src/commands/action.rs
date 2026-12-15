@@ -1176,6 +1176,7 @@ fn merged(
     super::download::Fetched {
         done,
         reasons: second.reasons,
+        unverified: second.unverified,
         interrupted: second.interrupted,
     }
 }
@@ -1749,9 +1750,8 @@ impl ActionRun {
             let mut interrupted: crate::download::Interrupted<'_> = interrupt.wait();
             let mut fetched = if crate::download::fired(&mut interrupted).await {
                 super::download::Fetched {
-                    done: Vec::new(),
-                    reasons: Vec::new(),
                     interrupted: true,
+                    ..super::download::Fetched::default()
                 }
             } else {
                 fetch(

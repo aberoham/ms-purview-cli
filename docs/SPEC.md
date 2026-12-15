@@ -3573,7 +3573,8 @@ the bytes the service sent.
   and `operation get --check` also do), so a Ctrl-C
   after the report part is published, or during the count of a report part reused from
   an earlier run, stops `export create` with exit 130 before any items part is requested.
-  A Ctrl-C while planning reads a reused file stops the run before any request, and one
+  A Ctrl-C while planning reads a reused file stops the run before the next file is
+  planned or any request is made, so a later file's planning refusal cannot hide it, and one
   after the last poll, such as while every file is reused, still exits 130. A swap of a file
   and its restoration between the read and the hash is not detected: it needs a
   concurrent writer inside the operator's own data directory during the run. `parse` and `case record`, finding a report through the

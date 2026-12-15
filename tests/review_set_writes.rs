@@ -1463,8 +1463,7 @@ async fn operation_get_on_an_add_names_files_by_position_and_shows_the_creator()
         run.stderr()
     );
     assert!(
-        run.stderr()
-            .contains("notice: downloaded file 1 of the operation"),
+        run.stderr().contains("notice: downloaded file 1 of 1 "),
         "{}",
         run.stderr()
     );
@@ -1907,4 +1906,54 @@ async fn an_adds_unrecorded_file_is_recovered_only_when_a_new_download_matches_i
     assert_eq!(refused.json()["error"]["code"], "TargetExists");
     assert_eq!(setup.downloads().await.len(), 3);
     assert_eq!(std::fs::read(&path).unwrap(), other);
+}
+
+/// `operation get --check` on an add whose first file is on disk with no
+/// entry and whose comparison the server refuses: the listing keeps each
+/// file's own position, so the file downloaded is file 2 and file 1 is
+/// named unverified, as the warning names it.
+#[tokio::test]
+async fn an_adds_check_keeps_each_file_s_position_when_one_is_unverified() {
+    let setup = Setup::new().await;
+    let mut operation = setup.succeeded();
+    let expired = format!(
+        "http://{ALPHA}:{}/expired?downloadType=Report",
+        setup.alpha.address().port()
+    );
+    operation["reportFileMetadata"] = json!([
+        {"fileName": "first_report.zip", "size": DECLARED, "downloadUrl": expired},
+        {"fileName": "second_report.zip", "size": DECLARED, "downloadUrl": setup.file_url()},
+    ]);
+    setup.get(&operation_path(), operation).await;
+    setup.serve_file().await;
+    Mock::given(method("GET"))
+        .and(path("/expired"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&setup.alpha)
+        .await;
+    let dir = setup.data_root().join("cases").join(CASE).join(OP);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("first_report.zip"), report_file()).unwrap();
+    let run = setup
+        .harness
+        .run_with(&["operation", "get", CASE, OP, "--check"], |env, _| {
+            setup.configure(env)
+        })
+        .await;
+    let stderr = run.stderr();
+    assert!(stderr.contains("file 1 of 2 is unverified"), "{stderr}");
+    assert!(
+        stderr.contains("notice: downloaded file 2 of 2 "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("downloaded file 1 of"), "{stderr}");
+    let unverified = stderr.find("file 1 of 2 is unverified").unwrap();
+    let downloaded = stderr.find("downloaded file 2 of 2").unwrap();
+    assert!(unverified < downloaded, "{stderr}");
+    assert!(!stderr.contains("first_report"), "{stderr}");
+    assert_eq!(
+        std::fs::read(dir.join("first_report.zip")).unwrap(),
+        report_file()
+    );
+    assert_eq!(setup.downloads().await.len(), 2);
 }

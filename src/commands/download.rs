@@ -142,6 +142,10 @@ pub struct Done {
     /// For an add to a review set, the `size` Graph gave, which is not the
     /// file's length (`DownloadableFile::declared_size`).
     pub declared_size: Option<u64>,
+    /// The file's place among the files to download, from 1, and how many
+    /// there are: the numbering every message about it uses.
+    pub position: usize,
+    pub of: usize,
     status: Status,
 }
 
@@ -216,9 +220,8 @@ pub async fn run(
     // Polled once at once, so that it listens from here on.
     let fetched = if download::fired(&mut interrupted).await {
         Fetched {
-            done: Vec::new(),
-            reasons: Vec::new(),
             interrupted: true,
+            ..Fetched::default()
         }
     } else {
         fetch(session, case, &record, request, context, &mut interrupted).await?
@@ -241,11 +244,16 @@ pub async fn run(
 }
 
 /// What `fetch` wrote, and why the download is incomplete, if it is.
+#[derive(Default)]
 pub struct Fetched {
     pub done: Vec<Done>,
     /// Exit-4 reasons: the operation did not succeed, or a file cannot be
     /// downloaded.
     pub reasons: Vec<Value>,
+    /// Each file found at its target that the server's refusal left
+    /// unchecked (`Plan::Unverified`), as its position and the number of
+    /// files to download.
+    pub unverified: Vec<(usize, usize)>,
     /// Ctrl-C stopped it; the files already published are kept.
     pub interrupted: bool,
 }
@@ -323,9 +331,8 @@ pub async fn fetch(
             );
         }
         return Ok(Fetched {
-            done: Vec::new(),
             reasons,
-            interrupted: false,
+            ..Fetched::default()
         });
     }
     // A known size over the limit is refused before anything is written.
@@ -404,17 +411,19 @@ pub async fn fetch(
     let mut plans = Vec::new();
     for (index, (file, name)) in candidates.into_iter().enumerate() {
         plans.push(planner.plan(&manifest, index + 1, file, name)?);
-    }
-    // Planning reads every reused file whole; a Ctrl-C meanwhile stops the
-    // run here, before any request.
-    if download::fired(interrupted).await {
-        return Ok(stopped_with(plans, reasons));
+        // Planning reads every reused file whole; a Ctrl-C meanwhile stops
+        // the run before the next file is planned or any request is made,
+        // so a later file's refusal cannot hide it.
+        if download::fired(interrupted).await {
+            return Ok(stopped_with(plans, reasons, Vec::new()));
+        }
     }
     // Files found with no entry that can be trusted are compared with a
     // fresh download first, so that a refusal comes before any new file is
     // published.
     let mut unsaved = false;
     let mut stopped = false;
+    let mut unverified = Vec::new();
     for plan in &mut plans {
         let Plan::Compare {
             file,
@@ -457,6 +466,7 @@ pub async fn fetch(
                     reason["message"].as_str().unwrap_or_default()
                 );
                 reasons.push(reason);
+                unverified.push((*position, planner.of));
                 *plan = Plan::Unverified;
                 continue;
             }
@@ -490,7 +500,7 @@ pub async fn fetch(
     if stopped {
         // Ctrl-C during a comparison: the files already verified or
         // recovered are listed, and nothing new was published.
-        return Ok(stopped_with(plans, reasons));
+        return Ok(stopped_with(plans, reasons, unverified));
     }
     let mut done = Vec::new();
     for plan in plans {
@@ -536,6 +546,7 @@ pub async fn fetch(
             return Ok(Fetched {
                 done,
                 reasons,
+                unverified,
                 interrupted: true,
             });
         };
@@ -545,6 +556,8 @@ pub async fn fetch(
             bytes: staged.bytes,
             sha256: staged.sha256.clone(),
             declared_size: file.declared_size,
+            position,
+            of: planner.of,
             status: Status::Downloaded,
         };
         let recorded = entry(&ids, &finished, &session.env.clock.now(), Recovery::None);
@@ -588,13 +601,14 @@ pub async fn fetch(
     Ok(Fetched {
         done,
         reasons,
+        unverified,
         interrupted,
     })
 }
 
 /// What a run stopped by Ctrl-C before any fetch gives: the files already
 /// verified or recovered, and nothing new.
-fn stopped_with(plans: Vec<Plan>, reasons: Vec<Value>) -> Fetched {
+fn stopped_with(plans: Vec<Plan>, reasons: Vec<Value>, unverified: Vec<(usize, usize)>) -> Fetched {
     let done = plans
         .into_iter()
         .filter_map(|plan| match plan {
@@ -605,6 +619,7 @@ fn stopped_with(plans: Vec<Plan>, reasons: Vec<Value>) -> Fetched {
     Fetched {
         done,
         reasons,
+        unverified,
         interrupted: true,
     }
 }
@@ -714,6 +729,8 @@ async fn compare(
         bytes,
         sha256,
         declared_size: file.declared_size,
+        position: target.position,
+        of: target.of,
         status: Status::Recovered,
     }))
 }
@@ -1003,6 +1020,8 @@ impl Planner<'_> {
                     path,
                     bytes,
                     sha256,
+                    position,
+                    of: self.of,
                     status: Status::AlreadyDownloaded,
                 }));
             }

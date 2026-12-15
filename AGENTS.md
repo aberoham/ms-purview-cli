@@ -380,7 +380,8 @@ run with `python3`.
   review set or search. `operation get` on an add adds `reviewSetId`,
   `searchId` and `relationships` (`shown_relationships`), and `--check`
   downloads its files without reading them, naming each on stderr by
-  position, never by name; its human view shows `createdBy.user.id`.
+  the position `fetch` gave it (`Done::position`, `Fetched::unverified`
+  for a file left unverified, listed in its place), never by name; its human view shows `createdBy.user.id`.
   `download` on an add puts each path under `localPath` in JSON. Every
   fetch of an add's files (`commands::download::fetch`, `size_is_length`
   false only for the add action with add detail) builds each

@@ -2390,3 +2390,39 @@ async fn ctrl_c_after_the_last_file_is_published_exits_130() {
     assert_eq!(run.json()["count"], 1);
     assert_eq!(manifest(&setup.target_dir())["files"][0]["fileName"], NAME);
 }
+
+/// A Ctrl-C while a reused file is hashed, followed by a later file whose
+/// planning refuses, exits 130 rather than with the later refusal.
+#[tokio::test]
+async fn ctrl_c_while_planning_is_not_hidden_by_a_later_file_s_refusal() {
+    let setup = Setup::new().await;
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    recorded_then_changed(&setup, &zip_bytes("kept\n"), |_| {}).await;
+    setup.alpha.reset().await;
+    setup
+        .operation(
+            "succeeded",
+            json!([
+                file(NAME, 0, &setup.file_url()),
+                file("Second.zip", 0, &setup.url(&setup.alpha, ALPHA, "/second")),
+            ]),
+        )
+        .await;
+    // The second file's target is a directory, which planning refuses.
+    std::fs::create_dir(setup.target_dir().join("Second.zip")).unwrap();
+    let refused = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(refused.outcome.exit_code, 1, "{}", refused.stdout());
+    let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+    let fired = interrupt.clone();
+    let run = setup
+        .run_with(&["--json", "download", CASE, OP], |env| {
+            env.interrupt = interrupt.clone();
+            env.download_faults.before_reuse_hash = Some(Arc::new(move |_: &Path| fired.fire()));
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 130, "{}", run.stdout());
+    assert_eq!(run.json()["count"], 1);
+    assert!(Setup::requests(&setup.alpha).await.is_empty());
+}

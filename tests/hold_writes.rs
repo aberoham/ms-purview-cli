@@ -3359,3 +3359,81 @@ async fn hold_source_add_refuses_a_date_query_on_a_hold_with_a_site() {
     assert!(!message.contains("orders"), "{message}");
     assert!(writes(&harness).await.is_empty());
 }
+
+/// Site URLs whose path, as typed, holds a dot segment (plain or
+/// percent-encoded in any case) or a backslash, which URL parsing would
+/// resolve into another URL, such as `/sites/orders/sub/%2e%2e` into
+/// `/sites/orders`.
+fn dotted_sites() -> Vec<String> {
+    let mut sites = Vec::new();
+    for segment in [
+        ".", "..", "%2e", "%2E", "%2e%2e", "%2E%2E", "%2e%2E", ".%2e", "%2E.",
+    ] {
+        sites.push(format!("{SITE}/sub/{segment}"));
+        sites.push(format!("{SITE}/sub/{segment}/"));
+        sites.push(format!(
+            "https://contoso.sharepoint.example/sites/{segment}/orders"
+        ));
+    }
+    sites.push(format!("{SITE}\\sub\\.."));
+    sites
+}
+
+#[tokio::test]
+async fn a_site_with_a_dot_segment_is_refused_by_both_hold_commands_before_sign_in() {
+    for site in dotted_sites() {
+        for args in [
+            create(&["--site", &site, "--json", "--yes"]),
+            add_kind(&["--site", &site]),
+        ] {
+            let harness = signed_in().await;
+            let run = harness.run(&args).await;
+            assert_eq!(run.outcome.exit_code, 1, "{site}: {}", run.stdout());
+            let error = &run.json()["error"];
+            assert_eq!(error["code"], "SourceRefused", "{site}");
+            let message = error["message"].as_str().unwrap();
+            assert!(
+                message.contains("is not a site URL of the allowed form"),
+                "{message}"
+            );
+            assert!(message.contains("'..' path segment"), "{message}");
+            assert!(message.starts_with(if args[1] == "create" {
+                "--site #1"
+            } else {
+                "--site"
+            }));
+            assert!(
+                !message.contains("sharepoint") && !message.contains("sub"),
+                "{message}"
+            );
+            assert!(graph_requests(&harness).await.is_empty(), "{site}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_site_path_with_a_double_slash_is_no_root_in_both_hold_commands() {
+    // URL parsing keeps `//`, and the URL is sent as parsed, so the empty
+    // segment counts and the path is not a site's root.
+    for site in [
+        "https://contoso.sharepoint.example//sites/orders",
+        "https://contoso.sharepoint.example/sites//orders",
+    ] {
+        for (args, flag) in [
+            (create(&["--site", site, "--json", "--yes"]), "--site #1"),
+            (add_kind(&["--site", site]), "--site"),
+        ] {
+            let harness = signed_in().await;
+            let run = harness.run(&args).await;
+            assert_eq!(run.outcome.exit_code, 1, "{site}: {}", run.stdout());
+            let error = &run.json()["error"];
+            assert_eq!(error["code"], "SourceRefused", "{site}");
+            let message = error["message"].as_str().unwrap();
+            assert!(
+                message.starts_with(&format!("{flag} does not name a site's root")),
+                "{site}: {message}"
+            );
+            assert!(graph_requests(&harness).await.is_empty(), "{site}");
+        }
+    }
+}

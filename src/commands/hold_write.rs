@@ -270,7 +270,9 @@ fn site_root(url: &SiteUrl) -> bool {
     if lower.contains("%2f") || lower.contains("%5c") {
         return false;
     }
-    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    // One leading slash only: `//sites/<name>` keeps its empty segment
+    // and is refused, since the URL is sent with the double slash.
+    let segments: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
     match segments.as_slice() {
         [""] => true,
         [first, second] => {
@@ -1097,10 +1099,11 @@ impl WriteCommand for HoldCreate {
         Ok(Planned::Write(plan))
     }
 
-    /// The case, its hold names and the people again, after approval: the
-    /// case must still be active, no hold in it may have taken the name
-    /// (`HoldNameInUse`), and the directory must still give each person as
-    /// the plan's hold list holds them. Anything else is `HoldChanged`; a
+    /// The case, its hold names and the hold's sources again, after
+    /// approval: the case must still be active, no hold in it may have
+    /// taken the name (`HoldNameInUse`), and the directory must still give
+    /// each `--person` (with their OneDrive) and `--team` as the plan's hold
+    /// list holds them; a `--site` is not looked up. Anything else is `HoldChanged`; a
     /// broken sign-in stays its own error.
     async fn recheck(&mut self, preflight: &mut Preflight<'_>) -> Result<()> {
         let Some(planned) = self.planned.clone() else {
@@ -1134,13 +1137,15 @@ impl WriteCommand for HoldCreate {
         let list = self.intended(preflight).await.map_err(|error| {
             changed_unless_token(error, |error| {
                 changed(format!(
-                    "the directory lookup of the people after approval did not succeed: {error}"
+                    "the directory lookup of the hold's sources after approval did not \
+                     succeed: {error}"
                 ))
             })
         })?;
         if list != planned.list {
             return Err(changed(
-                "the directory no longer gives each --person as the plan's hold list holds them"
+                "the directory no longer gives each --person and --team as the plan's hold list \
+                 holds them"
                     .to_owned(),
             ));
         }
@@ -1477,10 +1482,10 @@ impl AddedSource {
             )),
             (None, None, Some(site), false) => {
                 let url = SiteUrl::parse(site.trim()).ok_or_else(|| {
-                    refused(
-                        "--site is not a site URL of the allowed form (https, no user \
-                         information, port, query, fragment, white space, ';', '[' or ']')",
-                    )
+                    refused(&format!(
+                        "--site is not a site URL of the allowed form ({})",
+                        crate::sources::SITE_FORM_TEXT
+                    ))
                 })?;
                 if !site_root(&url) {
                     return Err(not_site_root("--site"));

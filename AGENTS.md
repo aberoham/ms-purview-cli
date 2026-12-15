@@ -281,7 +281,7 @@ run with `python3`.
   sentence), writes `HoldList` (with the query's digest) into the
   description and plans `WritePlan::create_hold` with the case name typed;
   `recheck` reads the case, its hold names (`name_free`, shared with
-  `plan`) and each person again (`HoldNameInUse` for a name taken since,
+  `plan`) and each `--person` and `--team` again (`HoldNameInUse` for a name taken since,
   else `HoldChanged`; a broken sign-in kept); `cli`'s `HoldQueryArgs::built`
   runs `checked_query_flags` with `KqlText::Strict` and `built_query`;
   `refusal` turns a 409 `Conflict` into `HoldNameInUse` with status 409 and

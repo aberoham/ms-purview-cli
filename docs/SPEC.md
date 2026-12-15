@@ -649,7 +649,11 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   `userSource` with `includedSources: "mailbox"`, sent by the user's `mail`. `--with-onedrive`
   adds each person's OneDrive as a `siteSource`. `--site URL` (repeatable) adds one
   SharePoint site: an `https` URL with no user information, port, query or fragment, and no
-  white space, `;`, `[` or `]`, compared in one form (`sources::SiteUrl`: lower-case host,
+  white space, `\`, `;`, `[` or `]`, and whose path as typed has no `.` or `..` segment,
+  plain or percent-encoded (`%2e` in any case), since URL parsing resolves such a segment
+  (`/sites/a/sub/%2e%2e` would become `/sites/a`) and a backslash is a path separator to it;
+  the same check applies to every command-line `--site` (`SiteUrl::parse`: `search create`,
+  `search source add`, `hold create`, `hold source add`). Compared in one form (`sources::SiteUrl`: lower-case host,
   the path as `url` encodes it, a trailing slash removed, compared without regard to case,
   Assumption). A search with any source must have at least one `--person` or `--team`, because a site
   source adds to the tenant-wide mailbox scope and only a mailbox source replaces it
@@ -2552,8 +2556,9 @@ Places one hold policy and adds every named source to it under one approval.
   echo the query byte for byte.
 - **Recheck.** After approval and before the create, the case is read again by id and must
   still be active, the case's hold list is read again to its last page and must still hold
-  no hold with the planned name (`HoldNameInUse` if one appeared), and each `--person` is
-  looked up again and must give the plan's hold list exactly. Any other difference, or a
+  no hold with the planned name (`HoldNameInUse` if one appeared), and each `--person`
+  (with `--with-onedrive`, their OneDrive) and each `--team` is looked up again and must give
+  the plan's hold list exactly; a `--site` is not looked up. Any other difference, or a
   read that fails, is `HoldChanged` and nothing is sent; a broken sign-in stays its own
   error.
 - **Sending.** The create, then each source in order, from the
@@ -6003,7 +6008,7 @@ from Graph, or a token that cannot be refreshed, is the command's error, which n
 overrides. `report` reads only `volume.max_export_size` and
 `volume.size_factor_teams_context`, so a bad estimate-only key does not stop it.
 
-### 6.10 Holds (phase 8; mailbox holds built in PR 8.2)
+### 6.10 Holds (phase 8; built in PR 8.2 and PR 8.3, sites, OneDrives and teams ahead of PR 8.0b and 8.0c)
 
 `hold create` and `hold source add`, with or without a query, are built (PR 8.2), and so is
 `hold release` (PR 8.3). The rules for sites, OneDrives and teams are built ahead of the

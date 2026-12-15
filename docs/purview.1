@@ -1757,7 +1757,16 @@ a person without one is refused.
 Repeatable.
 Also search this SharePoint site, an
 .Li https
-URL with no user information, port, query, or fragment.
+URL with no user information, port, query, fragment or backslash, and no
+.Li \&.
+or
+.Li \&..
+path segment, plain or percent-encoded
+.Pq Li %2e ,
+any case ;
+URL parsing would resolve such a segment into another URL.
+The same rule applies to every
+.Fl -site .
 Needs at least one
 .Fl -person
 or

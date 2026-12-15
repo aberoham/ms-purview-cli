@@ -2279,3 +2279,52 @@ async fn an_action_takes_near_only_on_a_named_search() {
     assert_eq!(error["code"], "NearNeedsNamedSources");
     assert!(!error["message"].as_str().unwrap().contains("invoice"));
 }
+
+#[tokio::test]
+async fn a_site_with_a_dot_segment_is_refused_by_both_search_commands_before_sign_in() {
+    let mut sites = Vec::new();
+    for segment in [
+        ".", "..", "%2e", "%2E", "%2e%2e", "%2E%2E", "%2e%2E", ".%2e", "%2E.",
+    ] {
+        sites.push(format!("{SITE}/sub/{segment}"));
+        sites.push(format!("{SITE}/sub/{segment}/"));
+    }
+    sites.push(format!("{SITE}\\sub\\.."));
+    let harness = Harness::new().await;
+    for site in &sites {
+        for (argv, flag) in [
+            (
+                vec![
+                    "search",
+                    "create",
+                    CASE,
+                    "--name",
+                    "n",
+                    "--term",
+                    "orders-api",
+                    "--person",
+                    ALEX,
+                    "--site",
+                    site,
+                    "--json",
+                ],
+                "--site #1 is not a site URL",
+            ),
+            (
+                vec![
+                    "search", "source", "add", CASE, SEARCH, "--site", site, "--json", "--yes",
+                ],
+                "--site is not a site URL",
+            ),
+        ] {
+            let run = harness.run(&argv).await;
+            assert_eq!(run.outcome.exit_code, 1, "{site}: {}", run.stdout());
+            let error = &run.json()["error"];
+            assert_eq!(error["code"], "SourceRefused", "{site}: {error}");
+            let message = error["message"].as_str().unwrap();
+            assert!(message.starts_with(flag), "{message}");
+            assert!(message.contains("'..' path segment"), "{message}");
+            assert!(!message.contains("sharepoint"), "{message}");
+        }
+    }
+}

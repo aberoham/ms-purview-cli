@@ -27,10 +27,31 @@ const MARKER: &str = "[[purview-sources";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteUrl(String);
 
+/// What a command-line site URL may not hold, for the refusals that name
+/// the flag.
+pub const SITE_FORM_TEXT: &str = "https, no user information, port, query, fragment, white \
+     space, '\\', ';', '[' or ']', and no '.' or '..' path segment, plain or percent-encoded";
+
+/// Whether the path of `text`, as typed, has a segment that is `.` or
+/// `..`, plain or with either dot percent-encoded (`%2e`, in any case).
+/// URL parsing resolves such segments, so `/sites/a/sub/%2e%2e` would
+/// otherwise be read as `/sites/a`, a URL other than the one typed.
+fn has_dot_segment(text: &str) -> bool {
+    let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
+    let path = rest.find('/').map_or("", |at| &rest[at..]);
+    path.split('/').any(|segment| {
+        let decoded = segment.to_ascii_lowercase().replace("%2e", ".");
+        decoded == "." || decoded == ".."
+    })
+}
+
 impl SiteUrl {
     /// A URL from the command line: also refused when it holds white
-    /// space, a control character, `;`, `[` or `]`, so that it can be
-    /// written into the intended list as typed.
+    /// space, a control character, `\`, `;`, `[` or `]`, so that it can be
+    /// written into the intended list as typed, and when its path, as
+    /// typed, has a `.` or `..` segment, plain or percent-encoded, which
+    /// URL parsing would resolve away. A backslash is a path separator to
+    /// URL parsing, so it too could hide such a segment.
     pub fn parse(text: &str) -> Option<Self> {
         // A port, even the default one that URL parsing drops, is refused
         // as typed.
@@ -44,11 +65,11 @@ impl SiteUrl {
         }
         if text
             .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ';' | '[' | ']'))
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | ';' | '[' | ']'))
         {
             return None;
         }
-        if text.contains(['?', '#']) {
+        if text.contains(['?', '#']) || has_dot_segment(text) {
             return None;
         }
         Self::from_graph(text)
@@ -528,8 +549,27 @@ mod tests {
             "https://contoso.sharepoint.example/sites/a;b",
             "https://contoso.sharepoint.example/sites/]]",
             "contoso.sharepoint.example/sites/a",
+            "https://contoso.sharepoint.example/sites/a\\b",
         ] {
             assert!(SiteUrl::parse(bad).is_none(), "{bad}");
+        }
+        // A dot segment, plain or percent-encoded in any case, anywhere in
+        // the path, is refused rather than resolved.
+        for segment in [".", "..", "%2e", "%2E", "%2e%2e", "%2E%2e", ".%2E", "%2e."] {
+            for tail in [
+                format!("/sites/a/sub/{segment}"),
+                format!("/sites/a/sub/{segment}/"),
+                format!("/sites/{segment}/a"),
+                format!("/{segment}/sites/a"),
+            ] {
+                let text = format!("https://contoso.sharepoint.example{tail}");
+                assert!(SiteUrl::parse(&text).is_none(), "{text}");
+            }
+        }
+        // Dots inside a segment are not dot segments.
+        for good in ["/sites/a.b", "/sites/...", "/sites/.a", "/sites/a%2eb"] {
+            let text = format!("https://contoso.sharepoint.example{good}");
+            assert!(SiteUrl::parse(&text).is_some(), "{text}");
         }
         // An address literal is not a site; joined so the lint passes.
         let literal = ["https", ":", "/", "/192.0.2.1/sites/a"].concat();

@@ -19,7 +19,9 @@ use serde_json::{json, Value};
 /// The extensions of kinds that can act when merely shown in a file
 /// browser, or when opened: shortcuts and search or library descriptions
 /// that a folder view resolves, scripts, programs, disk images and
-/// macro-enabled Office files. Lower case, without the dot.
+/// macro-enabled Office files, and the web pages, help files, OneNote
+/// files, Office add-ins and web queries that render or run code when
+/// opened. Lower case, without the dot.
 const ACTIVE_KINDS: &[&str] = &[
     // Shortcuts and descriptions a file browser reads to show them.
     "url",
@@ -74,6 +76,23 @@ const ACTIVE_KINDS: &[&str] = &[
     "ppam",
     "ppsm",
     "sldm",
+    // Web pages and help files, which render and can run script when
+    // opened.
+    "html",
+    "htm",
+    "mht",
+    "mhtml",
+    "xhtml",
+    "svg",
+    "chm",
+    // OneNote files, which can embed files that run when clicked.
+    "one",
+    "onepkg",
+    // Office add-ins, which run code when loaded, and web queries, which
+    // fetch content into Excel.
+    "xll",
+    "xla",
+    "iqy",
 ];
 
 /// The caution every written file carries about these kinds.
@@ -81,7 +100,8 @@ pub const ACTIVE_KINDS_TEXT: &str =
     "some kinds act when a file browser merely shows them or when they are opened: shortcuts \
      and search or library files (.url, .lnk, .scf, .library-ms, .searchConnector-ms), \
      scripts and HTML applications (.hta, .js), programs and disk images (.exe, .iso) and \
-     macro-enabled Office files (.docm, .xlsm), so do not browse the folder in Explorer or \
+     macro-enabled Office files (.docm, .xlsm), and web pages, help files, OneNote files, \
+     Office add-ins and web queries (.html, .svg, .chm, .one, .xll, .iqy), so do not browse the folder in Explorer or \
      Finder, and open nothing by double-clicking";
 
 /// The warning for a file whose extension is one of those kinds. Fixed
@@ -226,6 +246,20 @@ mod tests {
         ] {
             assert!(acts_when_shown(kind), "{kind}");
         }
+    }
+
+    #[test]
+    fn web_pages_help_files_onenote_add_ins_and_web_queries_act() {
+        for kind in [
+            "html", "HTM", "mht", "mhtml", "xhtml", "SVG", "chm", "one", "onepkg", "xll", "xla",
+            "xlam", "ppam", "iqy",
+        ] {
+            assert!(acts_when_shown(kind), "{kind}");
+        }
+        for plain in ["htmlx", "on", "xl", "svgz"] {
+            assert!(!acts_when_shown(plain), "{plain}");
+        }
+        assert!(ACTIVE_KINDS_TEXT.contains(".chm"));
         for plain in ["pdf", "docx", "xlsx", "txt", "zip", "", "ex"] {
             assert!(!acts_when_shown(plain), "{plain}");
         }

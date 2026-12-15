@@ -328,6 +328,19 @@ async fn export_attachment_writes_every_kind_and_warns() {
             Some("UTF-8 text"),
             true,
         ),
+        // A web page whose bytes are text is written as .txt and flagged.
+        case(
+            attachment("statement.HTML", b"<html><body>x</body></html>\n"),
+            ".txt",
+            Some("UTF-8 text"),
+            true,
+        ),
+        case(
+            attachment("help.chm", b"ITSF\x03\0\0\0"),
+            ".chm",
+            None,
+            true,
+        ),
         // An extension outside the narrow rule is not kept, and still flags.
         case(attachment("find.searchConnector-ms", OLE), "", None, true),
         case(

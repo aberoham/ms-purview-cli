@@ -3963,8 +3963,10 @@ The result gives `entry` (wrapped by `--wrap-untrusted`), `size`, `sha256`, `pat
 `caution`, also a `warning:` line on stderr, says to look at the file raw first and to
 open it only with macros and scripts off, and names the kinds that act when a file
 browser merely shows them or when they are opened (`.url`, `.lnk`, `.scf`,
-`.library-ms`, `.searchConnector-ms`, `.hta`, `.js`, programs, disk images and
-macro-enabled Office files). `activeKind` is true, with a fixed warning, when the entry's
+`.library-ms`, `.searchConnector-ms`, `.hta`, `.js`, programs, disk images,
+macro-enabled Office files, and web pages, help files, OneNote files, Office add-ins and
+web queries: `.html`, `.htm`, `.mht`, `.mhtml`, `.xhtml`, `.svg`, `.chm`, `.one`,
+`.onepkg`, `.xll`, `.xla`, `.xlam`, `.ppam` and `.iqy`). `activeKind` is true, with a fixed warning, when the entry's
 last extension is one of them (`untrusted_file::acts_when_shown`). The list, the marker
 and the caution are in one module, which `export attachment` shares. Whether `sha256`
 equals the row's `Native SHA 256` has not been observed. Messages never repeat `--entry`.

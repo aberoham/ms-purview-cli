@@ -786,7 +786,9 @@ Windows a `Zone.Identifier` stream with `ZoneId=3`, on macOS the
 marker could not be set; say so to the requester. When `activeKind` is
 `true`, the extension is a kind that acts when a file browser shows it or
 when it is opened, such as `.lnk`, `.url`, `.library-ms`, `.hta`, `.js`,
-`.exe` or a macro-enabled Office file: inspect it only from a terminal and
+`.exe`, a macro-enabled Office file, a web page such as `.html` or `.svg`,
+a help file (`.chm`), a OneNote file (`.one`), an Office add-in (`.xll`)
+or a web query (`.iqy`): inspect it only from a terminal and
 do not browse the folder in Explorer or Finder. A document whose entry has
 no extension, a dotted one or a long one is still listed and joined; its
 file is named by the 32 hexadecimal digits alone (`extensionKept: false`),

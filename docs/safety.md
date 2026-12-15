@@ -565,11 +565,13 @@ the extension of a kind recognised from the bytes (an image, a PDF or
 plain text, so that script source not starting `#!` is written as
 `.txt`), else the last
 extension of the attachment's name under the same rule, with a warning
-that it may not match the content, else none (`extensionKept: false`). The caution names the kinds that act when a file
-browser merely shows them or when they are opened (shortcuts such as
-`.url`, `.lnk`, `.scf`, `.library-ms` and `.searchConnector-ms`, scripts
-and HTML applications such as `.hta` and `.js`, programs and disk images,
-and macro-enabled Office files), and `activeKind` with a fixed warning
+that it may not match the content, else none (`extensionKept: false`).
+The caution names the kinds that act when a file browser merely shows them
+or when they are opened (shortcuts such as `.url`, `.lnk`, `.scf`,
+`.library-ms` and `.searchConnector-ms`, scripts and HTML applications
+such as `.hta` and `.js`, programs and disk images, macro-enabled Office
+files, and web pages, help files, OneNote files, Office add-ins and web
+queries such as `.html`, `.svg`, `.chm`, `.one`, `.xll` and `.iqy`), and `activeKind` with a fixed warning
 flags a document entry whose last extension is one of them, or an
 attachment whose written extension or own last extension is, so that a
 `.url` whose bytes are text, written as `.txt`, is still flagged. No

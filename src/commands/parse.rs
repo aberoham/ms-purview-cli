@@ -195,7 +195,9 @@ pub fn downloaded(root: &Path, case: &Path, op: &str, limits: ReportLimits) -> R
         )),
         0 if uncompared => Err(refused(
             "the downloaded report was recorded by an earlier release without a check against \
-             the server; check it with 'purview operation get <case> <op> --check'",
+             the server; check it with 'purview operation get <case> <op> --check', which needs \
+             the operation's download links to be live, or give the zip's path, which is read \
+             as given",
         )),
         0 => Err(missing("no report of this operation is downloaded")),
         1 => Ok(found.remove(0).0),

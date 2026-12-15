@@ -171,6 +171,11 @@ pub enum PurviewError {
     #[error("{}", bad_request_message(*.rerun))]
     DownloadBadRequest { rerun: Option<&'static str> },
 
+    /// The download service answered a file's request with a status that
+    /// is neither 200 nor one of those above. Its code is `CommandFailed`.
+    #[error("the download service answered HTTP {status}")]
+    DownloadAnswered { status: u16 },
+
     /// A download redirected to another origin. `target` is that origin
     /// alone (scheme, host and port), never its path or query.
     #[error("the download service redirected to another origin ({target}); refusing to follow it")]
@@ -613,6 +618,7 @@ impl PurviewError {
             Self::DownloadRefused { status } => ("DownloadRefused", *status),
             Self::DownloadBadRequest { rerun: Some(_) } => ("DownloadLinkExpired", 400),
             Self::DownloadBadRequest { rerun: None } => ("DownloadBadRequest", 400),
+            Self::DownloadAnswered { .. } => ("CommandFailed", 0),
             Self::CrossOriginRedirect { .. } => ("CrossOriginRedirect", 0),
             Self::FileNotDownloadable(_) => ("FileNotDownloadable", 0),
             Self::TargetExists { .. } => ("TargetExists", 0),
@@ -698,6 +704,19 @@ impl PurviewError {
         match self {
             Self::TokenUnavailable(_) => true,
             Self::Context { source, .. } => source.is_token_unavailable(),
+            _ => false,
+        }
+    }
+
+    /// Whether the download service refused one file's link with a 4xx
+    /// other than 401 and 403, through any context: an expired link
+    /// (`DownloadLinkExpired`) among them. 401 and 403 refuse the download
+    /// token, which every file shares, so they are not one file's.
+    pub fn is_file_link_refused(&self) -> bool {
+        match self {
+            Self::DownloadBadRequest { .. } => true,
+            Self::DownloadAnswered { status } => (400..500).contains(status),
+            Self::Context { source, .. } => source.is_file_link_refused(),
             _ => false,
         }
     }

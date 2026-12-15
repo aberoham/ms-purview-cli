@@ -2247,3 +2247,146 @@ async fn an_overwrite_drops_a_stale_entry_that_reaches_the_new_file() {
         assert_eq!(files.len(), 2, "{files:?}");
     }
 }
+
+/// A file an earlier release recorded as recovered without comparing,
+/// whose comparison the server refuses, as it does once the links have
+/// expired: the file is kept with no entry, the other file is still
+/// downloaded, and the run exits 4 naming the file by position. A refused
+/// download token stays the command's error.
+#[tokio::test]
+async fn a_refused_comparison_leaves_the_file_unverified_and_the_rest_downloaded() {
+    for (status, code) in [
+        (400, Some("DownloadBadRequest")),
+        (404, Some("CommandFailed")),
+        (410, Some("CommandFailed")),
+        (403, None),
+    ] {
+        let setup = Setup::new().await;
+        let body = zip_bytes("old\n");
+        setup
+            .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+            .await;
+        recorded_then_changed(&setup, &body, |entry| {
+            entry["recovered"] = json!(true);
+            entry.as_object_mut().unwrap().remove("compared");
+        })
+        .await;
+        setup.alpha.reset().await;
+        Mock::given(method("GET"))
+            .and(path(FILE_PATH))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&setup.alpha)
+            .await;
+        let second = zip_bytes("second\n");
+        Mock::given(method("GET"))
+            .and(path("/second"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(second.clone()))
+            .mount(&setup.alpha)
+            .await;
+        setup
+            .operation(
+                "succeeded",
+                json!([
+                    file(NAME, 0, &setup.file_url()),
+                    file("Second.zip", 0, &setup.url(&setup.alpha, ALPHA, "/second")),
+                ]),
+            )
+            .await;
+        let run = setup.run(&["--json", "download", CASE, OP]).await;
+        let dir = setup.target_dir();
+        assert_eq!(std::fs::read(dir.join(NAME)).unwrap(), body, "{status}");
+        let Some(code) = code else {
+            assert_eq!(run.outcome.exit_code, 1, "{status}: {}", run.stdout());
+            assert_eq!(run.json()["error"]["code"], "DownloadRefused");
+            continue;
+        };
+        assert_eq!(run.outcome.exit_code, 4, "{status}: {}", run.stdout());
+        let document = run.json();
+        assert_eq!(document["count"], 1, "{status}");
+        assert_eq!(document["results"][0]["fileName"], "Second.zip");
+        let reasons = document["outcome"]["reasons"].as_array().unwrap();
+        assert_eq!(reasons.len(), 1, "{status}: {reasons:?}");
+        assert_eq!(reasons[0]["code"], code, "{status}");
+        let message = reasons[0]["message"].as_str().unwrap();
+        assert!(message.starts_with("file 1 of 2"), "{message}");
+        assert!(!message.contains(NAME), "{message}");
+        assert!(run.stderr().contains("file 1 of 2"), "{}", run.stderr());
+        assert_eq!(std::fs::read(dir.join("Second.zip")).unwrap(), second);
+        // The old entry is gone; only the new download is recorded.
+        let recorded = manifest(&dir);
+        let files = recorded["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "{status}: {recorded}");
+        assert_eq!(files[0]["fileName"], "Second.zip");
+    }
+}
+
+/// A Ctrl-C while planning reads a reused file stops the run before any
+/// request, with exit 130, whether or not another file is still to fetch.
+#[tokio::test]
+async fn ctrl_c_while_a_reused_file_is_hashed_stops_the_run() {
+    for with_new_file in [false, true] {
+        let setup = Setup::new().await;
+        setup
+            .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+            .await;
+        recorded_then_changed(&setup, &zip_bytes("kept\n"), |_| {}).await;
+        setup.alpha.reset().await;
+        setup.serve(zip_bytes("kept\n")).await;
+        Mock::given(method("GET"))
+            .and(path("/second"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes("second\n")))
+            .mount(&setup.alpha)
+            .await;
+        let mut listed = vec![file(NAME, 0, &setup.file_url())];
+        if with_new_file {
+            listed.push(file(
+                "Second.zip",
+                0,
+                &setup.url(&setup.alpha, ALPHA, "/second"),
+            ));
+        }
+        setup.operation("succeeded", json!(listed)).await;
+        let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+        let fired = interrupt.clone();
+        let run = setup
+            .run_with(&["--json", "download", CASE, OP], |env| {
+                env.interrupt = interrupt.clone();
+                env.download_faults.before_reuse_hash =
+                    Some(Arc::new(move |_: &Path| fired.fire()));
+            })
+            .await;
+        assert_eq!(
+            run.outcome.exit_code,
+            130,
+            "{with_new_file}: {}",
+            run.stdout()
+        );
+        assert!(
+            Setup::requests(&setup.alpha).await.is_empty(),
+            "{with_new_file}"
+        );
+        assert!(!setup.target_dir().join("Second.zip").exists());
+    }
+}
+
+/// A Ctrl-C after the last file is published, when nothing else polls the
+/// listener, still ends the run with exit 130, the file recorded.
+#[tokio::test]
+async fn ctrl_c_after_the_last_file_is_published_exits_130() {
+    let setup = Setup::new().await;
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    setup.serve(zip_bytes("last\n")).await;
+    let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+    let fired = interrupt.clone();
+    let run = setup
+        .run_with(&["--json", "download", CASE, OP], |env| {
+            env.interrupt = interrupt.clone();
+            env.download_faults.after_publish = Some(Arc::new(move |_: &Path| fired.fire()));
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 130, "{}", run.stdout());
+    assert_eq!(run.json()["count"], 1);
+    assert_eq!(manifest(&setup.target_dir())["files"][0]["fileName"], NAME);
+}

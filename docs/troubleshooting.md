@@ -415,6 +415,15 @@ case, the job and the file name.
   server's file is downloaded again and compared first; the error then means
   the two differ. Pass `--overwrite` to replace it with the server's file,
   move the file aside, or pick another `--out` directory.
+- **A file kept but not checked** (exit 4, a reason such as
+  `DownloadLinkExpired` naming `file 1 of 2`): a file already on disk had no
+  manifest entry that could be trusted, often one an earlier release recorded
+  as recovered without a check, and the download service refused the new
+  download needed to compare it, usually because the operation's links have
+  expired. The file is kept with no manifest entry, and the other files were
+  handled. To check it, run the action again (`purview report` or `purview
+  export create`) and download the new operation's files; or read the zip by
+  giving its path to `parse` or `export`, which read it as given.
 - **`TargetAppeared`**: another writer created the target file while the
   download ran; `purview` keeps that file and discards its temporary file.
   Inspect the file there, or re-run with `--overwrite` to replace it.

@@ -921,8 +921,14 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   it again to a `.part` file and records the file found (`recovered`,
   `compared`) only when length and SHA-256 match, else `TargetExists`,
   never replacing it, and dropping every entry that reached it. A
+  comparison the server refuses with a 4xx other than 401 and 403
+  (`PurviewError::is_file_link_refused`, an expired link among them)
+  leaves the file kept with no entry (`Plan::Unverified`) and an exit-4
+  reason by position, and the other files are still handled. A
   Ctrl-C during the comparison's hash records nothing
-  (`download::fired`). The comparisons all run before any new download.
+  (`download::fired`); the listener is polled again after planning and
+  before `fetch` returns, so a Ctrl-C while reused files are hashed is
+  exit 130. The comparisons all run before any new download.
   `fetch` takes the caller's Ctrl-C listener, so `export create` keeps
   one across both fetches and the count; readers that reopen a download
   by path check `Done::unchanged` after reading it (`report --profile`

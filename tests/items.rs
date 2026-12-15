@@ -1955,10 +1955,10 @@ async fn an_uncompared_recovered_entry_is_not_the_downloaded_report() {
     let refused = run_in_data(dir.path(), &["--json", "parse", "locations", CASE, OP]).await;
     assert_eq!(refused.code, 1, "{}", refused.stdout);
     let document: Value = serde_json::from_str(&refused.stdout).unwrap();
-    assert!(document["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("without a check against the server"));
+    let message = document["error"]["message"].as_str().unwrap();
+    assert!(message.contains("without a check against the server"));
+    assert!(message.contains("download links to be live"), "{message}");
+    assert!(message.contains("read as given"), "{message}");
     manifest["files"][0]["compared"] = serde_json::json!(true);
     std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let found = run_in_data(dir.path(), &["--json", "parse", "locations", CASE, OP]).await;

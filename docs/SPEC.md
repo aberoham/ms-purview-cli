@@ -3554,7 +3554,15 @@ the bytes the service sent.
   the same name and length, or any zip when the length is unknown, be recorded as the
   server's file, and an export's `ItemsGate` would then trust its row counts. A comparison
   that refuses also drops every entry that reached the file, so no reader takes it for
-  this file. `ItemsGate` counts the report parts by path, then reads each part's length
+  this file. A comparison whose download the server refuses with a 4xx other than 401 and
+  403, such as the 400 of a link that has expired two to three weeks after the operation
+  (Observed, `docs/api-notes.md`), cannot check the file: it is kept, every entry that
+  reached it is dropped, the other files are still compared and downloaded, and the
+  command exits 4 with a reason that names the file by its position and carries the
+  refusal's code (`DownloadLinkExpired`, `DownloadBadRequest` or `CommandFailed`). This
+  matters after an upgrade, when an uncompared recovery an earlier release wrote meets an
+  operation whose links have expired. 401 and 403 refuse the download token, which every
+  file shares, and stay the command's error. `ItemsGate` counts the report parts by path, then reads each part's length
   and SHA-256 again and treats the count as unknown when any part differs from what its
   download or comparison verified. The actions and `operation get --check` likewise read
   a report as evidence only when, after it is read, it still has the length and SHA-256
@@ -3564,10 +3572,14 @@ the bytes the service sent.
   fetches and the count between them, polled once as soon as it is made (as `download`
   and `operation get --check` also do), so a Ctrl-C
   after the report part is published, or during the count of a report part reused from
-  an earlier run, stops `export create` with exit 130 before any items part is requested. A swap of a file
+  an earlier run, stops `export create` with exit 130 before any items part is requested.
+  A Ctrl-C while planning reads a reused file stops the run before any request, and one
+  after the last poll, such as while every file is reused, still exits 130. A swap of a file
   and its restoration between the read and the hash is not detected: it needs a
   concurrent writer inside the operator's own data directory during the run. `parse` and `case record`, finding a report through the
-  manifest, skip a `recovered` entry without `compared: true` and say so.
+  manifest, skip a `recovered` entry without `compared: true` and say so: the check
+  (`operation get --check` or `download`) needs the operation's download links to be live,
+  and a zip path given directly is read as given.
 - **Status.** Only `200` is a whole file. The tool never asks for a range, so any other
   success, a `206 Partial Content` included, whose `Content-Length` describes a part, is
   refused.

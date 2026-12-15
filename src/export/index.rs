@@ -374,7 +374,8 @@ impl Parts {
             warnings.push(
                 "a manifest.json entry for an items zip was recovered by an earlier release \
                  without a check against the server; the zip's own file name is used as its part \
-                 name, and 'purview download <case> <op>' checks it"
+                 name; 'purview download <case> <op>' checks it while the operation's download \
+                 links are live, and a zip path given directly is read as given"
                     .into(),
             );
         }

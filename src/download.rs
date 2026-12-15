@@ -391,10 +391,9 @@ impl DownloadClient {
         // 206's Content-Length describes a part.
         if status != StatusCode::OK {
             self.record(&current, Some((status, &headers, 0)), None, log);
-            return Err(PurviewError::message(format!(
-                "the download service answered HTTP {}",
-                status.as_u16()
-            )));
+            return Err(PurviewError::DownloadAnswered {
+                status: status.as_u16(),
+            });
         }
         let declared = response.content_length();
         // An add's file takes Content-Length as its length, when the server
@@ -553,6 +552,9 @@ pub struct DownloadFaults {
     /// Called with the path of a file found at a target, just before its
     /// SHA-256 is read for the comparison with a fresh download.
     pub before_compare_hash: Option<PathHook>,
+    /// Called with the path of a file a manifest entry reaches, just
+    /// before its SHA-256 is read to decide whether it is reused.
+    pub before_reuse_hash: Option<PathHook>,
     /// Called with the final path just after a file is published.
     pub after_publish: Option<PathHook>,
     /// Called with the first report part's path just before an export's
@@ -575,6 +577,7 @@ impl std::fmt::Debug for DownloadFaults {
             .field("before_publish", &self.before_publish.is_some())
             .field("before_zip_check", &self.before_zip_check.is_some())
             .field("before_compare_hash", &self.before_compare_hash.is_some())
+            .field("before_reuse_hash", &self.before_reuse_hash.is_some())
             .field("after_publish", &self.after_publish.is_some())
             .field("before_count", &self.before_count.is_some())
             .field("before_profile", &self.before_profile.is_some())

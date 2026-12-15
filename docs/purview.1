@@ -5001,6 +5001,13 @@ rerun
 or
 .Cm export create
 and download the new operation's files.
+When it answers the new download that checks a file already on disk, that
+file is kept with no
+.Pa manifest.json
+entry and the code is an exit-4 reason naming it by position, as are
+.Li DownloadBadRequest
+and other 4xx answers apart from 401 and 403; the other files are still
+downloaded.
 .It Li DownloadNotConsented
 No download token is stored because the app lacks consent for
 .Li eDiscovery.Download.Read ;

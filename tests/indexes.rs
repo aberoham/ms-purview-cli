@@ -1057,6 +1057,11 @@ async fn an_uncompared_recovered_entry_does_not_name_the_part() {
         "{}",
         run.stderr
     );
+    assert!(
+        run.stderr.contains("download links are live") && run.stderr.contains("read as given"),
+        "{}",
+        run.stderr
+    );
     // Compared, it names the part.
     recorded["files"][0]["compared"] = serde_json::json!(true);
     std::fs::write(&path_of, recorded.to_string()).unwrap();

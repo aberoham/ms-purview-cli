@@ -6,7 +6,10 @@
 //! no trusted entry reaches and that must be compared with a fresh
 //! download (recorded as recovered only when the two are byte for byte the
 //! same), or a file that needs `--overwrite`. A refusal while planning
-//! stops the command before any request. The comparisons run next, then
+//! stops the command before any request. The comparisons run next; one
+//! whose download the server refuses (a 4xx other than 401 and 403, such
+//! as an expired link) leaves that file kept with no entry and an exit-4
+//! reason, and the run goes on. Then
 //! the files are fetched one at a time, each recorded in `manifest.json`
 //! as soon as it is published. Errors name a file by its position among
 //! the files to download, never by its local name, which is made from the
@@ -174,6 +177,9 @@ enum Plan {
         position: usize,
     },
     Done(Done),
+    /// A comparison the server refused, such as on an expired link: the
+    /// file found is kept, with no entry, and an exit-4 reason says so.
+    Unverified,
 }
 
 pub async fn run(
@@ -393,15 +399,21 @@ pub async fn fetch(
         overwrite: request.overwrite,
         limits: context.limits,
         of: candidates.len(),
+        faults: &context.faults,
     };
     let mut plans = Vec::new();
     for (index, (file, name)) in candidates.into_iter().enumerate() {
         plans.push(planner.plan(&manifest, index + 1, file, name)?);
     }
+    // Planning reads every reused file whole; a Ctrl-C meanwhile stops the
+    // run here, before any request.
+    if download::fired(interrupted).await {
+        return Ok(stopped_with(plans, reasons));
+    }
     // Files found with no entry that can be trusted are compared with a
     // fresh download first, so that a refusal comes before any new file is
     // published.
-    let mut recovered = false;
+    let mut unsaved = false;
     let mut stopped = false;
     for plan in &mut plans {
         let Plan::Compare {
@@ -426,13 +438,35 @@ pub async fn fetch(
                 stopped = true;
                 break;
             }
+            Err(error) if error.is_file_link_refused() => {
+                // The server refused the comparison's download, as it does
+                // once the links have expired: the file found cannot be
+                // checked. It is kept, loses any entry that reaches it, and
+                // the other files are still handled.
+                let stale = owners(&dir, &manifest, name);
+                if !stale.is_empty() {
+                    manifest
+                        .files
+                        .retain(|entry| !stale.contains(&entry.file_name));
+                    unsaved = true;
+                }
+                let reason = unverified_reason(&error, *position, planner.of);
+                let _ = writeln!(
+                    session.env.stderr,
+                    "warning: {}",
+                    reason["message"].as_str().unwrap_or_default()
+                );
+                reasons.push(reason);
+                *plan = Plan::Unverified;
+                continue;
+            }
             Err(error) => {
                 // A file shown to differ from the server's loses any entry
                 // that reaches it, so that no reader takes it for this
                 // file. The files already matched stay recorded, so that
                 // the next run does not download them again. The refusal is
                 // what the command reports, even if that write fails too.
-                let mut dirty = recovered;
+                let mut dirty = unsaved;
                 if error.metadata().0 == "TargetExists" {
                     let stale = owners(&dir, &manifest, name);
                     dirty |= !stale.is_empty();
@@ -447,27 +481,16 @@ pub async fn fetch(
             }
         };
         manifest.record(entry(&ids, &found, &now, Recovery::Compared));
-        recovered = true;
+        unsaved = true;
         *plan = Plan::Done(found);
     }
-    if recovered {
+    if unsaved {
         save_manifest(&manifest, &dir, session, context, Saving::Recovered)?;
     }
     if stopped {
         // Ctrl-C during a comparison: the files already verified or
         // recovered are listed, and nothing new was published.
-        let done = plans
-            .into_iter()
-            .filter_map(|plan| match plan {
-                Plan::Done(done) => Some(done),
-                Plan::Fetch { .. } | Plan::Compare { .. } => None,
-            })
-            .collect();
-        return Ok(Fetched {
-            done,
-            reasons,
-            interrupted: true,
-        });
+        return Ok(stopped_with(plans, reasons));
     }
     let mut done = Vec::new();
     for plan in plans {
@@ -476,6 +499,7 @@ pub async fn fetch(
                 done.push(finished);
                 continue;
             }
+            Plan::Unverified => continue,
             Plan::Compare { .. } => unreachable!("every comparison was made above"),
             Plan::Fetch {
                 file,
@@ -558,10 +582,44 @@ pub async fn fetch(
         save_manifest(&manifest, &dir, session, context, saving)?;
         done.push(finished);
     }
+    // A Ctrl-C after the last poll, such as during the hashing of files
+    // that were all reused, is not lost.
+    let interrupted = download::fired(interrupted).await;
     Ok(Fetched {
         done,
         reasons,
-        interrupted: false,
+        interrupted,
+    })
+}
+
+/// What a run stopped by Ctrl-C before any fetch gives: the files already
+/// verified or recovered, and nothing new.
+fn stopped_with(plans: Vec<Plan>, reasons: Vec<Value>) -> Fetched {
+    let done = plans
+        .into_iter()
+        .filter_map(|plan| match plan {
+            Plan::Done(done) => Some(done),
+            Plan::Fetch { .. } | Plan::Compare { .. } | Plan::Unverified => None,
+        })
+        .collect();
+    Fetched {
+        done,
+        reasons,
+        interrupted: true,
+    }
+}
+
+/// The exit-4 reason for a file found at its target that the server's
+/// refusal (`error`) left unchecked, by position. The code is the
+/// refusal's, such as `DownloadLinkExpired`.
+fn unverified_reason(error: &PurviewError, position: usize, of: usize) -> Value {
+    json!({
+        "code": error.metadata().0,
+        "message": format!(
+            "file {position} of {of} is already at its target but could not be checked against \
+             the server ({error}); it is kept, with no entry in manifest.json, so no reader \
+             takes it as this operation's file"
+        ),
     })
 }
 
@@ -870,6 +928,7 @@ struct Planner<'a> {
     limits: Limits,
     /// How many files are to be downloaded, for the positions errors give.
     of: usize,
+    faults: &'a DownloadFaults,
 }
 
 impl Planner<'_> {
@@ -928,6 +987,9 @@ impl Planner<'_> {
             if !self.of_this_file(entry, &name, &file) {
                 // Another file's entry: never taken over.
                 return Err(exists());
+            }
+            if let Some(hook) = &self.faults.before_reuse_hash {
+                hook(&path);
             }
             let (bytes, sha256) = digest_file(&path)?;
             if bytes != entry.size || sha256 != entry.sha256 {

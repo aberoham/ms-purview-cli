@@ -2720,7 +2720,10 @@ wording route-specific, since today's speaks of a source.
 `messageConversationExpansion` under `--teams-context` and left out under
 `--no-teams-context`. That the search is sent as an object holding its `id` follows the
 parameter's type (Docs); the exact shape, and that `messageConversationExpansion` is the
-review set's form of an export's Teams context, are Assumptions until PR 10.0.
+review set's form of an export's Teams context, are Assumptions that PR 10.0 did not
+settle (`docs/api-notes.md` records no `search` body shape, and its one add with
+`messageConversationExpansion` also sent `linkedFiles` and failed); PR 10.2's acceptance
+check settles them.
 
 - **Flags.** As for `report` (section 3.5, PR 2.4): `--allow-generic` and `--allow-large`
   share one `--reason`, which either override needs and which needs one of them;
@@ -2825,7 +2828,8 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   `operation::stopped`, whose output today gives the operation, its last status and the
   resume command but not what was sent. PR 10.2 extends that output (`Applied::Produced`)
   with the review set id and the search id, which are validated ids and stay unwrapped as
-  every other id does, and PR 10.3 with the `outputName`, under its key of
+  every other id does, and the `itemsToInclude` and `additionalDataOptions` sent, fixed
+  values also unwrapped, and PR 10.3 with the `outputName`, under its key of
   `output::UNTRUSTED_KEYS` with `--wrap-untrusted` applied to that document:
   - While `--after-running` waits, before the plan: nothing was sent. The deadline exits 5
     and Ctrl-C 130, and the command is run again.
@@ -2844,10 +2848,13 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   `operation get --check` on an `addToReviewSet` operation shows its `reviewSet` and
   `search` ids when Graph gives them, else `null` with `relationships: "unread"`, and
   downloads the evidence files only after the action and detail agree; it never refuses
-  an operation for an unreadable relationship. After the second stage `--check` applies
-  the same operation check as the command itself, against the operation id the tool's own
-  `Location` named, and the operator compares the options it shows with those in the
-  submitted result. The same holds for `review-set export`, whose submitted result adds
+  an operation for an unreadable relationship. `--check` knows only the operation id, so
+  it checks the action and detail alone; it does not know the recheck's time, the
+  options or output name sent, or the ids sent. After the second stage the operator
+  makes those checks: the operation id is the one the submitted result names (from the
+  tool's own `Location`), and the operator compares the `createdBy`, `createdDateTime`,
+  options and any relationship ids `--check` shows with the signed-in account and what
+  the submitted result records as sent. The same holds for `review-set export`, whose submitted result adds
   the `outputName` sent (under its untrusted key) and whose `--check` shows the
   operation's `reviewSet` id (or `null`, as for an add) and `outputName`.
 
@@ -7146,7 +7153,8 @@ only.
   reconciliation, `ReviewSetNameInUse`; Graph's message dropped from `review-set
   create`'s errors, with `without_graph_text`'s fixed wording made route-specific;
   `operation::stopped`'s output extended with what was sent (the review set and search
-  ids, unwrapped like every validated id); `docs/safety.md`, `AGENTS.md`'s write allow list
+  ids, unwrapped like every validated id, and the `itemsToInclude` and
+  `additionalDataOptions` sent); `docs/safety.md`, `AGENTS.md`'s write allow list
   and the allow-list test, which gains two `POST`s.
 - Tests: no write before approval and one request after; a search that fails the
   preflight (scope, sources, guard) refused; `--include-partially-indexed` with no
@@ -7156,8 +7164,8 @@ only.
   without it (`Override::Named`, section 6.4); a size check that blocks at the recheck
   refusing with `TooLarge` or `VolumeUnchecked` before `SearchChanged`, and a newer estimate
   within the limit refusing with `SearchChanged`; `--no-wait` and the deadline giving a
-  `submitted`, unverified result with `operation get --wait --check` and the review set and
-  search ids sent; a 4xx answer to `review-set create` whose message holds a canary name
+  `submitted`, unverified result with `operation get --wait --check`, the review set and
+  search ids sent and the options sent; a 4xx answer to `review-set create` whose message holds a canary name
   or description keeping its code and status with a fixed message, and a 5xx giving
   `WriteOutcomeUnknown` with its fixed reason, with no canary in stdout or stderr;
   Ctrl-C during
@@ -7186,7 +7194,12 @@ only.
   every way tried, and the maintainer chose the weaker operation check of section 3.5 on
   15 December 2026 (section 12.6, question 8). So no live check now blocks PR 10.2; it
   can be built once the maintainer has settled questions 1 to 4 and 6 of section 12.6.
-  Its acceptance is a live add made by the tool, verified, in a case made for the check.
+  Its acceptance is two live adds made by the tool and verified, in a case made for the
+  check: one with `--no-teams-context` and one with `--teams-context` on a search that
+  includes Teams items. Together they settle the remaining Assumptions: the `search` body
+  shape, the route of the operation read, what an add echoes for `additionalDataOptions`
+  when none is sent, whether `messageConversationExpansion` alone succeeds, and whether
+  the report file is a zip.
 
 **PR 10.3: `review-set export`.**
 - Scope: `WriteRoute::ExportReviewSet`, the export body, the active-case and duplicate
@@ -7544,7 +7557,8 @@ that needs it.
    `Apply? [y/N]` enough?
 3. `itemsToInclude` is `searchHits` unless `--include-partially-indexed` is given. Is that
    the right default for a review set?
-4. `--teams-context` maps to `messageConversationExpansion` (Assumption until PR 10.0). Is
+4. `--teams-context` maps to `messageConversationExpansion` (Assumption until PR 10.2's
+   acceptance check). Is
    the required choice between the two flags right for review sets, as it is for `report`?
 5. `review-set export` downloads only its summary and load files until PR 10.0 shows the
    layout and a count to compare the content with. Is a report-only export useful until

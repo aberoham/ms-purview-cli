@@ -360,7 +360,8 @@ fn read_attachment(
     };
     // A `.pst` entry is refused in any zip, a mixed one included, before
     // the zip is read.
-    if crate::export::index::is_pst_entry(&request.entry) {
+    // Trimmed for this test alone, so that `x.pst ` is refused too.
+    if crate::export::index::is_pst_entry(untrusted_file::trim_name_end(&request.entry)) {
         return Err(crate::export::index::pst_entry());
     }
     // Opened as `export index` and `export read` open a part, so that the

@@ -814,7 +814,7 @@ async fn an_unreadable_item_or_odd_entry_is_listed_without_guesses_or_names() {
 }
 
 #[tokio::test]
-async fn export_attachment_takes_a_negative_index_entry_spaces_and_an_entry_limit() {
+async fn export_attachment_refuses_a_negative_index_a_padded_entry_and_an_entry_limit() {
     let harness = Harness::new().await;
     let (zip, out) = setup(
         &harness,
@@ -868,7 +868,13 @@ async fn export_attachment_takes_a_negative_index_entry_spaces_and_an_entry_limi
             &out_text,
         ])
         .await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    // The entry is matched exactly as given: spaces are part of the name.
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
+    assert!(
+        run.stderr().contains("no entry with the name given"),
+        "{}",
+        run.stderr()
+    );
 }
 
 #[tokio::test]
@@ -1043,7 +1049,14 @@ async fn export_attachment_refuses_a_pst_entry_in_any_zip() {
     );
     let out = harness.root.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
-    for entry in ["Exchange/mailbox.001.PST", "Exchange/absent.pst"] {
+    // A trailing dot or space, now part of the name looked up, still
+    // leaves a `.pst` refused.
+    for entry in [
+        "Exchange/mailbox.001.PST",
+        "Exchange/absent.pst",
+        "Exchange/mailbox.001.PST ",
+        "Exchange/absent.pst.",
+    ] {
         let run = attachment_run(&harness, &zip, entry, &out).await;
         let message = pst_refusal(&run, &zip, &out);
         assert!(

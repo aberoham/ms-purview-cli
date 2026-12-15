@@ -1623,7 +1623,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--max-entry-bytes SIZE` | default 64 MiB per `.msg` |
 | `--jobs N` | parse threads, 1 to 16, default 4 |
 | `--report <Reports-…zip \| Items_N_*.csv>` | join each item to its report row, as `export index` does |
-| `--entry NAME`, `--immutable-id ID` (repeatable) | read only these items |
+| `--entry NAME`, `--immutable-id ID` (repeatable) | read only these items; an entry is matched exactly, as given |
 | `--jsonl` (default), `--json [--force-buffer]` | as for `parse items`: `--json` is refused above 10,000 items unless `--force-buffer` |
 | filters | as for `parse items` |
 | `--include-copilot` | read Copilot conversations too; left out and counted by default (see `parse items`) |
@@ -3909,8 +3909,8 @@ of them has an attachment.
 #### `purview export attachment <items.zip> --entry <entry> [--index N] --out <dir>` (local)
 
 Writes one attachment of one `.msg` into `--out`, an existing directory that is not a link
-(on Windows, not a reparse point), with no sign-in. `--entry` is matched exactly against the
-zip's entry names, and `--index` is the attachment's place in the record's `attachments`,
+(on Windows, not a reparse point), with no sign-in. `--entry` is matched exactly, as given and with no white space
+trimmed, against the zip's entry names, and `--index` is the attachment's place in the record's `attachments`,
 from 0, needed when there is more than one. The entry is read under the limits of `export
 read`, `--max-entry-bytes` included. Every kind of attachment is written, as the `.msg`
 holds it, with no refusal by kind; an embedded message and an attachment with no data are
@@ -3981,7 +3981,8 @@ not a link (on Windows, not a reparse point), with no sign-in; named by the main
 15 December 2026 (section 12.8). `--entry` must be a document entry (section 3.5, `export
 index`, "Settled in PR 7.2"), else it is refused before the zip is opened; the zip is
 then opened as `export attachment` opens it, a part of a PST export refused with
-`PstPart` before any entry is read, and the entry matched exactly. It is read under
+`PstPart` before any entry is read, and the entry matched exactly, as given and with no
+white space trimmed. It is read under
 `--max-entry-bytes`, default 64 MiB, and held in memory; a larger one is `entryTooLarge`,
 with a hint to raise the flag. Its bytes are written as the export holds them: documents
 are Office files, PDFs, archives and whatever else a OneDrive holds, so no kind is

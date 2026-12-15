@@ -2540,7 +2540,13 @@ and the index, never from the attachment's own name. Its extension is that \
 of an image (PNG, JPEG, GIF, BMP, WebP, TIFF), a PDF or UTF-8 text when its \
 bytes show one (script source is written as .txt), \
 else the last extension of the attachment's name when it is 1 to 16 \
-letters and digits, else none; the result and a warning say which. It \
+letters and digits, else none; the result and a warning say which. \
+Shortcuts and search or library descriptions (.lnk, .url, .scf, \
+.library-ms, .searchConnector-ms, .desktop, .webloc, .inetloc, in any case, \
+after trailing dots and white space are removed) are written with no \
+extension and a warning, because a file browser acts on them merely by \
+showing them; a kind recognised from the bytes keeps its extension, so a \
+text .url is written as .txt. --entry is matched exactly as given. It \
 never replaces an existing file. On Unix it is created with mode 0600; on \
 Windows it takes the permissions of --out, so choose a private directory. \
 The file is marked as downloaded from the internet: a Zone.Identifier \
@@ -2548,8 +2554,8 @@ stream with ZoneId=3 on Windows, the com.apple.quarantine attribute on \
 macOS, nothing on Linux; a marker that cannot be set is a warning, and the \
 file is kept. Nothing of the attachment is printed. No attachment is safe \
 to open as such: it can carry macros, scripts or a program, and some kinds \
-(.url, .lnk, .scf, .library-ms, .searchConnector-ms) act when a file \
-browser merely shows them. Look at the file raw first ('file', \
+(.lnk, .url, .scf, .library-ms, .searchConnector-ms, .desktop, .webloc, \
+.inetloc) act when a file browser merely shows them. Look at the file raw first ('file', \
 'xxd | head', 'strings'), and open it only in a viewer you trust with \
 macros and scripts off; activeKind flags such a kind, by the extension \
 written, the attachment's own or its declared type, and for a PDF the result's \
@@ -2572,8 +2578,12 @@ part of a PST export with PstPart before any entry is read.
 
 The document's bytes are written as the export holds them, in a file named \
 from the entry (<32 hex digits>.<extension>, or the digits alone when the \
-extension is not 1 to 16 letters and digits), never from the document's own \
-name, and never replaces an existing file. On Unix it is created with mode \
+extension is not 1 to 16 letters and digits, or is a shortcut's or a search \
+or library description's: .lnk, .url, .scf, .library-ms, .searchConnector-ms, \
+.desktop, .webloc or .inetloc, in any case, after trailing dots and white \
+space are removed, which a file browser acts on merely by showing them and \
+which also get a warning), never from the document's own name, and never \
+replaces an existing file. --entry is matched exactly as given. On Unix it is created with mode \
 0600; on Windows it takes the permissions of --out, so choose a private \
 directory. The file is marked as downloaded from the internet: a \
 Zone.Identifier stream with ZoneId=3 on Windows, the com.apple.quarantine \
@@ -2581,8 +2591,8 @@ attribute on macOS, nothing on Linux; a marker that cannot be set is a \
 warning, and the file is kept. \
 Nothing of the document is printed; the result gives its size and SHA-256. \
 A document is not safe to open as such: it can carry macros, scripts or a \
-program, and some kinds (.url, .lnk, .scf, .library-ms, .searchConnector-ms) \
-act when a file browser merely shows them. Look at the file raw first \
+program, and some kinds (.lnk, .url, .scf, .library-ms, .searchConnector-ms, \
+.desktop, .webloc, .inetloc) act when a file browser merely shows them. Look at the file raw first \
 ('file', 'xxd | head', 'strings'), and open it only in a viewer you trust \
 with macros and scripts off; activeKind flags such a kind, and for a PDF \
 the result's activeContent names the markers found.",
@@ -4271,7 +4281,9 @@ fn export_attachment(
     if blank_path(&args.out) {
         return Err(PurviewError::message("--out was given an empty value"));
     }
-    let entry = not_blank("--entry", args.entry)?.trim().to_owned();
+    // Looked up exactly as given: an entry name may end in white space, and
+    // trimming could select another entry of the zip.
+    let entry = not_blank("--entry", args.entry)?;
     let max_entry_bytes = max_entry_bytes(args.max_entry_bytes)?;
     // Parsed here rather than by Clap, whose error repeats the value.
     let index = args
@@ -4314,7 +4326,8 @@ fn export_document(
     }
     let request = crate::export::document::DocumentRequest {
         zip: args.zip,
-        entry: not_blank("--entry", args.entry)?.trim().to_owned(),
+        // Looked up exactly as given, as for export attachment.
+        entry: not_blank("--entry", args.entry)?,
         out: args.out,
         max_entry_bytes: max_entry_bytes(args.max_entry_bytes)?,
     };
@@ -4445,7 +4458,13 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
             .map(|value| not_blank(flag, value).map(|value| value.trim().to_owned()))
             .collect()
     };
-    let entries = values("--entry", args.entries)?;
+    // Entries are matched exactly as given: an entry name may end in white
+    // space, and trimming could select another entry of the zip.
+    let entries = args
+        .entries
+        .into_iter()
+        .map(|value| not_blank("--entry", value))
+        .collect::<Result<std::collections::BTreeSet<String>>>()?;
     let immutable_ids = values("--immutable-id", args.immutable_ids)?;
     if args.report.is_none() && (!filters.is_empty() || !immutable_ids.is_empty()) {
         return Err(PurviewError::message(

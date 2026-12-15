@@ -750,6 +750,68 @@ async fn export_document_marks_the_file_and_warns_about_kinds_that_act() {
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 5);
 }
 
+#[tokio::test]
+async fn an_entry_is_matched_exactly_as_given_and_never_trimmed() {
+    let harness = Harness::new().await;
+    let spaced = odd_document(8, ".docx ");
+    let plain = odd_document(8, ".docx");
+    let entries = vec![
+        (spaced.clone(), b"spaced bytes".to_vec()),
+        (plain.clone(), b"plain bytes".to_vec()),
+    ];
+    let zip = write(&harness, PART, &entries);
+    for (entry, folder, name, bytes) in [
+        (
+            &plain,
+            "plain",
+            format!("{:032x}.docx", 8),
+            &b"plain bytes"[..],
+        ),
+        (
+            &spaced,
+            "spaced",
+            format!("{:032x}", 8),
+            &b"spaced bytes"[..],
+        ),
+    ] {
+        let out = harness.root.path().join(folder);
+        std::fs::create_dir_all(&out).unwrap();
+        let run = document_run(&harness, &zip, entry, &out).await;
+        assert_eq!(run.outcome.exit_code, 0, "{folder}: {}", run.stdout());
+        assert_eq!(std::fs::read(out.join(&name)).unwrap(), bytes, "{folder}");
+    }
+    // A space added after a name is part of it, and one before it makes
+    // the entry no document's.
+    let out = harness.root.path().join("padded");
+    std::fs::create_dir_all(&out).unwrap();
+    let run = document_run(&harness, &zip, &format!("{spaced} "), &out).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert!(run.stdout().contains("no entry with the name given"));
+    let run = document_run(&harness, &zip, &format!(" {plain}"), &out).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert!(run.stdout().contains("--entry must name a document"));
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+
+    // export read selects the entry given, and only that one.
+    let run = harness
+        .run(&["export", "read", &zip, "--entry", &spaced])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["entry"], spaced.as_str());
+    let run = harness
+        .run(&["export", "read", &zip, "--entry", &format!("{plain} ")])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(lines(&run)[0]["entry"], spaced.as_str());
+    let run = harness
+        .run(&["export", "read", &zip, "--entry", &format!(" {plain}")])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    assert!(lines(&run).is_empty());
+}
+
 /// What `export document` says of a shortcut written with no extension.
 const FOLDER_WARNING: &str = "acts when a folder view merely shows it";
 

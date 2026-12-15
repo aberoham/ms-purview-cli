@@ -2541,6 +2541,7 @@ term; adjacent words have none between them.
 Repeatable.
 Read only the named zip entry
 .Pq such as Pa Exchange/Items/<id>.msg .
+The name is matched exactly, as given, with no white space trimmed.
 .It Fl -immutable-id Ar ID
 Repeatable.
 Read only items whose report row has this Immutable ID.
@@ -2650,6 +2651,7 @@ Required.
 Zip entry name of the
 .Pa .msg
 item.
+It is matched exactly, as given, with no white space trimmed.
 .It Fl -index Ar N
 Zero-based index in the record's
 .Li attachments
@@ -2741,6 +2743,7 @@ Accepts:
 .It Fl -entry Ar ENTRY
 Required.
 Zip entry name of the document.
+It is matched exactly, as given, with no white space trimmed.
 .It Fl -max-entry-bytes Ar SIZE
 Maximum document size to read; the document is held in memory.
 Default:

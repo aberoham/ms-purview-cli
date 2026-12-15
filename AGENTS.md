@@ -427,7 +427,7 @@ run with `python3`.
   `placement_problems` (the exit-4 reasons of a hold's result), `subject`
   (what `hold source add` compares after approval), `scope` (each source's kind from its collection;
   `@odata.type` optional but never another type; a user source's `email`
-  under `usable_address`'s allowlist, `includedSources` as a set of
+  under `sources::usable_address`, `includedSources` as a set of
   `mailbox` and `site`, and `siteWebUrl`, a OneDrive URL, when it includes
   `site`; a site source's `site.webUrl` in `SiteUrl` form), `not_effective`
   (fixed reasons, failing closed; `holdStatus` matched exactly) and
@@ -883,7 +883,10 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   a site or OneDrive URL is compared in, and its allowlist, applied to the
   text as given by `parse` and `from_graph` alike: `https://`, an ASCII
   host, path segments of `[A-Za-z0-9-._~]`, no dot or empty segment, no
-  `%`, port, query or fragment; `is_onedrive`, `/personal/<one segment>`),
+  `%`, port, query or fragment, and `shown_as_sent`: a domain host, an
+  unchanged `url` round trip and an unchanged `redact::url` display;
+  `is_onedrive`, `/personal/<one segment>`; `usable_address`, the address
+  allowlist that `mail_address` and `holds::held` share),
   `Intended` and `IntendedList`
   (people’s mailboxes, teams, OneDrives, then sites; at least one person or team, no repeats), the list as written
   into a description (`render`, `find`, `Found`) and the comparison with

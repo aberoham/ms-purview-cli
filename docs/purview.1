@@ -1693,6 +1693,19 @@ Each address is looked up in the directory by
 then as a sign-in name, which needs the delegated permission
 .Li User.Read.All ;
 an alias is not looked up.
+The address, and the
+.Li mail
+the directory gives for the person or a team, must be ASCII with one
+.Li @ ,
+a local part of letters, digits and
+.Li .!#$&'*+=?^_`{|}~-
+and a domain of letters, digits,
+.Li -
+and
+.Li \&.
+with at least two labels and no leading, trailing or doubled dot in either
+part; another is refused
+.Pq Li SourceRefused .
 A disabled user whose record still has a mail address is found
 .Pq the lookup does not filter on Li accountEnabled , No Derived .
 A person whose account was deleted is not found, and the refusal says so.
@@ -1779,8 +1792,11 @@ segment and no empty segment except one final
 A port, user information,
 .Li % ,
 query, fragment, white space, control character or any other character is
-refused, so the URL is sent, listed and shown in the plan as written, with
-the host in lower case and a final
+refused, and so is a URL that does not read back unchanged: one whose host
+URL parsing reads as an IP address, or one with a token-shaped segment that
+a plan would show redacted.
+The URL is sent, listed and shown in the plan as written, with the host in
+lower case and a final
 .Li /
 removed.
 The same rule applies to every

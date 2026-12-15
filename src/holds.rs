@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 
-use crate::sources::{Intended, SiteUrl};
+use crate::sources::{usable_address, Intended, SiteUrl};
 
 /// The start of a hold's intended list in its description.
 pub const LIST_START: &str = "[[purview-hold-sources v1:";
@@ -312,28 +312,6 @@ impl Held {
             Self::Site { id, web_url } => json!({"id": id, "webUrl": web_url}),
         }
     }
-}
-
-/// Whether `email` is usable as a mailbox address, by an allowlist: ASCII
-/// only, one `@`, a local part of letters, digits and
-/// ``.!#$&'*+=?^_`{|}~-`` (so no `/`, `%` or `:`), and a domain of
-/// letters, digits, `-` and `.` that holds a dot and neither starts nor
-/// ends with one.
-fn usable_address(email: &str) -> bool {
-    let Some((local, domain)) = email.split_once('@') else {
-        return false;
-    };
-    let local_ok = !local.is_empty()
-        && local
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._!#$&'*+=?^`{|}~-".contains(&b));
-    let domain_ok = domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
-        && domain
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'));
-    local_ok && domain_ok
 }
 
 /// A string under `key` that holds more than white space.
@@ -1629,6 +1607,8 @@ mod tests {
             "a/b@contoso.example",
             "a%b@contoso.example",
             "a:b@contoso.example",
+            "alex@contoso..example",
+            ".@contoso.example",
             "a b@contoso.example",
             "alex@contoso_x.example",
             "al\u{e9}x@contoso.example",
@@ -1649,6 +1629,32 @@ mod tests {
                             "includedSources": "mailbox"})];
         let check = source_check(&list, None, Some(&users), Some(&[]));
         assert_eq!(check["listed"][0]["state"], "absent");
+    }
+
+    #[test]
+    fn every_address_the_tool_places_establishes_a_hold_scope() {
+        // The addresses `--person`, a list entry or the directory may give,
+        // and some it may not: each one `mail_address` accepts is accepted
+        // by the scope that `hold get`, `hold source add` and `hold release`
+        // read back, so nothing is placed that read-back refuses.
+        for address in [
+            "alex@contoso.example",
+            "a.b+c_d-e@sub.contoso.example",
+            "o'neil@contoso.example",
+            "x#y$z&w=v?u^t`s{r|q}p~o*n!m@contoso-1.example",
+            "alex@contoso..example",
+            ".alex@contoso.example",
+            "a/b@contoso.example",
+            "a%b@contoso.example",
+            "alex@contoso",
+            "-alex@contoso.example",
+        ] {
+            let placed = crate::sources::mail_address(address).is_some();
+            let user = json!({"id": "u1", "email": address, "includedSources": "mailbox"});
+            let read_back = scope(Some(std::slice::from_ref(&user)), Some(&[])).is_ok();
+            assert!(!placed || read_back, "{address}");
+            assert_eq!(usable_address(address), read_back, "{address}");
+        }
     }
 
     #[test]

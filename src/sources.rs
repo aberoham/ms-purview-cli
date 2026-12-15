@@ -30,7 +30,8 @@ pub struct SiteUrl(String);
 /// The form a site URL must have, for the refusals that name the flag.
 pub const SITE_FORM_TEXT: &str = "https:// and a host of letters, digits, '-' and '.', then \
      path segments of letters, digits, '-', '.', '_' and '~' only, with no '.' or '..' \
-     segment, no empty segment but a final '/', and no port, '%', query or fragment";
+     segment, no empty segment but a final '/', no port, '%', query or fragment, and nothing \
+     a plan would show differently, such as a token-shaped segment";
 
 /// Whether `host` is a host name the allowlist accepts: labels of ASCII
 /// letters, digits and `-`, none empty, the last not all digits (so that
@@ -58,6 +59,23 @@ fn allowed_segment(segment: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
 }
 
+/// Whether `canonical` is one URL whose every reading is the same text:
+/// `url` parses it with a domain host (not, say, `0xc0000201`, which it
+/// reads as an IPv4 address) and serialises it unchanged, and the
+/// Redactor's URL display, which every plan and record goes through,
+/// changes nothing (a path segment shaped like a token, such as
+/// `eyJa.b.c`, would be shown as redacted while the URL was sent).
+/// Secrets registered after sign-in cannot be checked here; output still
+/// redacts them.
+fn shown_as_sent(canonical: &str) -> bool {
+    let Ok(url) = url::Url::parse(canonical) else {
+        return false;
+    };
+    matches!(url.host(), Some(url::Host::Domain(_)))
+        && url.as_str() == canonical
+        && crate::redact::url(&url, &crate::redact::Redactor::new()) == canonical
+}
+
 impl SiteUrl {
     /// A URL from the command line or the list, in the allowed form, or
     /// `None`. The check is an allowlist on the text as written, before
@@ -68,7 +86,8 @@ impl SiteUrl {
     /// passes, so what is sent, written into a list and shown in a plan
     /// is the same text. SharePoint site and OneDrive URLs are ASCII
     /// slugs of this form (Observed on one tenant's team site and
-    /// OneDrive; Assumption beyond), and one of another form is refused.
+    /// OneDrive; Assumption beyond), and one of another form is refused,
+    /// as is one that `shown_as_sent` refuses.
     pub fn parse(text: &str) -> Option<Self> {
         let scheme = "https://";
         let rest = text
@@ -84,7 +103,8 @@ impl SiteUrl {
             return None;
         }
         let path = if path.is_empty() { "/" } else { path };
-        Some(Self(format!("https://{}{path}", host.to_ascii_lowercase())))
+        let canonical = format!("https://{}{path}", host.to_ascii_lowercase());
+        shown_as_sent(&canonical).then_some(Self(canonical))
     }
 
     /// A URL as Graph gives it (a `webUrl`, a `siteWebUrl` or a user's
@@ -95,12 +115,15 @@ impl SiteUrl {
     }
 
     /// Whether the URL is a OneDrive's: a path of exactly `/personal/`
-    /// and one segment (Observed on one user's `mySite`; Docs and
+    /// (ignoring ASCII case, as `same` does) and one segment (Observed on one user's `mySite`; Docs and
     /// Assumption beyond).
     pub fn is_onedrive(&self) -> bool {
         let rest = &self.0["https://".len()..];
-        rest.find('/')
-            .and_then(|at| rest[at..].strip_prefix("/personal/"))
+        let path = rest.find('/').map_or("", |at| &rest[at..]);
+        let prefix = "/personal/";
+        path.get(..prefix.len())
+            .filter(|found| found.eq_ignore_ascii_case(prefix))
+            .map(|_| &path[prefix.len()..])
             .is_some_and(|name| !name.is_empty() && !name.contains('/'))
     }
 
@@ -242,12 +265,34 @@ pub fn object_id(text: &str) -> Option<String> {
         .map(|id| id.hyphenated().to_string())
 }
 
-/// A mail address the list can hold: a full address with no `;`, `[` or
-/// `]`.
+/// A mail address the tool may place or list: a full address that
+/// `usable_address` accepts, so that nothing is placed that a hold's
+/// read-back would refuse.
 pub fn mail_address(text: &str) -> Option<String> {
     let text = text.trim();
-    (crate::kql::classify::is_full_address(text) && !text.contains([';', '[', ']']))
-        .then(|| text.to_owned())
+    (crate::kql::classify::is_full_address(text) && usable_address(text)).then(|| text.to_owned())
+}
+
+/// Whether `email` is a mailbox address of the allowed form: ASCII only,
+/// one `@`, a local part of letters, digits and
+/// ``.!#$&'*+=?^_`{|}~-`` (so no `/`, `%` or `:`), and a domain of
+/// letters, digits, `-` and `.` with at least two labels; neither part has
+/// a leading, trailing or doubled dot. An address the Redactor would
+/// change, such as one shaped like a token, is refused too, so that a plan
+/// shows the address it sends.
+pub fn usable_address(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    let parts = |text: &str, allowed: &dyn Fn(u8) -> bool| {
+        text.split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(allowed))
+    };
+    parts(local, &|b| {
+        b.is_ascii_alphanumeric() || b"!#$&'*+=?^_`{|}~-".contains(&b)
+    }) && domain.contains('.')
+        && parts(domain, &|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !crate::redact::Redactor::new().recognises(email)
 }
 
 /// The sources a search is meant to have, in the order they are sent:
@@ -646,9 +691,70 @@ mod tests {
     }
 
     #[test]
+    fn a_url_that_parses_or_shows_as_another_is_refused() {
+        // Joined from pieces, so that this file passes the public-data lint.
+        let scheme = ["https", "://"].concat();
+        let token = ["ey", "Jabc.def.ghi"].concat();
+        for bad in [
+            // `url` reads these hosts as IPv4 addresses.
+            format!("{scheme}0xc0000201/sites/a"),
+            format!("{scheme}0x7f.1/sites/a"),
+            format!("{scheme}1.0x2/sites/a"),
+            // A token-shaped part is shown redacted while it is sent.
+            format!("{scheme}contoso.sharepoint.example/sites/{token}"),
+            format!("{scheme}contoso.sharepoint.example/personal/{token}"),
+        ] {
+            assert!(SiteUrl::parse(&bad).is_none(), "{bad}");
+            assert!(SiteUrl::from_graph(&bad).is_none(), "{bad}");
+        }
+        // A host is sent in lower case, which is no longer token-shaped,
+        // so it is shown as sent.
+        let host = format!("{scheme}{token}.example/sites/a");
+        assert_eq!(site(&host).as_str(), host.to_ascii_lowercase());
+        // One dot short of a token, the same text passes.
+        let text = format!("{scheme}contoso.sharepoint.example/sites/eyJabc.def");
+        assert_eq!(site(&text).as_str(), text);
+    }
+
+    #[test]
+    fn an_address_is_placed_only_when_read_back_would_accept_it() {
+        for good in [
+            "alex@contoso.example",
+            "a.b+c_d-e@sub.contoso.example",
+            "o'neil@contoso.example",
+        ] {
+            assert_eq!(mail_address(good).as_deref(), Some(good));
+        }
+        let token = ["ey", "Jabc.def.ghi@contoso.example"].concat();
+        for bad in [
+            "alex@contoso..example",
+            ".@contoso.example",
+            ".alex@contoso.example",
+            "alex.@contoso.example",
+            "a..b@contoso.example",
+            "alex@.contoso.example",
+            "alex@contoso.example.",
+            "a/b@contoso.example",
+            "a%b@contoso.example",
+            "alex@contoso",
+            token.as_str(),
+        ] {
+            assert!(!usable_address(bad), "{bad}");
+            assert!(mail_address(bad).is_none(), "{bad}");
+        }
+        // A list entry holding such an address does not read.
+        assert!(Intended::decode(&format!("mailbox {ALEX} alex@contoso..example")).is_none());
+    }
+
+    #[test]
     fn a_onedrive_url_is_one_segment_below_personal() {
         let host = "https://contoso-my.sharepoint.example";
-        for good in ["/personal/alex_contoso_example", "/personal/alex/"] {
+        for good in [
+            "/personal/alex_contoso_example",
+            "/personal/alex/",
+            "/Personal/alex",
+            "/PERSONAL/alex",
+        ] {
             assert!(site(&format!("{host}{good}")).is_onedrive(), "{good}");
         }
         for other in [

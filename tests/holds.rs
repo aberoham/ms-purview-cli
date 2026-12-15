@@ -1808,7 +1808,13 @@ async fn a_host_only_onedrive_or_an_unusable_address_leaves_the_scope_unverified
         "user source #1 has a siteWebUrl that is not a OneDrive URL",
     )];
     // A siteWebUrl that is a site but not one segment below /personal/.
-    for path in ["/sites/canary", "/personal/canary/x", "/personal"] {
+    let token = ["/personal/", "ey", "Jcanary.a.b"].concat();
+    for path in [
+        "/sites/canary",
+        "/personal/canary/x",
+        "/personal",
+        token.as_str(),
+    ] {
         let mut user = user_source("u1", "alex@contoso.example");
         user["includedSources"] = json!("mailbox,site");
         user["siteWebUrl"] = json!(format!("https://contoso-my.sharepoint.example{path}"));
@@ -1818,6 +1824,9 @@ async fn a_host_only_onedrive_or_an_unusable_address_leaves_the_scope_unverified
         ));
     }
     for bad in [
+        "canary@contoso..example",
+        ".canary@contoso.example",
+        "canary.@contoso.example",
         "canary/x@contoso.example",
         "canary%x@contoso.example",
         "canary:x@contoso.example",

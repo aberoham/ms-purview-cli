@@ -658,18 +658,27 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   information, `%`, query, fragment, white space, control or invisible character or any
   other character is refused before any URL parsing, so parsing cannot turn an accepted
   URL into another (`/sites/a/sub/%2e%2e` into `/sites/a`, `.<tab>.` into `..`), and the
-  plan, the request body and the list hold the same text. SharePoint site and OneDrive URLs
+  plan, the request body and the list hold the same text. The canonical text must then
+  read back unchanged: `url` must parse it with a domain host and serialise it as it is
+  (a host such as `0xc0000201` parses as an IPv4 address), and `redact::url` with a fresh
+  Redactor, the display every plan and record uses, must not change it (a token-shaped
+  segment would be shown redacted while the URL was sent). Secrets registered after
+  sign-in cannot be checked before it; output still redacts them. SharePoint site and OneDrive URLs
   are ASCII slugs of this form (Observed on one tenant's team site and OneDrive;
   Assumption beyond); a site whose URL has another form is held or searched in the Purview
   portal. A OneDrive URL (a `mySite`, a list's `onedrive` entry, a hold user source's
-  `siteWebUrl`) must also be `https://<host>/personal/<one segment>`, with an optional
+  `siteWebUrl`) must also be `https://<host>/personal/<one segment>` (`personal` in any ASCII case), with an optional
   final `/` (Observed on one user's `mySite`; Docs and Assumption beyond). A Graph URL that
   fails either rule is refused for `--with-onedrive` and `--onedrive` (`SourceRefused`) and
   leaves a hold's scope unestablished (`HoldScopeUnverified`). A hold's scope also needs
-  each user source's `email` to pass an allowlist (ASCII only, one `@`, a local part of
-  letters, digits and ``.!#$&'*+=?^_`{|}~-``, a domain of letters, digits, `-` and `.` that
-  holds a dot and neither starts nor ends with one); the raw value stays in the release's
-  digest. A list whose entries are not each in the form the tool writes is malformed,
+  each user source's `email` to pass the address allowlist (`sources::usable_address`:
+  ASCII only, one `@`, a local part of letters, digits and ``.!#$&'*+=?^_`{|}~-``, a domain
+  of letters, digits, `-` and `.` with at least two labels, no leading, trailing or doubled
+  dot in either part, and nothing a fresh Redactor recognises); the raw value stays in the
+  release's digest. The same rule applies before anything is placed: `--person`, a list's
+  `mailbox` and `team` entries, and the `mail` the directory gives for a person or team
+  (`sources::mail_address`), so the tool never places an address it would refuse on
+  read-back. A list whose entries are not each in the form the tool writes is malformed,
   with no reading of older forms. Compared in one form (`sources::SiteUrl`: lower-case host,
   the path as written, a final `/` removed, a host alone as `https://<host>/`, compared
   without regard to case,

@@ -1520,10 +1520,23 @@ async fn a_host_only_onedrive_or_an_unusable_address_refuses_the_release() {
     let mut host_only = user_source(ALEX, "applied");
     host_only["includedSources"] = json!("mailbox,site");
     host_only["siteWebUrl"] = json!("https://contoso-my.sharepoint.example/");
+    // A token-shaped OneDrive would be shown redacted while the digest
+    // covers the real URL; joined from pieces for the public-data lint.
+    let mut token_drive = user_source(ALEX, "applied");
+    token_drive["includedSources"] = json!("mailbox,site");
+    token_drive["siteWebUrl"] = json!([
+        "https://contoso-my.sharepoint.example/personal/",
+        "ey",
+        "Jcanary.a.b"
+    ]
+    .concat());
     for user in [
         host_only,
+        token_drive,
         user_source("canary-no-at", "applied"),
         user_source("canary@a@contoso.example", "applied"),
+        user_source("canary@contoso..example", "applied"),
+        user_source(".canary@contoso.example", "applied"),
     ] {
         let harness = signed_in().await;
         ready(

@@ -3624,6 +3624,17 @@ async fn a_site_with_a_hidden_character_as_written_or_encoded_is_refused_before_
         .iter()
         .map(|hidden| format!("{SITE}{hidden}x"))
         .collect();
+    // A host `url` reads as an IPv4 address, and a token-shaped path that
+    // a plan would show redacted; joined from pieces for the lint.
+    sites.push(["https://", "0xc0000201", "/sites/orders"].concat());
+    sites.push(
+        [
+            "https://contoso.sharepoint.example/sites/",
+            "ey",
+            "Jcanary.a.b",
+        ]
+        .concat(),
+    );
     // White space or a line break at either end is refused, never trimmed.
     for edge in [" ", "\t", "\n", "\u{a0}"] {
         sites.push(format!("{edge}{SITE}"));

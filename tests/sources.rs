@@ -2330,6 +2330,49 @@ async fn a_site_with_a_dot_segment_is_refused_by_both_search_commands_before_sig
 }
 
 #[tokio::test]
+async fn an_address_the_tool_would_refuse_on_read_back_is_never_placed() {
+    // Given on the command line, it is refused before sign-in.
+    let harness = signed_in().await;
+    let run = harness
+        .run(&[
+            "search",
+            "create",
+            CASE,
+            "--name",
+            "named",
+            "--term",
+            "retention",
+            "--person",
+            "alex@contoso..example",
+            "--json",
+            "--yes",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert!(graph_requests(&harness).await.is_empty());
+    // Given back by the directory, as a user found by address alone, it is
+    // refused before the plan.
+    for mail in ["alex@contoso..example", ".alex@contoso.example"] {
+        let harness = signed_in().await;
+        ready(&harness).await;
+        get(&harness, "/v1.0/users", page(vec![])).await;
+        get(
+            &harness,
+            &format!("/v1.0/users/{ALEX}"),
+            json!({"id": ALEX_ID, "userPrincipalName": ALEX, "mail": mail}),
+        )
+        .await;
+        person(&harness, SAM, SAM_ID, Some(SAM_DRIVE)).await;
+        let error = refused(&harness, &named_create(&["--json", "--yes"])).await;
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("--person #1 names a user with no mail address"),
+            "{mail}: {message}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_onedrive_the_directory_gives_in_an_unusable_form_is_refused() {
     let host = "https://contoso-my.sharepoint.example";
     // Joined from pieces, so that this file passes the public-data lint.

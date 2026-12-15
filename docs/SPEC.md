@@ -2686,9 +2686,10 @@ The review set read by id (an answer with another id refuses, and nothing more i
 with `queries` read to its last page and put on the record under that name; a queries
 list that fails or stops early is a warning by code and status and is left out of the
 JSON, replacing any list Graph sent inline, as `hold get` does with a source list. As
-built, `operations` is not added: PR 10.0 has not shown that an operation's relationships
-can be read. When PR 10.0 shows that an operation's relationships can be read,
-the case's `addToReviewSet` and `contentExport` operations for this set as `operations`:
+built, `operations` is not added. An add's `reviewSet` and `search` could not be read in
+any way tried (Observed, PR 10.0), so an add cannot be tied to a review set (Derived);
+an export's `reviewSet` is not yet observed. If a later check shows that an operation's
+relationships can be read, this command adds the case's `addToReviewSet` and `contentExport` operations for this set as `operations`:
 an add with its search's id (`ediscoveryAddToReviewSetOperation` has a `search`
 relationship, Docs), an export with its `reviewSetQuery` when it has one
 (`ediscoveryExportOperation` has no `search` relationship, Docs). An add whose `search`
@@ -2769,8 +2770,9 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   to and a valid operation id), the wait, and the operation check. An add's `Location` was
   on Graph's origin, in key form, under the case posted to (Observed, PR 10.0), so the
   operation read is the one the tool's own `POST` started (Derived). Its `reviewSet` and
-  `search` cannot be read back: `null` while it runs, absent once it finishes, and refused
-  with `400` with `$expand`, `$select` or a type-cast path (Observed, PR 10.0). The check
+  `search` read `null` while it runs, are absent once it finishes, and were refused with
+  `400` with `$expand`, `$select` or a type-cast path (Observed, PR 10.0); so they cannot
+  be read back through Graph v1.0 (Derived). The check
   is therefore the weaker one the maintainer chose on 15 December 2026 (section 12.6,
   question 8), to be refined after field use. The operation must:
   - have action `addToReviewSet` with add detail (`ediscoveryAddToReviewSetOperation`);
@@ -2779,14 +2781,18 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   - have a `createdDateTime` no earlier than five minutes before the end of the recheck,
     the window `started_since` uses;
   - echo the `itemsToInclude` and `additionalDataOptions` sent, each compared as a set of
-    values;
+    the comma-separated values. A property absent, `null`, empty or `none` counts as the
+    empty set, on either side, so an add under `--no-teams-context`, which sends no
+    `additionalDataOptions`, is not refused when Graph echoes `none` (as `exportReport`
+    echoed `additionalOptions: none`, Observed, PR 2.5; what an add echoes is for PR
+    10.2's acceptance check);
   - and, when it carries a `reviewSet` or `search` with an id, carry the ids sent. A
     relationship that is `null` or absent is not a mismatch.
 
   Anything else is `UnexpectedLocation`, as in `after_send` today: exit 1, nothing
   fetched, and the error gives the `purview operation list <case>` command to find the
   operation by hand (section 4.4); no candidates are read. A verified result carries
-  `relationships: "unread"` when neither relationship could be compared, and its notes
+  `relationships: "unread"` when either relationship could not be compared, and its notes
   say in fixed text that Graph does not show which review set and search the operation
   used, so the tool relies on the `Location` header of its own request. A `Location` on
   another host, as a hold's was (Observed, PR 8.0a), is `UnexpectedLocation`, and the
@@ -2796,7 +2802,10 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   (`is_content_part`); for any other action and detail pair, nothing, as today. A file is
   downloaded only through `DownloadClient` under section 4.7's host rule. An add's report
   file was named on a host that matches that rule (Observed, PR 10.0), so it is
-  downloaded; a file on any other host is listed by name and size only.
+  downloaded; a file on any other host is listed by name and size only. Whether that file
+  is a zip, which every download is checked to be, is not recorded (Assumption); PR
+  10.2's acceptance check downloads one, and if it is not a zip the design lists it by
+  name and size only and is revised before release.
   `collection` stays `unchecked` until PR 10.0 shows which file and layout give it; no
   existing report parser is applied to these files by assumption. `operation get --check`
   uses the same rule, and `manifest.json` records the files with the operation's action,
@@ -2823,7 +2832,8 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   - After the `POST`, before the operation finished (`--no-wait`, the `--wait-timeout`
     deadline with exit 5, Ctrl-C with exit 130): only the header was checked, so the
     result says the operation is `submitted` and not verified, with the operation id and
-    what was sent (the review set id and the search id), and nothing downloaded. It gives
+    what was sent (the review set id, the search id, and the `itemsToInclude` and
+    `additionalDataOptions` sent), and nothing downloaded. It gives
     `purview operation get <case> <op> --wait --check` to resume.
   - During the download, after the operation was verified (Ctrl-C, exit 130): the result
     says it was verified, and some evidence files may already be in the data directory.
@@ -2834,9 +2844,10 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   `operation get --check` on an `addToReviewSet` operation shows its `reviewSet` and
   `search` ids when Graph gives them, else `null` with `relationships: "unread"`, and
   downloads the evidence files only after the action and detail agree; it never refuses
-  an operation for an unreadable relationship. After the second stage the operator
-  compares the operation id with the submitted result, which is the id the tool's own
-  `Location` named. The same holds for `review-set export`, whose submitted result adds
+  an operation for an unreadable relationship. After the second stage `--check` applies
+  the same operation check as the command itself, against the operation id the tool's own
+  `Location` named, and the operator compares the options it shows with those in the
+  submitted result. The same holds for `review-set export`, whose submitted result adds
   the `outputName` sent (under its untrusted key) and whose `--check` shows the
   operation's `reviewSet` id (or `null`, as for an add) and `outputName`.
 
@@ -2859,7 +2870,7 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   export (Derived).
 - **Plan.** The case, the review set (id, name), the body, and what the set holds as far
   as it can be read. Graph documents no count of a review set's items, and an add's
-  `reviewSet` and `search` cannot be read (Observed, PR 10.0), so the plan says in fixed
+  `reviewSet` and `search` cannot be read (Derived, PR 10.0), so the plan says in fixed
   text that neither the total nor the searches added are known, and lists the case's
   finished `addToReviewSet` operations by id, status and date for the operator to judge.
   The review set's name, any other export's
@@ -2910,12 +2921,13 @@ review set's form of an export's Teams context, are Assumptions until PR 10.0.
   read` can read a review-set export (its load file, its folder structure, the `.msg`
   items) is PR 10.3's question, from PR 10.0's files.
 
-##### Saved queries and tags (later; PR 10.4)
+##### Saved queries and tags (PR 10.4, in v1.0)
 
 `review-set query create <case> --review-set-id ID --name NAME [query flags]` would `POST`
 a saved query built by `src/kql`, and `review-set tag` would `POST applyTags` on one
-query. Both wait for a reviewer who needs them; tags are designed only far enough to keep
-the route list honest.
+query. The maintainer put both in v1.0 on 15 December 2026 (section 12.8); they are
+designed here only far enough to keep the route list honest, and get a design of their
+own after PR 10.3.
 
 ---
 
@@ -7167,10 +7179,13 @@ only.
   candidates listed by id, status and date only; the Teams context flags
   required; `parse` and `case record` never reading an add's file as a search's report.
 - Gate: PR 10.0 had to show, for an add, a `202` whose `Location` header passes section
-  4.4's rule and a read of the operation by the canonical route built from it. Both were
-  observed (`docs/api-notes.md`, "PR 10.0 (partial)"). It also found the operation's
-  `reviewSet` and `search` unreadable, and the maintainer chose the weaker operation check
-  of section 3.5 on 15 December 2026 (section 12.6, question 8), so PR 10.2 can be built.
+  4.4's rule, and a read of the operation. Both were observed (`docs/api-notes.md`, "PR
+  10.0 (partial)"); the notes do not record the route of that read, and that it was the
+  canonical route built from the header is an Assumption that the acceptance check
+  confirms. PR 10.0 also found the operation's `reviewSet` and `search` unreadable in
+  every way tried, and the maintainer chose the weaker operation check of section 3.5 on
+  15 December 2026 (section 12.6, question 8). So no live check now blocks PR 10.2; it
+  can be built once the maintainer has settled questions 1 to 4 and 6 of section 12.6.
   Its acceptance is a live add made by the tool, verified, in a case made for the check.
 
 **PR 10.3: `review-set export`.**
@@ -7179,9 +7194,10 @@ only.
   export request's errors (a fixed export wording), `operation::stopped`'s output given the
   `outputName` sent, the three stages of "Stopped early", the recheck (`ReviewSetChanged`
   for a renamed set), the flags (`--no-wait`, the timing flags, `--no-download`, `--out`,
-  `--expect-digest`), section 4.4's `Location` rule (and the compliance form only if PR
-  10.0 observed it), the operation check (`contentExport`, export detail, `outputName`,
-  `reviewSet`), the evidence rule for its summary and load files, report-only downloads
+  `--expect-digest`), section 4.4's `Location` rule (the compliance form stays refused,
+  since PR 10.0 observed the `/v1.0/security/cases/` form), the operation check
+  (`contentExport`, export detail, `outputName`, `createdBy`, the creation window, and
+  `reviewSet` when Graph gives one, else `relationships: "unread"`), the evidence rule for its summary and load files, report-only downloads
   until a count can gate the content, `AGENTS.md`'s write allow list and the allow-list
   test, which gains one `POST`, and, from PR 10.0's files, whether `export index` and
   `export read` read a review-set export.
@@ -7190,8 +7206,8 @@ only.
   recheck, waited out by `--after-running` and not overridden by `--allow-concurrent`; a review set renamed
   after approval refused; a `Location` outside the accepted forms exiting 1 with
   `UnexpectedLocation` and nothing fetched or read; an operation of another action,
-  output name, `createdBy` or review set, exiting 1 with `UnexpectedLocation` and nothing
-  downloaded; one whose `reviewSet` is `null` or absent verified with `relationships:
+  output name, `createdBy` or review set, or created before the window, exiting 1 with
+  `UnexpectedLocation` and nothing downloaded; one whose `reviewSet` is `null` or absent verified with `relationships:
   "unread"`; an unclear outcome giving candidates from
   the recheck's window, marked by `outputName`, listed by id, status and
   date only, with `outputName` never in the error; `--no-wait` giving a `submitted`,
@@ -7202,7 +7218,8 @@ only.
   and Ctrl-C during the download each giving its stage's result and resume command, with
   a canary `outputName` wrapped under `--wrap-untrusted` in those stopped documents too; and
   `operation get
-  --check` on an export showing its `reviewSet` id and `outputName`; canary text in
+  --check` on an export showing its `reviewSet` id (or `null` with `relationships:
+  "unread"`) and `outputName`; canary text in
   another export's `outputName` in the plan under `--wrap-untrusted`;
   content parts never fetched as evidence.
 - Ships only after PR 10.0 shows, for an export, a read of the operation by the
@@ -7542,9 +7559,12 @@ that needs it.
    or should the command stop being built? The design today stops with
    `UnexpectedLocation`, which would end every run that waits with exit 1.
    Settled (maintainer, 15 December 2026): the weaker check, to be refined after field
-   use. PR 10.0 found both relationships unreadable (Observed). Section 3.5 describes the
-   check: the operation the tool's own `Location` names, of the action sent, created by
-   the signed-in account after the recheck began, with the options or `outputName` sent,
+   use. PR 10.0 found an add's `reviewSet` and `search` unreadable in every way tried
+   (Observed), and so unreadable through Graph v1.0 (Derived); an export's `reviewSet`
+   is not yet observed, and the same check applies to it. Section 3.5 describes the check: the
+   operation the tool's own `Location` names, of the action sent, created by the
+   signed-in account no earlier than five minutes before the end of the recheck, with
+   the options or `outputName` sent,
    and any relationship Graph does give equal to the one sent. An add's report file is
    downloaded, since it lies on the download host (Observed). What is lost: after an
    unclear outcome, or for an operation id the operator gives `operation get --check`,
@@ -7580,7 +7600,8 @@ the check.
   the file new at 0600 and never replaces one (named by the maintainer, 15 December 2026).
   The layout was observed in PR 7.0 (`docs/api-notes.md`).
 - **Review sets, all of phase 10**: `review-set create` and `review-set add` (PR 10.2,
-  buildable now with the weaker check of section 12.6, question 8), `review-set export`
+  with the weaker check of section 12.6, question 8; no live check blocks it, but
+  questions 1 to 4 and 6 of section 12.6 are settled first), `review-set export`
   (PR 10.3, gated on the rest of PR 10.0), and saved queries and tags (PR 10.4, gated on
   its own design and live check).
 - **`NEAR` and `ONEAR` in search queries** (issue #127). Gated on a live check of whether

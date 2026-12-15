@@ -7,8 +7,9 @@
 //! `SharePoint/Items/`, 32 hexadecimal digits and an extension of ASCII
 //! letters and digits (Observed, PR 7.0). The file is named from the entry
 //! alone, never from the document's own name in the report, and created
-//! new, private to the user, in an existing directory that is not a link;
-//! an existing file is never replaced. Its bytes are written as the export
+//! new in an existing directory that is not a link, with mode 0600 on Unix
+//! and, on Windows, the permissions `--out` gives it; an existing file is
+//! never replaced. Its bytes are written as the export
 //! holds them, whatever they are: documents are Office files, PDFs and
 //! archives, and a OneDrive can hold programs too. The result therefore
 //! says to look at the file raw before anything opens it, and a PDF's

@@ -490,7 +490,8 @@ run with `python3`.
   `parse_msg` lists them) written into an existing `--out` directory that
   is not a link, only when `kind_of` recognises an image, a PDF or plain
   text from its bytes; the file is named from the entry and index, created
-  new at 0600, and never replaces one. An `--entry` ending in `.pst` is
+  new at 0600 on Unix (on Windows it takes `--out`'s permissions; no ACL
+  is set), and never replaces one. An `--entry` ending in `.pst` is
   refused first (`export::index::pst_entry`), then the zip is opened
   through `export::index::Parts` and a PST export's part refused
   (`refuse_pst_part`), both `PstPart` and before any entry is read. The attachment's name and declared

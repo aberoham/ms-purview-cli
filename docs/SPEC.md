@@ -3891,7 +3891,9 @@ archives, office files with possible macros, scripts starting `#!`) is refused, 
 embedded message and an attachment with no data. Other text, script source among it, is
 written as `.txt`. The attachment's name decides nothing: the file is
 `<entry stem>-attachment-<index>.<extension of the kind found>`, created new with mode 0600
-on Unix, and an existing file is never replaced. The result gives `entry`, `index`,
+on Unix and, on Windows, with the permissions `--out` gives it (no ACL is set, as for
+`config.json`, so the directory should be private), and an existing file is never
+replaced. The result gives `entry`, `index`,
 `attachmentName` and `declaredType` (both wrapped by `--wrap-untrusted`), `type`, `size`,
 `sha256`, `path`, `caution` and, for a PDF, `activeContent`; nothing of the content is
 printed. None of the kinds written is safe to open as such (an image or text can carry a
@@ -3916,7 +3918,8 @@ with a hint to raise the flag. Its bytes are written as the export holds them: d
 are Office files, PDFs, archives and whatever else a OneDrive holds, so no kind is
 refused, unlike `export attachment`. The file is the entry's own name, `<32 hex
 digits>.<extension>`, never the document's `File name`; it is created new with mode 0600
-on Unix, and an existing file is never replaced. The result gives `entry` (wrapped by
+on Unix and, on Windows, with the permissions `--out` gives it, as for `export
+attachment`, and an existing file is never replaced. The result gives `entry` (wrapped by
 `--wrap-untrusted`), `size`, `sha256`, `path`, `caution` and, when the bytes start
 `%PDF-`, `activeContent` as for `export attachment`; nothing of the content is printed.
 `caution`, also a `warning:` line on stderr, says to look at the file raw first and to

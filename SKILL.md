@@ -702,7 +702,9 @@ purview export attachment <Items.1.001.zip> --entry <entry> \
   --out <data-dir>/cases/<case-id>/<operation-id>/attachments
 ```
 
-Create the `attachments` folder first. The command writes only images,
+Create the `attachments` folder first. On Unix the file is
+created with mode 0600; on Windows it takes the folder's permissions, so
+keep the data directory private. The command writes only images,
 Portable Document Format (PDF) files and text (script source too, as `.txt`); anything else is refused, so tell the requester which
 items you could not look at. An `rtfOnly` item's text is not decoded yet.
 
@@ -732,7 +734,9 @@ purview export document <Items.1.001.zip> --entry <entry> \
   --out <data-dir>/cases/<case-id>/<operation-id>/documents
 ```
 
-Create the `documents` folder first. The file is named from the entry,
+Create the `documents` folder first. On Unix the file is
+created with mode 0600; on Windows it takes the folder's permissions, so
+keep the data directory private. The file is named from the entry,
 never from `fileName`, and every kind is written, Office files, archives
 and programs included, so the care above applies with more force: look at
 it raw first, read a PDF's text with `pdftotext`, never open an Office file

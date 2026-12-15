@@ -326,7 +326,9 @@ pub(crate) fn checked_out(out: &Path) -> Result<PathBuf> {
     }
 }
 
-/// Writes `data` to a new file at `path`, private to the user on Unix;
+/// Writes `data` to a new file at `path`, mode 0600 on Unix; on Windows it
+/// takes the permissions of its directory, as `config.rs` relies on the
+/// profile directory's default ACL;
 /// an existing file is an error and is left as it is.
 pub(crate) fn write_new(path: &Path, data: &[u8], what: &str) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();

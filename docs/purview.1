@@ -2421,7 +2421,10 @@ Files are named
 where the stem is
 .Li item
 unless the entry's stem is ASCII letters and digits only, are created with
-mode 0600 on Unix, and never replace existing files.
+mode 0600 on Unix, take the permissions of
+.Fl -out
+on Windows, so choose a private directory there, and never replace existing
+files.
 For PDF files, scans uncompressed bytes for active-content markers
 .Pq Li /JavaScript , /JS , /OpenAction , /AA , /Launch , /EmbeddedFile , /EmbeddedFiles
 and reports them in
@@ -2467,7 +2470,10 @@ The bytes are written as the export holds them, whatever their kind, to a
 file named
 .Pa <32 hex>.<extension>
 from the entry, never from the document's own name, created with mode 0600
-on Unix, and never replacing an existing file.
+on Unix and with the permissions of
+.Fl -out
+on Windows, so choose a private directory there, and never replacing an
+existing file.
 The result gives
 .Li entry , size , sha256 , path ,
 .Li caution

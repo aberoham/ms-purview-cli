@@ -2363,7 +2363,8 @@ written, judged from its bytes, never its name; anything else, such as a \
 program, an archive, an office file or a script starting #!, is refused. \
 Other text, script source among it, is written as .txt. The file is \
 named from the entry and the index, with the extension of what was found, \
-is private to you, and never replaces an existing file. Nothing of the \
+and never replaces an existing file. On Unix it is created with mode 0600; on \
+Windows it takes the permissions of --out, so choose a private directory. Nothing of the \
 attachment is printed. None of these kinds is safe to open as such: look \
 at the file raw first ('file', 'xxd | head', 'strings'); a PDF can run \
 JavaScript, so read its text with 'pdftotext', and the result's \
@@ -2387,7 +2388,9 @@ read.
 
 The document's bytes are written as the export holds them, in a file named \
 from the entry (<32 hex digits>.<extension>), never from the document's own \
-name; the file is private to you and never replaces an existing file. \
+name, and never replaces an existing file. On Unix it is created with mode \
+0600; on Windows it takes the permissions of --out, so choose a private \
+directory. \
 Nothing of the document is printed; the result gives its size and SHA-256. \
 A document is not safe to open as such: it can carry macros, scripts or a \
 program. Look at the file raw first ('file', 'xxd | head', 'strings'), and \

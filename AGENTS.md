@@ -19,7 +19,7 @@ and the query flags), `hold source add` (with `--hold-id` and `--person`), `hold
 `case close`, `search create` (with `--person`, `--team`, `--with-onedrive` and
 `--site`), `search source add`, `estimate`, `report`, `export create` (with
 `--format msg|pst`), `export index`, `export read`,
-`export attachment`,
+`export attachment`, `export document`,
 `operation list` and
 `operation get` (with
 `--wait` and `--check`), `download`, `parse locations`, `parse failures`, `parse coverage`,
@@ -462,6 +462,29 @@ run with `python3`.
   items CSV through `items::read_csv`) read whole through `items::read`
   before any record is written; exit 4 when an entry or row is unjoined
   or a part is missing.
+  `src/export/join.rs`'s `is_document_entry` is the one test of a
+  document entry (`SharePoint/Items/`, 32 hex digits, a dot and 1 to 16
+  ASCII letters and digits); `export index`, `export read`, `export
+  document`, `refuse_report_files` (which does not judge a document's
+  entry, so a user's `.zip` or `.csv` passes) and `refuse_pst_part`
+  (whose `.pst` name test skips documents) all use it. A document's
+  record, in `export index` and `export read`, adds `document`
+  (`export::index::document_fields`, from `report::items::DocumentFields`
+  on `ItemRow`, whose columns are never reported missing); a mail item's
+  record never has it. `export read` takes the document test before the
+  `.msg` test, reads no bytes of a document, sends its record from the
+  reader thread under a permit (`document_record`), and writes it through
+  `write_document`: marked `unchecked` under `--match`, never seen by
+  `Threads`, counted on its own summary line.
+  `src/export/document.rs` is `export document`: local, an `--entry` that
+  `is_document_entry` refuses is refused before the zip is opened, then
+  the zip is opened through `export::index::Parts` and `refuse_pst_part`
+  runs before any entry is read; the entry, matched exactly and read under
+  `--max-entry-bytes`, is written whatever its kind with
+  `attachment::write_new` into `attachment::checked_out`'s `--out`, named
+  by the entry's own `<hex>.<extension>`, never the row's file name, and
+  the result gives `sha256`, `caution` and, for bytes starting `%PDF-`,
+  `activeContent`.
   `src/export/attachment.rs` is `export attachment`: local, one
   attachment of one `.msg` (`msg::attachment`, by its index in the order
   `parse_msg` lists them) written into an existing `--out` directory that
@@ -812,7 +835,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `msg-crosscheck` CI job reads, with its report and an estimate zip for
   the release smoke test;
   `tests/indexes.rs` runs `export index` on items zips and reports it
-  writes;
+  writes; `tests/documents.rs` runs `export index`, `export read` and
+  `export document` on exports holding documents (a `.zip`, a `.csv` and a
+  `.pst` among them) beside `.msg` items;
   `tests/write_allow_list.rs` scans `src/` and `build.rs` for HTTP write
   methods, and allows a POST to be built only in `send_write` and the
   identity client, the release's word only in the production code of

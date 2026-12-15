@@ -537,7 +537,10 @@ and `case close` counts a `PSTs.*` part as message content.
 `Target path` column, before they write anything. `export attachment`
 refuses the same parts, reading the `manifest.json` beside the zip as they
 do, and also refuses any `--entry` whose name ends in `.pst`, in any zip,
-before it reads an entry. None of them names a file in the error.
+before it reads an entry. `export document` refuses the same parts before
+it reads an entry. None of them names a file in the error. A user's own
+`.pst` document (`SharePoint/Items/<32 hex>.pst`) does not make a part one
+of a PST export.
 
 `purview operation get <case> <op> --check` runs the same collection
 check on an existing operation, downloading its evidence file into the

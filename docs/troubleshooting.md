@@ -464,8 +464,8 @@ de-duplicate across several item reports together.
   past 1 MiB. Confirm the archive is an unmodified Purview download; for a
   legitimate archive above the entry cap, raise `limits.report_zip_entries`
   (the `parse` commands) or `limits.export_zip_entries` (`export index`) in
-  `config.json`. `export read` and `export attachment` read no configuration
-  file, so their built-in limits cannot be raised.
+  `config.json`. `export read`, `export attachment` and `export document` read
+  no configuration file, so their built-in limits cannot be raised.
 - **`NotAReportZip`**: the zip or folder does not hold the report files the
   command needs (for example `Locations-*.csv` for `parse locations`,
   `Statistics-*.csv` for `parse coverage`, or `Items_N_*.csv` for `parse

@@ -2298,6 +2298,11 @@ keeps without an error has copies, the number of records it stands for; to count
 items are read twice, so the run takes about twice as long. Without the \
 flag, the summary on stderr says how many records it would drop.
 
+A document from OneDrive or SharePoint (SharePoint/Items/<32 hex \
+digits>.<extension>) is not read: its record gives the zip's size and, with \
+--report, its row's fields and document, as export index does. 'export \
+document' writes one out.
+
 Exits 4 when an item has an error, an item read has no report row, or an \
 --entry or --immutable-id matched no item; the summary on stderr, and the \
 document's outcome under --json, say which.",
@@ -2315,8 +2320,11 @@ Examples:
 List each item in one or more Items.*.zip parts that 'purview download' or \
 'export create' wrote, from the zip's directory alone, with no sign-in and \
 no message read: its entry name (Exchange/Items/<32 hex digits>.msg), its \
-part, and its compressed and uncompressed size. Other entries, such as \
-directories, are counted and skipped. A part's name is the name the \
+part, and its compressed and uncompressed size. Documents from OneDrive and \
+SharePoint (SharePoint/Items/<32 hex digits>.<extension>) are listed too, \
+and their records add document: the file name, extension, original path, \
+link, authors, created and modified times and SHA-256 that the report row \
+gives. Other entries, such as directories, are counted and skipped. A part's name is the name the \
 service gave the file, from the manifest.json beside it, else its file \
 name.
 
@@ -2366,6 +2374,58 @@ Examples:
   purview --json export attachment <items.zip> --entry <entry> --index 1 --out <dir>"
     )]
     Attachment(ExportAttachmentArgs),
+    #[command(
+        about = "Write one document of an export's items zip into a directory",
+        long_about = "\
+Write one document, a file from OneDrive or SharePoint that export index \
+and export read list by their report rows alone, out of an export's \
+Items.*.zip part into the directory --out names, with no sign-in. --entry is \
+the record's entry, SharePoint/Items/ then 32 hexadecimal digits, a dot and \
+an extension of letters and digits; any other entry is refused before the \
+zip is opened, and a part of a PST export with PstPart before any entry is \
+read.
+
+The document's bytes are written as the export holds them, in a file named \
+from the entry (<32 hex digits>.<extension>), never from the document's own \
+name; the file is private to you and never replaces an existing file. \
+Nothing of the document is printed; the result gives its size and SHA-256. \
+A document is not safe to open as such: it can carry macros, scripts or a \
+program. Look at the file raw first ('file', 'xxd | head', 'strings'), and \
+open it only in a viewer you trust with macros and scripts off; for a PDF \
+the result's activeContent names the markers found.",
+        after_help = "\
+Examples:
+  purview export document <Items.1.001.zip> --entry SharePoint/Items/<id>.docx --out <dir>
+  purview --json export document <items.zip> --entry <entry> --out <dir> --max-entry-bytes 512MiB"
+    )]
+    Document(ExportDocumentArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+struct ExportDocumentArgs {
+    #[arg(value_name = "ITEMS_ZIP", help = "An export's Items.*.zip part")]
+    zip: PathBuf,
+    #[arg(
+        long,
+        value_name = "ENTRY",
+        help = "The document's entry, as export index gives it, such as \
+SharePoint/Items/<id>.docx"
+    )]
+    entry: String,
+    #[arg(
+        long,
+        value_name = "SIZE",
+        help = "Largest document to read, such as 64MiB (default); the document is held in \
+memory"
+    )]
+    max_entry_bytes: Option<String>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "An existing directory to write the document into, such as the export's own \
+directory in the data directory"
+    )]
+    out: PathBuf,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -3572,6 +3632,9 @@ async fn run(
         Command::Export(ExportArgs {
             command: ExportCommand::Attachment(args),
         }) => export_attachment(env, output, args),
+        Command::Export(ExportArgs {
+            command: ExportCommand::Document(args),
+        }) => export_document(env, output, args),
         Command::Parse(parse) => parse_zip(env, output, parse.command),
         Command::Version => version(env, output),
     }
@@ -3945,26 +4008,16 @@ fn export_attachment(
     output: &OutputOptions,
     args: ExportAttachmentArgs,
 ) -> Result<Outcome> {
-    let blank = |path: &PathBuf| {
-        path.as_os_str().is_empty() || path.to_str().is_some_and(|text| text.trim().is_empty())
-    };
-    if blank(&args.zip) {
+    if blank_path(&args.zip) {
         return Err(PurviewError::message(
             "<ITEMS_ZIP> was given an empty value",
         ));
     }
-    if blank(&args.out) {
+    if blank_path(&args.out) {
         return Err(PurviewError::message("--out was given an empty value"));
     }
     let entry = not_blank("--entry", args.entry)?.trim().to_owned();
-    let max_entry_bytes = match args.max_entry_bytes {
-        None => crate::export::read::DEFAULT_MAX_ENTRY_BYTES,
-        Some(text) => crate::download::parse_size(&not_blank("--max-entry-bytes", text)?)
-            .filter(|size| *size > 0)
-            .ok_or_else(|| {
-                PurviewError::message("--max-entry-bytes must be a size above zero, such as 64MiB")
-            })?,
-    };
+    let max_entry_bytes = max_entry_bytes(args.max_entry_bytes)?;
     // Parsed here rather than by Clap, whose error repeats the value.
     let index = args
         .index
@@ -3987,6 +4040,52 @@ fn export_attachment(
         exit_code: produced.exit_code,
         stdout_value: produced.document,
     })
+}
+
+/// `purview export document`: local, no sign-in and no configuration
+/// read.
+fn export_document(
+    env: &mut Env,
+    output: &OutputOptions,
+    args: ExportDocumentArgs,
+) -> Result<Outcome> {
+    if blank_path(&args.zip) {
+        return Err(PurviewError::message(
+            "<ITEMS_ZIP> was given an empty value",
+        ));
+    }
+    if blank_path(&args.out) {
+        return Err(PurviewError::message("--out was given an empty value"));
+    }
+    let request = crate::export::document::DocumentRequest {
+        zip: args.zip,
+        entry: not_blank("--entry", args.entry)?.trim().to_owned(),
+        out: args.out,
+        max_entry_bytes: max_entry_bytes(args.max_entry_bytes)?,
+    };
+    let produced = crate::export::document::run(env, output, &request)?;
+    Ok(Outcome {
+        exit_code: produced.exit_code,
+        stdout_value: produced.document,
+    })
+}
+
+/// Whether a path argument is empty or white space alone.
+fn blank_path(path: &Path) -> bool {
+    path.as_os_str().is_empty() || path.to_str().is_some_and(|text| text.trim().is_empty())
+}
+
+/// `--max-entry-bytes` of `export attachment` and `export document`: a size
+/// above zero, by default `export read`'s.
+fn max_entry_bytes(given: Option<String>) -> Result<u64> {
+    match given {
+        None => Ok(crate::export::read::DEFAULT_MAX_ENTRY_BYTES),
+        Some(text) => crate::download::parse_size(&not_blank("--max-entry-bytes", text)?)
+            .filter(|size| *size > 0)
+            .ok_or_else(|| {
+                PurviewError::message("--max-entry-bytes must be a size above zero, such as 64MiB")
+            }),
+    }
 }
 
 /// The matcher with `export read`'s `--near` terms at `--within` words.

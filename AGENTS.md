@@ -151,11 +151,12 @@ run with `python3`.
   character, refused; the query built) and handed to `write_command`.
   `checked_query_flags` and `built_query` are the query checks of
   `search create` and `hold create`: each raw `--term`, `--participant`
-  and `--exclude-from` checked with `check_sent_text` by flag and position
-  before building, `--kql` trimmed and checked as `KqlText` says (`Strict`,
+  and `--exclude-from` checked with `check_sent_text` and
+  `check_query_shown` (`commands::shown_as_sent`: the plan would show it
+  as sent) by flag and position before building, `--kql` trimmed and checked as `KqlText` says (`Strict`,
   `sent_text`, for `hold create`; `Separators`, `sent_query_text`, which
-  keeps tabs and line breaks inside, for `search create`), and the built
-  query under those flags' names. `purview kql` builds its query without
+  keeps tabs and line breaks inside, for `search create`), then
+  `check_query_shown`, and the built query under those flags' names. `purview kql` builds its query without
   them and prints `--kql` as given.
   A write resolves a `<case>` or `<search>` given by name with
   `resolve_case_quietly`, `case_id_quietly` or `resolve_search_quietly`
@@ -884,7 +885,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   text as given by `parse` and `from_graph` alike: `https://`, an ASCII
   host, path segments of `[A-Za-z0-9-._~]`, no dot or empty segment, no
   `%`, port, query or fragment, and `shown_as_sent`: a domain host, an
-  unchanged `url` round trip and an unchanged `redact::url` display;
+  unchanged `url` round trip and an unchanged `redact::shown` display,
+  which `from_graph` also needs of the raw text Graph gave;
   `is_onedrive`, `/personal/<one segment>`; `usable_address`, the address
   allowlist that `mail_address` and `holds::held` share),
   `Intended` and `IntendedList`

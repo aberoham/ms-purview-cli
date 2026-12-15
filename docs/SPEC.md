@@ -663,7 +663,19 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   (a host such as `0xc0000201` parses as an IPv4 address), and `redact::url` with a fresh
   Redactor, the display every plan and record uses, must not change it (a token-shaped
   segment would be shown redacted while the URL was sent). Secrets registered after
-  sign-in cannot be checked before it; output still redacts them. SharePoint site and OneDrive URLs
+  sign-in cannot be checked before it; output still redacts them. A Graph URL is kept raw
+  for a hold's scope and a release's preflight, so `from_graph` also needs the raw text
+  shown unchanged by `redact::shown` (`…/sites/groups/` would lose its final segment as a
+  group directory path; an upper-case scheme and a host with no `/` would be rewritten); one that
+  fails leaves the source unestablished. Whether Graph gives a root site's `webUrl` with
+  its final `/` is Not checked; without it, a root site source reads unestablished.
+- **Queries shown as sent.** `search create` and `hold create` refuse each `--term`,
+  `--participant`, `--exclude-from` and `--kql`, and the query built from them, that a plan
+  would not show as sent (`commands::shown_as_sent`: `redact::shown` with a fresh Redactor
+  and `sanitize_multiline` leave it unchanged, carriage returns aside), naming the flag
+  and its position only: a token-shaped word would be shown redacted and a non-breaking
+  space as a plain space. `hold source add` refuses a hold whose stored query fails the
+  same check (`HoldNotAddable`). SharePoint site and OneDrive URLs
   are ASCII slugs of this form (Observed on one tenant's team site and OneDrive;
   Assumption beyond); a site whose URL has another form is held or searched in the Purview
   portal. A OneDrive URL (a `mySite`, a list's `onedrive` entry, a hold user source's
@@ -2515,8 +2527,8 @@ Places one hold policy and adds every named source to it under one approval.
     covering a message's creation date and a document's last-modified date, not as a
     keyword property (Docs), so whether `date>=` in `--kql` narrows a site is an
     Assumption that PR 8.0b checks. Each of `date>=` and `date<=` in the query of such a
-    hold is refused unless PR 8.0b's comparison passes that operator over known documents
-    on both sides of a cutoff
+    hold is refused unless a later comparison (not PR 8.0b, below) passes that operator over
+    known documents on both sides of a cutoff
     (`HoldQueryRefused`), because a file the restriction cannot match is not held. How a
     hold applies a query to a site is Not checked until PR 8.0b, which places one.
 
@@ -6077,8 +6089,8 @@ eDiscovery").
   refused in a hold's query until #34 is observed. A hold with a site or OneDrive source
   takes only `--term` and `--kql`, since the mail properties the other flags build do not
   select files, and its plan says which restrictions in `--kql` do not apply to files;
-  `date>=` and `date<=` in its query are each refused unless PR 8.0b's comparison over
-  known documents passes that operator. The guard's generic-query refusal does not apply to a hold. `hold source
+  `date>=` and `date<=` in its query are each refused unless a later comparison over
+  known documents (not part of PR 8.0b) passes that operator. The guard's generic-query refusal does not apply to a hold. `hold source
   add` refuses a hold that is disabled or whose query is not the one its list records,
   since it would no longer do what its plan said.
 - The plan lists every request and every source, and, for a hold without a query (by its

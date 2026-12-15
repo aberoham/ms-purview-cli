@@ -1464,6 +1464,8 @@ async fn a_source_url_that_is_not_a_site_url_refuses_the_release() {
         // Joined from pieces, so that this file passes the public-data lint.
         &["https://contoso.example/personal/alex/", "..", "/canary-up"].concat(),
         &["https://contoso.example/sites/canary", "%", "zz"].concat(),
+        // Shown with its final segment withheld, as a group directory path.
+        "https://contoso.example/personal/groups/",
     ];
     for bad in bad_urls {
         for site_source in [false, true] {

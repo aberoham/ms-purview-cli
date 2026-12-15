@@ -1514,6 +1514,66 @@ async fn hold_source_add_refuses_a_hold_whose_query_holds_itemclass_or_near() {
     }
 }
 
+/// Query text a plan would not show as sent: a token-shaped word, shown
+/// redacted, and a non-breaking space, shown as a plain space. Joined
+/// from pieces, so that this file passes the public-data lint.
+fn unshown_terms() -> [String; 2] {
+    [
+        ["ey", "Jcanary.def.ghi"].concat(),
+        "canary\u{a0}orders".to_owned(),
+    ]
+}
+
+#[tokio::test]
+async fn hold_create_refuses_a_query_a_plan_would_not_show_as_sent() {
+    for term in unshown_terms() {
+        let quoted = format!("\"{term}\"");
+        for (flags, what) in [
+            (vec!["--term", term.as_str()], "--term #1"),
+            (
+                vec!["--term", "orders", "--term", term.as_str()],
+                "--term #2",
+            ),
+            (vec!["--kql", quoted.as_str()], "--kql"),
+        ] {
+            let harness = signed_in().await;
+            let mut args = create(&flags);
+            args.extend(["--json", "--yes"]);
+            let run = harness.run(&args).await;
+            assert_eq!(run.outcome.exit_code, 1, "{what}: {}", run.stdout());
+            let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+            assert!(
+                message.starts_with(&format!("{what} holds text a plan would not show")),
+                "{message}"
+            );
+            assert!(!message.contains("canary"), "{message}");
+            assert!(graph_requests(&harness).await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn hold_source_add_refuses_a_hold_whose_query_a_plan_would_not_show() {
+    for term in unshown_terms() {
+        let harness = signed_in().await;
+        ready_to_add(&harness, two_person_hold(Some(&term))).await;
+        get(
+            &harness,
+            &hold_path("/userSources"),
+            page(vec![user_source(ALEX, "applied")]),
+        )
+        .await;
+        let mut args = add();
+        args.push("--yes");
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "HoldNotAddable", "{error}");
+        assert!(!error.to_string().contains("canary"), "{error}");
+        assert!(writes(&harness).await.is_empty());
+    }
+}
+
 #[tokio::test]
 async fn a_removed_source_is_numbered_as_the_plan_read_it() {
     let harness = signed_in().await;

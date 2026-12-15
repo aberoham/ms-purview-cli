@@ -706,8 +706,7 @@ pub fn is_hidden(character: char) -> bool {
 
 /// Whether `character` is refused in text sent to the tenant: any control
 /// character (tabs and line breaks included), a default-ignorable code
-/// point, or a line or paragraph separator. `check_sent_text` and the site
-/// URL checks (`sources::SiteUrl`) share it.
+/// point, or a line or paragraph separator. `check_sent_text` uses it.
 pub fn is_unsendable(character: char) -> bool {
     character.is_control() || is_hidden(character) || matches!(character, '\u{2028}' | '\u{2029}')
 }

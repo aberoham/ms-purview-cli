@@ -448,7 +448,7 @@ pub fn has_address_restriction(node: &Node) -> bool {
 
 /// The column and comparison of every `date>=` and `date<=` restriction in
 /// `node`, negated or not, left to right. A hold with a site or OneDrive
-/// source refuses each operator until PR 8.0b's comparison over known
+/// source refuses each operator until a later comparison over known
 /// documents passes it (`docs/SPEC.md` section 3.5), so each is reported on
 /// its own.
 pub fn date_restrictions(node: &Node) -> Vec<(usize, Comparison)> {

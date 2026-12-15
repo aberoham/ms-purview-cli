@@ -540,6 +540,32 @@ fn unreadable_lookup(what: &str, count: usize) -> PurviewError {
     ))
 }
 
+/// Whether a plan shows `text` exactly as it is sent: the Redactor (a
+/// fresh one, so the token shapes), the URL display and
+/// `sanitize_multiline` leave it unchanged. A carriage return is left
+/// out of the comparison, since JSON shows it escaped. A query such as
+/// `eyJabc.def.ghi` would be shown redacted, and a non-breaking space
+/// as a plain space, while the text itself was sent.
+pub fn shown_as_sent(text: &str) -> bool {
+    let redactor = crate::redact::Redactor::new();
+    let without_returns = text.replace('\r', "");
+    crate::redact::shown(text, &redactor) == text
+        && crate::output::sanitize_multiline(&without_returns) == without_returns
+}
+
+/// Refuses a query part that `shown_as_sent` refuses, naming `what` (a
+/// flag and its position), never the value.
+pub fn check_query_shown(what: &str, value: &str) -> Result<()> {
+    if shown_as_sent(value) {
+        return Ok(());
+    }
+    Err(PurviewError::message(format!(
+        "{what} holds text a plan would not show as it is sent, such as a token-shaped word \
+         (shown redacted) or a non-breaking or other special space (shown as a plain space); \
+         type it again without it"
+    )))
+}
+
 /// Refuses text for the tenant that holds a control or invisible
 /// character. `what` names where the text came from.
 pub fn check_sent_text(what: &str, value: &str) -> Result<()> {
@@ -577,6 +603,33 @@ pub fn cut(text: &str, limit: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_query_is_shown_as_sent_or_refused() {
+        for shown in [
+            "orders",
+            "a\tb\nc\r\nd",
+            "participants:alex@contoso.example",
+        ] {
+            assert!(super::shown_as_sent(shown), "{shown:?}");
+        }
+        let token = ["ey", "Jabc.def.ghi"].concat();
+        for hidden in [
+            token.as_str(),
+            "a\u{a0}b",
+            "a\u{202f}b",
+            "a\u{3000}b",
+            "a\u{200b}b",
+        ] {
+            assert!(!super::shown_as_sent(hidden), "{hidden:?}");
+            let error = super::check_query_shown("--term #3", hidden).unwrap_err();
+            assert!(
+                error.to_string().starts_with("--term #3 holds text"),
+                "{error}"
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

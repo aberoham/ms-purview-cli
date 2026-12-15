@@ -1754,7 +1754,16 @@ async fn a_source_url_that_is_not_a_site_url_leaves_the_scope_unverified() {
     // Joined from pieces, so that this file passes the public-data lint.
     let up = ["https://contoso.sharepoint.example/sites/a/", "..", "/b"].concat();
     let escape = ["https://contoso.sharepoint.example/sites/a", "%", "zz"].concat();
-    for bad in ["not a url", "canary-plain", up.as_str(), escape.as_str()] {
+    // A raw value the display would change, though its canonical form
+    // would not: `/groups/` read as a group directory path.
+    let groups = "https://contoso-my.sharepoint.example/personal/groups/";
+    for bad in [
+        "not a url",
+        "canary-plain",
+        up.as_str(),
+        escape.as_str(),
+        groups,
+    ] {
         let mut user = user_source("u1", "alex@contoso.example");
         user["includedSources"] = json!("mailbox,site");
         user["siteWebUrl"] = json!(bad);

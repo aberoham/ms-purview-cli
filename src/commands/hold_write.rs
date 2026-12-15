@@ -149,9 +149,9 @@ const SITE_UNCHECKED: &str = "whether Graph accepts a site or OneDrive as a hold
 const FILES_QUERY_WARNING: &str = "sent, participants:, from:, to:, cc:, bcc: and kind: in a \
      --kql query do not select files (Derived from Purview's searchable properties, Docs), so a \
      query that relies on them keeps no file in a site or OneDrive; date>= and date<= are refused \
-     in such a hold until PR 8.0b's comparison passes them, so no date restriction the tool \
-     accepts is known to select files, and how a hold applies a query to a site is Not checked \
-     (PR 8.0b)";
+     in such a hold until a later comparison over known documents passes them (not part of PR \
+     8.0b), so no date restriction the tool accepts is known to select files, and how a hold \
+     applies a query to a site is Not checked (PR 8.0b)";
 
 /// The warnings every hold plan carries, those of its kinds of source and
 /// those of a query.
@@ -299,8 +299,9 @@ pub const MAIL_ONLY_FLAGS: [&str; 5] = [
 ];
 
 /// The refusal of a `date>=` or `date<=` in the query of a hold with a
-/// site or OneDrive source, or `None`: each operator is refused until PR
-/// 8.0b's comparison over known documents passes it, because a file the
+/// site or OneDrive source, or `None`: each operator is refused until a
+/// later comparison over known documents passes it (not part of PR 8.0b,
+/// `docs/SPEC.md` section 11), because a file the
 /// restriction cannot match is not held. A query the parser cannot read is
 /// left to `check`, which refuses it.
 fn date_refusal(query: &str, what: &str) -> Option<PurviewError> {
@@ -308,8 +309,8 @@ fn date_refusal(query: &str, what: &str) -> Option<PurviewError> {
     let (column, comparison) = *crate::kql::parser::date_restrictions(&node).first()?;
     Some(PurviewError::HoldQueryRefused(format!(
         "{what} holds date{} at column {column}, which the query of a hold with a site or \
-         OneDrive source may not hold until PR 8.0b's comparison over known documents shows that \
-         it selects files: a file the restriction cannot match is not held; nothing was sent",
+         OneDrive source may not hold until a later comparison over known documents shows that it \
+         selects files: a file the restriction cannot match is not held; nothing was sent",
         comparison.symbol()
     )))
 }
@@ -1702,6 +1703,13 @@ async fn hold_now(
             if let Some(error) = date_refusal(query, "the hold's query") {
                 return Err(error);
             }
+        }
+        if !super::shown_as_sent(query) {
+            return Err(PurviewError::HoldNotAddable(format!(
+                "the query of hold {id} holds text a plan would not show as it is sent, such as \
+                 a token-shaped word or a special space, so no source is added under it; \
+                 nothing was sent"
+            )));
         }
         let refused = crate::kql::parser::parse(query).map_or(true, |node| {
             crate::kql::parser::has_item_class(&node)

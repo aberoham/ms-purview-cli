@@ -601,6 +601,41 @@ async fn wrap_untrusted_wraps_a_sent_name_that_holds_a_web_address() {
 // Flow 2: search create.
 
 #[tokio::test]
+async fn search_create_refuses_a_query_a_plan_would_not_show_as_sent() {
+    // A token-shaped word is shown redacted and a non-breaking space as a
+    // plain space; joined from pieces for the public-data lint.
+    for term in [
+        ["ey", "Jcanary.def.ghi"].concat(),
+        "canary\u{a0}orders".to_owned(),
+    ] {
+        let kql = format!("participants:alex@contoso.example AND \"{term}\"");
+        for (flags, what) in [
+            (
+                vec!["--term", "orders-api", "--term", term.as_str()],
+                "--term #2",
+            ),
+            (vec!["--kql", kql.as_str()], "--kql"),
+        ] {
+            let harness = signed_in().await;
+            let mut args = vec!["--json", "--yes", "search", "create", CASE, "--name", "n"];
+            args.extend(flags);
+            if what != "--kql" {
+                args.extend(["--participant", "alex@contoso.example"]);
+            }
+            let run = harness.run(&args).await;
+            assert_eq!(run.outcome.exit_code, 1, "{what}: {}", run.stdout());
+            let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+            assert!(
+                message.starts_with(&format!("{what} holds text a plan would not show")),
+                "{message}"
+            );
+            assert!(!message.contains("canary"), "{message}");
+            assert!(graph_requests(&harness).await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_guard_refusal_sends_no_request() {
     let harness = signed_in().await;
     let run = harness

@@ -73,7 +73,13 @@ fn shown_as_sent(canonical: &str) -> bool {
     };
     matches!(url.host(), Some(url::Host::Domain(_)))
         && url.as_str() == canonical
-        && crate::redact::url(&url, &crate::redact::Redactor::new()) == canonical
+        && shown_unchanged(canonical)
+}
+
+/// Whether the display every plan, record and preflight uses
+/// (`redact::shown`, with a fresh Redactor) leaves `text` unchanged.
+fn shown_unchanged(text: &str) -> bool {
+    crate::redact::shown(text, &crate::redact::Redactor::new()) == text
 }
 
 impl SiteUrl {
@@ -108,10 +114,14 @@ impl SiteUrl {
     }
 
     /// A URL as Graph gives it (a `webUrl`, a `siteWebUrl` or a user's
-    /// `mySite`), by the same allowlist as `parse`; one outside it leaves
-    /// the source unestablished.
+    /// `mySite`), by the same allowlist as `parse`, and shown unchanged as
+    /// given; one that fails either leaves the source unestablished.
     pub fn from_graph(text: &str) -> Option<Self> {
-        Self::parse(text)
+        // The raw value is kept and shown too (a hold's scope, a release's
+        // preflight), so it must also be shown exactly as Graph gave it:
+        // `/sites/groups/` reads as a group directory path, whose last,
+        // empty segment the display withholds.
+        Self::parse(text).filter(|_| shown_unchanged(text))
     }
 
     /// Whether the URL is a OneDrive's: a path of exactly `/personal/`
@@ -714,6 +724,28 @@ mod tests {
         // One dot short of a token, the same text passes.
         let text = format!("{scheme}contoso.sharepoint.example/sites/eyJabc.def");
         assert_eq!(site(&text).as_str(), text);
+    }
+
+    #[test]
+    fn a_graph_url_must_also_be_shown_as_graph_gave_it() {
+        let host = "https://contoso.sharepoint.example";
+        // `/sites/groups/` reads as a group directory path, whose final,
+        // empty segment the display withholds; its canonical form does not.
+        let raw = format!("{host}/sites/groups/");
+        assert!(SiteUrl::parse(&raw).is_some());
+        assert!(SiteUrl::from_graph(&raw).is_none());
+        let canonical = format!("{host}/sites/groups");
+        assert!(SiteUrl::from_graph(&canonical).is_some());
+        // A form the display rewrites is refused from Graph only.
+        for rewritten in [
+            "HTTPS://contoso.sharepoint.example/sites/a".to_owned(),
+            host.to_owned(),
+        ] {
+            assert!(SiteUrl::parse(&rewritten).is_some(), "{rewritten}");
+            assert!(SiteUrl::from_graph(&rewritten).is_none(), "{rewritten}");
+        }
+        let drive = "https://contoso-my.sharepoint.example/personal/alex/";
+        assert!(SiteUrl::from_graph(drive).is_some());
     }
 
     #[test]

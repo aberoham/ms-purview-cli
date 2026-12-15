@@ -3772,6 +3772,13 @@ or
 .Fl -only-copilot .
 The built query passes through the same parser as
 .Fl -kql .
+.Cm search create
+and
+.Cm hold create
+refuse a value of any of these flags, or the built query, that a plan would
+not show as it is sent: a token-shaped word, which the plan shows redacted,
+or a non-breaking or other special space, which it shows as a plain space.
+The refusal names the flag and its position, never the value.
 .Bl -tag -width Ds
 .It Fl -term Ar TEXT
 Repeatable.

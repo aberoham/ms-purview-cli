@@ -550,9 +550,11 @@ with `UnexpectedLocation` and downloads nothing. An export that did not
 succeed keeps its own failure and downloads its report part only, since its
 options were not checked. Graph is documented to read `includeReport` and `advancedIndexing`
 back as `unknownFutureValue` without a `Prefer` header the tool does not send.
-`includeReport` alone read back that way is unambiguous and accepted. With
-`--advanced-indexing` both collapse to one `unknownFutureValue`, which cannot
-show whether advanced indexing ran (`optionsEcho: unverified`), and any other
+`includeReport` alone read back that way, or left out as the tool's own
+hand-written fixture shows it, is unambiguous and accepted (neither shape is
+checked live). With `--advanced-indexing` both collapse to one
+`unknownFutureValue` or are both left out, which cannot show whether advanced
+indexing ran (`optionsEcho: unverified`), and any other
 difference in `additionalOptions` is `optionsEcho: mismatch`: in both cases
 the command downloads the report part only and exits 4 with
 `ItemsNotDownloaded` and the `download` command, under `--no-download` too

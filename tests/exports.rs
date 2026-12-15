@@ -2698,9 +2698,16 @@ async fn unconfirmed_options_download_the_report_part_only() {
             advanced,
             json!("teamsAndYammerConversations,unknownFutureValue"),
             "unverified",
-            "read back with unknownFutureValue",
+            "which Graph hides on a read",
         ),
-        // A value left out, as the fixture's echo leaves includeReport out.
+        // Or both left out, as the fixture's echo leaves includeReport out.
+        (
+            advanced,
+            json!("teamsAndYammerConversations"),
+            "unverified",
+            "which Graph hides on a read",
+        ),
+        // One of the two left out.
         (
             advanced,
             json!("teamsAndYammerConversations,includeReport"),
@@ -2709,7 +2716,7 @@ async fn unconfirmed_options_download_the_report_part_only() {
         ),
         (
             &["--include-partially-indexed"][..],
-            json!("teamsAndYammerConversations"),
+            json!("teamsAndYammerConversations,none"),
             "mismatch",
             "are not the ones the tool sent",
         ),
@@ -2743,20 +2750,23 @@ async fn unconfirmed_options_download_the_report_part_only() {
         assert_eq!(setup.downloaded_keys().await, ["report"]);
         assert!(!run.stdout().contains(CANARY));
     }
-    // includeReport alone read back as the sentinel is unambiguous.
-    let setup = Setup::new().await;
-    setup
-        .ready_partial(
-            criteria.clone(),
-            json!("teamsAndYammerConversations,unknownFutureValue"),
-        )
-        .await;
-    let run = setup
-        .run(&["--json", "--yes", "--include-partially-indexed"])
-        .await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
-    assert_eq!(run.json()["results"]["result"]["optionsEcho"], "verified");
-    assert_eq!(setup.downloads().await.len(), 2);
+    // includeReport alone, read back as the sentinel or left out as in the
+    // fixture, is unambiguous.
+    for additional in [
+        json!("teamsAndYammerConversations,unknownFutureValue"),
+        json!("teamsAndYammerConversations"),
+    ] {
+        let setup = Setup::new().await;
+        setup
+            .ready_partial(criteria.clone(), additional.clone())
+            .await;
+        let run = setup
+            .run(&["--json", "--yes", "--include-partially-indexed"])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{additional} {}", run.stdout());
+        assert_eq!(run.json()["results"]["result"]["optionsEcho"], "verified");
+        assert_eq!(setup.downloads().await.len(), 2);
+    }
 }
 
 #[tokio::test]

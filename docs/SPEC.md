@@ -1254,13 +1254,13 @@ is Observed for an export made by the tool.
     are returned only with `Prefer: include-unknown-enum-members` (Docs), which the tool
     does not send; its effect on this route is not observed. So `additionalOptions` is
     `verified` when it is the set sent, or that set with its one such value
-    (`includeReport`, always sent) replaced by `unknownFutureValue`, which can stand for
-    nothing else (Derived from the Docs; Not checked).
+    (`includeReport`, always sent) replaced by `unknownFutureValue` or left out, which can
+    stand for nothing else. The hand-written fixture `operation-exportresult-succeeded.json`
+    echoes `teamsAndYammerConversations` without `includeReport`, so both shapes are
+    accepted (Derived from the fixture and the Docs; neither checked live).
   - Under `--advanced-indexing` two such values are sent, and one `unknownFutureValue` in
-    their place cannot show whether both were applied: `unverified`. Any other
-    `additionalOptions`, a hidden value left out rather than replaced among them (the
-    fixture `operation-exportresult-succeeded.json` echoes `teamsAndYammerConversations`
-    without `includeReport`), is `mismatch`.
+    their place, or both left out, cannot show whether both were applied: `unverified`.
+    Any other `additionalOptions`, one of the two left out among them, is `mismatch`.
   - An `unverified` or `mismatch` export downloads its report part only, through the gate
     `ItemsGate::options_unconfirmed`, and when it lists other parts exits 4 with
     `ItemsNotDownloaded`, whose message gives the reason and `purview download <case>
@@ -7556,8 +7556,8 @@ pending its live check).**
   any request; the size compared with and without the flag, and an estimate without
   `unindexedItemsSize`; the recheck's `VolumeUnchecked`, `TooLarge` and `SearchChanged`;
   the low-default warning only where the default limit applies; the echo accepted as a set
-  `includeReport` alone read back as `unknownFutureValue` as verified; with
-  `advancedIndexing` too as unverified, and another `additionalOptions` as mismatch, each
+  `includeReport` alone read back as `unknownFutureValue` or left out as verified; with
+  `advancedIndexing` too, either shape as unverified, and another `additionalOptions` as mismatch, each
   downloading the report part only (exit 4, `ItemsNotDownloaded`); another criteria or
   location, a `none` member included, refused with nothing downloaded; a failed,
   `submissionFailed` or unknown-status export not checked and listing items within the

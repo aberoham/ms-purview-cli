@@ -538,8 +538,10 @@ run with `python3`.
   and `0` included; only a whole value `none`, `0` or empty is the empty
   set). Its `additionalOptions` is `Verified` as sent, or with its one
   value Graph hides without `Prefer: include-unknown-enum-members`
-  (`includeReport`) read back as `unknownFutureValue` (Derived from the
-  Docs); `Unverified` when that sentinel replaces two such values
+  (`includeReport`) read back as `unknownFutureValue` or left out (Derived
+  from the Docs and the fixture `operation-exportresult-succeeded.json`);
+  `Unverified` when that sentinel replaces, or both are left out of, two
+  such values
   (`--advanced-indexing`, which `ADVANCED_INDEXING_WARNING` warns of); else
   `OptionsMismatch`. The last two, and an echo not checked because the
   export did not succeed (`OPTIONS_NOT_CHECKED`), set the gate to

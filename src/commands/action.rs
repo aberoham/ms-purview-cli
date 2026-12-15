@@ -1099,8 +1099,9 @@ impl Echo {
     fn withheld(self) -> Option<&'static str> {
         match self {
             Self::Unverified => Some(
-                "the export's additionalOptions read back with unknownFutureValue in place of \
-                 values the tool sent, so which options it ran with is unverified",
+                "the export's additionalOptions read back without includeReport and \
+                 advancedIndexing, which Graph hides on a read, so which options it ran with \
+                 is unverified",
             ),
             Self::OptionsMismatch => Some(
                 "the export's additionalOptions read back are not the ones the tool sent, so \
@@ -1175,11 +1176,13 @@ impl ExportEcho {
     /// `Refused`. Its `additionalOptions` is `Verified` when it is the set
     /// sent, or that set with its one value of `UNKNOWN_ENUM_OPTIONS`
     /// (always `includeReport`) replaced by `unknownFutureValue`, as Graph
-    /// is documented to read it without the `Prefer` header (Derived from
-    /// the Docs; Not checked). With two such values sent (`includeReport`
-    /// and `advancedIndexing`) both collapse to one `unknownFutureValue`,
-    /// which cannot show whether both were applied: `Unverified`. Anything
-    /// else is `OptionsMismatch`.
+    /// is documented to read it without the `Prefer` header (Docs), or left
+    /// out, as the hand-written fixture `operation-exportresult-succeeded.json`
+    /// echoes `teamsAndYammerConversations` alone (Derived from the fixture
+    /// and the Docs; neither shape checked live). With two such values sent
+    /// (`includeReport` and `advancedIndexing`), either shape cannot show
+    /// whether both were applied: `Unverified`. Anything else is
+    /// `OptionsMismatch`.
     pub fn check(&self, raw: &Value) -> Echo {
         let sent = |text: &str| crate::model::wire::option_set(Some(&json!(text)));
         let (Some(criteria), Some(location)) = (
@@ -1208,10 +1211,11 @@ impl ExportEcho {
                 .cloned()
                 .collect(),
         );
+        let dropped = masked.clone();
         masked.insert(UNKNOWN_FUTURE_VALUE.to_owned());
         match hidden.len() {
             0 => Echo::OptionsMismatch,
-            _ if additional != masked => Echo::OptionsMismatch,
+            _ if additional != masked && additional != dropped => Echo::OptionsMismatch,
             1 => Echo::Verified,
             _ => Echo::Unverified,
         }
@@ -2436,11 +2440,30 @@ mod tests {
                 json!("teamsAndYammerConversations,includeReport,unknownFutureValue"),
                 OptionsMismatch,
             ),
-            // A hidden value left out rather than replaced.
+            // Both hidden values left out rather than replaced: ambiguous too.
             (
                 criteria.clone(),
                 location.clone(),
                 json!("teamsAndYammerConversations"),
+                Unverified,
+            ),
+            // One hidden value kept and the other left out.
+            (
+                criteria.clone(),
+                location.clone(),
+                json!("teamsAndYammerConversations,includeReport"),
+                OptionsMismatch,
+            ),
+            (
+                criteria.clone(),
+                location.clone(),
+                json!("teamsAndYammerConversations,advancedIndexing"),
+                OptionsMismatch,
+            ),
+            (
+                criteria.clone(),
+                location.clone(),
+                json!("includeReport"),
                 OptionsMismatch,
             ),
             (
@@ -2518,6 +2541,20 @@ mod tests {
             json!("teamsAndYammerConversations,unknownFutureValue"),
         );
         assert_eq!(report_only.check(&collapsed), Verified);
+        // Or left out, as the fixture echoes it.
+        let left_out = raw(
+            criteria.clone(),
+            location.clone(),
+            json!("teamsAndYammerConversations"),
+        );
+        assert_eq!(report_only.check(&left_out), Verified);
+        for other in ["", "teamsAndYammerConversations,none", "includeReport,none"] {
+            assert_eq!(
+                report_only.check(&raw(criteria.clone(), location.clone(), json!(other))),
+                OptionsMismatch,
+                "{other}"
+            );
+        }
         let plain = ExportEcho {
             additional: "includeReport".into(),
             ..echo.clone()

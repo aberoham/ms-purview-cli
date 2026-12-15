@@ -898,7 +898,12 @@ async fn tenant_text_in_the_dry_run_plan_is_wrapped() {
     record["errors"] = json!([canary("errors")]);
     let mut user = user_source(&canary("email"), "applied");
     user["includedSources"] = json!("mailbox,site");
-    user["siteWebUrl"] = json!(canary("siteWebUrl"));
+    // Scope fields must be usable site URLs, so the canaries sit in
+    // their paths.
+    user["siteWebUrl"] = json!(format!(
+        "https://contoso-my.sharepoint.example/personal/{}",
+        canary("siteWebUrl")
+    ));
     ready(
         &harness,
         record,
@@ -907,7 +912,11 @@ async fn tenant_text_in_the_dry_run_plan_is_wrapped() {
         ResponseTemplate::new(204),
     )
     .await;
-    let site = json!({"id": "s1", "site": {"webUrl": canary("webUrl")}, "holdStatus": "applied"});
+    let site = json!({
+        "id": "s1",
+        "site": {"webUrl": format!("https://contoso.sharepoint.example/sites/{}", canary("webUrl"))},
+        "holdStatus": "applied",
+    });
     get_first(
         &harness,
         &hold_path("/siteSources"),
@@ -956,7 +965,7 @@ async fn the_plan_for_a_person_is_sanitised_and_its_urls_redacted() {
         record["errors"] = json!([hostile]);
         let mut user = user_source(ALEX, "applied");
         user["includedSources"] = json!("mailbox,site");
-        user["siteWebUrl"] = json!("https://contoso.example/personal/alex?token=canary-site");
+        user["siteWebUrl"] = json!("https://contoso.example/personal/alex");
         ready(
             &harness,
             record,
@@ -986,7 +995,6 @@ async fn the_plan_for_a_person_is_sanitised_and_its_urls_redacted() {
         assert!(!shown.contains('\u{1b}'), "{case}: {shown}");
         assert!(!shown.contains('\u{7}'), "{case}: {shown}");
         assert!(!shown.contains("canary-query"), "{case}: {shown}");
-        assert!(!shown.contains("canary-site"), "{case}: {shown}");
         assert!(writes(&harness).await.is_empty(), "{case}");
     }
 }
@@ -1441,5 +1449,67 @@ async fn a_wait_read_that_ends_after_the_deadline_does_not_count() {
             "{status}: {message}"
         );
         assert_eq!(writes(&harness).await.len(), 1, "{status}");
+    }
+}
+
+/// A scope field that is not a usable site URL leaves the scope
+/// unestablished: the release refuses before any plan, and its text, a
+/// canary, is never shown.
+#[tokio::test]
+async fn a_source_url_that_is_not_a_site_url_refuses_the_release() {
+    let bad_urls = [
+        "canary-not-a-url",
+        "https://contoso.example/personal/alex?token=canary-query",
+        // Joined from pieces, so that this file passes the public-data lint.
+        &["https://contoso.example/personal/alex/", "..", "/canary-up"].concat(),
+        &["https://contoso.example/sites/canary", "%", "zz"].concat(),
+    ];
+    for bad in bad_urls {
+        for site_source in [false, true] {
+            let harness = signed_in().await;
+            let mut user = user_source(ALEX, "applied");
+            if !site_source {
+                user["includedSources"] = json!("mailbox,site");
+                user["siteWebUrl"] = json!(bad);
+            }
+            ready(
+                &harness,
+                policy(),
+                Vec::new(),
+                vec![user],
+                ResponseTemplate::new(204),
+            )
+            .await;
+            if site_source {
+                let site = json!({"id": "s1", "site": {"webUrl": bad}, "holdStatus": "applied"});
+                get_first(
+                    &harness,
+                    &hold_path("/siteSources"),
+                    json_response(200, page(vec![site])),
+                    10,
+                    1,
+                )
+                .await;
+            }
+            let run = harness.run(&release(&["--json", "--dry-run"])).await;
+            assert_eq!(run.outcome.exit_code, 1, "{bad}: {}", run.stdout());
+            let error = &run.json()["error"];
+            assert_eq!(error["code"], "HoldScopeUnverified", "{bad}: {error}");
+            let field = if site_source {
+                "site.webUrl"
+            } else {
+                "siteWebUrl"
+            };
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("has a {field} that is not a site URL")),
+                "{error}"
+            );
+            assert!(!run.stdout().contains("canary"), "{}", run.stdout());
+            assert!(!run.stderr().contains("canary"), "{}", run.stderr());
+            assert!(writes(&harness).await.is_empty());
+        }
     }
 }

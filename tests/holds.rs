@@ -827,11 +827,17 @@ fn marker_id(document: &Value) -> String {
 /// A listed mailbox whose address is a canary too, for `namedSource`.
 const NAMED: &str = "canary-named@contoso.example";
 
+/// A site URL whose path holds a canary: a scope field must be a usable
+/// site URL for the scope to be established.
+fn canary_url(key: &str) -> String {
+    format!("https://contoso.sharepoint.example/sites/{}", canary(key))
+}
+
 fn canary_sources() -> (Value, Value) {
     let mut user = user_source("u1", &canary("email"));
     user["includedSources"] = json!("mailbox,site");
-    user["siteWebUrl"] = json!(canary("siteWebUrl"));
-    (user, site_source("s1", &canary("webUrl")))
+    user["siteWebUrl"] = json!(canary_url("siteWebUrl"));
+    (user, site_source("s1", &canary_url("webUrl")))
 }
 
 fn canary_hold() -> Value {
@@ -993,8 +999,8 @@ async fn wrap_untrusted_covers_source_addresses_and_identities_in_search_get() {
     }
     let mut user = user_source(ALEX, &canary("email"));
     user["@odata.type"] = json!("#microsoft.graph.security.userSource");
-    user["siteWebUrl"] = json!(canary("siteWebUrl"));
-    let mut site = site_source("s1", &canary("webUrl"));
+    user["siteWebUrl"] = json!(canary_url("siteWebUrl"));
+    let mut site = site_source("s1", &canary_url("webUrl"));
     site["@odata.type"] = json!("#microsoft.graph.security.siteSource");
     mount(
         &harness,
@@ -1726,4 +1732,52 @@ async fn a_source_paging_link_with_a_guid_id_in_other_letter_case_is_followed() 
     let users = &run.json()["results"]["userSources"];
     assert_eq!(users[0]["id"], "u1", "{users}");
     assert_eq!(users[1]["id"], "u2", "{users}");
+}
+
+#[tokio::test]
+async fn a_source_url_that_is_not_a_site_url_leaves_the_scope_unverified() {
+    let harness = signed_in().await;
+    // Joined from pieces, so that this file passes the public-data lint.
+    let up = ["https://contoso.sharepoint.example/sites/a/", "..", "/b"].concat();
+    let escape = ["https://contoso.sharepoint.example/sites/a", "%", "zz"].concat();
+    for bad in ["not a url", "canary-plain", up.as_str(), escape.as_str()] {
+        let mut user = user_source("u1", "alex@contoso.example");
+        user["includedSources"] = json!("mailbox,site");
+        user["siteWebUrl"] = json!(bad);
+        for (users, sites, reason) in [
+            (
+                vec![user],
+                vec![],
+                "user source #1 has a siteWebUrl that is not a site URL",
+            ),
+            (
+                vec![],
+                vec![site_source("s1", bad)],
+                "site source #1 has a site.webUrl that is not a site URL",
+            ),
+        ] {
+            harness.graph.reset().await;
+            mount_hold(
+                &harness,
+                vec![hold(HOLD_A, "Weekly")],
+                hold(HOLD_A, "Weekly"),
+                page(users),
+                page(sites),
+            )
+            .await;
+            let run = harness
+                .run(&["--json", "hold", "get", CASE, "--hold-id", HOLD_A])
+                .await;
+            assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+            let results = &run.json()["results"];
+            assert_eq!(results["scope"], Value::Null, "{bad}");
+            let found = results["scopeReason"].as_str().unwrap();
+            assert!(found.starts_with(reason), "{bad}: {found}");
+            assert!(
+                !found.contains("canary") && !found.contains("contoso"),
+                "{found}"
+            );
+            assert_eq!(results["effective"], false, "{bad}");
+        }
+    }
 }

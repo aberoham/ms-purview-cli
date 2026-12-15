@@ -653,7 +653,15 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   plain or percent-encoded (`%2e` in any case), since URL parsing resolves such a segment
   (`/sites/a/sub/%2e%2e` would become `/sites/a`) and a backslash is a path separator to it;
   the same check applies to every command-line `--site` (`SiteUrl::parse`: `search create`,
-  `search source add`, `hold create`, `hold source add`). Compared in one form (`sources::SiteUrl`: lower-case host,
+  `search source add`, `hold create`, `hold source add`). The text must start `https://`
+  (any case, exactly two slashes) with a non-empty host, and a `%` must start two hex
+  digits. Graph's URLs (`SiteUrl::from_graph`: a `mySite`, a `site.webUrl`, a
+  `siteWebUrl`) pass the same checks on the text as Graph gives it, so a directory answer
+  such as `/personal/<user>/../..` is never sent as a OneDrive; a OneDrive that is a host
+  with no path is refused too, and a hold source whose URL fails them leaves the hold's
+  scope unestablished (`HoldScopeUnverified`). Escapes of unreserved characters are
+  decoded and other escapes upper-cased once, at parse time (RFC 3986 section 6.2.2), so
+  one location has one form in the plan, the body, the list and each comparison. Compared in one form (`sources::SiteUrl`: lower-case host,
   the path as `url` encodes it, a trailing slash removed, compared without regard to case,
   Assumption). A search with any source must have at least one `--person` or `--team`, because a site
   source adds to the tenant-wide mailbox scope and only a mailbox source replaces it
@@ -5244,8 +5252,8 @@ In the prototype the caller's local time ended up in that file name (Observed).
 | `case close` | state | Moves the case to `closing`, then `closed` |
 | `contrib/create-purview-app.sh --apply` | tenant directory | Creates or updates directory objects, assignments and consent grants (section 5.2) |
 
-Built in PR 8.2 for mailboxes (section 6.10): `hold create` (create) places a hold policy
-and adds its sources; `hold source add` (create) adds one listed source to it. Built in
+Built in PR 8.2 (section 6.10; sites, OneDrives and teams ahead of PR 8.0b and 8.0c):
+`hold create` (create) places a hold policy and adds its sources; `hold source add` (create) adds one listed source to it. Built in
 PR 8.3: `hold release` (state) deletes the policy, which releases every source
 in it.
 
@@ -5357,7 +5365,8 @@ shape.
 **One approval for an ordered series** (phase 7, PR 7.1). A search with sources was the
 first plan that holds several requests, decided with the design on 30 November 2026;
 `hold create` (PR 8.2) is the second, the create and then one `AddHoldUserSource` per
-mailbox (`WritePlan::create_hold`).
+mailbox (a person's or a team's) and one `AddHoldSiteSource` per OneDrive or site, in the
+hold list's order (`WritePlan::create_hold`).
 
 - **Plan.** `WritePlan::with_sources` turns a search create into an ordered list: the
   create POST, then one `AddSource` POST per source in order of people's mailboxes, team
@@ -7268,11 +7277,17 @@ Results go into `docs/api-notes.md` with counts and timings only.
 - **PR 8.0b: a OneDrive and a site (gates `--with-onedrive` and `--site`).** The same
   person's OneDrive and one site whose owner agrees. Whether the String or the object form
   of `site` is accepted, and whether a read site source carries `site.webUrl` without
-  `$expand=site`. Then, in a second case, one query hold on the site alone with a `--kql`
-  date range (`date>=`) and one term, recording whether Graph accepts it, echoes the query
-  byte for byte on its answer and on a later read, and reaches `Success`.
+  `$expand=site`. Then, in a second case, one query hold on the site alone with one term
+  and no date restriction, recording whether Graph accepts it, echoes the query byte for
+  byte on its answer and on a later read, and reaches `Success`.
+  - Decided by the maintainer, who runs this check (15 December 2026): the date comparison
+    below is not run in PR 8.0b, because uploaded files cannot be given past modification
+    dates, so known documents on both sides of a cutoff cannot be made. `date>=` and
+    `date<=` stay refused in the query of a hold with a site or OneDrive source
+    (`HoldQueryRefused`) until a later comparison passes them, and the query hold above
+    uses a term alone, which this build accepts.
   - Whether `date>=` and `date<=` narrow a site's documents is a separate, controlled
-    comparison over known documents. The site's owner places a few documents holding one
+    comparison over known documents, for a later check. The site's owner places a few documents holding one
     term chosen for the check, some last modified before a cutoff date and some after it, and the
     numbers on each side are written down first. Three searches made by the tool, each
     over the consenting person's mailbox and that site (`search create` refuses a search
@@ -7292,7 +7307,7 @@ Results go into `docs/api-notes.md` with counts and timings only.
     Without the query hold being accepted, echoed and reaching `Success`, a hold with a site
     or OneDrive source takes no query flags. For each of `date>=` and `date<=` that the
     comparison passes, the plan says so and drops its date warning; each that does not
-    pass, or is not tested, is refused in the query of a hold with a site or OneDrive
+    pass, or is not tested (both, after PR 8.0b), is refused in the query of a hold with a site or OneDrive
     source (`HoldQueryRefused`), because a file that a restriction cannot match is not
     held.
 - **PR 8.0c: a team's group mailbox (gates `--team`, with PR 8.0b, since a `--team` needs
@@ -7389,18 +7404,18 @@ is: it already asks for the case name, so making it a parameter is left to PR 8.
   holding `%2F` or `%5C` in any case refused by `hold create` and `hold source add`; `hold source add` refusing a disabled hold, a hold whose
   query is not the one its list records (a query added, removed or changed), a
   `conflicting` source, and a directory entry changed after approval; the route count in `src/routes.rs`'s
-  unit tests (`the_write_routes_are_exactly_the_nine_posts`, `all_lists_every_variant_once`)
-  and in the doc comment of `tests/write_allow_list.rs` updated for two more routes (three
-  once the site route ships), all
-  `POST`, with `DELETE` still refused everywhere.
+  unit tests (`the_write_routes_are_exactly_the_twelve_posts_and_the_release`,
+  `all_lists_every_variant_once`) and in the doc comment of `tests/write_allow_list.rs`
+  updated for the three hold `POST` routes, with `DELETE` only for the release.
 - Ships only after PR 8.0a; `--with-onedrive` and `--site` only after PR 8.0b, and
   `--team` only after both PR 8.0b and PR 8.0c, since a `--team` needs a `--site`. They
   are built on the branch first, so that PR 8.0b and 8.0c run from its release build;
   the branch merges only after those checks, with any rule they change. Query
   flags on a hold with a site or OneDrive source ship only if PR 8.0b's query hold on a
   site is accepted, echoes its query and reaches `Success`; in such a query, `date>=` and
-  `date<=` are each accepted only if PR 8.0b's comparison passes that operator over known
-  documents on both sides of the cutoff, and refused otherwise.
+  `date<=` are refused, since PR 8.0b does not run the date comparison (decided by the
+  maintainer, 15 December 2026), until a later comparison over known documents on both
+  sides of a cutoff passes that operator.
 
 **PR 8.3: `hold release`.** Built, with the scope and tests below. The live acceptance check
 is done: in field use of v0.9.0, `hold release --yes --expect-digest --wait` released the

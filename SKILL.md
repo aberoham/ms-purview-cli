@@ -185,7 +185,8 @@ replaced under the release rule below, with `purview hold create`.
   query every seven to fourteen days, so prefer no query, or dates and
   participants, to keywords.
 - `--with-onedrive` adds each person's OneDrive, `--team ADDRESS-OR-ID` a
-  team's group mailbox (its standard-channel posts only), and `--site URL` a
+  team's group mailbox (which holds its standard-channel posts, not its
+  files), and `--site URL` a
   SharePoint site, which must be a site's root (`https://<host>`,
   `/sites/<name>` or `/teams/<name>`); a team needs at least one `--site`,
   the team's own, which the tool does not check. A hold with a site or

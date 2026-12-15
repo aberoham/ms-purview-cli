@@ -2328,3 +2328,34 @@ async fn a_site_with_a_dot_segment_is_refused_by_both_search_commands_before_sig
         }
     }
 }
+
+#[tokio::test]
+async fn a_onedrive_the_directory_gives_in_an_unusable_form_is_refused() {
+    let host = "https://contoso-my.sharepoint.example";
+    // Joined from pieces, so that this file passes the public-data lint.
+    for drive in [
+        host.to_owned(),
+        [ALEX_DRIVE, "/", "..", "/", ".."].concat(),
+        [ALEX_DRIVE, "/", "%2e%2E"].concat(),
+        [ALEX_DRIVE, "\\", ".."].concat(),
+        [ALEX_DRIVE, "%", "g1"].concat(),
+    ] {
+        let harness = signed_in().await;
+        ready(&harness).await;
+        person(&harness, ALEX, ALEX_ID, Some(&drive)).await;
+        person(&harness, SAM, SAM_ID, Some(ALEX_DRIVE)).await;
+        let error = refused(
+            &harness,
+            &named_create(&["--with-onedrive", "--json", "--yes"]),
+        )
+        .await;
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains(
+                "--person #1 names a user whose OneDrive URL (mySite) is not of the allowed form"
+            ),
+            "{drive}: {message}"
+        );
+        assert!(!message.contains("sharepoint"), "{message}");
+    }
+}

@@ -371,11 +371,15 @@ fn held(kind: Kind, position: usize, item: &Value) -> Result<Held, String> {
                 )
             })?;
             let site_web_url = if included.contains("site") {
-                Some(
-                    text(item, "siteWebUrl")
-                        .ok_or_else(|| format!("{} includes site but has no siteWebUrl", at()))?
-                        .to_owned(),
-                )
+                let url = text(item, "siteWebUrl")
+                    .ok_or_else(|| format!("{} includes site but has no siteWebUrl", at()))?;
+                if SiteUrl::from_graph(url).is_none() {
+                    return Err(format!(
+                        "{} has a siteWebUrl that is not a site URL of the allowed form",
+                        at()
+                    ));
+                }
+                Some(url.to_owned())
             } else {
                 None
             };
@@ -390,8 +394,17 @@ fn held(kind: Kind, position: usize, item: &Value) -> Result<Held, String> {
             let web_url = item
                 .get("site")
                 .and_then(|site| text(site, "webUrl"))
-                .ok_or_else(|| format!("{} has no site.webUrl", at()))?
-                .to_owned();
+                .ok_or_else(|| format!("{} has no site.webUrl", at()))?;
+            // The raw value is kept, for the subject and the release's
+            // digest; a value that is not a usable URL leaves the scope
+            // unestablished rather than resting on it.
+            if SiteUrl::from_graph(web_url).is_none() {
+                return Err(format!(
+                    "{} has a site.webUrl that is not a site URL of the allowed form",
+                    at()
+                ));
+            }
+            let web_url = web_url.to_owned();
             Ok(Held::Site { id, web_url })
         }
     }

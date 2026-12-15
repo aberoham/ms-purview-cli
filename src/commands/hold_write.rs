@@ -1714,7 +1714,7 @@ async fn hold_now(
     // OneDrive.
     if let QueryRead::Text(query) = holds::query_of(record.raw.get("contentQuery")) {
         if Kinds::of(&list).files {
-            if let Some(error) = date_refusal(query, &format!("the query of hold {id}")) {
+            if let Some(error) = date_refusal(query, "the hold's query") {
                 return Err(error);
             }
         }

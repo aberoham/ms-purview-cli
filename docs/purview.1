@@ -1757,7 +1757,11 @@ a person without one is refused.
 Repeatable.
 Also search this SharePoint site, an
 .Li https
-URL with no user information, port, query, fragment or backslash, and no
+URL, written
+.Li https://
+and a host, with no user information, port, query, fragment, backslash or
+.Li %
+that does not start two hex digits, and no
 .Li \&.
 or
 .Li \&..
@@ -1765,6 +1769,11 @@ path segment, plain or percent-encoded
 .Pq Li %2e ,
 any case ;
 URL parsing would resolve such a segment into another URL.
+Escapes of letters, digits,
+.Li - , \&. , _
+and
+.Li ~
+are decoded, and other escapes put in upper case, so one site has one form.
 The same rule applies to every
 .Fl -site .
 Needs at least one

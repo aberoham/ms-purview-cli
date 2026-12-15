@@ -202,9 +202,19 @@ pub async fn find_person(
                     "names a user with no OneDrive (mySite is empty); leave out --with-onedrive \
                      or this person",
                 )),
-                Some(site) => Some(SiteUrl::from_graph(site).ok_or_else(|| {
-                    refused("names a user whose OneDrive URL (mySite) is not of the allowed form")
-                })?),
+                // A OneDrive is a site below the host, never the host
+                // itself, which would hold a tenant's root site instead.
+                Some(site) => Some(
+                    SiteUrl::from_graph(site)
+                        .filter(|url| !url.is_host_root())
+                        .ok_or_else(|| {
+                            refused(
+                                "names a user whose OneDrive URL (mySite) is not of the allowed \
+                                 form (a site URL below its host, with no '.' or '..' segment, \
+                                 backslash or malformed escape)",
+                            )
+                        })?,
+                ),
             }
         } else {
             None

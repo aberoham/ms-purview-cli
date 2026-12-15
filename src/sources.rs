@@ -29,56 +29,99 @@ pub struct SiteUrl(String);
 
 /// What a command-line site URL may not hold, for the refusals that name
 /// the flag.
-pub const SITE_FORM_TEXT: &str = "https, no user information, port, query, fragment, white \
-     space, '\\', ';', '[' or ']', and no '.' or '..' path segment, plain or percent-encoded";
+pub const SITE_FORM_TEXT: &str = "starting https:// and a host, no user information, port, \
+     query, fragment, white space, '\\', ';', '[' or ']', no '.' or '..' path segment, plain or \
+     percent-encoded, and no '%' that does not start an escape of two hex digits";
 
-/// Whether the path of `text`, as typed, has a segment that is `.` or
-/// `..`, plain or with either dot percent-encoded (`%2e`, in any case).
-/// URL parsing resolves such segments, so `/sites/a/sub/%2e%2e` would
-/// otherwise be read as `/sites/a`, a URL other than the one typed.
-fn has_dot_segment(text: &str) -> bool {
-    let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
-    let path = rest.find('/').map_or("", |at| &rest[at..]);
-    path.split('/').any(|segment| {
+/// The host and path of `text` as written, before URL parsing can change
+/// them: `None` unless it starts with `https://` (any case, exactly two
+/// slashes) and a non-empty authority, and has no backslash, which URL
+/// parsing treats as `/`, no path segment that is `.` or `..`, plain or
+/// with either dot percent-encoded (`%2e` in any case), which it resolves
+/// (so `/sites/a/sub/%2e%2e` would become `/sites/a`), and no malformed
+/// percent escape.
+fn raw_parts(text: &str) -> Option<(&str, &str)> {
+    let scheme = "https://";
+    let rest = text
+        .get(..scheme.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
+        .map(|_| &text[scheme.len()..])?;
+    let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
+    if authority.is_empty() || text.contains('\\') {
+        return None;
+    }
+    let dot_segment = path.split('/').any(|segment| {
         let decoded = segment.to_ascii_lowercase().replace("%2e", ".");
         decoded == "." || decoded == ".."
-    })
+    });
+    if dot_segment || escaped(path).is_none() {
+        return None;
+    }
+    Some((authority, path))
+}
+
+/// `path` with each percent escape of an unreserved character (a letter,
+/// a digit, `-`, `.`, `_` or `~`) decoded and every other escape in upper
+/// case, so that one location has one form (RFC 3986 section 6.2.2);
+/// `None` for a `%` not followed by two hex digits.
+fn escaped(path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    let mut out = String::with_capacity(path.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'%' {
+            let next = path[at..].chars().next()?;
+            out.push(next);
+            at += next.len_utf8();
+            continue;
+        }
+        let hex = path.get(at + 1..at + 3)?;
+        let value = u8::from_str_radix(hex, 16).ok()?;
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        if value.is_ascii_alphanumeric() || matches!(value, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(value));
+        } else {
+            out.push('%');
+            out.push_str(&hex.to_ascii_uppercase());
+        }
+        at += 3;
+    }
+    Some(out)
 }
 
 impl SiteUrl {
     /// A URL from the command line: also refused when it holds white
-    /// space, a control character, `\`, `;`, `[` or `]`, so that it can be
-    /// written into the intended list as typed, and when its path, as
-    /// typed, has a `.` or `..` segment, plain or percent-encoded, which
-    /// URL parsing would resolve away. A backslash is a path separator to
-    /// URL parsing, so it too could hide such a segment.
+    /// space, a control character, `;`, `[` or `]`, so that it can be
+    /// written into the intended list as typed, or a port, even the
+    /// default one that URL parsing drops, and as `from_graph` says.
     pub fn parse(text: &str) -> Option<Self> {
-        // A port, even the default one that URL parsing drops, is refused
-        // as typed.
-        let scheme = "https://";
-        let authority = text
-            .get(..scheme.len())
-            .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
-            .map(|_| text[scheme.len()..].split('/').next().unwrap_or_default());
-        if authority.is_some_and(|authority| authority.contains(':')) {
+        let (authority, _) = raw_parts(text)?;
+        if authority.contains(':') {
             return None;
         }
         if text
             .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | ';' | '[' | ']'))
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ';' | '[' | ']'))
         {
             return None;
         }
-        if text.contains(['?', '#']) || has_dot_segment(text) {
+        if text.contains(['?', '#']) {
             return None;
         }
         Self::from_graph(text)
     }
 
     /// A URL as Graph gives it (a `webUrl` or a user's `mySite`), in the
-    /// same form; `None` when it is not of the allowed form.
+    /// same form; `None` when it is not of the allowed form. The text as
+    /// written must pass `raw_parts`, so that no URL is accepted that
+    /// parsing would turn into another one, and the path's escapes are
+    /// put in one form (`escaped`).
     pub fn from_graph(text: &str) -> Option<Self> {
-        let url = url::Url::parse(text.trim()).ok()?;
+        let text = text.trim();
+        raw_parts(text)?;
+        let url = url::Url::parse(text).ok()?;
         if url.scheme() != "https"
             || !url.username().is_empty()
             || url.password().is_some()
@@ -92,13 +135,18 @@ impl SiteUrl {
             url::Host::Domain(host) => host.to_ascii_lowercase(),
             _ => return None,
         };
-        let path = url.path().trim_end_matches('/');
+        let path = escaped(url.path().trim_end_matches('/'))?;
         let canonical = format!("https://{host}{path}");
         // The list is split on `; ` and ends at `]]`.
         if canonical.contains([';', '[', ']']) || canonical.chars().any(char::is_whitespace) {
             return None;
         }
         Some(Self(canonical))
+    }
+
+    /// Whether the URL is a host alone, with an empty path.
+    pub fn is_host_root(&self) -> bool {
+        !self.0["https://".len()..].contains('/')
     }
 
     pub fn as_str(&self) -> &str {
@@ -571,6 +619,31 @@ mod tests {
             let text = format!("https://contoso.sharepoint.example{good}");
             assert!(SiteUrl::parse(&text).is_some(), "{text}");
         }
+        // The text must start with `https://`, exactly two slashes, and a
+        // host; the path is the text after that host, as written.
+        for bad in [
+            // Joined from pieces, so that this file passes the public-data lint.
+            &[
+                "https:contoso.sharepoint.example/sites/a/sub/",
+                "..",
+                "/../b://",
+            ]
+            .concat(),
+            "https:/contoso.sharepoint.example:443/sites/a",
+            "https:/contoso.sharepoint.example/sites/a",
+            &["https:", "///contoso.sharepoint.example/sites/a"].concat(),
+            "https://",
+            "https://contoso.sharepoint.example\\sites\\a",
+        ] {
+            assert!(SiteUrl::parse(bad).is_none(), "{bad}");
+            assert!(SiteUrl::from_graph(bad).is_none(), "{bad}");
+        }
+        assert_eq!(
+            SiteUrl::parse("HTTPS://contoso.sharepoint.example/sites/a")
+                .unwrap()
+                .as_str(),
+            "https://contoso.sharepoint.example/sites/a"
+        );
         // An address literal is not a site; joined so the lint passes.
         let literal = ["https", ":", "/", "/192.0.2.1/sites/a"].concat();
         assert!(SiteUrl::parse(&literal).is_none());
@@ -717,5 +790,59 @@ mod tests {
         let found = differences(&list, &odd);
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found.iter().all(|f| !f.contains("alex")), "{found:?}");
+    }
+
+    #[test]
+    fn escapes_of_unreserved_characters_are_decoded_and_others_upper_cased() {
+        let host = "https://contoso.sharepoint.example";
+        for (given, form) in [
+            ("/sites/%6Frders", "/sites/orders"),
+            ("/sites/%4F%52ders", "/sites/ORders"),
+            ("/sites/a%2Db%5f%7Ec%2e1%30", "/sites/a-b_~c.10"),
+            ("/sites/a%2fb", "/sites/a%2Fb"),
+            ("/sites/a%c3%a9", "/sites/a%C3%A9"),
+            ("/sites/a%20b", "/sites/a%20b"),
+        ] {
+            let text = format!("{host}{given}");
+            let parsed = SiteUrl::parse(&text).unwrap();
+            assert_eq!(parsed.as_str(), format!("{host}{form}"), "{given}");
+            assert_eq!(SiteUrl::from_graph(&text).unwrap(), parsed, "{given}");
+        }
+        assert!(SiteUrl::parse(&format!("{host}/sites/%6Frders"))
+            .unwrap()
+            .same(&SiteUrl::parse(&format!("{host}/sites/orders")).unwrap()));
+        // A `%` that does not start two hex digits is refused, never kept.
+        for bad in [
+            "/sites/a%",
+            "/sites/a%4",
+            "/sites/a%zz",
+            "/sites/a%+1",
+            "/sites/a%4g",
+        ] {
+            let text = format!("{host}{bad}");
+            assert!(SiteUrl::parse(&text).is_none(), "{bad}");
+            assert!(SiteUrl::from_graph(&text).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_graph_url_with_navigation_or_a_backslash_is_refused_and_a_host_is_a_root() {
+        let drive = "https://contoso-my.sharepoint.example/personal/alex";
+        for bad in [
+            format!("{drive}/../.."),
+            format!("{drive}/%2e%2E/"),
+            format!("{drive}/./x"),
+            format!("{drive}\\.."),
+        ] {
+            assert!(SiteUrl::from_graph(&bad).is_none(), "{bad}");
+        }
+        assert!(
+            SiteUrl::from_graph("https://contoso-my.sharepoint.example/")
+                .unwrap()
+                .is_host_root()
+        );
+        assert!(!SiteUrl::from_graph(drive).unwrap().is_host_root());
+        // Graph's own form may still hold a space, which is encoded.
+        assert!(SiteUrl::from_graph("https://contoso.sharepoint.example/sites/a b").is_some());
     }
 }

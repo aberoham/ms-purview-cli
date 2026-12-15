@@ -3355,8 +3355,13 @@ async fn hold_source_add_refuses_a_date_query_on_a_hold_with_a_site() {
     let error = &run.json()["error"];
     assert_eq!(error["code"], "HoldQueryRefused", "{error}");
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("date>= at column"), "{message}");
+    assert!(
+        message.starts_with("the hold's query holds date>= at column"),
+        "{message}"
+    );
     assert!(!message.contains("orders"), "{message}");
+    // Fixed wording: the hold's id, read from the tenant, is not repeated.
+    assert!(!message.contains(HOLD), "{message}");
     assert!(writes(&harness).await.is_empty());
 }
 
@@ -3436,4 +3441,139 @@ async fn a_site_path_with_a_double_slash_is_no_root_in_both_hold_commands() {
             assert!(graph_requests(&harness).await.is_empty(), "{site}");
         }
     }
+}
+
+#[tokio::test]
+async fn hold_source_add_refuses_a_hold_whose_site_source_url_is_unusable() {
+    // Joined from pieces, so that this file passes the public-data lint.
+    let up = [SITE, "/", "..", "/x"].concat();
+    for bad in ["canary-not-a-url", up.as_str()] {
+        let harness = signed_in().await;
+        case(&harness).await;
+        let record = every_kind_policy("success");
+        let mut listed = record.clone();
+        listed["status"] = Value::Null;
+        listed["contentQuery"] = json!("");
+        get(&harness, &holds_path(), page(vec![listed])).await;
+        get(&harness, &hold_path(""), record).await;
+        get(
+            &harness,
+            &hold_path("/userSources"),
+            page(vec![user_source(ALEX, "applied")]),
+        )
+        .await;
+        get(
+            &harness,
+            &hold_path("/siteSources"),
+            page(vec![site_source(Some(bad), "applied")]),
+        )
+        .await;
+        person(&harness, ALEX, ALEX_ID).await;
+        drive_and_team(&harness, ALEX_DRIVE).await;
+        let run = harness.run(&add_kind(&["--site", SITE])).await;
+        assert_eq!(run.outcome.exit_code, 1, "{bad}: {}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "HoldScopeUnverified", "{bad}: {error}");
+        assert!(!run.stdout().contains("canary"), "{}", run.stdout());
+        assert!(writes(&harness).await.is_empty());
+    }
+}
+
+/// `mySite` values that are not a OneDrive the tool may send: a host
+/// alone, a navigation segment (plain or encoded) that would resolve to
+/// another site, a backslash, or a malformed escape.
+fn unusable_drives() -> Vec<String> {
+    let host = "https://contoso-my.sharepoint.example";
+    vec![
+        host.to_owned(),
+        format!("{host}/"),
+        [ALEX_DRIVE, "/", "..", "/", ".."].concat(),
+        [ALEX_DRIVE, "/", "%2E%2e"].concat(),
+        [ALEX_DRIVE, "\\", ".."].concat(),
+        [ALEX_DRIVE, "%", "g1"].concat(),
+        ALEX_DRIVE.replace("https://", "https:/"),
+    ]
+}
+
+#[tokio::test]
+async fn a_onedrive_the_directory_gives_in_an_unusable_form_is_refused_by_both_hold_commands() {
+    for drive in unusable_drives() {
+        // `hold create --with-onedrive`.
+        let harness = signed_in().await;
+        ready(&harness, json_response(201, policy("", "pending"))).await;
+        drive_and_team(&harness, drive.trim_end_matches('/')).await;
+        let run = harness
+            .run(&create(&["--with-onedrive", "--json", "--yes"]))
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{drive}: {}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "SourceRefused", "{drive}: {error}");
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("OneDrive URL (mySite) is not of the allowed form"),
+            "{message}"
+        );
+        assert!(!message.contains("sharepoint"), "{message}");
+        assert!(writes(&harness).await.is_empty(), "{drive}");
+        // `hold source add --person --onedrive`.
+        let harness = signed_in().await;
+        case(&harness).await;
+        let record = every_kind_policy("success");
+        let mut listed = record.clone();
+        listed["status"] = Value::Null;
+        get(&harness, &holds_path(), page(vec![listed])).await;
+        get(&harness, &hold_path(""), record).await;
+        get(
+            &harness,
+            &hold_path("/userSources"),
+            page(vec![user_source(ALEX, "applied")]),
+        )
+        .await;
+        get(&harness, &hold_path("/siteSources"), page(Vec::new())).await;
+        person(&harness, ALEX, ALEX_ID).await;
+        drive_and_team(&harness, drive.trim_end_matches('/')).await;
+        let run = harness
+            .run(&add_kind(&["--person", ALEX, "--onedrive"]))
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{drive}: {}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "SourceRefused", "{drive}: {error}");
+        assert!(writes(&harness).await.is_empty(), "{drive}");
+    }
+}
+
+#[tokio::test]
+async fn a_site_with_an_escaped_unreserved_character_is_one_site_in_one_form() {
+    // `%6F` is `o`: the two name one site, so the second repeats the first.
+    let escaped = SITE.replace("orders", "%6Frders");
+    let harness = signed_in().await;
+    let run = harness
+        .run(&create(&[
+            "--site", SITE, "--site", &escaped, "--json", "--yes",
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "SourceRefused");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("--site #2 repeats --site #1"));
+    assert!(graph_requests(&harness).await.is_empty());
+    // Given alone, it is sent and listed in the decoded form.
+    let harness = signed_in().await;
+    ready(&harness, json_response(201, policy("", "pending"))).await;
+    let run = harness
+        .run(&create(&["--site", &escaped, "--json", "--dry-run"]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let plan = &run.json()["results"]["plan"];
+    assert_eq!(
+        plan["requests"][2]["body"],
+        json!({"site": {"webUrl": SITE}})
+    );
+    assert!(plan["body"]["description"]
+        .as_str()
+        .unwrap()
+        .contains(&format!("site {SITE}]]")));
 }

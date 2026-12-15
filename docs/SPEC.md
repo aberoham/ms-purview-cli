@@ -1574,8 +1574,8 @@ Settled in PR 4.2:
 
 Settled in PR 7.2 (documents):
 - A document entry is `SharePoint/Items/`, 32 hexadecimal digits and whatever follows them
-  up to the end of the name, so long as it holds no `/` and does not start with a 33rd
-  hexadecimal digit (`export::join::is_document_entry`; the layout Observed in PR 7.0,
+  up to the end of the name, so long as it holds no `/` (`export::join::is_document_entry`;
+  the layout Observed in PR 7.0,
   each observed entry a dot and an extension). A document with no extension, a dotted one
   (`.old.zip`) or a long one is still a document, listed and joined, so that its report
   row never stays unjoined (Assumption: not observed either way). Neither the report-file
@@ -3059,6 +3059,7 @@ src/
     read.rs      export read: parse pool, reorder buffer, records (phase 5)
     attachment.rs export attachment: one attachment of one .msg
     document.rs  export document: one document (PR 7.2)
+    untrusted_file.rs origin marker and active kinds for a file written out (PR 7.2)
   msg/           phase 5
     cfbread.rs   compound file container access through the cfb crate
     props.rs     MAPI property streams and the fixed-size property table
@@ -3926,9 +3927,9 @@ name`. It is created new with mode 0600 on Unix and, on Windows, with the permis
 `--out` gives it, as for `export attachment`, and an existing file is never replaced. It
 is then marked as downloaded from elsewhere (`export::untrusted_file::mark_origin`): on
 Windows a `Zone.Identifier` alternate data stream, `[ZoneTransfer]` and `ZoneId=3`, which
-Office Protected View, macro blocking and SmartScreen read (Docs); on macOS the
+Office Protected View, macro blocking and SmartScreen read (Assumption); on macOS the
 `com.apple.quarantine` extended attribute, `0081;<hex seconds>;purview;`, which
-Gatekeeper and Launch Services read (Docs); on Linux nothing. A marker that cannot be
+Gatekeeper and Launch Services read (Assumption); on Linux nothing. A marker that cannot be
 set is a warning and `originMark.set: false` with the error's kind; the file is kept.
 The result gives `entry` (wrapped by `--wrap-untrusted`), `size`, `sha256`, `path`,
 `extensionKept`, `originMark` (`null` on Linux, else `name`, `set` and on a failure

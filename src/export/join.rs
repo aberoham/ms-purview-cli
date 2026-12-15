@@ -30,8 +30,8 @@ pub const DOCUMENT_EXTENSION_MAX: usize = 16;
 /// OneDrive and SharePoint: `SharePoint/Items/`, 32 hexadecimal digits,
 /// then, as observed, a dot and the file's original extension, in its
 /// native format (Observed, PR 7.0). Whatever follows the digits is taken,
-/// up to the end of the name, so long as it holds no `/` and does not start
-/// with a 33rd hexadecimal digit: a file with no extension, a dotted one
+/// up to the end of the name, so long as it holds no `/`: a file with no
+/// extension, a dotted one
 /// (`.old.zip`) or an odd one is still a document, and its report row
 /// joins it. The extension is the file owner's text; only
 /// `document_file_name` decides what of it reaches a local file name.
@@ -45,11 +45,7 @@ fn document_parts(name: &str) -> Option<(&str, &str)> {
     let stem = rest.get(..32)?;
     let tail = &rest[32..];
     let hex = stem.bytes().all(|byte| byte.is_ascii_hexdigit());
-    let next_is_hex = tail
-        .bytes()
-        .next()
-        .is_some_and(|byte| byte.is_ascii_hexdigit());
-    (hex && !next_is_hex && !tail.contains('/')).then_some((stem, tail))
+    (hex && !tail.contains('/')).then_some((stem, tail))
 }
 
 /// The local file name `export document` gives a document entry, and
@@ -225,7 +221,6 @@ mod tests {
         for refused in [
             format!("SharePoint/Items/{hex}.pdf/"),
             format!("SharePoint/Items/{hex}/x.pdf"),
-            format!("SharePoint/Items/{hex}0.pdf"),
             format!("SharePoint/Items/{}.pdf", &hex[1..]),
             format!("SharePoint/Items/{}g.pdf", &hex[1..]),
             format!("SharePoint/Other/{hex}.pdf"),

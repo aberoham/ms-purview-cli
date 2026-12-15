@@ -7,8 +7,8 @@
 //! operating system treats the file as untrusted when it is opened: on
 //! Windows a `Zone.Identifier` alternate data stream with `ZoneId=3`, the
 //! Internet zone, which Office Protected View, macro blocking and
-//! SmartScreen read (Docs); on macOS the `com.apple.quarantine` extended
-//! attribute, which Gatekeeper and Launch Services read (Docs). Linux has
+//! SmartScreen read (Assumption); on macOS the `com.apple.quarantine` extended
+//! attribute, which Gatekeeper and Launch Services read (Assumption). Linux has
 //! no common marker, so nothing is set there. A marker that cannot be set
 //! is reported and never undoes the file.
 

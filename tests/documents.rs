@@ -58,7 +58,7 @@ fn entries() -> Vec<(String, Vec<u8>)> {
         (mail(6), note("Billing").build()),
         // A user's own `.msg` file is a document, never parsed as mail.
         (document(7, "msg"), note("Kept").build()),
-        // Not a document: the extension holds a dot.
+        // Not a document: no 32 hexadecimal digits.
         ("SharePoint/Items/notes.tar.gz".to_owned(), b"x".to_vec()),
     ]
 }
@@ -721,4 +721,28 @@ async fn export_document_marks_the_file_and_warns_about_kinds_that_act() {
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert_eq!(run.json()["results"]["activeKind"], true);
     assert_eq!(run.json()["results"]["extensionKept"], false);
+}
+
+#[tokio::test]
+async fn odd_document_entries_never_make_a_part_a_report_or_a_pst_export() {
+    let harness = Harness::new().await;
+    // Parts of documents alone, with no `.msg` item beside them.
+    for (name, body) in [
+        (odd_document(4, ".bak.pst"), b"!BDN".to_vec()),
+        (odd_document(5, ".pst~"), b"!BDN".to_vec()),
+        (odd_document(3, ".old.zip"), users_zip()),
+        (odd_document(6, "-Items_0_2026-07-01.csv"), b"a\n".to_vec()),
+        (odd_document(2, ""), b"!BDN".to_vec()),
+    ] {
+        let zip = write(&harness, "Items.1.005.export.zip", &[(name.clone(), body)]);
+        for command in ["index", "read"] {
+            let run = harness.run(&["--json", "export", command, &zip]).await;
+            assert_eq!(
+                run.outcome.exit_code,
+                0,
+                "{name} {command}: {}",
+                run.stdout()
+            );
+        }
+    }
 }

@@ -2299,7 +2299,7 @@ items are read twice, so the run takes about twice as long. Without the \
 flag, the summary on stderr says how many records it would drop.
 
 A document from OneDrive or SharePoint (SharePoint/Items/<32 hex \
-digits>.<extension>) is not read: its record gives the zip's size and, with \
+digits>.<extension>, or whatever follows the digits) is not read: its record gives the zip's size and, with \
 --report, its row's fields and document, as export index does. 'export \
 document' writes one out.
 
@@ -2321,7 +2321,8 @@ List each item in one or more Items.*.zip parts that 'purview download' or \
 'export create' wrote, from the zip's directory alone, with no sign-in and \
 no message read: its entry name (Exchange/Items/<32 hex digits>.msg), its \
 part, and its compressed and uncompressed size. Documents from OneDrive and \
-SharePoint (SharePoint/Items/<32 hex digits>.<extension>) are listed too, \
+SharePoint (SharePoint/Items/<32 hex digits> and whatever follows, as \
+observed .<extension>) are listed too, \
 and their records add document: the file name, extension, original path, \
 link, authors, created and modified times and SHA-256 that the report row \
 gives. Other entries, such as directories, are counted and skipped. A part's name is the name the \

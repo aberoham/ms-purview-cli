@@ -464,7 +464,7 @@ run with `python3`.
   or a part is missing.
   `src/export/join.rs`'s `is_document_entry` is the one test of a
   document entry (`SharePoint/Items/`, 32 hex digits, then anything with
-  no `/` that does not start with a hex digit); `export index`, `export
+  no `/`); `export index`, `export
   read`, `export document`, `refuse_report_files` (which does not judge a
   document's entry, so a user's `.zip` passes) and `refuse_pst_part`
   (whose `.msg` and `.pst` name tests skip documents) all use it.
@@ -849,7 +849,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `tests/indexes.rs` runs `export index` on items zips and reports it
   writes; `tests/documents.rs` runs `export index`, `export read` and
   `export document` on exports holding documents (a `.zip`, a `.csv` and a
-  `.pst` among them) beside `.msg` items;
+  `.pst` among them) beside `.msg` items, entries with no, a dotted or a
+  long extension, and the origin marker and active-kind warning under
+  `#[cfg]` per platform;
   `tests/write_allow_list.rs` scans `src/` and `build.rs` for HTTP write
   methods, and allows a POST to be built only in `send_write` and the
   identity client, the release's word only in the production code of

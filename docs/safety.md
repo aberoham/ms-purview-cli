@@ -548,10 +548,10 @@ marks each file it writes as downloaded from elsewhere, as a browser marks
 a download, so that the operating system's own checks apply when the file
 is opened. On Windows it writes a `Zone.Identifier` alternate data stream
 holding `[ZoneTransfer]` and `ZoneId=3`, the Internet zone, which Office
-Protected View, macro blocking and SmartScreen read (Docs). On macOS it
+Protected View, macro blocking and SmartScreen read (Assumption). On macOS it
 sets the `com.apple.quarantine` extended attribute to
 `0081;<hex time>;purview;`, which Gatekeeper and Launch Services read
-(Docs). Linux has no common marker, and nothing is set. A marker that
+(Assumption). Linux has no common marker, and nothing is set. A marker that
 cannot be set, as on a volume without alternate data streams, is a
 warning on standard error and in the result's `originMark`; the file is
 kept. The file is named `<32 hex>.<extension>` from the entry, or `<32 hex>`

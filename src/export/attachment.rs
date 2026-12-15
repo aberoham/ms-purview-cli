@@ -151,22 +151,27 @@ struct Extensions {
 
 impl Extensions {
     fn of(kind: Option<Kind>, name: Option<&str>) -> Self {
-        let own = name
-            .map(|name| name.trim_end_matches(|c: char| c == '.' || c.is_whitespace()))
-            .and_then(|name| name.rsplit_once('.'))
-            .map(|(_, extension)| extension)
-            .filter(|extension| !extension.is_empty());
-        let from_name = own.filter(|extension| {
+        let last = |name: &'_ str| -> Option<String> {
+            name.rsplit_once('.')
+                .map(|(_, extension)| extension.to_owned())
+                .filter(|extension| !extension.is_empty())
+        };
+        // The written extension comes from the name as given, so that
+        // `setup.exe. ` gets none; the trimmed name serves only `own`.
+        let from_name = name.and_then(last).filter(|extension| {
             extension.len() <= NAME_EXTENSION_MAX
                 && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
         });
+        let own = name
+            .map(|name| name.trim_end_matches(|c: char| c == '.' || c.is_whitespace()))
+            .and_then(last);
         let written = match kind {
             Some(kind) => Some(kind.extension().to_owned()),
-            None => from_name.map(str::to_owned),
+            None => from_name,
         };
         Self {
             written,
-            own: own.map(str::to_ascii_lowercase),
+            own: own.map(|extension| extension.to_ascii_lowercase()),
         }
     }
 
@@ -504,10 +509,11 @@ mod tests {
             extensions(None, Some("plan.v2.DOCX")),
             (some("DOCX"), some("docx"))
         );
-        assert_eq!(
-            extensions(None, Some("setup.exe. ")),
-            (some("exe"), some("exe"))
-        );
+        // Trailing dots and white space, which Windows drops, leave the
+        // file with no extension but still give the own extension.
+        assert_eq!(extensions(None, Some("setup.exe. ")), (None, some("exe")));
+        assert_eq!(extensions(None, Some("setup.exe.")), (None, some("exe")));
+        assert!(Extensions::of(None, Some("setup.exe. ")).active());
         let long = "a".repeat(17);
         for (name, own) in [
             ("search.searchConnector-ms", some("searchconnector-ms")),

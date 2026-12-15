@@ -69,11 +69,13 @@ const ACTIVE_KINDS: &[&str] = &[
     "docm",
     "dotm",
     "xlsm",
+    "xlsb",
     "xltm",
     "xlam",
     "pptm",
     "potm",
     "ppam",
+    "ppa",
     "ppsm",
     "sldm",
     // Web pages and help files, which render and can run script when
@@ -92,6 +94,7 @@ const ACTIVE_KINDS: &[&str] = &[
     // fetch content into Excel.
     "xll",
     "xla",
+    "wll",
     "iqy",
 ];
 
@@ -101,14 +104,15 @@ pub const ACTIVE_KINDS_TEXT: &str =
      and search or library files (.url, .lnk, .scf, .library-ms, .searchConnector-ms), \
      scripts and HTML applications (.hta, .js), programs and disk images (.exe, .iso) and \
      macro-enabled Office files (.docm, .xlsm), and web pages, help files, OneNote files, \
-     Office add-ins and web queries (.html, .svg, .chm, .one, .xll, .iqy), so do not browse the folder in Explorer or \
-     Finder, and open nothing by double-clicking";
+     Office add-ins and web queries (.html, .svg, .chm, .one, .xll, .iqy), so do not browse \
+     the folder in Explorer or Finder, and open nothing by double-clicking";
 
-/// The warning for a file whose extension is one of those kinds. Fixed
-/// text: the extension is the file owner's and is not repeated.
+/// The warning for a file whose extension, or the extension of the name it
+/// had in the export, is one of those kinds. Fixed text: the extension is
+/// the file owner's or the sender's and is not repeated.
 pub const ACTIVE_KIND_WARNING: &str =
-    "this file's extension is one of the kinds that can act when shown or opened: inspect it \
-     only from a terminal";
+    "this file, by its extension or by the extension of its original name, is one of the kinds \
+     that can act when shown or opened: inspect it only from a terminal";
 
 /// The caution a file written out of an export carries: look at it raw,
 /// the kinds that act when shown or opened and, for a PDF, the
@@ -252,7 +256,7 @@ mod tests {
     fn web_pages_help_files_onenote_add_ins_and_web_queries_act() {
         for kind in [
             "html", "HTM", "mht", "mhtml", "xhtml", "SVG", "chm", "one", "onepkg", "xll", "xla",
-            "xlam", "ppam", "iqy",
+            "xlam", "ppam", "iqy", "wll", "ppa", "XLSB",
         ] {
             assert!(acts_when_shown(kind), "{kind}");
         }

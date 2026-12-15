@@ -341,6 +341,14 @@ async fn export_attachment_writes_every_kind_and_warns() {
             None,
             true,
         ),
+        // Windows would drop the trailing dot and space: no extension is
+        // kept, and the own extension still flags.
+        case(
+            attachment("setup.exe. ", b"MZ\x90\0 program bytes"),
+            "",
+            None,
+            true,
+        ),
         // An extension outside the narrow rule is not kept, and still flags.
         case(attachment("find.searchConnector-ms", OLE), "", None, true),
         case(
@@ -501,7 +509,9 @@ async fn export_attachment_says_the_kind_is_not_recognised_in_the_human_line() {
         .exists());
     let stderr = run.stderr();
     assert!(
-        stderr.contains("warning: this file's extension is one of the kinds"),
+        stderr.contains(
+            "warning: this file, by its extension or by the extension of its original name"
+        ),
         "{stderr}"
     );
     assert!(

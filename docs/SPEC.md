@@ -3925,9 +3925,11 @@ stderr, says to look at the file raw first and to open it only with macros and s
 off, and names the kinds that act when shown or opened, as for `export document`.
 `activeKind` is true, with a fixed warning, when the extension written or the last
 extension of the attachment's own name (lower-cased, after trailing dots and white space,
-which Windows drops) is one of them (`untrusted_file::acts_when_shown`): a `.url` whose
-bytes are text is written as `.txt` and still flagged, and so is a `.library-ms`, whose
-extension is not kept. Warnings are fixed text and never repeat the attachment's name or
+which Windows drops, are removed; the written extension is taken from the name as given,
+so `setup.exe. ` is written with none and still flagged) is one of them
+(`untrusted_file::acts_when_shown`): a `.url` whose bytes are text is written as `.txt`
+and still flagged, and so is a `.library-ms`, whose extension is not kept. Warnings are
+fixed text and never repeat the attachment's name or
 extension. `activeContent` lists the PDF names `/JavaScript`, `/JS`, `/OpenAction`,
 `/AA`, `/Launch`, `/EmbeddedFile` and `/EmbeddedFiles` found in the uncompressed bytes; a
 marker inside a compressed object stream is not seen, so an empty list proves nothing.
@@ -3966,7 +3968,8 @@ browser merely shows them or when they are opened (`.url`, `.lnk`, `.scf`,
 `.library-ms`, `.searchConnector-ms`, `.hta`, `.js`, programs, disk images,
 macro-enabled Office files, and web pages, help files, OneNote files, Office add-ins and
 web queries: `.html`, `.htm`, `.mht`, `.mhtml`, `.xhtml`, `.svg`, `.chm`, `.one`,
-`.onepkg`, `.xll`, `.xla`, `.xlam`, `.ppam` and `.iqy`). `activeKind` is true, with a fixed warning, when the entry's
+`.onepkg`, `.xll`, `.xla`, `.xlam`, `.wll`, `.ppa`, `.ppam`, `.xlsb` and `.iqy`).
+`activeKind` is true, with a fixed warning, when the entry's
 last extension is one of them (`untrusted_file::acts_when_shown`). The list, the marker
 and the caution are in one module, which `export attachment` shares. Whether `sha256`
 equals the row's `Native SHA 256` has not been observed. Messages never repeat `--entry`.

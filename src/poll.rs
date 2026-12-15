@@ -1,5 +1,6 @@
-//! Waiting for an operation to finish, or a case to close (`docs/SPEC.md`
-//! section 4.6).
+//! Waiting for an operation to finish, a case to close (`docs/SPEC.md`
+//! section 4.6), or a released hold policy to stop reading
+//! (`Poller::until_gone`, section 3.5).
 //!
 //! - One deadline covers the whole wait: the reads, the sleeps between
 //!   them and the retries inside each read. A read still in flight when it
@@ -223,6 +224,114 @@ impl Poller<'_> {
             tokio::select! {
                 biased;
                 () = &mut interrupted => return Ok(PollEnd::Interrupted { last }),
+                () = self.clock.sleep(pause.min(remaining)) => {}
+            }
+        }
+    }
+}
+
+/// How a wait for a record to go ended (`Poller::until_gone`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoneEnd {
+    /// A read answered 404: the record can no longer be read by its id.
+    Gone,
+    /// The deadline passed first. `present` is true only when the last
+    /// read that completed returned the record; false when every read
+    /// failed transiently, the last one did, or none completed.
+    TimedOut { present: bool },
+    /// Ctrl-C, with `present` as for `TimedOut`.
+    Interrupted { present: bool },
+}
+
+impl Poller<'_> {
+    /// Reads `route` until Graph answers 404, the deadline passes or
+    /// Ctrl-C (`docs/SPEC.md` section 3.5, `hold release --wait`). Unlike
+    /// `wait`, a 200 continues the wait whatever the record says, and a
+    /// 404 ends it: the record can no longer be read by that id, which
+    /// shows nothing more. A read with no answer, 429 or a 5xx continues,
+    /// as in `wait`; any other failure (a 401 after the client's one
+    /// refresh, 403, any other 4xx, a token that cannot be had) ends it
+    /// with that error, since a failed read proves nothing. A read that
+    /// ends after the deadline does not count. `not_found_grace` is not
+    /// used. `progress` is called after each read that still finds the
+    /// record, with the time waited so far.
+    pub async fn until_gone(
+        &self,
+        route: &ReadRoute,
+        log: &mut (dyn Write + Send),
+        progress: &mut (dyn FnMut(Duration, &mut (dyn Write + Send)) + Send),
+    ) -> Result<GoneEnd> {
+        let started = self.clock.elapsed();
+        let deadline = started + self.timing.timeout;
+        let query = Query::new();
+        let interrupted = self.interrupt.wait();
+        tokio::pin!(interrupted);
+        let mut present = false;
+        loop {
+            let Some(remaining) = deadline
+                .checked_sub(self.clock.elapsed())
+                .filter(|left| !left.is_zero())
+            else {
+                return Ok(GoneEnd::TimedOut { present });
+            };
+            let read = tokio::select! {
+                biased;
+                () = &mut interrupted => return Ok(GoneEnd::Interrupted { present }),
+                read = tokio::time::timeout(remaining, self.graph.get(route, &query, log)) => read,
+            };
+            let Ok(read) = read else {
+                return Ok(GoneEnd::TimedOut { present });
+            };
+            // A read that ended after the deadline does not count, whatever
+            // it says, as in `wait`: the deadline covers the whole wait. One
+            // that returned the policy still shows it read at the end.
+            if self.clock.elapsed() >= deadline {
+                return Ok(GoneEnd::TimedOut {
+                    present: read.is_ok(),
+                });
+            }
+            let waited = self.clock.elapsed().saturating_sub(started);
+            let mut asked: Option<Duration> = None;
+            match read {
+                Ok(_) => {
+                    present = true;
+                    progress(waited, log);
+                }
+                Err(error) if error.graph_status() == Some(404) => return Ok(GoneEnd::Gone),
+                Err(error) if error.is_transient_graph_failure() => {
+                    present = false;
+                    asked = error.retry_after();
+                    // The code and status only: Graph's message can quote
+                    // the record's text.
+                    let (code, status) = error.metadata();
+                    let _ = writeln!(
+                        log,
+                        "warning: reading it failed ({}{}); still waiting",
+                        sanitize(code),
+                        if status == 0 {
+                            String::new()
+                        } else {
+                            format!(", HTTP {status}")
+                        }
+                    );
+                }
+                Err(error) => return Err(error),
+            }
+            let waited = self.clock.elapsed().saturating_sub(started);
+            let interval = self
+                .timing
+                .interval
+                .unwrap_or_else(|| scheduled_interval(waited));
+            let pause = asked.map_or(interval, |asked| asked.max(interval));
+            let Some(remaining) = deadline
+                .checked_sub(self.clock.elapsed())
+                .filter(|left| !left.is_zero())
+            else {
+                return Ok(GoneEnd::TimedOut { present });
+            };
+            tokio::select! {
+                biased;
+                () = &mut interrupted => return Ok(GoneEnd::Interrupted { present }),
                 () = self.clock.sleep(pause.min(remaining)) => {}
             }
         }

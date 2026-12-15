@@ -685,7 +685,7 @@ status codes are recorded here.
   anything but `0` or `notApplied`.
 - The `ediscoverySearch` methods list and add additional sources; remove methods exist for
   custodian and non-custodial sources only. (Docs) No documented call removes an additional
-  source, and the tool sends no `DELETE`.
+  source, and the tool's one `DELETE` releases a hold policy only (PR 8.3).
 - `userSource.includedSources` takes `mailbox` and `site`; the documented example of adding
   a user by `email` shows `mailbox,site` and a `siteWebUrl`, where the tenant gave `mailbox`
   alone (Observed, above).

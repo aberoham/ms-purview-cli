@@ -1,12 +1,17 @@
 //! The write allow list (`AGENTS.md`, `docs/SPEC.md` section 4.3): the
-//! only Graph writes are the nine POSTs in `routes::WriteRoute::all()`, and no
-//! other HTTP write method exists anywhere in the crate. This test scans
-//! `src/` and `build.rs` for them. Adding a write needs a reviewed design,
-//! a change to this test and an update to `docs/safety.md`.
+//! only Graph writes are the ten routes in `routes::WriteRoute::all()`, nine
+//! POSTs and one release of a hold policy, the only use of the method this
+//! test spells from pieces as `release_word()`. No other HTTP write method
+//! exists anywhere in the crate. This test scans `src/` and `build.rs` for
+//! them. Adding a write needs a reviewed design, a change to this test and
+//! an update to `docs/safety.md`.
 //!
 //! A POST is sent from two places only: `GraphClient::send_write`, which
 //! takes an approved plan, and the identity platform's token and
-//! device-code endpoints in `auth.rs`.
+//! device-code endpoints in `auth.rs`. The release's call is made only in
+//! `GraphClient::send_write`, once, and its upper-case name appears only in
+//! the production code of `src/routes.rs`, at most twice: the
+//! `ReleaseHold` doc comment and `WriteMethod::as_str`.
 //!
 //! The forbidden words are joined from pieces at run time, so this file
 //! could be scanned too without finding itself.
@@ -41,10 +46,53 @@ fn forbidden_calls() -> Vec<String> {
     ]
 }
 
-/// `.delete(` is also the credential store's method, so it is refused
-/// only in a file that talks HTTP.
+/// `.delete(` is refused in every source file. In `src/graph.rs`'s
+/// production code the span rule of `misplaced_calls` judges it instead
+/// (one call, in `send_write`), and the credential store's own method is
+/// exempt only where `store_delete` names it.
 fn forbidden_http_calls() -> Vec<String> {
     vec![[".del", "ete("].concat()]
+}
+
+/// The credential store's `delete`, the one other method of that name:
+/// called on a store (`store`, `self.inner` or `self.0`) in
+/// `src/secrets.rs` or `src/token.rs`, which build no HTTP request. Any
+/// other receiver, or the same receiver in another file, is refused.
+fn store_delete(file: &str, line: &str) -> bool {
+    let store_file = ["secrets.rs", "token.rs"]
+        .iter()
+        .any(|name| Path::new(file).ends_with(Path::new("src").join(name)));
+    let call = &forbidden_http_calls()[0];
+    store_file
+        && !line.contains("reqwest")
+        && line.matches(call.as_str()).count() == 1
+        && ["store", "self.inner", "self.0"].iter().any(|receiver| {
+            line.trim_start()
+                .split(call.as_str())
+                .next()
+                .is_some_and(|before| {
+                    before == *receiver
+                        || before.ends_with(&format!(" {receiver}"))
+                        || before.ends_with(&format!("({receiver}"))
+                })
+        })
+}
+
+/// The upper-case name of the release's method.
+fn release_word() -> String {
+    forbidden_words()[2].clone()
+}
+
+/// How often the release's name may appear in the production code of
+/// `src/routes.rs`.
+const RELEASE_WORDS_ALLOWED: usize = 2;
+
+fn is_routes(file: &str) -> bool {
+    Path::new(file).ends_with(Path::new("src").join("routes.rs"))
+}
+
+fn is_graph(file: &str) -> bool {
+    Path::new(file).ends_with(Path::new("src").join("graph.rs"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -58,19 +106,28 @@ fn is_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// Whether `word` occurs in `line` with no letter, digit or `_` on either
-/// side.
-fn has_word(line: &str, word: &str) -> bool {
+/// How often `word` occurs in `line` with no letter, digit or `_` on
+/// either side.
+fn word_count(line: &str, word: &str) -> usize {
     let bytes = line.as_bytes();
-    line.match_indices(word).any(|(start, _)| {
-        let end = start + word.len();
-        (start == 0 || !is_word_byte(bytes[start - 1]))
-            && (end == bytes.len() || !is_word_byte(bytes[end]))
-    })
+    line.match_indices(word)
+        .filter(|(start, _)| {
+            let end = start + word.len();
+            (*start == 0 || !is_word_byte(bytes[start - 1]))
+                && (end == bytes.len() || !is_word_byte(bytes[end]))
+        })
+        .count()
 }
 
 fn scan(file: &str, text: &str) -> Vec<Finding> {
-    let speaks_http = text.contains("reqwest");
+    // The release's name is allowed in the production code of routes.rs
+    // only, up to RELEASE_WORDS_ALLOWED times; its unit tests build it.
+    let production_lines = if is_routes(file) || is_graph(file) {
+        production_code(text).lines().count()
+    } else {
+        0
+    };
+    let mut release_words = 0;
     let mut findings = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let mut found = |what: &str| {
@@ -81,7 +138,14 @@ fn scan(file: &str, text: &str) -> Vec<Finding> {
             })
         };
         for word in forbidden_words() {
-            if has_word(line, &word) {
+            let mut count = word_count(line, &word);
+            if word == release_word() && is_routes(file) && index < production_lines {
+                while count > 0 && release_words < RELEASE_WORDS_ALLOWED {
+                    release_words += 1;
+                    count -= 1;
+                }
+            }
+            if count > 0 {
                 found(&word);
             }
         }
@@ -90,7 +154,9 @@ fn scan(file: &str, text: &str) -> Vec<Finding> {
                 found(&call);
             }
         }
-        if speaks_http {
+        // In graph.rs's production code the span rule judges the call.
+        let judged_elsewhere = is_graph(file) && index < production_lines;
+        if !judged_elsewhere && !store_delete(file, line) {
             for call in forbidden_http_calls() {
                 if line.contains(&call) {
                     found(&call);
@@ -113,7 +179,7 @@ fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn the_crate_holds_no_http_write_method_but_post() {
+fn the_crate_holds_no_http_write_method_but_post_and_the_release() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = vec![root.join("build.rs")];
     rust_files(&root.join("src"), &mut files);
@@ -145,20 +211,69 @@ fn the_scan_finds_each_forbidden_form() {
             format!("use reqwest;\nclient{}url)", forbidden_http_calls()[0]),
             1,
         ),
+        // The release's name in a file other than routes.rs.
+        (format!("// sends a {} request", release_word()), 1),
     ];
     for (text, expected) in samples {
         assert_eq!(scan("sample.rs", &text).len(), expected, "{text}");
     }
-    // Not methods: other words that contain the letters, and the store's
-    // delete in a file that sends no HTTP.
+    let word = release_word();
+    let routes = ["src", "routes.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    let tests = "#[cfg(test)]\nmod tests {\n    // x\n}\n";
+    // Twice in the production code of routes.rs is allowed; a third time,
+    // or once in its unit tests, is not.
+    let twice = format!("/// `{word} …`\nfn f() -> &str {{ \"{word}\" }}\n");
+    assert!(scan(&routes, &format!("{twice}{tests}")).is_empty());
+    let thrice = format!("{twice}// {word}\n{tests}");
+    assert_eq!(scan(&routes, &thrice).len(), 1, "{thrice}");
+    let in_tests = format!("{twice}#[cfg(test)]\nmod tests {{\n    // {word}\n}}\n");
+    assert_eq!(scan(&routes, &in_tests).len(), 1, "{in_tests}");
+    // In graph.rs the call is judged by the span rule, not the scan.
+    let graph = ["src", "graph.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    let call = forbidden_http_calls()[0].clone();
+    assert!(scan(&graph, &format!("use reqwest;\nc{call}u);\n")).is_empty());
+    // Not in its unit tests.
+    let graph_tests = format!("use reqwest;\n#[cfg(test)]\nmod tests {{\n    c{call}u);\n}}\n");
+    assert_eq!(scan(&graph, &graph_tests).len(), 1, "{graph_tests}");
+    // Not methods: other words that contain the letters.
     for text in [
         format!("OUT{} IN{}", forbidden_words()[1], forbidden_words()[1]),
         format!("{}_X", forbidden_words()[2]),
-        format!("store{}key)", forbidden_http_calls()[0]),
         "client.get(url).send()".to_owned(),
         "client.post(url)".to_owned(),
     ] {
         assert!(scan("sample.rs", &text).is_empty(), "{text}");
+    }
+    // The store's delete is exempt in the store's files only, on a store.
+    let secrets = ["src", "secrets.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    let token = ["src", "token.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    for (file, text) in [
+        (&secrets, format!("    store{call}key)?;")),
+        (&secrets, format!("            self.inner{call}key)")),
+        (&secrets, format!("                self.0{call}key)")),
+        (&token, format!("            self.inner{call}key)")),
+    ] {
+        assert!(scan(file, &text).is_empty(), "{file}: {text}");
+    }
+    // Everywhere else, whether or not the file names reqwest: a child
+    // module of graph.rs, another receiver in the store's files, and a
+    // store's receiver in any other file.
+    let child = ["src", "graph", "extra.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    for (file, text) in [
+        (&child, format!("        self.http{call}url)")),
+        (&secrets, format!("        self.http{call}url)")),
+        (&secrets, format!("        client{call}url)")),
+        (&token, format!("        reqwest::Client::new(){call}url)")),
+        (
+            &graph,
+            format!("#[cfg(test)]\nmod tests {{\n    store{call}key)\n}}\n"),
+        ),
+        (
+            &"src/commands/sample.rs".to_owned(),
+            format!("    store{call}key)?;"),
+        ),
+    ] {
+        assert_eq!(scan(file, &text).len(), 1, "{file}: {text}");
     }
 }
 
@@ -192,8 +307,12 @@ fn enclosing_function(code: &str, at: usize) -> Option<String> {
 fn allowed_posts() -> Vec<(&'static str, String)> {
     vec![
         ("auth.rs", ["async fn po", "st("].concat()),
-        ("graph.rs", ["pub(crate) async fn send_wr", "ite("].concat()),
+        ("graph.rs", send_write_signature()),
     ]
+}
+
+fn send_write_signature() -> String {
+    ["pub(crate) async fn send_wr", "ite("].concat()
 }
 
 /// Where `text` builds a POST outside the function allowed in `file`, or
@@ -201,10 +320,35 @@ fn allowed_posts() -> Vec<(&'static str, String)> {
 /// `self.post(`, is not a request built here, and is allowed only in
 /// `auth.rs`.
 fn misplaced_posts(file: &str, text: &str) -> Vec<String> {
-    let call = [".po", "st("].concat();
+    misplaced_calls(file, text, &[".po", "st("].concat(), &allowed_posts())
+}
+
+/// Where `src/graph.rs` makes the release's call outside
+/// `GraphClient::send_write`, or makes more than one there. Other files
+/// that talk HTTP are refused it by `scan`.
+fn misplaced_releases(file: &str, text: &str) -> Vec<String> {
+    if !is_graph(file) {
+        return Vec::new();
+    }
+    misplaced_calls(
+        file,
+        text,
+        &forbidden_http_calls()[0],
+        &[("graph.rs", send_write_signature())],
+    )
+}
+
+/// Where `text` makes `call` outside the function `allowed` names for
+/// `file`, or makes it more than once there.
+fn misplaced_calls(
+    file: &str,
+    text: &str,
+    call: &str,
+    allowed: &[(&'static str, String)],
+) -> Vec<String> {
     let code = production_code(text);
-    let allowed = allowed_posts()
-        .into_iter()
+    let allowed = allowed
+        .iter()
         .find(|(name, _)| file.ends_with(name))
         .map(|(_, function)| function);
     // The span of the allowed function: from its signature to the first
@@ -224,7 +368,7 @@ fn misplaced_posts(file: &str, text: &str) -> Vec<String> {
             continue;
         }
         // Each call on the line counts, not the line.
-        for (column, _) in line.match_indices(&call) {
+        for (column, _) in line.match_indices(call) {
             let at = start + column;
             let is_wrapper = column >= 4 && line[..column].ends_with("self");
             if is_wrapper && file.ends_with("auth.rs") {
@@ -232,14 +376,58 @@ fn misplaced_posts(file: &str, text: &str) -> Vec<String> {
             }
             match &span {
                 Some(span) if span.contains(&at) => inside += 1,
-                _ => problems.push(format!("{file}: a POST at byte {at}")),
+                _ => problems.push(format!("{file}: {call} at byte {at}")),
             }
         }
     }
     if inside > 1 {
-        problems.push(format!("{file}: {inside} POSTs in the allowed function"));
+        problems.push(format!(
+            "{file}: {inside} of {call} in the allowed function"
+        ));
     }
     problems
+}
+
+#[test]
+fn the_release_is_made_only_once_in_send_write() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
+    let mut problems = Vec::new();
+    let mut calls = 0;
+    for path in &files {
+        // A Windows checkout may have CRLF endings; the checks read LF.
+        let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+        let name = path.strip_prefix(root).unwrap().display().to_string();
+        problems.extend(misplaced_releases(&name, &text));
+        if is_graph(&name) {
+            calls += production_code(&text)
+                .matches(&forbidden_http_calls()[0])
+                .count();
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn the_release_check_finds_a_call_in_the_wrong_place() {
+    let call = forbidden_http_calls()[0].clone();
+    let send = send_write_signature();
+    let graph = ["src", "graph.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    let good = format!("impl X {{\n    {send}) {{\n        c{call}u);\n    }}\n}}\n");
+    assert!(misplaced_releases(&graph, &good).is_empty());
+    for text in [
+        // Outside send_write.
+        format!("{good}impl Y {{\n    fn other() {{\n        c{call}u);\n    }}\n}}\n"),
+        // A second one inside it.
+        format!("impl X {{\n    {send}) {{\n        c{call}u);\n        c{call}v);\n    }}\n}}\n"),
+    ] {
+        assert!(!misplaced_releases(&graph, &text).is_empty(), "{text}");
+    }
+    // In another file that talks HTTP, the scan refuses it.
+    let download = ["src", "download.rs"].join(std::path::MAIN_SEPARATOR_STR);
+    assert_eq!(scan(&download, &format!("use reqwest;\n{good}")).len(), 1);
 }
 
 #[test]

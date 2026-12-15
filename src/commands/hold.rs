@@ -220,6 +220,19 @@ pub async fn resolve_hold(
     key: &HoldKey,
     log: &mut (dyn Write + Send),
 ) -> Result<(HoldId, HoldRecord, bool)> {
+    let (id, record, by_name, _) = resolve_hold_listed(graph, case, key, log).await?;
+    Ok((id, record, by_name))
+}
+
+/// As `resolve_hold`, also giving every entry of the case's hold list as
+/// read to find the hold, so that a caller needs no second read of it
+/// (`hold release`'s warning about the case's other holds).
+pub async fn resolve_hold_listed(
+    graph: &GraphClient,
+    case: CaseId,
+    key: &HoldKey,
+    log: &mut (dyn Write + Send),
+) -> Result<(HoldId, HoldRecord, bool, Vec<Value>)> {
     let (listing, failure) = graph
         .list_partial(&ReadRoute::LegalHolds(case), &Query::new(), log)
         .await
@@ -246,7 +259,7 @@ pub async fn resolve_hold(
             .complete()
             .map_err(|error| incomplete(error.to_string()))?,
     };
-    let (matched, by_name) = matching(case, items, key)?;
+    let (matched, by_name) = matching(case, items.clone(), key)?;
     let id = match matched.as_slice() {
         [] => return Err(not_found(case, key)),
         [only] => only.id.as_deref().and_then(HoldId::parse).ok_or_else(|| {
@@ -284,7 +297,7 @@ pub async fn resolve_hold(
              was read",
         ));
     }
-    Ok((id, record, by_name))
+    Ok((id, record, by_name, items))
 }
 
 /// The entries of the hold list that `key` selects, and whether the one

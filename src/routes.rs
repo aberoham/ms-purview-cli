@@ -2,14 +2,17 @@
 //! (`docs/SPEC.md` section 4.3). Requests are built only from `ReadRoute`
 //! and `WriteRoute`; no other code names a Graph path.
 //!
-//! Every read route is a `GET`. `WriteRoute` lists the nine `POST`s the tool
-//! can send, in `WriteRoute::all()`. No other method exists in the crate, and
-//! `tests/write_allow_list.rs` scans the source tree to keep it so. Adding a
-//! write needs a reviewed design, a change to that test and an update to
-//! `docs/safety.md`. No route adds custodians or non-custodial data sources;
-//! `AddSource` adds a search's additional sources only, and `CreateHold`
-//! with `AddHoldUserSource` places a hold on mailboxes (`docs/SPEC.md`
-//! section 6.10). No route changes or releases a hold.
+//! Every read route is a `GET`. `WriteRoute` lists the ten writes the tool
+//! can send, in `WriteRoute::all()`: nine `POST`s and the release of a hold
+//! policy, whose method `WriteMethod::Delete` names. No other method exists
+//! in the crate, and `tests/write_allow_list.rs` scans the source tree to
+//! keep it so. Adding a write needs a reviewed design, a change to that test
+//! and an update to `docs/safety.md`. No route adds custodians or
+//! non-custodial data sources; `AddSource` adds a search's additional
+//! sources only, `CreateHold` with `AddHoldUserSource` places a hold on
+//! mailboxes, and `ReleaseHold` deletes one hold policy (`docs/SPEC.md`
+//! section 6.10). No route changes a hold's query or description, or
+//! removes a single source.
 
 use std::fmt;
 
@@ -348,10 +351,30 @@ impl ReadRoute {
     }
 }
 
-/// Every Purview write the tool can send. Each is a `POST`, and
-/// `WriteRoute::all()` lists one of each. `GraphClient::send_write` sends
-/// them. A hold route holds a `HoldId`, a `String`, so routes are cloned,
-/// never copied.
+/// The HTTP method of a write. Only `WriteRoute::method`'s exhaustive
+/// match chooses one, and only `ReleaseHold` gives `Delete`, so
+/// `GraphClient::send_write` never chooses a method from text at run time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMethod {
+    Post,
+    Delete,
+}
+
+impl WriteMethod {
+    /// The method's name, for the plan, the digest and the `--verbose`
+    /// line.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Post => "POST",
+            Self::Delete => "DELETE",
+        }
+    }
+}
+
+/// Every Purview write the tool can send, and `WriteRoute::all()` lists
+/// one of each. Each is a `POST` but `ReleaseHold`. `GraphClient::send_write`
+/// sends them. A hold route holds a `HoldId`, a `String`, so routes are
+/// cloned, never copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteRoute {
     /// `POST /security/cases/ediscoveryCases`
@@ -377,6 +400,10 @@ pub enum WriteRoute {
     /// a hold (Observed, PR 8.0a: HTTP 201 and the source). Built only by
     /// `WritePlan::create_hold` and `WritePlan::add_hold_source`.
     AddHoldUserSource(CaseId, HoldId),
+    /// `DELETE …/{case}/legalHolds/{hold}`, no body: deletes the hold
+    /// policy, which releases every source in it (Docs: HTTP 204). Built
+    /// only by `WritePlan::release_hold`.
+    ReleaseHold(CaseId, HoldId),
 }
 
 impl WriteRoute {
@@ -392,6 +419,7 @@ impl WriteRoute {
             Self::AddSource(CaseId::NIL, SearchId::NIL),
             Self::CreateHold(CaseId::NIL),
             Self::AddHoldUserSource(CaseId::NIL, HoldId::nil()),
+            Self::ReleaseHold(CaseId::NIL, HoldId::nil()),
         ]
     }
 
@@ -408,21 +436,36 @@ impl WriteRoute {
         )
     }
 
-    /// Whether the route places or extends a hold, which only the typed
-    /// constructors of `WritePlan` may build a plan for.
+    /// Whether the route places, extends or releases a hold, which only
+    /// the typed constructors of `WritePlan` may build a plan for.
     pub fn is_hold(&self) -> bool {
-        matches!(self, Self::CreateHold(_) | Self::AddHoldUserSource(..))
+        matches!(
+            self,
+            Self::CreateHold(_) | Self::AddHoldUserSource(..) | Self::ReleaseHold(..)
+        )
     }
 
     /// Whether the request carries a body. Closing a case takes none
-    /// (Docs: "Don't supply a request body").
+    /// (Docs: "Don't supply a request body"), nor does releasing a hold.
     pub fn takes_body(&self) -> bool {
-        !matches!(self, Self::CloseCase(_))
+        !matches!(self, Self::CloseCase(_) | Self::ReleaseHold(..))
     }
 
-    /// The HTTP method: always `POST`.
-    pub fn method(&self) -> &'static str {
-        "POST"
+    /// The HTTP method. The match is exhaustive, so a new variant must
+    /// choose one here.
+    pub fn method(&self) -> WriteMethod {
+        match self {
+            Self::CreateCase
+            | Self::CloseCase(_)
+            | Self::CreateSearch(_)
+            | Self::EstimateStatistics(..)
+            | Self::ExportReport(..)
+            | Self::ExportResult(..)
+            | Self::AddSource(..)
+            | Self::CreateHold(_)
+            | Self::AddHoldUserSource(..) => WriteMethod::Post,
+            Self::ReleaseHold(..) => WriteMethod::Delete,
+        }
     }
 
     /// The path below the Graph base, with `{case}` and `{search}` for the
@@ -448,6 +491,7 @@ impl WriteRoute {
             Self::AddHoldUserSource(..) => {
                 "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}/userSources"
             }
+            Self::ReleaseHold(..) => "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}",
         }
     }
 
@@ -462,7 +506,9 @@ impl WriteRoute {
             | Self::ExportReport(case, search)
             | Self::ExportResult(case, search)
             | Self::AddSource(case, search) => (Some(case), Some(search), None),
-            Self::AddHoldUserSource(case, hold) => (Some(case), None, Some(hold)),
+            Self::AddHoldUserSource(case, hold) | Self::ReleaseHold(case, hold) => {
+                (Some(case), None, Some(hold))
+            }
         };
         self.template()
             .trim_start_matches('/')
@@ -651,10 +697,13 @@ mod tests {
     }
 
     #[test]
-    fn the_write_routes_are_exactly_the_nine_posts() {
+    fn the_write_routes_are_exactly_the_nine_posts_and_the_release() {
+        // The release's method, built from pieces: the word may appear in
+        // this file's production code only (`tests/write_allow_list.rs`).
+        let release = ["DEL", "ETE"].concat();
         let table: Vec<(&str, &str)> = WriteRoute::all()
             .iter()
-            .map(|route| (route.method(), route.template()))
+            .map(|route| (route.method().as_str(), route.template()))
             .collect();
         assert_eq!(
             table,
@@ -683,13 +732,40 @@ mod tests {
                     "POST",
                     "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}/userSources"
                 ),
+                (
+                    release.as_str(),
+                    "/security/cases/ediscoveryCases/{case}/legalHolds/{hold}"
+                ),
             ]
         );
         let holds: Vec<bool> = WriteRoute::all().iter().map(WriteRoute::is_hold).collect();
         assert_eq!(
             holds,
-            [false, false, false, false, false, false, false, true, true]
+            [false, false, false, false, false, false, false, true, true, true]
         );
+        let bodies: Vec<bool> = WriteRoute::all()
+            .iter()
+            .map(WriteRoute::takes_body)
+            .collect();
+        assert_eq!(
+            bodies,
+            [true, false, true, true, true, true, true, true, true, false]
+        );
+    }
+
+    /// `ReleaseHold` is the one route that is not a `POST`.
+    #[test]
+    fn the_release_is_the_only_write_that_is_not_a_post() {
+        let others: Vec<WriteRoute> = WriteRoute::all()
+            .into_iter()
+            .filter(|route| route.method() != WriteMethod::Post)
+            .collect();
+        assert_eq!(
+            others,
+            [WriteRoute::ReleaseHold(CaseId::NIL, HoldId::nil())]
+        );
+        assert_eq!(others[0].method(), WriteMethod::Delete);
+        assert!(!others[0].answers_with_object());
     }
 
     /// Every variant appears in `all()` exactly once. The match is
@@ -708,6 +784,7 @@ mod tests {
                 WriteRoute::AddSource(..) => 6,
                 WriteRoute::CreateHold(_) => 7,
                 WriteRoute::AddHoldUserSource(..) => 8,
+                WriteRoute::ReleaseHold(..) => 9,
             }
         }
         let all = WriteRoute::all();

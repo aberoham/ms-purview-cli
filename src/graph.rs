@@ -6,8 +6,9 @@
 //!   way. Redirects are disabled.
 //! - Reads are built from `routes::ReadRoute`, and every read is a `GET`.
 //!   The only other request is `send_write`, which takes a
-//!   `safety::ApprovedWrite` and sends its one `POST` exactly as approved.
-//!   A POST is never sent again: an outcome that is not clear is
+//!   `safety::ApprovedWrite` and sends its one write exactly as approved: a
+//!   `POST`, or the release of a hold policy. A write is never sent again:
+//!   an outcome that is not clear is
 //!   `WriteOutcomeUnknown` (`docs/SPEC.md` section 4.3).
 //! - A GET makes at most `MAX_GET_ATTEMPTS` attempts, every send counted.
 //!   It is retried after a connection error, a timeout, a truncated body,
@@ -34,7 +35,7 @@ use crate::error::{GraphErrorDetails, PurviewError, Result};
 use crate::origin::Origin;
 use crate::output::sanitize;
 use crate::redact::{self, Redactor};
-use crate::routes::{build_url, CaseId, OperationId, Query, ReadRoute};
+use crate::routes::{build_url, CaseId, OperationId, Query, ReadRoute, WriteMethod};
 use crate::safety::{ApprovedWrite, WritePlan};
 use crate::token::TokenProvider;
 use crate::trace::{Exchange, TraceSink, TracedBody, TracedResponse};
@@ -505,7 +506,7 @@ impl GraphClient {
         }
     }
 
-    /// Sends the approved POST once: the method, path and bytes in the
+    /// Sends the approved write once: the method, path and bytes in the
     /// plan, nothing else. A 2xx with a readable body is the response. Any
     /// other 4xx is Graph's error, and the write was not applied. No
     /// response, a timeout, 429 or a 5xx leave the outcome unknown, as does
@@ -537,15 +538,19 @@ impl GraphClient {
         let shown = sanitize(&self.redactor.redact(&redact::url(&url, &self.redactor)));
         self.log(log, &format!("{} {shown}", write.method()));
         let started = self.clock.elapsed();
-        let mut request = self
-            .http
-            .post(url.clone())
+        // The method comes from the route's own exhaustive match, never
+        // from text: only the release of a hold policy is not a POST.
+        let builder = match write.route().method() {
+            WriteMethod::Post => self.http.post(url.clone()),
+            WriteMethod::Delete => self.http.delete(url.clone()),
+        };
+        let mut request = builder
             .bearer_auth(token.expose())
             .header(ACCEPT, "application/json");
-        // A write with no body, such as closing a case, sends none and no
-        // Content-Type, but says its length: Graph refuses a POST without
-        // one with HTTP 411 (Observed), and reqwest omits it for an empty
-        // body.
+        // A write with no body, such as closing a case or releasing a hold,
+        // sends none and no Content-Type, but says its length: Graph refuses
+        // a POST without one with HTTP 411 (Observed); whether the release
+        // needs it is Not checked, and reqwest omits it for an empty body.
         if write.body().is_empty() {
             request = request.header(CONTENT_LENGTH, "0");
         } else {

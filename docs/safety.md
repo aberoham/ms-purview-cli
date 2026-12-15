@@ -34,15 +34,21 @@ Every write runs the same steps, in this order:
 5. **Approval.**
    - `--dry-run` prints the plan and sends nothing (exit 0). It wins over
      `--yes`.
-   - `--yes` (or `PURVIEW_YES=true`) approves.
+   - `--yes` (or `PURVIEW_YES=true`) approves. For `hold release` it
+     approves only together with `--expect-digest` and the plan's own
+     digest, at a terminal or not; without them nothing is sent and the
+     command exits 3 with `ConfirmationRequired`.
    - Otherwise, when standard input and standard error are both terminals
      and `--no-input` is not given, the plan is shown on standard error
      followed by `Apply? [y/N]`. Only `y` or `yes` approves. `case close`,
      `hold create` and `hold source add` ask for the case's name instead,
-     and only that name, typed as Graph gives it or as shown, approves; a
-     name that shows as nothing is confirmed by the case id.
+     and `hold release` for the hold's name; only that name, typed as Graph
+     gives it or as shown, approves, and a name that shows as nothing is
+     confirmed by the case's or the hold's id.
    - Otherwise nothing is sent, and the command exits 3 with
-     `ConfirmationRequired`; a declined prompt exits 3 with `Declined`.
+     `ConfirmationRequired`; a declined prompt exits 3 with `Declined`. For
+     `hold release` its message names `--yes` with `--expect-digest` from a
+     dry run.
    - Every write command takes `--expect-digest <sha256>`, the
      digest an earlier plan printed. When the plan's digest differs,
      nothing is sent, no one is asked, and the command exits 3 with
@@ -57,7 +63,8 @@ Every write runs the same steps, in this order:
      description rendered from another `naming` template with a date or time
      variable, such as the default case name's month, changes the same way;
      give it explicitly, or approve the new plan. The digest covers method,
-     path and body. For `estimate`, `report` and `export create` it does not
+     path and body; for `hold release`, whose request has no body, it also
+     covers the hold as read (see "Releasing a hold" below). For `estimate`, `report` and `export create` it does not
      cover the search's query, which the command reads and checks again before
      it sends; `search create` sends the query in its body.
 6. **Send.** The approved request is sent once, exactly as planned. It is
@@ -79,25 +86,30 @@ Every write runs the same steps, in this order:
    and nothing more is sent.
 
 The code makes the order hard to break. The write allow list (`WriteRoute::all()`
-in `src/routes.rs`) has exactly nine Microsoft Graph POST routes: creating a
+in `src/routes.rs`) has exactly ten Microsoft Graph routes, nine `POST`s and
+one `DELETE`: creating a
 case (`POST /security/cases/ediscoveryCases`), closing a case
 (`POST …/{case}/close`), creating a search (`POST …/{case}/searches`), adding
 an additional source (`POST …/{case}/searches/{search}/additionalSources`),
 running an estimate (`POST …/{case}/searches/{search}/estimateStatistics`),
 running an item report (`POST …/{case}/searches/{search}/exportReport`) and
 creating an export (`POST …/{case}/searches/{search}/exportResult`), creating
-a hold policy (`POST …/{case}/legalHolds`) and adding a mailbox to it
-(`POST …/{case}/legalHolds/{hold}/userSources`). No `PATCH`, `PUT` or
-`DELETE` exists anywhere in the crate, no route touches custodians or
-non-custodial data sources, and no route changes a hold's query or description,
-removes a hold source or releases a hold. The only Graph method that can
-send a POST (`GraphClient::send_write`) takes an approved plan, and only the
-approval step can make one. A test (`tests/write_allow_list.rs`) fails the
-build if `PATCH`, `PUT` or `DELETE` appears anywhere in the crate, or if an
-HTTP POST is built anywhere outside `GraphClient::send_write` and the identity
-platform's token and device-code client (`src/auth.rs`).
-`hold create` and `hold source add` follow the rules in "Holds" below; the
-site route and the release designed for phase 8 would change this rule
+a hold policy (`POST …/{case}/legalHolds`), adding a mailbox to it
+(`POST …/{case}/legalHolds/{hold}/userSources`) and releasing one hold policy
+(`DELETE …/{case}/legalHolds/{hold}`, no body). No `PATCH` or `PUT` exists
+anywhere in the crate, and the one `DELETE` is the release of a hold policy. No
+route touches custodians or non-custodial data sources, and no route changes a
+hold's query or description or removes a single hold source. The only Graph
+method that can send a write (`GraphClient::send_write`) takes an approved
+plan, and only the approval step can make one; it chooses the method from the
+route's own match, never from text. A test (`tests/write_allow_list.rs`) fails
+the build if `PATCH` or `PUT` appears anywhere in the crate, if `DELETE`
+appears anywhere but the production code of `src/routes.rs` (at most twice), if
+an HTTP POST is built anywhere outside `GraphClient::send_write` and the
+identity platform's token and device-code client (`src/auth.rs`), or if the
+release's call is made anywhere but once in `GraphClient::send_write`.
+`hold create`, `hold source add` and `hold release` follow the rules in
+"Holds" below; the site route designed for phase 8 would change this rule
 again.
 
 Under JavaScript Object Notation (JSON) output (`--json`), exit 0 prints
@@ -115,8 +127,9 @@ and the reason on standard error.
 | `case close` | The case's status to `closed` (possibly through `closing`, though one observed close read as `closed` within seconds without showing `closing`; Observed). Changes no hold, custodian or data source, since a case with any is refused. The tool never reopens a case; reopening is done by hand in the Purview portal. |
 | `search create` | A search over every tenant mailbox in an active case, or with `--person` or `--team` over named people's or teams' mailboxes, people's OneDrives with `--with-onedrive`, and `--site` sites, added as the search's additional sources. Nothing runs until an estimate, report or export is started. No custodians, non-custodial data sources or holds. |
 | `search source add` | One additional source of a search's intended list that is missing. Runs nothing and places no hold. |
-| `hold create` | A hold policy in an active case, and each named person's mailbox added to it. Without a query it keeps all content in those mailboxes, including items users delete, until it is released; with one it keeps what the query matches, and Microsoft clears the rest every seven to fourteen days. The tool cannot release it, change its query or remove a source; the Purview portal can. |
+| `hold create` | A hold policy in an active case, and each named person's mailbox added to it. Without a query it keeps all content in those mailboxes, including items users delete, until it is released; with one it keeps what the query matches, and Microsoft clears the rest every seven to fourteen days. The tool releases it only with `hold release`, and cannot change its query or remove a single source; the Purview portal can. |
 | `hold source add` | One mailbox of a hold's intended list that is missing, added to that hold. |
+| `hold release` | Deletes one hold policy, which releases every mailbox and site in it. Other holds and retention policies on those locations are not changed. Content they no longer keep may then be permanently deleted, and the tool cannot undo the release. |
 | `estimate` | Runs a search over every tenant mailbox, or over its named sources, adding an estimate operation and its report file to the case. Reads no item content and places no hold. |
 | `report` | Runs a search over every tenant mailbox, or over its named sources, adding an item report operation and its zip to the case: one row of metadata (sender, recipients, subject, dates, location) per copy of each item found. Collects no message bodies or attachments and places no hold. |
 | `export create` | Runs a search over every tenant mailbox, or over its named sources, adding an export operation to the case that collects a copy of every item found, with its body and attachments, as `.msg` files, and the item report beside them. The command downloads the report part into the data directory, then the items parts if the export is within the item limit its plan states. Changes no mailbox and places no hold. |
@@ -151,7 +164,8 @@ and the reason on standard error.
   case is the tool's.
 - Preflight reads the case's custodians, non-custodial data sources and
   legal holds, each to its last page. Any entry refuses with
-  `CaseHasHolds`, giving the counts but no entry. A read that is denied,
+  `CaseHasHolds`, giving the counts but no name, and the `hold release`
+  command for each hold by its id (at most ten). A read that is denied,
   malformed or stops before its last page refuses with
   `ClosePrecheckFailed`, as does a case that is not active.
 - After approval, and before the POST, the case and the three lists are
@@ -568,14 +582,15 @@ operation at once.
 
 ## Holds and review sets, built in part
 
-`hold list`, `hold get`, `review-set list` and `review-set get` (read-only), and
+`hold list`, `hold get`, `review-set list` and `review-set get` (read-only),
 `hold create` and `hold source add` for named people's mailboxes, with or without a
-query, are built (PR 8.2, mailbox part, and PR 10.1). The rules below that name `--site`,
-`--with-onedrive`, `--onedrive`, `--team` or `hold release`, and the review-set writes of
-phase 10, are designed in `docs/SPEC.md` section 6.10 and phase 10 and are not built:
-those flags and commands do not exist yet. The tool releases no hold, changes no hold's
-query or description, removes no hold source, and creates, adds to and exports no review
-set. Phase 9's `export create --format` is built in report-only mode and
+query, and `hold release` are built (PR 8.2, mailbox part, PR 8.3 and PR 10.1). The rules
+below that name `--site`, `--with-onedrive`, `--onedrive` or `--team`, and the review-set
+writes of phase 10, are designed in `docs/SPEC.md` section 6.10 and phase 10 and are not
+built: those flags and commands do not exist yet. The tool changes no hold's query or
+description, removes no single hold source, and creates, adds to and exports no review
+set. Whether Graph needs `Content-Length: 0` on the release, as it did on the close of a
+case, has not been checked live; the release sends it. Phase 9's `export create --format` is built in report-only mode and
 described above; the live check that would let it download a PST export's other parts
 (PR 9.0) has not been done.
 
@@ -583,8 +598,8 @@ described above; the live check that would let it download a PST export's other 
 
 `hold list` and `hold get` are built and only read: they list a case's hold policies and
 show one with its sources, its effective scope and whether the policy reports itself
-applied. `hold create` and `hold source add` place a hold on mailboxes and are built; `hold
-release` (release) is planned. The tenant's eDiscovery administrators are
+applied. `hold create` and `hold source add` place a hold on mailboxes, and `hold release`
+deletes one hold policy; all three are built. The tenant's eDiscovery administrators are
 trusted, so these commands work on any hold in any active case; the tool does not require
 that it created the case or the hold. `naming.marker` in a hold's description is shown for
 information only.
@@ -670,7 +685,8 @@ The hold is then read by its id, and an answer with another id is refused.
 
 - One hold per run, in an active case.
 - Preflight reads the case, the hold and both of its source lists to their last pages, and
-  establishes everything the hold covers: each mailbox's address and included sources (with
+  refuses with `HoldPrecheckFailed` when a read fails or the policy's `isEnabled` or
+  `displayName` cannot be read. It establishes everything the hold covers: each mailbox's address and included sources (with
   the OneDrive address when it includes one) and each site's URL. If that cannot be
   established, nothing is sent.
 - The hold's current query is compared with the one its list of intended sources records.
@@ -699,25 +715,39 @@ The hold is then read by its id, and an answer with another id is refused.
   hold that changed after the dry run does not match it. The hold's status, its errors and
   each source's hold status are shown but left out, since they change while a hold is
   applied.
+- Without `--yes`, and with no terminal to type the name at, nothing is sent and the
+  command exits 3 with `ConfirmationRequired`, whose message names `--yes` with
+  `--expect-digest` from a dry run.
 - After approval the case, the hold and its sources are read again, and a change in those
-  same fields stops the command with `HoldChanged`. Graph offers no conditional delete, so a source added
+  same fields stops the command with `HoldChanged`; a read that fails refuses as it does
+  before the plan. Graph offers no conditional delete, so a source added
   after this recheck is released too.
-- The one request is a `DELETE` of the hold policy, sent once and never again. `--wait`
-  reads the hold until Graph answers 404, which shows only that the policy no longer reads,
-  not that every location has been released. An unclear outcome reads the hold once and
+- The one request is a `DELETE` of the hold policy, sent once and never again. Graph's
+  message about it, which can quote the hold's name, is not shown. Graph documents 204;
+  any other success is treated as an unclear outcome. `--wait` reads the hold
+  until Graph answers 404, which shows only that the policy no longer reads, not that every
+  location has been released; a read with no answer, 429 or a 5xx continues the wait, and
+  any other failed read ends it with exit 1, since the state is then unknown. At the
+  deadline or on Ctrl-C the message says the policy still read only when the last read
+  returned it. An unclear
+  outcome reads the hold once, reports it as still present, no longer read, or unknown, and
   fails with `WriteOutcomeUnknown`. Afterwards, only when complete reads show the case with
   no hold, custodian or non-custodial source left does a notice suggest `case close`, which
   still makes its own checks.
 
 **The allow list.** The write allow list gains four routes: three more `POST`s (create
 a hold, add a user source to it, add a site source to it) and one `DELETE` (release a
-hold), whatever phase 10 has added by then. The first two are built (nine routes in all);
-the site source comes after PR 8.0b and the `DELETE` with PR 8.3. No `DELETE` exists before the release lands. `tests/write_allow_list.rs` will allow the word `DELETE` only in `src/routes.rs`,
+hold), whatever phase 10 has added by then. Three are built (ten routes in all, the
+`DELETE` among them); the site source comes after PR 8.0b. `tests/write_allow_list.rs`
+allows the word `DELETE` only in the production code of `src/routes.rs`, at most twice,
 and one `.delete(` HTTP call only in `GraphClient::send_write`. `PATCH` and `PUT` stay
 forbidden everywhere.
 
 **`case close`.** It still refuses a case with any hold, because closing a case turns its
-holds off without these checks. Its message will name `purview hold release`.
+holds off without these checks. Its message names `purview hold release <case-id>
+--hold-id=<id>` for each hold, at most ten with the count of the rest, as the command the
+release rule governs; a hold whose id cannot be shown is counted and pointed at `purview
+hold list`.
 
 ### Review sets (phase 10)
 

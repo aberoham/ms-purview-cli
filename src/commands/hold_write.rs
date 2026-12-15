@@ -130,7 +130,7 @@ fn hold_warnings(query: Option<&str>) -> Vec<String> {
 
 /// The command that reads the hold again, as the signed-in account
 /// (`docs/SPEC.md` section 3.3, `resume`).
-fn hold_get_command(account: &str, case: CaseId, hold: &HoldId) -> String {
+pub(crate) fn hold_get_command(account: &str, case: CaseId, hold: &HoldId) -> String {
     format!(
         "purview --account={} hold get {case} --hold-id={}",
         super::operation::shell_word(account),
@@ -139,7 +139,7 @@ fn hold_get_command(account: &str, case: CaseId, hold: &HoldId) -> String {
 }
 
 /// `purview hold list` for `case`, as the signed-in account.
-fn hold_list_command(account: &str, case: CaseId) -> String {
+pub(crate) fn hold_list_command(account: &str, case: CaseId) -> String {
     format!(
         "purview --account={} hold list {case}",
         super::operation::shell_word(account)
@@ -171,7 +171,11 @@ fn source_text(source: &Intended) -> String {
 /// The case `key` names, which must be active. A match by name writes no
 /// notice: a later failure under `--json` must leave stderr empty, so the
 /// plan's preflight says it instead (`active_case_line`).
-async fn active_case(preflight: &mut Preflight<'_>, key: &CaseKey, what: &str) -> Result<CaseRef> {
+pub(crate) async fn active_case(
+    preflight: &mut Preflight<'_>,
+    key: &CaseKey,
+    what: &str,
+) -> Result<CaseRef> {
     // Graph's message is dropped: a failed read's text can quote tenant
     // text, as hold reads do (`commands::without_graph_message`).
     let (id, _) = case_id_quietly(preflight.graph, key, preflight.log)
@@ -758,7 +762,7 @@ impl WriteCommand for HoldCreate {
             },
             &sources,
         )?
-        .with_typed_confirmation(typed_name(&case));
+        .with_typed_confirmation("case name", typed_name(&case));
         // A run held to a digest already has its name and digest.
         let plan = if self.expect_digest.is_none() {
             plan.with_reuse_hint(reuse)
@@ -1453,7 +1457,7 @@ impl WriteCommand for HoldSourceAdd {
             hold.clone(),
             &HoldSource::Mailbox { email: listed_mail },
         )?
-        .with_typed_confirmation(typed_name(&case));
+        .with_typed_confirmation("case name", typed_name(&case));
         self.planned = Some(PlannedAdd {
             case: case.id,
             hold,

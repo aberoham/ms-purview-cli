@@ -555,6 +555,12 @@ pub struct DownloadFaults {
     pub before_compare_hash: Option<PathHook>,
     /// Called with the final path just after a file is published.
     pub after_publish: Option<PathHook>,
+    /// Called with the first report part's path just before an export's
+    /// items are counted.
+    pub before_count: Option<PathHook>,
+    /// Called with the report's path just before `report --profile`
+    /// profiles it.
+    pub before_profile: Option<PathHook>,
     /// Makes every manifest write after a publication fail.
     pub manifest_write: bool,
     /// Makes publishing by hard link fail as on a file system without
@@ -570,6 +576,8 @@ impl std::fmt::Debug for DownloadFaults {
             .field("before_zip_check", &self.before_zip_check.is_some())
             .field("before_compare_hash", &self.before_compare_hash.is_some())
             .field("after_publish", &self.after_publish.is_some())
+            .field("before_count", &self.before_count.is_some())
+            .field("before_profile", &self.before_profile.is_some())
             .field("manifest_write", &self.manifest_write)
             .field("no_hard_links", &self.no_hard_links)
             .finish()

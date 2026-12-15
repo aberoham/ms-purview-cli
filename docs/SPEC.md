@@ -1320,8 +1320,9 @@ again, unless `--overwrite` is given. A URL cannot be passed on the command line
 - Under `--overwrite`, the replacement is fetched and checked first. The manifest is then
   written ahead of the rename without every entry that reaches the target (under its name
   or another for the same file); if that write fails, nothing is replaced. The
-  replacement's entry is written only after the rename, so a rename that fails leaves the
-  old file with no entry, which the next run compares with the server's file (section 4.7,
+  replacement's entry is written only after the rename, together with dropping any entry
+  under another name that the new file now answers to (as without `--overwrite`), so a
+  rename that fails leaves the old file with no entry, which the next run compares with the server's file (section 4.7,
   "Recovery"), and no reader ever finds the old file under the replacement's entry.
   Without `--overwrite`, the file is published first and recorded after.
 - Ctrl-C ends the run with exit 130: the file in flight is abandoned and its temporary
@@ -3558,9 +3559,12 @@ the bytes the service sent.
   download or comparison verified. The actions and `operation get --check` likewise read
   a report as evidence only when, after it is read, it still has the length and SHA-256
   verified (`Done::unchanged`); otherwise the collection is unchecked with the reason "a
-  report part changed after it was verified". A run keeps one Ctrl-C listener across its
-  fetches and the count between them, so a Ctrl-C after the report part is published
-  stops `export create` with exit 130 before any items part is requested. A swap of a file
+  report part changed after it was verified". `report --profile` checks the same after
+  profiling the report and gives `ProfileUnavailable` with that reason when it changed. A run keeps one Ctrl-C listener across its
+  fetches and the count between them, polled once as soon as it is made (as `download`
+  and `operation get --check` also do), so a Ctrl-C
+  after the report part is published, or during the count of a report part reused from
+  an earlier run, stops `export create` with exit 130 before any items part is requested. A swap of a file
   and its restoration between the read and the hash is not detected: it needs a
   concurrent writer inside the operator's own data directory during the run. `parse` and `case record`, finding a report through the
   manifest, skip a `recovered` entry without `compared: true` and say so.
@@ -3664,7 +3668,9 @@ record` reads the report this way, so such an operation is unmatched with its lo
 report `unusable` and that command as `checkCommand`. `export index`, `export read`,
 `export attachment` and `export document` do not take an items part's name from such an
 entry either: the zip's own file name is its part name, with a warning on stderr, as for
-an entry of another size.
+an entry of another size. Such an entry, like one of another size, still ties the zip to
+its case and operation, so a part of PST files of that operation beside it still refuses
+the zip (`PstPart`).
 
 **Several reports as one set.** `parse items` and `parse profile` take `--also <ZIP>`, any
 number of times: each names another item report of the case (a zip or a folder, by path

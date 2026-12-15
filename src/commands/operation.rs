@@ -590,6 +590,10 @@ async fn check_collection(
     // One Ctrl-C listener for every fetch below.
     let interrupt = session.env.interrupt.clone();
     let mut interrupted: crate::download::Interrupted<'_> = interrupt.wait();
+    // Polled once at once, so that it listens from here on.
+    if crate::download::fired(&mut interrupted).await {
+        return Ok(None);
+    }
     if names.is_empty() {
         let _ = writeln!(
             session.env.stderr,

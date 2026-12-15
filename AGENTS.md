@@ -925,8 +925,10 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   (`download::fired`). The comparisons all run before any new download.
   `fetch` takes the caller's Ctrl-C listener, so `export create` keeps
   one across both fetches and the count; readers that reopen a download
-  by path check `Done::unchanged` after reading it. Under `--overwrite`
-  the replacement's entry is written only after the rename.
+  by path check `Done::unchanged` after reading it (`report --profile`
+  through `Finished::evidence_digest`). Under `--overwrite` the
+  replacement's entry, and the removal of any stale entry reaching the
+  new file, are written only after the rename.
   `TargetExists` and `ManifestWriteFailed` name a file by its position
   among the files to download, never by its local name. It exits
   4 when a file cannot be downloaded or the operation did

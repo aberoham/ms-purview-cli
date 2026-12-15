@@ -166,6 +166,41 @@ impl Report {
     /// `--profile`: the profile of the report zip read for the collection
     /// check, with the defaults of `parse profile` and no filter, or `null`
     /// and the exit-4 reason `ProfileUnavailable`.
+    fn profile_of_checked(
+        &self,
+        finished: &Finished,
+        faults: Option<&crate::download::DownloadFaults>,
+        log: &mut (dyn std::io::Write + Send),
+    ) -> (Value, Option<Value>) {
+        if let (Some(hook), Some(path)) = (
+            faults.and_then(|faults| faults.before_profile.as_ref()),
+            &finished.evidence_path,
+        ) {
+            hook(path);
+        }
+        let (profile, reason) = self.profile_of(finished, log);
+        // The report is reopened by path, so the profile stands only for
+        // the bytes verified.
+        let unchanged = match (&finished.evidence_path, &finished.evidence_digest) {
+            (Some(path), Some((bytes, sha256))) => crate::download::digest_file(path)
+                .is_ok_and(|(read, digest)| read == *bytes && digest == *sha256),
+            _ => true,
+        };
+        if reason.is_none() && !unchanged {
+            return (
+                Value::Null,
+                Some(json!({
+                    "code": "ProfileUnavailable",
+                    "message": format!(
+                        "the report's profile could not be made: {}",
+                        super::action::CHANGED_AFTER_VERIFIED
+                    ),
+                })),
+            );
+        }
+        (profile, reason)
+    }
+
     fn profile_of(
         &self,
         finished: &Finished,
@@ -1518,7 +1553,9 @@ impl WriteCommand for Report {
         }
         let mut reasons = std::mem::take(&mut finished.reasons);
         if self.flags.profile {
-            let (profile, reason) = self.profile_of(&finished, &mut after.session.env.stderr);
+            let faults = after.download.map(|context| &context.faults);
+            let (profile, reason) =
+                self.profile_of_checked(&finished, faults, &mut after.session.env.stderr);
             result["profile"] = profile;
             reasons.extend(reason);
         }

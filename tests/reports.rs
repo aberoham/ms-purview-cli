@@ -2511,3 +2511,41 @@ async fn a_400_on_the_new_report_s_download_does_not_advise_sending_it_again() {
     assert!(!stdout.contains("expired"), "{stdout}");
     assert!(!stdout.contains("'purview report'"), "{stdout}");
 }
+
+#[tokio::test]
+async fn a_report_changed_before_it_is_profiled_gives_no_profile() {
+    let mut setup = Setup::new().await;
+    setup.ready(false).await;
+    let argv = [
+        "report",
+        CASE,
+        SEARCH,
+        "--json",
+        "--yes",
+        "--profile",
+        "--teams-context",
+    ];
+    let run = setup
+        .harness
+        .run_with(&argv, |env, _| {
+            setup.configure(env);
+            env.download_faults.before_profile = Some(Arc::new(|path: &std::path::Path| {
+                let mut bytes = std::fs::read(path).unwrap();
+                bytes.push(0);
+                std::fs::write(path, bytes).unwrap();
+            }));
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let document = run.json();
+    assert_eq!(document["results"]["result"]["profile"], Value::Null);
+    let reason = &document["outcome"]["reasons"][0];
+    assert_eq!(reason["code"], "ProfileUnavailable");
+    assert!(
+        reason["message"]
+            .as_str()
+            .unwrap()
+            .contains("a report part changed after it was verified"),
+        "{reason}"
+    );
+}

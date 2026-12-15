@@ -2205,3 +2205,45 @@ async fn an_overwrite_whose_rename_fails_leaves_no_entry_for_the_old_file() {
     let again = setup.run(&["--json", "download", CASE, OP]).await;
     assert_eq!(again.json()["error"]["code"], "TargetExists");
 }
+
+/// Under `--overwrite`, an entry under another case of the name whose file
+/// was deleted by hand is dropped after the rename when, on a
+/// case-insensitive file system, it reaches the new file.
+#[tokio::test]
+async fn an_overwrite_drops_a_stale_entry_that_reaches_the_new_file() {
+    const OTHER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0002";
+    let setup = Setup::new().await;
+    setup.serve(zip_bytes("one\n")).await;
+    Mock::given(method("GET"))
+        .and(path("/second"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(zip_bytes("two\n")))
+        .mount(&setup.alpha)
+        .await;
+    let out = setup.harness.root.path().join("shared");
+    let out_text = out.to_str().unwrap().to_owned();
+    setup
+        .operation(
+            "succeeded",
+            json!([file("Report.zip", 0, &setup.file_url())]),
+        )
+        .await;
+    let second = setup.url(&setup.alpha, ALPHA, "/second");
+    setup
+        .add_operation(OTHER, "succeeded", json!([file("report.zip", 0, &second)]))
+        .await;
+    let first = setup.run(&["download", CASE, OP, "--out", &out_text]).await;
+    assert_eq!(first.outcome.exit_code, 0, "{}", first.stderr());
+    let insensitive = out.join("REPORT.ZIP").exists();
+    std::fs::remove_file(out.join("Report.zip")).unwrap();
+    let replaced = setup
+        .run(&["download", CASE, OTHER, "--out", &out_text, "--overwrite"])
+        .await;
+    assert_eq!(replaced.outcome.exit_code, 0, "{}", replaced.stderr());
+    let files = manifest(&out)["files"].as_array().unwrap().clone();
+    if insensitive {
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0]["operationId"], OTHER);
+    } else {
+        assert_eq!(files.len(), 2, "{files:?}");
+    }
+}

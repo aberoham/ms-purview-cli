@@ -1519,6 +1519,9 @@ pub struct Finished {
     pub evidence: Option<ReportFiles>,
     /// Where the evidence file was written, when one was read.
     pub evidence_path: Option<PathBuf>,
+    /// The evidence file's length and SHA-256 as its download or
+    /// comparison verified them, for a reader that reopens it by path.
+    pub evidence_digest: Option<(u64, String)>,
     /// Why the collection is unchecked, when it is for want of evidence.
     pub evidence_note: Option<String>,
     /// Each file with its path, size, SHA-256 and download status.
@@ -1701,6 +1704,7 @@ impl ActionRun {
         let mut files: Vec<Value> = Vec::new();
         let mut evidence: Option<ReportFiles> = None;
         let mut evidence_path: Option<PathBuf> = None;
+        let mut evidence_digest: Option<(u64, String)> = None;
         let mut evidence_note: Option<String> = None;
         let mut items: Option<Value> = None;
         if self.no_download {
@@ -1738,18 +1742,34 @@ impl ActionRun {
             // One Ctrl-C listener across both fetches and the count
             // between them, so that a Ctrl-C after the report part is
             // published stops the run before any items part is requested.
+            // It is polled once at once, so that it listens from here even
+            // when every file is reused and nothing else polls it before
+            // the count.
             let interrupt = after.session.env.interrupt.clone();
             let mut interrupted: crate::download::Interrupted<'_> = interrupt.wait();
-            let mut fetched = fetch(
-                &mut after.session,
-                case,
-                &record,
-                &request,
-                context,
-                &mut interrupted,
-            )
-            .await?;
+            let mut fetched = if crate::download::fired(&mut interrupted).await {
+                super::download::Fetched {
+                    done: Vec::new(),
+                    reasons: Vec::new(),
+                    interrupted: true,
+                }
+            } else {
+                fetch(
+                    &mut after.session,
+                    case,
+                    &record,
+                    &request,
+                    context,
+                    &mut interrupted,
+                )
+                .await?
+            };
             if let (Some(gate), false) = (&self.gate, fetched.interrupted) {
+                if let (Some(hook), Some(first)) =
+                    (&context.faults.before_count, fetched.done.first())
+                {
+                    hook(&first.path);
+                }
                 let counted = ExportCount::of(&record, &fetched.done, limits);
                 if crate::download::fired(&mut interrupted).await {
                     fetched.interrupted = true;
@@ -1845,6 +1865,7 @@ impl ActionRun {
                         Ok(read) if read.has_evidence_for(evidence_of) => {
                             evidence = Some(read);
                             evidence_path = Some(done.path.clone());
+                            evidence_digest = Some((done.bytes, done.sha256.clone()));
                             // A note about an earlier file no longer
                             // explains the collection.
                             evidence_note = None;
@@ -1922,6 +1943,7 @@ impl ActionRun {
             record,
             evidence,
             evidence_path,
+            evidence_digest,
             evidence_note,
             files,
             reasons,

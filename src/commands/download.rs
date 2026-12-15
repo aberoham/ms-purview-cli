@@ -207,7 +207,16 @@ pub async fn run(
     // published.
     let interrupt = session.env.interrupt.clone();
     let mut interrupted: download::Interrupted<'_> = interrupt.wait();
-    let fetched = fetch(session, case, &record, request, context, &mut interrupted).await?;
+    // Polled once at once, so that it listens from here on.
+    let fetched = if download::fired(&mut interrupted).await {
+        Fetched {
+            done: Vec::new(),
+            reasons: Vec::new(),
+            interrupted: true,
+        }
+    } else {
+        fetch(session, case, &record, request, context, &mut interrupted).await?
+    };
     // An add's local file names come from the tenant's, so its JSON paths go
     // under `localPath`, which `--wrap-untrusted` wraps; other actions keep
     // `path`.
@@ -534,25 +543,19 @@ pub async fn fetch(
                     .retain(|entry| !replaced.contains(&entry.file_name));
                 save_manifest(&manifest, &dir, session, context, Saving::BeforeReplacing)?;
             }
-            staged
-                .publish(true, &context.faults, &mut session.env.stderr)
-                .map_err(context_for)?;
-            manifest.record(recorded);
-            save_manifest(&manifest, &dir, session, context, saving)?;
-        } else {
-            staged
-                .publish(false, &context.faults, &mut session.env.stderr)
-                .map_err(context_for)?;
-            // A stale entry under another name for the same file, such as
-            // one whose file was deleted by hand, goes too: at most one
-            // entry reaches a file.
-            let stale = owners(&dir, &manifest, &name);
-            manifest
-                .files
-                .retain(|entry| !stale.contains(&entry.file_name));
-            manifest.record(recorded);
-            save_manifest(&manifest, &dir, session, context, saving)?;
         }
+        staged
+            .publish(replace, &context.faults, &mut session.env.stderr)
+            .map_err(context_for)?;
+        // A stale entry under another name for the same file, such as one
+        // whose file was deleted by hand, goes too: at most one entry
+        // reaches a file.
+        let stale = owners(&dir, &manifest, &name);
+        manifest
+            .files
+            .retain(|entry| !stale.contains(&entry.file_name));
+        manifest.record(recorded);
+        save_manifest(&manifest, &dir, session, context, saving)?;
         done.push(finished);
     }
     Ok(Fetched {

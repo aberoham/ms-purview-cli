@@ -2338,3 +2338,36 @@ async fn the_resume_check_does_not_read_a_report_part_changed_after_it_was_verif
         run.stderr()
     );
 }
+
+#[tokio::test]
+async fn ctrl_c_during_the_count_of_a_reused_report_part_stops_before_any_items_part() {
+    let mut setup = Setup::new().await;
+    // Five rows against a limit of two items times two.
+    set_config(
+        &setup.harness,
+        "volume",
+        json!({"export_items_per_estimated_item": 2}),
+    );
+    setup.ready_with(2, 5, 0).await;
+    // A first run downloads the report part and refuses the items.
+    let first = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(first.outcome.exit_code, 4, "{}", first.stdout());
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+    let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+    let pulsed = interrupt.clone();
+    let mut argv = vec!["--json", "export", "create", CASE, SEARCH, "--yes"];
+    argv.extend(["--teams-context", "--max-items", "5"]);
+    let run = setup
+        .harness
+        .run_with(&argv, |env, _| {
+            setup.configure(env);
+            env.interrupt = interrupt.clone();
+            // The report part is reused, so nothing is fetched before the
+            // count; a Ctrl-C then reaches only the listeners waiting.
+            env.download_faults.before_count =
+                Some(Arc::new(move |_: &std::path::Path| pulsed.pulse()));
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 130, "{}", run.stdout());
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+}

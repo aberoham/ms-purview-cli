@@ -1063,3 +1063,43 @@ async fn an_uncompared_recovered_entry_does_not_name_the_part() {
     let run = self::run(dir.path(), &["export", "index", path(&saved)]).await;
     assert_eq!(run.records()[0]["part"], PART);
 }
+
+/// An entry not trusted to name the part, because an earlier release
+/// recovered it without a check or its size differs, still ties the part
+/// to its operation's part of PST files, so the part is refused.
+#[tokio::test]
+async fn an_untrusted_entry_still_refuses_the_items_part_of_a_pst_export() {
+    const CASE: &str = "00000000-0000-4000-8000-000000000001";
+    const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
+    const PST_PART: &str = "PSTs.001.export_2026_07_01_0900Z.zip";
+    let refused = vec![(1, Value::from("PstPart"), true); 2];
+    let transcript = (
+        "Exchange/alex@contoso.example/TeamsMessagesData/item.html".to_owned(),
+        b"<html></html>".to_vec(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let part = zip_at(&dir.path().join(PART), std::slice::from_ref(&transcript));
+    let size = std::fs::metadata(&part).unwrap().len();
+    for (recovered, recorded_size) in [(true, size), (false, size + 1)] {
+        manifest_of(
+            dir.path(),
+            &[
+                (CASE, OP, PART, PART, recorded_size),
+                (CASE, OP, PST_PART, PST_PART, 10),
+            ],
+        );
+        let path_of = dir.path().join("manifest.json");
+        let mut recorded: Value =
+            serde_json::from_slice(&std::fs::read(&path_of).unwrap()).unwrap();
+        recorded["files"][0]["recovered"] = Value::from(recovered);
+        std::fs::write(&path_of, recorded.to_string()).unwrap();
+        let outcomes = both(dir.path(), &[path(&part)]).await;
+        // The stderr warning about the entry comes with the refusal.
+        let codes: Vec<(i32, Value)> = outcomes
+            .into_iter()
+            .map(|(code, error, _)| (code, error))
+            .collect();
+        let expected: Vec<(i32, Value)> = refused.iter().map(|(c, e, _)| (*c, e.clone())).collect();
+        assert_eq!(codes, expected, "recovered {recovered}");
+    }
+}

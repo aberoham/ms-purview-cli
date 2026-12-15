@@ -97,6 +97,15 @@ fn policy() -> Value {
     })
 }
 
+/// `record` as the case's hold list gives it: `status` null and
+/// `contentQuery` empty, whatever the read by id gives (Observed).
+fn list_shape(record: &Value) -> Value {
+    let mut entry = record.clone();
+    entry["status"] = Value::Null;
+    entry["contentQuery"] = json!("");
+    entry
+}
+
 /// A case with `record` and `others` in its hold list, the policy read by
 /// its id, its two source lists, and the release answered with `answer`.
 async fn ready(
@@ -112,7 +121,7 @@ async fn ready(
         graph_fixture("case-get.json", &harness.graph.uri()),
     )
     .await;
-    let mut list = vec![record.clone()];
+    let mut list = vec![list_shape(&record)];
     list.extend(others);
     get(harness, &holds_path(), page(list)).await;
     get(harness, &hold_path(""), record).await;
@@ -774,16 +783,17 @@ async fn a_refusal_drops_graphs_message() {
 }
 
 #[tokio::test]
-async fn the_replacement_warning_is_shown_for_another_hold_that_reads_success() {
-    for (status, enabled, shown) in [
-        ("success", true, false),
-        ("Success", true, false),
-        ("pending", true, true),
-        ("success", false, true),
+async fn the_replacement_warning_names_every_other_hold_whatever_its_status() {
+    // The list answer gives `status: null` (Observed); a status that reads
+    // `Success` changes nothing either.
+    for (status, enabled) in [
+        (Value::Null, json!(true)),
+        (json!("success"), json!(true)),
+        (json!("pending"), json!(false)),
     ] {
         let harness = signed_in().await;
         let other = json!({"id": OTHER_HOLD, "displayName": "Replacement",
-                           "status": status, "isEnabled": enabled});
+                           "status": status, "isEnabled": enabled, "contentQuery": ""});
         ready(
             &harness,
             policy(),
@@ -801,13 +811,8 @@ async fn the_replacement_warning_is_shown_for_another_hold_that_reads_success() 
             "{status}: {warnings}"
         );
         let line = plan["preflight"][3].as_str().unwrap();
-        assert!(line.starts_with("the case holds 1 other hold;"), "{line}");
-        assert_eq!(
-            line.contains(OTHER_HOLD),
-            shown,
-            "{status} {enabled}: {line}"
-        );
-        assert!(!line.contains("Replacement"), "{line}");
+        assert_eq!(line, format!("the case holds 1 other hold: {OTHER_HOLD}"));
+        assert!(!line.contains("Success"), "{line}");
     }
 }
 

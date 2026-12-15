@@ -1157,6 +1157,16 @@ In field use of v0.9.0, on one consenting mailbox:
 - Within ten minutes the policy read `success` and the source `applied`; a query hold read
   `applied` within about a minute. No retry was sent by this tool. (Observed) So no `hold
   retry` command is built (`docs/SPEC.md` section 12.5, question 4). (Derived)
+- About a day after placement, both holds, the one with no query and the query hold,
+  read `success` on a read by id, with the mailbox `applied` in each. (Observed) So the
+  24 hours of the documented delay are settled for a mailbox: the status and the source
+  reached their final state well within them. (Derived)
+- `GET …/{case}/legalHolds`, the case's hold list, gave every hold `"status": null` and
+  `"contentQuery": ""`, even a query hold whose read by id (`GET …/legalHolds/{id}`) gave
+  `status` `success` and its non-empty `contentQuery`. The other keys were present.
+  (Observed) So a hold's status and query come only from its read by id: `hold list` reads
+  each listed hold by its id, an `AmbiguousHold` message gives no status, and `hold
+  release`'s line about the case's other holds gives their ids alone. (Derived)
 - The read user source's own `id` was not the user's directory object id. (Observed)
   Sources are matched by address. (Derived)
 - A description holding `naming.marker` and a one-entry hold list came back byte for byte.

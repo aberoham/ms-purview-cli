@@ -210,7 +210,18 @@ run with `python3`.
   (`docs/SPEC.md` section 3.5, phase 8). `hold list` reads
   `ReadRoute::LegalHolds` through `list_partial`; a list that stops early
   is exit 4 with `ListIncomplete` (the envelope whole, as `case record`
-  prints it), a first page that fails the command's error. `MARKED` shows
+  prints it), a first page that fails the command's error. The list
+  answer gives every hold `status: null` and an empty `contentQuery`
+  (Observed, `docs/api-notes.md`), so `read_each` then reads each listed
+  hold by its id (`read_by_id`, one at a time, the answered id pinned) and
+  `STATUS`, `ENABLED` and `QUERY` come only from that read (`Listed`); JSON
+  gives the record read. A hold not read (a failed read, an answer with
+  another id, or an id `HoldId::parse` refuses) shows `?`, `?` and
+  `(unread)`, never `(all content)`, keeps the list entry in JSON without
+  `status` and `contentQuery` and with `readError` (`case::failure_parts`),
+  and is a stderr warning by code and status and a `HoldNotRead` reason,
+  exit 4; a broken sign-in on a read by id is the command's error, before
+  anything reaches stderr. `MARKED` shows
   whether the description holds `naming.marker`, which `cli` reads from
   `config.json` before sign-in, for information only. `resolve_hold`
   finds a `HoldKey` (`model/valid.rs`: `--hold-id`, an id only, or
@@ -221,7 +232,8 @@ run with `python3`.
   `displayName` that is missing or neither a string nor `null` is
   `HoldPrecheckFailed`; a first page that fails is Graph's error, as in
   the case and search lookups; no match `HoldNotFound`; several
-  `AmbiguousHold` (ids, statuses, dates, never a name). The policy is read
+  `AmbiguousHold` (ids and dates, never a name: the list answer leaves
+  `status` `null`, Observed). The policy is read
   by id (`ReadRoute::LegalHold`) and an answer with another id refuses;
   the notices of a case (`case_id_quietly`) or hold matched by name are
   written only after that read and the source reads. Every hold read
@@ -279,7 +291,8 @@ run with `python3`.
   released. The preflight holds the hold's state under
   `output::UNTRUSTED_KEYS` (`hold_state`, with `query`: `matches`,
   `changed`, `unreadable` or `unrecorded`, and `scopeEqualsList`) and the
-  other holds (`others_line`, ids only); `release_warnings` always gives
+  other holds (`others_line`, count and ids, no status, since the list
+  answer leaves it `null`); `release_warnings` always gives
   `RELEASE_ADVICE` when another hold exists. The plan is
   `WritePlan::release_hold` with the hold name typed. `recheck` reads the
   case and the hold again and compares the subject and the query check
@@ -1051,7 +1064,11 @@ check whether the other repository needs the same fix.
   record), and the three source lists that `search get` adds under Graph's
   navigation property names, replacing any list Graph sent inline, when
   the list reached its last page; otherwise the key is removed.
-  `review-set get` adds `queries` by the same rule. `operation get` on an
+  `review-set get` adds `queries` by the same rule. `hold list` gives
+  each hold's record as its read by id returned it; an entry it could not
+  read is the list's, without `status` and `contentQuery` (the list
+  answer leaves them `null` and empty, Observed), with `readError`
+  (`{"code", "status"}`). `operation get` on an
   add to a review set adds `reviewSetId`, `searchId` (each id Graph gives,
   else `null`) and `relationships` (`read` or `unread`). `hold get`
   adds `userSources` and `siteSources` by the same rule, and `scope` (with

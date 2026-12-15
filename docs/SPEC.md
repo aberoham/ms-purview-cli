@@ -2107,7 +2107,7 @@ eDiscovery" in the Purview documentation, and "Private channels in Microsoft Tea
   told by its form, it is resolved through the case's hold list, read to its last page: one
   policy's `id` or one policy's name (compared whole, with case) selects it; none fails with
   `HoldNotFound`; several, or one policy's id and another's name, fail with `AmbiguousHold`,
-  listing ids, status and creation dates, never a name. A name match prints `notice:` with
+  listing ids and creation dates, never a name. A name match prints `notice:` with
   the id.
 
 Either way the list must read cleanly: an entry that is not an object, or whose `id` is
@@ -2166,11 +2166,23 @@ information (`MARKED`, and a line in each plan), never as a condition.
 
 ##### `purview hold list <case>` (read; built in PR 8.1)
 
-`GET …/{case}/legalHolds` to its last page. Columns: `ID`, `NAME`, `STATUS`, `ENABLED`,
+`GET …/{case}/legalHolds` to its last page, then `GET …/legalHolds/{id}` for each listed
+hold, one at a time. The list answer gives every hold `"status": null` and `"contentQuery":
+""`, even a query hold whose read by id gives both (Observed, `docs/api-notes.md`, "PR
+8.0a and 8.0d"), so `STATUS`, `ENABLED` and `QUERY` come only from the read by id, and an
+answer that carries another id, or is not an object, counts as a read that failed.
+Columns: `ID`, `NAME`, `STATUS`, `ENABLED`,
 `CREATED`, `MARKED` (whether the description holds `naming.marker`, for information) and `QUERY` (cut to 80 characters in the
-table, `(all content)` when missing, `null` or blank, `(unreadable)` when of another type). JSON `results` is Graph's records as they came, with the
+table, `(all content)` when missing, `null` or blank in the read by id, `(unreadable)` when of another type). JSON `results` is each hold's record as its read by id returned it, with the
 changes of section 3.5's read commands. A list that stops before its
 last page is exit 4 with `ListIncomplete`, the pages read kept, as `case record` does.
+A hold that cannot be read by its id (a failed read, an answer with another id, or a listed
+id that `HoldId::parse` refuses) is shown with `STATUS` and `ENABLED` `?` and `QUERY`
+`(unread)`, never `(all content)`; its JSON entry is the list's, without `status` and
+`contentQuery` and with `readError` (`{"code", "status"}`, Graph's code and HTTP status, or
+`HoldNotRead` and 0 when no read was sent or the answer was refused); each is a stderr
+warning by code and status only and a `HoldNotRead` reason, exit 4. A broken sign-in on a
+read by id is the command's error.
 
 ##### `purview hold get <case> (<hold> | --hold-id ID)` (read; built in PR 8.1)
 
@@ -2257,15 +2269,16 @@ As built in PR 8.1 (`src/holds.rs`, `src/commands/hold.rs`):
   fails is Graph's error, as in the case and search lookups. Every hold read drops Graph's
   own message from its error (`without_graph_message`), since it can quote tenant text.
   The notices of a case or hold matched by name are written only after the hold and its
-  source lists have been read (for `hold list`, after the list), so a failure under
+  source lists have been read (for `hold list`, after each listed hold's read by id), so a failure under
   `--json` leaves stderr empty; a case found by name loses Graph's message too. For `<hold>`, as
   `split_by_name` does, a `displayName` that is missing or neither a string nor `null`
   refuses the lookup too. A listed id that `HoldId::parse` refuses is `HoldPrecheckFailed`
   when it is the one matched, and `?` in an `AmbiguousHold` message; an unmatched one is
-  ignored.
+  ignored. An `AmbiguousHold` message gives each candidate's id and creation date, and no
+  status, since the list answer leaves `status` `null` (Observed).
 - `HoldId::parse` trims nothing and still refuses `.` and `..`.
-- `hold list` shows an entry with no id as `?`, leaves out entries that are not objects
-  with a warning, and fails on a first page that cannot be read, as `search list` does.
+- `hold list` shows an entry with no id as `?` (with an unknown status and query, exit 4),
+  leaves out entries that are not objects with a warning, and fails on a first page that cannot be read, as `search list` does.
 
 ##### `purview hold create <case> (--person ADDRESS | --team TEAM | --site URL)... [--with-onedrive] [--name NAME] [--description TEXT] [--requester TEXT] [query flags]` (write: create)
 
@@ -2546,8 +2559,8 @@ Deletes one hold policy, which releases every mailbox and site in it (Docs).
   case's hold list, already read to find `--hold-id`, shows any other hold, the plan always
   warns, whatever that hold's status reads (a hold whose series stopped part way reads
   `Success` and enabled with only its first sources) and gives the release rule,
-  `RELEASE_ADVICE` ("Replacing a hold" below). It counts the other holds that do not read
-  `Success` and enabled, by id. The warning is advisory, as "Replacing a hold" below says.
+  `RELEASE_ADVICE` ("Replacing a hold" below). It counts the other holds and gives their
+  ids, with no status, since the list answer leaves `status` `null` (Observed). The warning is advisory, as "Replacing a hold" below says.
   The warnings of section 6.10 follow.
 - **Untrusted text in the plan.** Every string in the plan's `preflight` that comes from the
   tenant, the hold's `displayName`, `description` and `contentQuery`, each of `errors`, and
@@ -6913,7 +6926,8 @@ Results go into `docs/api-notes.md` with counts and timings only.
     answer, and `holdStatus` and the policy's `status` over the next 24 hours (Docs: up to
     24 hours), and whether `Success` comes without `retryPolicy`. Done as far as the first
     minute: `201` with `holdStatus` `applied`, then `notApplied` under a pending policy on
-    the next read (Observed). The 24 hours are still being observed.
+    the next read (Observed). Done for the 24 hours too: about a day after placement the
+    policy read `success` with the mailbox `applied` on a read by id (Observed).
   - Read the policy and `userSources`; record the fields a read user source carries
     (`email`, `includedSources`, `siteWebUrl`), so that the effective scope can be read.
   - Whether a description of a few thousand characters holding a hold list is accepted, as
@@ -6925,7 +6939,10 @@ Results go into `docs/api-notes.md` with counts and timings only.
     for the check: a date range and one participant, the conditions Purview applies
     reliably (Docs). Record whether a later read echoes `contentQuery` byte for byte (the
     create's answer did, Observed), its status over the same 24 hours, and whether the
-    mailbox reads `applied` under both holds at once.
+    mailbox reads `applied` under both holds at once. Done for the 24 hours: about a day
+    after placement the query hold read `success` with the mailbox `applied` on a read by
+    id, as the hold with no query did (Observed). The case's hold list gives neither
+    hold's status or query (Observed, `docs/api-notes.md`; see `hold list`, section 3.5).
   - Then delete both policies with `DELETE` and no body, the query hold first; record the
     status, whether `Content-Length: 0` is needed, and how long until `GET` on each policy
     answers 404. Close both cases once their hold lists read empty.

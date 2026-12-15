@@ -5016,6 +5016,8 @@ Exit 4 reason: an operation listed a file with no name, no
 .Li downloadUrl ,
 or a disallowed host; inspect with
 .Cm operation get Fl -json .
+As an exit 1 error: the operation's action and type disagree about
+whether it is an add to a review set, so nothing was downloaded.
 .It Li ForeignOrigin
 Microsoft Graph returned a paging or follow-up URL outside
 .Li https://graph.microsoft.com:443/v1.0/ ;
@@ -5125,8 +5127,9 @@ rewrite it in the supported subset
 A downloaded file was verified and published, but
 .Pa manifest.json
 could not be updated; check directory permissions or disk space and rerun
-.Cm download
-to record it.
+.Cm download ,
+which downloads the file again, compares it and records it.
+The file is named by its position among the files to download.
 .It Li NearNeedsNamedSources
 The query holds
 .Li NEAR(n=N)
@@ -5309,8 +5312,10 @@ inspect the directory or rerun with
 .Fl -overwrite .
 .It Li TargetExists
 The destination file already exists and is not a verified download in
-.Pa manifest.json ;
-move it aside or rerun with
+.Pa manifest.json ,
+or a fresh download of the file differs from it; it is named by its
+position among the files to download.
+Move it aside or rerun with
 .Fl -overwrite .
 .It Li TooLarge
 The search's latest estimate, multiplied by

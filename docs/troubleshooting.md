@@ -400,10 +400,20 @@ case, the job and the file name.
 
 ## Other download errors
 
+- **`FileNotDownloadable`** with exit 1: the operation's `action` and its
+  `@odata.type` disagree about whether it is an add to a review set, so the
+  tool cannot tell whether Graph's `size` is each file's length. Nothing is
+  downloaded. Inspect it with `purview operation get --json`.
+
 - **`TargetExists`**: the output path already holds a file that is not a
-  verified download of this file, detected before any download starts. Pass
-  `--overwrite` to replace it, move the file aside, or pick another `--out`
-  directory.
+  verified download of this file. The message names the file by its position
+  among the files this command downloads (`file 2 of the 3`): the operation's
+  files in the order `purview operation get` lists them, without those left
+  out by `--file`, by the command's own choice of files, or as not
+  downloadable. A file with no manifest entry that could be the
+  server's file is downloaded again and compared first; the error then means
+  the two differ. Pass `--overwrite` to replace it, move the file aside, or
+  pick another `--out` directory.
 - **`TargetAppeared`**: another writer created the target file while the
   download ran; `purview` keeps that file and discards its temporary file.
   Inspect the file there, or re-run with `--overwrite` to replace it.
@@ -414,8 +424,8 @@ case, the job and the file name.
 - **`ManifestWriteFailed`**: the file was downloaded, verified and published,
   but `manifest.json` could not be updated. Fix the file-system or permission
   problem in the output directory and run the download again; the next run
-  verifies the existing file and records it in `manifest.json` without
-  fetching it again.
+  downloads the file again, compares it with the one on disk, and records the
+  one on disk in `manifest.json` when they match.
 
 ## An operation that succeeded but missed some locations
 

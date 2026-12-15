@@ -1867,7 +1867,7 @@ async fn an_adds_file_takes_content_length_when_graph_gives_no_size() {
 }
 
 #[tokio::test]
-async fn an_unrecorded_file_is_never_recovered_as_an_adds() {
+async fn an_adds_unrecorded_file_is_recovered_only_when_a_new_download_matches_it() {
     let setup = Setup::new().await;
     setup.get(&operation_path(), setup.succeeded()).await;
     setup.serve_file().await;
@@ -1880,12 +1880,31 @@ async fn an_unrecorded_file_is_never_recovered_as_an_adds() {
     };
     let first = download().await;
     assert_eq!(first.outcome.exit_code, 0, "{}", first.stdout());
-    // With the manifest lost, the zip on disk passes every local check, but
-    // only the server gives an add's file's length.
+    let path = first.json()["results"][0]["localPath"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // With the manifest lost, only a new download from the server shows
+    // that the zip on disk is the add's file.
     let dir = setup.data_root().join("cases").join(CASE).join(OP);
     std::fs::remove_file(dir.join("manifest.json")).unwrap();
     let run = download().await;
-    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
-    assert_eq!(run.json()["error"]["code"], "TargetExists");
-    assert_eq!(setup.downloads().await.len(), 1);
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.json()["results"][0]["status"], "recovered");
+    assert_eq!(setup.downloads().await.len(), 2);
+    let again = download().await;
+    assert_eq!(again.json()["results"][0]["status"], "alreadyDownloaded");
+    assert_eq!(setup.downloads().await.len(), 2);
+    // Another zip at the same path is refused after the comparison, and
+    // kept.
+    std::fs::remove_file(dir.join("manifest.json")).unwrap();
+    let mut other = report_file();
+    let last = other.len() - 30;
+    other[last] ^= 1;
+    std::fs::write(&path, &other).unwrap();
+    let refused = download().await;
+    assert_eq!(refused.outcome.exit_code, 1, "{}", refused.stdout());
+    assert_eq!(refused.json()["error"]["code"], "TargetExists");
+    assert_eq!(setup.downloads().await.len(), 3);
+    assert_eq!(std::fs::read(&path).unwrap(), other);
 }

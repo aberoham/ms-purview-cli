@@ -702,11 +702,12 @@ impl Staged {
         if let Some(hook) = &faults.before_publish {
             hook(&self.target);
         }
-        if let Some(left) = publish(self.part, &self.target, overwrite, faults.no_hard_links)? {
+        // The temporary name holds the local name, which is made from the
+        // tenant's, so the warning does not repeat it.
+        if publish(self.part, &self.target, overwrite, faults.no_hard_links)?.is_some() {
             let _ = writeln!(
                 log,
-                "warning: the temporary file {} could not be removed",
-                sanitize(&left.display().to_string())
+                "warning: a temporary .part file in the download directory could not be removed"
             );
         }
         Ok(Published {
@@ -820,14 +821,12 @@ fn publish(
     overwrite: bool,
     no_hard_links: bool,
 ) -> Result<Option<PathBuf>> {
-    let shown = || sanitize(&target.display().to_string());
     if overwrite {
         if let Ok(metadata) = fs::symlink_metadata(target) {
             if crate::config::is_link_like(&metadata) {
-                return Err(PurviewError::message(format!(
-                    "{} is a link; refusing to write through it",
-                    shown()
-                )));
+                return Err(PurviewError::message(
+                    "the target is a link; refusing to write through it",
+                ));
             }
         }
         fs::rename(part.path(), target)?;
@@ -846,11 +845,9 @@ fn publish(
             Ok(fs::remove_file(&left).err().map(|_| left))
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(PurviewError::TargetAppeared { path: shown() })
+            Err(PurviewError::TargetAppeared)
         }
-        Err(error) if links_unsupported(&error) => {
-            Err(PurviewError::PublishUnsupported { path: shown() })
-        }
+        Err(error) if links_unsupported(&error) => Err(PurviewError::PublishUnsupported),
         Err(error) => Err(error.into()),
     }
 }

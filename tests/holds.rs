@@ -273,6 +273,7 @@ async fn a_hold_not_read_by_its_id_shows_unknown_and_exits_4() {
         let entry = &document["results"][index];
         assert!(entry.get("status").is_none(), "{entry}");
         assert!(entry.get("contentQuery").is_none(), "{entry}");
+        assert!(entry.get("isEnabled").is_none(), "{entry}");
         assert_eq!(entry["displayName"], list[index]["displayName"]);
     }
     assert_eq!(
@@ -291,6 +292,49 @@ async fn a_hold_not_read_by_its_id_shows_unknown_and_exits_4() {
     let reasons = document["outcome"]["reasons"].as_array().unwrap();
     assert_eq!(reasons.len(), 3);
     assert!(reasons.iter().all(|reason| reason["code"] == "HoldNotRead"));
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_an_object_or_an_opaque_id_is_named_by_position() {
+    let harness = signed_in().await;
+    // An id `HoldId::parse` accepts but that is not a GUID; its read is
+    // not mounted, so it fails. A diagnostic never repeats it.
+    let opaque = ["canary-opaque", "@contoso.example"].concat();
+    let array_body = hold(HOLD_A, "Array answer");
+    let list = vec![
+        list_shape(&array_body),
+        list_shape(&hold(&opaque, "Opaque")),
+    ];
+    mount(&harness, &case_path("/legalHolds"), 200, page(list)).await;
+    mount(&harness, &hold_path(HOLD_A, ""), 200, json!([])).await;
+    let run = harness
+        .run(&["--json", "--results-only", "hold", "list", CASE])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let document = run.json();
+    assert_eq!(
+        document["results"][0]["readError"],
+        json!({"code": "HoldNotRead", "status": 0})
+    );
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains(&format!(
+            "warning: hold {HOLD_A} could not be read by its id (HoldNotRead)"
+        )),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("warning: hold #2 in the list could not be read by its id ("),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("canary-opaque"), "{stderr}");
+    assert!(
+        !document["outcome"].to_string().contains("canary-opaque"),
+        "{}",
+        document["outcome"]
+    );
+    // The entry itself keeps its id, as Graph's list gave it.
+    assert_eq!(document["results"][1]["id"], opaque.as_str());
 }
 
 #[tokio::test]

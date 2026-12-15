@@ -1253,11 +1253,13 @@ enum HoldCommand {
     #[command(
         about = "List the hold policies in a case",
         long_about = "\
-List every hold policy in a case, read to the last page: its id, name, \
+List every hold policy in a case, read to the last page, then each read by \
+its id, since the case's list gives no hold's status or query: its id, name, \
 status, whether it is enabled, its created date, whether its description \
 holds naming.marker (for information only) and its query, or (all content) \
 when it has none. A list that stops before its last page exits 4 with the \
-entries read.",
+entries read. A hold that cannot be read by its id shows ? and (unread) and \
+exits 4 (HoldNotRead).",
         after_help = "\
 Examples:
   purview hold list <case>

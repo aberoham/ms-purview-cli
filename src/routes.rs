@@ -109,7 +109,8 @@ impl HoldId {
 
     /// Whether the id is a hyphenated GUID (8-4-4-4-12 hexadecimal digits),
     /// the form a hold's id took in PR 8.0a (Observed). Only a create's
-    /// answer is held to it; an id given or read stays opaque.
+    /// answer is held to it; an id given or read stays opaque, and a
+    /// diagnostic names a listed hold by its id only in this form.
     pub fn is_hyphenated_guid(&self) -> bool {
         let groups: Vec<&str> = self.0.split('-').collect();
         groups.len() == 5

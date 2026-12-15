@@ -215,12 +215,14 @@ run with `python3`.
   (Observed, `docs/api-notes.md`), so `read_each` then reads each listed
   hold by its id (`read_by_id`, one at a time, the answered id pinned) and
   `STATUS`, `ENABLED` and `QUERY` come only from that read (`Listed`); JSON
-  gives the record read. A hold not read (a failed read, an answer with
-  another id, or an id `HoldId::parse` refuses) shows `?`, `?` and
-  `(unread)`, never `(all content)`, keeps the list entry in JSON without
-  `status` and `contentQuery` and with `readError` (`case::failure_parts`),
-  and is a stderr warning by code and status and a `HoldNotRead` reason,
-  exit 4; a broken sign-in on a read by id is the command's error, before
+  gives the record read. A hold not read (a failed read, an answer that is
+  not an object or carries another id, or an id `HoldId::parse` refuses)
+  shows `?`, `?` and `(unread)`, never `(all content)`, keeps the list
+  entry in JSON without `status`, `contentQuery` and `isEnabled` and with
+  `readError` (`case::failure_parts`, or `HoldNotRead` and 0), and is a
+  stderr warning by code and status and a `HoldNotRead` reason, exit 4,
+  naming the hold by id only when `HoldId::is_hyphenated_guid` holds, else
+  by position (`unread_reason`); a broken sign-in on a read by id is the command's error, before
   anything reaches stderr. `MARKED` shows
   whether the description holds `naming.marker`, which `cli` reads from
   `config.json` before sign-in, for information only. `resolve_hold`
@@ -1066,8 +1068,8 @@ check whether the other repository needs the same fix.
   the list reached its last page; otherwise the key is removed.
   `review-set get` adds `queries` by the same rule. `hold list` gives
   each hold's record as its read by id returned it; an entry it could not
-  read is the list's, without `status` and `contentQuery` (the list
-  answer leaves them `null` and empty, Observed), with `readError`
+  read is the list's, without `status`, `contentQuery` and `isEnabled`
+  (the list answer leaves the first two `null` and empty, Observed), with `readError`
   (`{"code", "status"}`). `operation get` on an
   add to a review set adds `reviewSetId`, `searchId` (each id Graph gives,
   else `null`) and `relationships` (`read` or `unread`). `hold get`

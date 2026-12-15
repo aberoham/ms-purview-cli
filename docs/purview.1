@@ -853,9 +853,10 @@ and
 as
 .Li (unread) ;
 its JSON entry is the list's, without
-.Li status
-and
+.Li status ,
 .Li contentQuery
+and
+.Li isEnabled ,
 and with
 .Li readError
 .Pq Graph's code and HTTP status .
@@ -4428,7 +4429,9 @@ an operation could not be read
 .It
 .Cm hold list :
 the hold list could not be read to its last page
-.Pq Li ListIncomplete .
+.Pq Li ListIncomplete ,
+or a hold in it could not be read by its id
+.Pq Li HoldNotRead .
 .It
 .Cm hold create
 and

@@ -202,10 +202,13 @@ async fn read_each(
             },
             Err(error) if error.is_token_unavailable() => return Err(error),
             Err(error) => {
-                // An answer refused by `read_by_id` (not an object, or another
-                // id) has no code of Graph's, so it is `HoldNotRead`.
+                // An answer that is not an object, or that `read_by_id`
+                // refuses for another id, has no code of Graph's, so it is
+                // `HoldNotRead`.
                 let (code, status) = match error {
-                    PurviewError::Message(_) => ("HoldNotRead".to_owned(), 0),
+                    PurviewError::Message(_) | PurviewError::GraphBodyNotObject { .. } => {
+                        ("HoldNotRead".to_owned(), 0)
+                    }
                     error => failure_parts(&error),
                 };
                 Listed {
@@ -222,8 +225,10 @@ async fn read_each(
     Ok(holds)
 }
 
-/// The `HoldNotRead` reason of a listed hold: by its id when it can be
-/// shown, else by its position in the list.
+/// The `HoldNotRead` reason of a listed hold: by its id only when it is a
+/// hyphenated GUID, the form Graph gives (Observed, PR 8.0a), else by its
+/// position in the list, since an opaque id can hold tenant text such as an
+/// address.
 fn unread_reason(position: usize, hold: &Listed, unread: &Unread) -> String {
     let unknown = "so its status, query and enabled state are unknown";
     if unread.no_usable_id {
@@ -238,7 +243,11 @@ fn unread_reason(position: usize, hold: &Listed, unread: &Unread) -> String {
         .id
         .as_deref()
         .and_then(HoldId::parse)
-        .map_or_else(|| format!("#{}", position + 1), |id| id.to_string());
+        .filter(HoldId::is_hyphenated_guid)
+        .map_or_else(
+            || format!("#{} in the list", position + 1),
+            |id| id.to_string(),
+        );
     let failure = if unread.status == 0 {
         unread.code.clone()
     } else {
@@ -248,8 +257,9 @@ fn unread_reason(position: usize, hold: &Listed, unread: &Unread) -> String {
 }
 
 /// `hold list`'s JSON: each hold's record as its read by id returned it,
-/// or, for a hold not read, the list entry without the `status` and
-/// `contentQuery` the list answer leaves empty, with `readError`; and the
+/// or, for a hold not read, the list entry without `status`, `contentQuery`
+/// and `isEnabled`, which come only from the read by id, with `readError`;
+/// and the
 /// reasons under `outcome`, the envelope whole on exit 4.
 fn list_json(
     session: &mut Session<'_>,
@@ -262,8 +272,9 @@ fn list_json(
         .map(|hold| {
             let mut raw = hold.record.raw;
             if let (Some(unread), Value::Object(object)) = (hold.unread, &mut raw) {
-                object.remove("status");
-                object.remove("contentQuery");
+                for key in ["status", "contentQuery", "isEnabled"] {
+                    object.remove(key);
+                }
                 object.insert(
                     "readError".into(),
                     json!({"code": unread.code, "status": unread.status}),

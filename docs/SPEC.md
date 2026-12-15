@@ -2176,13 +2176,16 @@ Columns: `ID`, `NAME`, `STATUS`, `ENABLED`,
 table, `(all content)` when missing, `null` or blank in the read by id, `(unreadable)` when of another type). JSON `results` is each hold's record as its read by id returned it, with the
 changes of section 3.5's read commands. A list that stops before its
 last page is exit 4 with `ListIncomplete`, the pages read kept, as `case record` does.
-A hold that cannot be read by its id (a failed read, an answer with another id, or a listed
-id that `HoldId::parse` refuses) is shown with `STATUS` and `ENABLED` `?` and `QUERY`
-`(unread)`, never `(all content)`; its JSON entry is the list's, without `status` and
-`contentQuery` and with `readError` (`{"code", "status"}`, Graph's code and HTTP status, or
-`HoldNotRead` and 0 when no read was sent or the answer was refused); each is a stderr
-warning by code and status only and a `HoldNotRead` reason, exit 4. A broken sign-in on a
-read by id is the command's error.
+A hold that cannot be read by its id (a failed read, an answer that is not an object or
+carries another id, or a listed id that `HoldId::parse` refuses) is shown with `STATUS` and
+`ENABLED` `?` and `QUERY` `(unread)`, never `(all content)`; its JSON entry is the list's,
+without `status`, `contentQuery` and `isEnabled`, which come only from the read by id, and
+with `readError` (`{"code", "status"}`, Graph's code and HTTP status, or `HoldNotRead` and 0
+when no read was sent or the answer was refused); each is a stderr warning by code and
+status only and a `HoldNotRead` reason, exit 4. The warning and the reason name the hold by
+its id only when the id is a hyphenated GUID, the form Graph gives (Observed, PR 8.0a), and
+otherwise by its position in the list, since an opaque id can hold tenant text. A broken
+sign-in on a read by id is the command's error.
 
 ##### `purview hold get <case> (<hold> | --hold-id ID)` (read; built in PR 8.1)
 
@@ -6945,7 +6948,11 @@ Results go into `docs/api-notes.md` with counts and timings only.
     hold's status or query (Observed, `docs/api-notes.md`; see `hold list`, section 3.5).
   - Then delete both policies with `DELETE` and no body, the query hold first; record the
     status, whether `Content-Length: 0` is needed, and how long until `GET` on each policy
-    answers 404. Close both cases once their hold lists read empty.
+    answers 404. Close both cases once their hold lists read empty. Done with `hold
+    release` (PR 8.3): each release accepted, each policy answering 404 within about three
+    to five minutes, and the close notice after the second (Observed, `docs/api-notes.md`,
+    "PR 8.3: releasing a hold"). Whether the length is needed remains Not checked, since a
+    release without it was not sent.
 - **PR 8.0b: a OneDrive and a site (gates `--with-onedrive` and `--site`).** The same
   person's OneDrive and one site whose owner agrees. Whether the String or the object form
   of `site` is accepted, and whether a read site source carries `site.webUrl` without
@@ -7079,9 +7086,13 @@ is: it already asks for the case name, so making it a parameter is left to PR 8.
   `date<=` are each accepted only if PR 8.0b's comparison passes that operator over known
   documents on both sides of the cutoff, and refused otherwise.
 
-**PR 8.3: `hold release`.** Built, with the scope and tests below; the acceptance check is
-live and has not been run, so the release request itself, including whether Graph needs
-`Content-Length: 0` on it, is Not checked.
+**PR 8.3: `hold release`.** Built, with the scope and tests below. The live acceptance check
+is done: in field use of v0.9.0, `hold release --yes --expect-digest --wait` released the
+two holds PR 8.0a's check left in place, a query hold and then the hold with no query; each
+release was accepted, each policy read 404 within about three to five minutes, and the
+close notice named `case close` after the second (Observed, `docs/api-notes.md`, "PR 8.3:
+releasing a hold"). Whether Graph needs `Content-Length: 0` on the release remains Not
+checked: the tool sends it, and a release without it was not sent.
 - Scope: `WriteRoute::ReleaseHold` and `WriteMethod`; the one `.delete(` in `send_write`;
   the allow-list test change of section 4.3, with `DELETE` counted in `routes.rs`'s
   production code only; `WritePlan::release_hold`; `--hold-id`; the marker shown for
@@ -7794,9 +7805,8 @@ check say so; the maintainer runs each one, approved as a dry-run plan, in a cas
 the check.
 
 - Everything built at v0.9.0, and the work merged since.
-- **`hold release`** (PR 8.3). Its acceptance is a live check that places a hold with
-  `hold create` and releases it, and it also releases the holds that PR 8.0a's check left
-  in place, so their cases can be closed.
+- **`hold release`** (PR 8.3). Its live acceptance check is done: it released the holds
+  that PR 8.0a's check left in place (`docs/api-notes.md`, "PR 8.3: releasing a hold").
 - **Holds on sites, OneDrives and teams** (the rest of PR 8.2). Gated on the live checks
   PR 8.0b and PR 8.0c.
 - **Document readers** (PR 7.2). The command that writes one document out of an export

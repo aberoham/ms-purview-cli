@@ -106,8 +106,8 @@ pub enum PurviewError {
     HoldNotFound(String),
 
     /// A `<hold>` that matches more than one hold policy: several names, or
-    /// one policy's id and another's name. The message lists ids, statuses
-    /// and creation dates, never a name.
+    /// one policy's id and another's name. The message lists ids and
+    /// creation dates, never a name.
     #[error("{0}")]
     AmbiguousHold(String),
 

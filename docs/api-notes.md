@@ -1180,7 +1180,26 @@ In field use of v0.9.0, on one consenting mailbox:
   across the tenant (Docs), and one case's hold list cannot show a clash with another case.
   `hold create` reports the 409 as `HoldNameInUse` with a fixed message, drops Graph's
   message, and sends no source request. (Derived)
-- The `DELETE` of a hold is for PR 8.3. (Not checked)
+- The `DELETE` of a hold: see "PR 8.3: releasing a hold" below.
+
+### PR 8.3: releasing a hold
+
+In field use of v0.9.0, on the two holds PR 8.0a's check placed (a query hold, then the
+hold with no query, one mailbox each):
+
+- Each was released with `hold release --yes --expect-digest <digest> --wait`. (Observed)
+- Each `DELETE`, sent with no body, was accepted: the result read `deleteAccepted: true`.
+  The tool sends `Content-Length: 0` and no `Content-Type`, and no `411` came back.
+  (Observed) Whether Graph needs the length on the release, as it does on a case's close,
+  remains Not checked, since a request without it was not sent.
+- Each policy's read by id answered `404` within about three to five minutes of the
+  request, which ended the wait. (Observed)
+- After the second release, the case held no hold, custodian or data source, and the close
+  notice named `case close`. (Observed)
+- The release plan of a hold placed before hold lists recorded a query digest read query
+  `changed`, with its warning. (Observed) This is the designed behaviour: such a list
+  records no query, so a hold with one cannot be shown to match it (`docs/SPEC.md` section
+  3.5, "Query check"). (Derived)
 
 ### PR 10.0 (partial): a review set, adds and their operations
 

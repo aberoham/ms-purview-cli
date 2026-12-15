@@ -275,6 +275,23 @@ auth status --verbose` logs the request on standard error.
   you compare yourself. A create that stopped part way does not qualify. Only
   a hold that `purview hold get` shows holding no source may be removed in the
   Purview portal without a replacement.
+- **`hold release` exits 3 with `ConfirmationRequired` under `--yes`**:
+  `--yes`, or `PURVIEW_YES=true`, approves a release only together with
+  `--expect-digest` and the digest of the plan, at a terminal or not. Run
+  the command with `--dry-run`, check the plan, and pass its `digest`. A
+  `DigestMismatch` means the hold or its sources changed since that plan:
+  read the new plan before approving it.
+- **`HoldChanged` from `hold release`**: the case is no longer active, or the
+  hold, its sources or its query check changed after the plan was shown.
+  Nothing was sent; run the dry run again.
+- **`WriteOutcomeUnknown` from `hold release`**: Graph gave no clear answer
+  to the request, which is never sent again. The error says whether one read
+  afterwards found the hold still present, no longer read, or unknown. Read
+  it with `purview hold get <case> --hold-id=<id>` before anything else.
+- **Exit 1 during `hold release --wait`**: the release was accepted, but a
+  read of the policy failed with something other than no answer, 429 or a
+  5xx, so whether it is gone is unknown. Read it with the `hold get` command
+  the error names.
 - **Exit 4 from `hold create` or `hold source add`**: the requests were sent,
   and the read after them gives reasons: `SourcesIncomplete` (a mailbox is
   missing; the result advises `purview hold source add` only when a complete
@@ -524,11 +541,12 @@ create`):
 - **`CaseHasHolds` and `ClosePrecheckFailed`**:
   - `CaseHasHolds`: `case close` found custodians, non-custodial data sources
     or legal holds on the case, and closes only a case with none of them.
-    `purview` never releases a hold or removes a custodian or data source.
-    Whether to release a hold, or to remove a custodian or data source and so
-    its hold, is the case owner's decision, and a hold is released only under
-    the release rule above (a verified replacement, or a hold that `purview
-    hold get` shows holding no source).
+    `purview` never removes a custodian or data source, and releases a hold
+    only through `purview hold release`, which the message names for each
+    hold. Whether to release a hold, or to remove a custodian or data source
+    and so its hold, is the case owner's decision, and a hold is released only
+    under the release rule above (a verified replacement, or a hold that
+    `purview hold get` shows holding no source).
   - `ClosePrecheckFailed`: `case close` could not confirm that the case may
     be closed: it is not `active`, it lacks `naming.marker` and was not
     created by the signed-in account (pass `--any-case` to close a case made

@@ -201,13 +201,13 @@ Examples:
     )]
     Search(SearchArgs),
     #[command(
-        about = "List and show the hold policies in a case, and place a hold on mailboxes",
+        about = "List and show the hold policies in a case, place a hold on mailboxes, or release one",
         long_about = "\
-List and show the hold policies in a case, and place a preservation hold on \
-named people's mailboxes. hold list and hold get only read. hold create and \
-hold source add change Purview: each shows a plan and sends it only when \
-approved. No command here releases a hold, changes its query or removes a \
-source.",
+List and show the hold policies in a case, place a preservation hold on \
+named people's mailboxes, or release one hold policy. hold list and hold get \
+only read. hold create, hold source add and hold release change Purview: each \
+shows a plan and sends it only when approved. No command here changes a \
+hold's query or removes a single source.",
         after_help = "\
 Examples:
   purview hold list <case>

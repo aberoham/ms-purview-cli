@@ -937,3 +937,51 @@ async fn tenant_text_in_the_dry_run_plan_is_wrapped() {
     assert!(!run.stderr().contains("canary-"), "{}", run.stderr());
     assert!(writes(&harness).await.is_empty());
 }
+
+/// The plan for a person, on stdout after a dry run and on stderr at the
+/// prompt, holds no escape sequence from the tenant and no URL beyond its
+/// scheme, host and path.
+#[tokio::test]
+async fn the_plan_for_a_person_is_sanitised_and_its_urls_redacted() {
+    let hostile = "Hold \u{1b}[31mred\u{7} https://evil.example/p?token=canary-query";
+    for at_prompt in [false, true] {
+        let harness = signed_in().await;
+        let mut record = policy();
+        record["displayName"] = json!(hostile);
+        record["errors"] = json!([hostile]);
+        let mut user = user_source(ALEX, "applied");
+        user["includedSources"] = json!("mailbox,site");
+        user["siteWebUrl"] = json!("https://contoso.example/personal/alex?token=canary-site");
+        ready(
+            &harness,
+            record,
+            Vec::new(),
+            vec![user],
+            ResponseTemplate::new(204),
+        )
+        .await;
+        let (shown, case) = if at_prompt {
+            let input = Arc::new(ScriptedInput::new(&["no"]));
+            let run = harness
+                .run_with(&release(&[]), move |env, _| {
+                    env.stdin_is_terminal = true;
+                    env.stderr_is_terminal = true;
+                    env.input = input;
+                })
+                .await;
+            assert_eq!(run.outcome.exit_code, 3, "{}", run.stderr());
+            (run.stderr(), "prompt")
+        } else {
+            let run = harness.run(&release(&["--dry-run"])).await;
+            assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+            (run.stdout(), "dry run")
+        };
+        assert!(shown.contains("preflight:"), "{case}: {shown}");
+        assert!(shown.contains("evil.example/p"), "{case}: {shown}");
+        assert!(!shown.contains('\u{1b}'), "{case}: {shown}");
+        assert!(!shown.contains('\u{7}'), "{case}: {shown}");
+        assert!(!shown.contains("canary-query"), "{case}: {shown}");
+        assert!(!shown.contains("canary-site"), "{case}: {shown}");
+        assert!(writes(&harness).await.is_empty(), "{case}");
+    }
+}

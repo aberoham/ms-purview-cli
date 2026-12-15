@@ -861,6 +861,13 @@ fn show(
         if let (true, Value::Object(object)) = (collects, &mut raw) {
             object.insert("collection".into(), json!(collection_text));
         }
+        // An export of partially indexed items: whether its options can be
+        // read from the record (`docs/SPEC.md` section 3.5).
+        if let (Action::ExportResult, Some(echo), Value::Object(object)) =
+            (&action, super::action::recorded_echo(&record.raw), &mut raw)
+        {
+            object.insert("optionsEcho".into(), json!(echo));
+        }
         if let (Some((set, search, read)), Value::Object(object)) = (&related, &mut raw) {
             object.insert("reviewSetId".into(), set.clone());
             object.insert("searchId".into(), search.clone());

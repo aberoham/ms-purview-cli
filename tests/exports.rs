@@ -2465,6 +2465,11 @@ async fn partially_indexed_items_change_only_the_criteria_and_the_plan_shows_the
     let body = &run.json()["results"]["plan"]["body"];
     assert_eq!(body["exportCriteria"], "searchHits,partiallyIndexed");
     assert_eq!(body["additionalOptions"], "includeReport,advancedIndexing");
+    let warnings = run.json()["results"]["plan"]["warnings"].to_string();
+    assert!(
+        warnings.contains("Graph may not show advancedIndexing"),
+        "{warnings}"
+    );
 
     // The low-default warning only where the default limit applies.
     for others in [
@@ -2481,6 +2486,10 @@ async fn partially_indexed_items_change_only_the_criteria_and_the_plan_shows_the
         let warnings = plan["warnings"].to_string();
         assert!(warnings.contains(PARTIAL_WARNING), "{others:?} {warnings}");
         assert!(!warnings.contains(LOW_DEFAULT), "{others:?} {warnings}");
+        assert!(
+            !warnings.contains("Graph may not show advancedIndexing"),
+            "{others:?} {warnings}"
+        );
         assert_eq!(
             plan["body"]["exportCriteria"],
             "searchHits,partiallyIndexed"
@@ -2643,44 +2652,24 @@ async fn an_export_of_partially_indexed_items_must_echo_what_was_sent() {
         assert_eq!(run.json()["results"]["result"]["optionsEcho"], "verified");
         assert_eq!(setup.downloads().await.len(), 2);
     }
-    for (criteria, echoed_location, additional) in [
-        (json!("searchHits"), location.clone(), sent_options.clone()),
-        (Value::Null, location.clone(), sent_options.clone()),
-        (
-            json!("searchHits,partiallyIndexed,none"),
-            location.clone(),
-            sent_options.clone(),
-        ),
-        (
-            sent_criteria.clone(),
-            json!("allLocations"),
-            sent_options.clone(),
-        ),
-        (sent_criteria.clone(), Value::Null, sent_options.clone()),
-        (
-            sent_criteria.clone(),
-            location.clone(),
-            json!("teamsAndYammerConversations,includeReport"),
-        ),
-        (
-            sent_criteria.clone(),
-            location.clone(),
-            json!(["includeReport"]),
-        ),
+    // Another criteria or location is not the export sent.
+    for (criteria, echoed_location) in [
+        (json!("searchHits"), location.clone()),
+        (Value::Null, location.clone()),
+        (json!("searchHits,partiallyIndexed,none"), location.clone()),
+        (sent_criteria.clone(), json!("allLocations")),
+        (sent_criteria.clone(), Value::Null),
     ] {
         let setup = Setup::new().await;
         setup
             .ready_echo(
                 criteria.clone(),
                 echoed_location.clone(),
-                additional.clone(),
+                sent_options.clone(),
             )
             .await;
         let run = setup.run(&flags).await;
-        assert_eq!(
-            run.outcome.exit_code, 1,
-            "{criteria} {echoed_location} {additional}"
-        );
+        assert_eq!(run.outcome.exit_code, 1, "{criteria} {echoed_location}");
         let error = &run.json()["error"];
         assert_eq!(error["code"], "UnexpectedLocation", "{error}");
         assert!(
@@ -2700,42 +2689,166 @@ async fn an_export_of_partially_indexed_items_must_echo_what_was_sent() {
 }
 
 #[tokio::test]
-async fn an_echo_hidden_behind_unknown_future_value_downloads_the_report_part_only() {
-    // includeReport with or without advancedIndexing reads back the same,
-    // so which options the export ran with cannot be told.
-    for flags in [
-        &["--include-partially-indexed"][..],
-        &["--include-partially-indexed", "--advanced-indexing"][..],
+async fn unconfirmed_options_download_the_report_part_only() {
+    let criteria = json!("searchHits,partiallyIndexed");
+    let advanced = &["--include-partially-indexed", "--advanced-indexing"][..];
+    for (flags, additional, echo, why) in [
+        // includeReport and advancedIndexing collapse to one sentinel.
+        (
+            advanced,
+            json!("teamsAndYammerConversations,unknownFutureValue"),
+            "unverified",
+            "read back with unknownFutureValue",
+        ),
+        // A value left out, as the fixture's echo leaves includeReport out.
+        (
+            advanced,
+            json!("teamsAndYammerConversations,includeReport"),
+            "mismatch",
+            "are not the ones the tool sent",
+        ),
+        (
+            &["--include-partially-indexed"][..],
+            json!("teamsAndYammerConversations"),
+            "mismatch",
+            "are not the ones the tool sent",
+        ),
+        (
+            advanced,
+            json!(["includeReport"]),
+            "mismatch",
+            "are not the ones",
+        ),
     ] {
         let setup = Setup::new().await;
         setup
-            .ready_partial(
-                json!("searchHits,partiallyIndexed"),
-                json!("teamsAndYammerConversations,unknownFutureValue"),
-            )
+            .ready_partial(criteria.clone(), additional.clone())
             .await;
         let mut argv = vec!["--json", "--yes", "--max-items", "1000"];
         argv.extend_from_slice(flags);
         let run = setup.run(&argv).await;
-        assert_eq!(run.outcome.exit_code, 4, "{flags:?} {}", run.stdout());
+        assert_eq!(run.outcome.exit_code, 4, "{additional} {}", run.stdout());
         let document = run.json();
         let reason = &document["outcome"]["reasons"][0];
         assert_eq!(reason["code"], "ItemsNotDownloaded", "{document}");
         let message = reason["message"].as_str().unwrap();
-        assert!(
-            message.contains("read back as unknownFutureValue"),
-            "{message}"
-        );
+        assert!(message.contains(why), "{message}");
         assert!(
             message.contains(&format!("download {CASE} {OP}")),
             "{message}"
         );
         let result = &document["results"]["result"];
-        assert_eq!(result["optionsEcho"], "unverified");
+        assert_eq!(result["optionsEcho"], echo, "{additional}");
         assert_eq!(result["items"]["itemsDownloaded"], false);
         assert_eq!(setup.downloaded_keys().await, ["report"]);
         assert!(!run.stdout().contains(CANARY));
     }
+    // includeReport alone read back as the sentinel is unambiguous.
+    let setup = Setup::new().await;
+    setup
+        .ready_partial(
+            criteria.clone(),
+            json!("teamsAndYammerConversations,unknownFutureValue"),
+        )
+        .await;
+    let run = setup
+        .run(&["--json", "--yes", "--include-partially-indexed"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.json()["results"]["result"]["optionsEcho"], "verified");
+    assert_eq!(setup.downloads().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_export_keeps_its_own_failure_whatever_it_echoes() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(json!({"value": []}), estimate_with(GIB, Some(GIB)))
+        .await;
+    setup.accept().await;
+    let mut record = setup.succeeded();
+    record["status"] = json!("failed");
+    record["exportCriteria"] = json!("searchHits");
+    record["exportFileMetadata"] = json!([]);
+    setup.get(&operation_path(), record).await;
+    let run = setup
+        .run(&["--json", "--yes", "--include-partially-indexed"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let document = run.json();
+    assert_ne!(
+        document["error"]["code"], "UnexpectedLocation",
+        "{document}"
+    );
+    assert!(document["results"]["result"].get("optionsEcho").is_none());
+}
+
+#[tokio::test]
+async fn a_stopped_export_gives_what_was_sent_and_the_check_reads_the_record() {
+    let sent = json!({
+        "exportCriteria": "searchHits,partiallyIndexed",
+        "exportLocation": "responsiveLocations",
+        "additionalOptions": "teamsAndYammerConversations,includeReport,advancedIndexing",
+    });
+    let flags = ["--include-partially-indexed", "--advanced-indexing"];
+    // --no-wait.
+    let setup = Setup::new().await;
+    setup
+        .ready_partial(
+            json!("searchHits,partiallyIndexed"),
+            json!("teamsAndYammerConversations,unknownFutureValue"),
+        )
+        .await;
+    let mut argv = vec!["--json", "--yes", "--no-wait"];
+    argv.extend_from_slice(&flags);
+    let run = setup.run(&argv).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.json()["results"]["result"]["sent"], sent);
+    // The resume check reads the record alone: its options hold the
+    // sentinel, so they are unverified.
+    let run = setup.check().await;
+    assert_eq!(
+        run.json()["results"]["optionsEcho"],
+        "unverified",
+        "{}",
+        run.stdout()
+    );
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+
+    // The wait deadline.
+    let setup = Setup::new().await;
+    setup
+        .preflight(json!({"value": []}), estimate_with(GIB, Some(GIB)))
+        .await;
+    setup.accept().await;
+    let mut running = setup.succeeded();
+    running["status"] = json!("running");
+    setup.get(&operation_path(), running).await;
+    let mut argv = vec!["--json", "--yes", "--wait-timeout", "1m"];
+    argv.extend_from_slice(&flags);
+    let run = setup.run(&argv).await;
+    assert_eq!(run.outcome.exit_code, 5, "{}", run.stdout());
+    assert_eq!(run.json()["sent"], sent, "{}", run.stdout());
+
+    // A record whose options can be read.
+    let setup = Setup::new().await;
+    let mut record = setup.succeeded();
+    record["exportCriteria"] = json!("searchHits,partiallyIndexed");
+    setup.get(&operation_path(), record).await;
+    setup.serve().await;
+    let run = setup.check().await;
+    assert_eq!(
+        run.json()["results"]["optionsEcho"],
+        "read",
+        "{}",
+        run.stdout()
+    );
+    // One without partially indexed items has no optionsEcho.
+    let setup = Setup::new().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    setup.serve().await;
+    let run = setup.check().await;
+    assert!(run.json()["results"].get("optionsEcho").is_none());
 }
 
 /// The body sent with both flags and Teams context, keys sorted as the

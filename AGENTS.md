@@ -530,17 +530,24 @@ run with `python3`.
   the plan adds a preflight line with the criteria, options and location,
   `PARTIALLY_INDEXED_WARNING` and, when the default item limit applies,
   `LOW_DEFAULT_WARNING`; and `ActionRun::export_echo`
-  (`action::ExportEcho`) makes `after_send` refuse with
+  (`action::ExportEcho::check`, run only on an operation that succeeded
+  in full or in part) makes `after_send` refuse with
   `UnexpectedLocation`, before any download, an operation whose
-  `exportCriteria`, `exportLocation` or `additionalOptions` is not the set
-  sent (`wire::option_set` keeps every member of a list, `none` and `0`
-  included; only a whole value `none`, `0` or empty is the empty set). An
-  `additionalOptions` with `unknownFutureValue` in place of the values Graph
-  hides without `Prefer: include-unknown-enum-members` (Derived from the
-  Docs) is `Echo::Unverified`: the gate becomes
-  `ItemsGate::options_unverified`, so only the report part is downloaded
-  and other parts give `ItemsNotDownloaded`; the result's `optionsEcho`
-  says which.
+  `exportCriteria` or `exportLocation` is not the set sent
+  (`Echo::Refused`; `wire::option_set` keeps every member of a list, `none`
+  and `0` included; only a whole value `none`, `0` or empty is the empty
+  set). Its `additionalOptions` is `Verified` as sent, or with its one
+  value Graph hides without `Prefer: include-unknown-enum-members`
+  (`includeReport`) read back as `unknownFutureValue` (Derived from the
+  Docs); `Unverified` when that sentinel replaces two such values
+  (`--advanced-indexing`, which `ADVANCED_INDEXING_WARNING` warns of); else
+  `OptionsMismatch`. The last two set the gate to
+  `ItemsGate::options_unconfirmed` (report part only, other parts give
+  `ItemsNotDownloaded`), and the result's `optionsEcho` says which.
+  `ExportEcho::sent` goes into the `--no-wait` result and, through
+  `ActionRun::stopped_after`, the stopped documents; `operation get` adds
+  `optionsEcho` (`read` or `unverified`, `action::recorded_echo`) to an
+  export whose criteria include `partiallyIndexed`.
   `commands/parse.rs` is `parse locations|failures|coverage|
   summary|items|profile`, local (`coverage` reads several estimates of one
   query through `report::estimate::coverage`, where only a row with the status `Succeeded`, in a run whose collection
@@ -1159,7 +1166,10 @@ check whether the other repository needs the same fix.
   record), and the three source lists that `search get` adds under Graph's
   navigation property names, replacing any list Graph sent inline, when
   the list reached its last page; otherwise the key is removed.
-  `review-set get` adds `queries` by the same rule. `hold list` gives
+  `review-set get` adds `queries` by the same rule. `operation get` on an
+  export whose `exportCriteria` includes `partiallyIndexed` adds
+  `optionsEcho` (`read`, or `unverified` when `additionalOptions` holds
+  `unknownFutureValue` or is not a string). `hold list` gives
   each hold's record as its read by id returned it; an entry it could not
   read is the list's, without `status`, `contentQuery` and `isEnabled`
   (the list answer leaves the first two `null` and empty, Observed), with `readError`

@@ -64,6 +64,16 @@ const PARTIALLY_INDEXED_WARNING: &str =
     "The export includes the search's partially indexed items (exportCriteria \
      searchHits,partiallyIndexed). What they add to the report's rows and the items parts, with \
      advanced indexing on or off, is Not checked.";
+/// The plan's warning under `--advanced-indexing`: Graph returns
+/// `advancedIndexing` and `includeReport` on a read only with `Prefer:
+/// include-unknown-enum-members` (Docs), which the tool does not send, so
+/// the two may read back as one `unknownFutureValue` that cannot show
+/// whether advanced indexing ran.
+const ADVANCED_INDEXING_WARNING: &str =
+    "Graph may not show advancedIndexing when the export is read back (Docs: it needs a Prefer \
+     header this tool does not send). If it does not, the export's options are unverified and \
+     its items parts are not downloaded automatically: the command then exits 4 and names the \
+     'purview download' command for them.";
 /// The plan's warning when the default item limit applies to an export of
 /// partially indexed items (Derived: the limit is set from the estimate's
 /// `indexedItemCount`, which does not count them).
@@ -1250,6 +1260,11 @@ impl WriteCommand for Report {
         if self.unindexed() {
             warnings.push(PARTIALLY_INDEXED_WARNING.into());
         }
+        if self.flags.collect == Collect::Export
+            && self.flags.partially_indexed == PartiallyIndexed::WithAdvancedIndexing
+        {
+            warnings.push(ADVANCED_INDEXING_WARNING.into());
+        }
         warnings.push(EXPIRY_WARNING.into());
         let report_only = self.report_only();
         self.gate = (collect == Collect::Export && self.downloads()).then(|| {
@@ -1597,14 +1612,18 @@ impl WriteCommand for Report {
         let mut finished = match run.after_send(after, response, case).await? {
             Sent::Produced(produced) => return Ok(Applied::Produced(produced)),
             Sent::Submitted(operation) => {
-                return Ok(Applied::result(json!({
+                let mut result = json!({
                     "operationId": operation.to_string(),
                     "operationStatus": Value::Null,
                     "collection": Collection::Unchecked.as_str(),
                     "displayName": shown.display_name,
                     "teamsContext": shown.teams_context,
                     "resume": resume_check(after, case, &operation),
-                })))
+                });
+                if let Some(echo) = &run.export_echo {
+                    result["sent"] = echo.sent();
+                }
+                return Ok(Applied::result(result));
             }
             Sent::Finished(finished) => finished,
         };

@@ -2096,34 +2096,55 @@ The default item limit counts the estimate's indexed items only, so it may be
 low;
 .Fl -max-items
 replaces it.
-After the export, its operation must echo the
-.Li exportCriteria ,
-.Li exportLocation
+After an export that succeeded, its operation must echo the
+.Li exportCriteria
 and
-.Li additionalOptions
+.Li exportLocation
 sent, each compared as a set that keeps every member, or the command exits 1
 with
 .Li UnexpectedLocation
 and downloads nothing.
-An
+Its
 .Li additionalOptions
-that reads back with
-.Li unknownFutureValue
-in place of values sent cannot show which options ran: the command downloads
-the report part only, exits 4 with
+is
+.Li verified
+as sent, or with
+.Li includeReport
+alone read back as
+.Li unknownFutureValue ;
+.Li unverified
+when that value replaces both
+.Li includeReport
+and
+.Li advancedIndexing ;
+else
+.Li mismatch .
+The last two download the report part only and exit 4 with
 .Li ItemsNotDownloaded
 and the
 .Cm download
-command, and sets
+command.
+The result's
 .Li optionsEcho
-to
-.Li unverified .
+gives which.
+A
+.Fl -no-wait
+or stopped run's document carries what was sent under
+.Li sent ,
+and
+.Cm operation get
+on such an export adds
+.Li optionsEcho
+.Pq Li read No or Li unverified
+from the record alone.
 .It Fl -advanced-indexing
 Add
 .Li advancedIndexing
 to the
 .Li additionalOptions
 sent.
+Graph may not show it when the export is read back, so the items parts may not
+be downloaded automatically; the plan warns of this.
 Requires
 .Fl -include-partially-indexed .
 .El

@@ -1241,25 +1241,38 @@ is Observed for an export made by the tool.
   `unindexedItemsSize`. A fixed warning says that what partially indexed items add to the
   report's rows and the items parts, with advanced indexing on or off, is Not checked. The
   export warning names the indexed item count and the size with partially indexed items.
-- **After the export.** Before any file is fetched, the operation must echo the
-  `exportCriteria`, `exportLocation` and `additionalOptions` sent, each a string compared
-  as a set through `wire::option_set`, which keeps every member of a list (`none`, `0` and
-  an empty member included), so `searchHits,partiallyIndexed,none` is not the criteria
-  sent (`action::ExportEcho`). A criteria or location that differs, or is absent or not a
-  string, is `UnexpectedLocation`, exit 1, with nothing downloaded, and so is any
-  `additionalOptions` but the two below. The set sent is `verified`. Values from
-  `htmlTranscripts` on, `includeReport` and `advancedIndexing` among them, are returned
-  only with `Prefer: include-unknown-enum-members` (Docs), which the tool does not send:
-  its effect on this route is not observed. An `additionalOptions` that is the set sent
-  with those values replaced by one `unknownFutureValue` (Derived from the Docs; Not
-  checked) cannot show which were applied, since `includeReport` alone and
-  `includeReport,advancedIndexing` read back the same. Such an export is `unverified`: it
-  downloads its report part only, through the gate `ItemsGate::options_unverified`, and
-  when it lists other parts exits 4 with `ItemsNotDownloaded`, whose message says the
-  options are unverified and gives `purview download <case> <op>`. The result's
-  `optionsEcho` is `verified` or `unverified`. An export without the flag is not held to
-  its echo, as before, and has no `optionsEcho`. `--no-wait` and `operation get
-  --check` do not know what was sent and check no echo.
+- **After the export.** When the operation succeeded, in full or in part, and before any
+  file is fetched, it must echo what was sent (`action::ExportEcho`), each value a string
+  compared as a set through `wire::option_set`, which keeps every member of a list
+  (`none`, `0` and an empty member included), so `searchHits,partiallyIndexed,none` is not
+  the criteria sent. A failed export is not checked and keeps its own failure and exit 4.
+  - Another `exportCriteria` or `exportLocation`, or one absent or not a string, is not
+    the export sent: `UnexpectedLocation`, exit 1, nothing downloaded.
+  - Values from `htmlTranscripts` on, `includeReport` and `advancedIndexing` among them,
+    are returned only with `Prefer: include-unknown-enum-members` (Docs), which the tool
+    does not send; its effect on this route is not observed. So `additionalOptions` is
+    `verified` when it is the set sent, or that set with its one such value
+    (`includeReport`, always sent) replaced by `unknownFutureValue`, which can stand for
+    nothing else (Derived from the Docs; Not checked).
+  - Under `--advanced-indexing` two such values are sent, and one `unknownFutureValue` in
+    their place cannot show whether both were applied: `unverified`. Any other
+    `additionalOptions`, a hidden value left out rather than replaced among them (the
+    fixture `operation-exportresult-succeeded.json` echoes `teamsAndYammerConversations`
+    without `includeReport`), is `mismatch`.
+  - An `unverified` or `mismatch` export downloads its report part only, through the gate
+    `ItemsGate::options_unconfirmed`, and when it lists other parts exits 4 with
+    `ItemsNotDownloaded`, whose message gives the reason and `purview download <case>
+    <op>`. The plan under `--advanced-indexing` warns that this may happen.
+  - The result's `optionsEcho` is `verified`, `unverified` or `mismatch`. An export without
+    the flag is not held to its echo, as before, and has no `optionsEcho`.
+- **Stopped and resumed.** `--no-wait`, the wait deadline and Ctrl-C end before the check;
+  their documents carry `sent` (`exportCriteria`, `exportLocation`, `additionalOptions`), or
+  a `Sent:` line on stderr in human output. `operation get` (and `--check`) on an export
+  whose `exportCriteria` includes `partiallyIndexed` adds `optionsEcho` from the record
+  alone, with nothing to compare it with: `unverified` when `additionalOptions` holds
+  `unknownFutureValue` or is not a string, else `read` (the criteria, location and options
+  are Graph's own, in the record). `download` is the operator's explicit command and checks
+  nothing.
 - **Live check (PR 9.8, not done).** On a small named search over a consenting mailbox
   whose estimate has partially indexed items: whether Graph accepts the body with and
   without `advancedIndexing`; what the finished operation echoes for `exportCriteria` and
@@ -7537,9 +7550,12 @@ pending its live check).**
   any request; the size compared with and without the flag, and an estimate without
   `unindexedItemsSize`; the recheck's `VolumeUnchecked`, `TooLarge` and `SearchChanged`;
   the low-default warning only where the default limit applies; the echo accepted as a set
-  and with `unknownFutureValue` as unverified, downloading the report part only (exit 4,
-  `ItemsNotDownloaded`), and refused otherwise, `exportLocation` and a `none` member
-  included, with nothing downloaded.
+  `includeReport` alone read back as `unknownFutureValue` as verified; with
+  `advancedIndexing` too as unverified, and another `additionalOptions` as mismatch, each
+  downloading the report part only (exit 4, `ItemsNotDownloaded`); another criteria or
+  location, a `none` member included, refused with nothing downloaded; a failed export not
+  checked; `sent` in the `--no-wait` and deadline documents; `optionsEcho` from `operation
+  get --check`.
 - Live check, not done: the list under "Live check" in section 3.5, recorded in
   `docs/api-notes.md` as ratios and shapes only.
 

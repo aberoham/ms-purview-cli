@@ -483,10 +483,11 @@ when the plan warns that it may be low. What these items add to the report
 has not yet been checked live, so tell the requester the counts may differ
 from the estimate. If the export does not echo the options sent, the command
 exits 1 with `UnexpectedLocation` and downloads nothing; find the export with
-`purview operation list <case>`. If Purview reads its options back as
-`unknownFutureValue`, the result says `optionsEcho: unverified` and only the
-report part is downloaded (exit 4, `ItemsNotDownloaded`); the message gives
-the `download` command for the rest, to run only when the requester agrees.
+`purview operation list <case>`. If the options read back cannot be
+confirmed, as is likely with `--advanced-indexing`, the result says
+`optionsEcho: unverified` or `mismatch` and only the report part is
+downloaded (exit 4, `ItemsNotDownloaded`); the message gives the `download`
+command for the rest, to run only when the requester agrees.
 
 ## Check `collection` before you trust a count
 

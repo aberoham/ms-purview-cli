@@ -543,15 +543,21 @@ after approval, and an estimate without `unindexedItemsSize` refuses with
 `VolumeUnchecked` unless `--allow-large`. The default item limit counts
 indexed items only, so the plan warns that it may be low and names
 `--max-items`, and that what partially indexed items add to the report is
-not yet observed. After the export, the operation must echo the criteria,
-location and options sent, compared as sets that keep every member, before any
-file is fetched. Graph is documented to read `includeReport` and
-`advancedIndexing` back as `unknownFutureValue` without a `Prefer` header the
-tool does not send; such an echo cannot show which options ran, so the command
-downloads the report part only and exits 4 with `ItemsNotDownloaded` and the
-`download` command, and the result says `optionsEcho: unverified`. Any other
-difference is refused: the
-command exits 1 with `UnexpectedLocation` and downloads nothing.
+not yet observed. After an export that succeeded, in full or in part, and
+before any file is fetched, the operation must echo the criteria and location
+sent, compared as sets that keep every member; otherwise the command exits 1
+with `UnexpectedLocation` and downloads nothing. A failed export keeps its own
+failure. Graph is documented to read `includeReport` and `advancedIndexing`
+back as `unknownFutureValue` without a `Prefer` header the tool does not send.
+`includeReport` alone read back that way is unambiguous and accepted. With
+`--advanced-indexing` both collapse to one `unknownFutureValue`, which cannot
+show whether advanced indexing ran (`optionsEcho: unverified`), and any other
+difference in `additionalOptions` is `optionsEcho: mismatch`: in both cases
+the command downloads the report part only and exits 4 with
+`ItemsNotDownloaded` and the `download` command. The plan warns of this under
+`--advanced-indexing`. A `--no-wait`, deadline or Ctrl-C document carries
+what was sent under `sent`, and `operation get` on such an export shows
+`optionsEcho` (`read` or `unverified`) from the record alone.
 
 `export index` and `export read` refuse a part of a PST export with
 `PstPart`, from its entry names, and a report of one from the report's

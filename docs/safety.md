@@ -545,8 +545,9 @@ it reads an entry. None of them names a file in the error. A user's own
 of a PST export, and neither a `.pst` nor a report file does under any
 entry `SharePoint/Items/<32 hex>…`, whatever follows the digits.
 
-`export document` writes every kind of file, with no refusal by kind, and
-marks each file it writes as downloaded from elsewhere, as a browser marks
+`export document` and `export attachment` write every kind of file, with no
+refusal by kind (for `export attachment`, the maintainer's decision of 15
+December 2026), and mark each file they write as downloaded from elsewhere, as a browser marks
 a download, so that the operating system's own checks apply when the file
 is opened. On Windows it writes a `Zone.Identifier` alternate data stream
 holding `[ZoneTransfer]` and `ZoneId=3`, the Internet zone, which Office
@@ -556,16 +557,32 @@ sets the `com.apple.quarantine` extended attribute to
 (Assumption). Linux has no common marker, and nothing is set. A marker that
 cannot be set, as on a volume without alternate data streams, is a
 warning on standard error and in the result's `originMark`; the file is
-kept. The file is named `<32 hex>.<extension>` from the entry, or `<32 hex>`
-alone when the extension is not 1 to 16 ASCII letters and digits
-(`extensionKept: false`). The caution names the kinds that act when a file
-browser merely shows them or when they are opened (shortcuts such as
-`.url`, `.lnk`, `.scf`, `.library-ms` and `.searchConnector-ms`, scripts
-and HTML applications such as `.hta` and `.js`, programs and disk images,
-and macro-enabled Office files), and `activeKind` with a fixed warning
-flags an entry whose last extension is one of them. The list and the
-marker live in `src/export/untrusted_file.rs`, for `export attachment` to
-share later.
+kept. `export document` names the file `<32 hex>.<extension>` from the
+entry, or `<32 hex>` alone when the extension is not 1 to 16 ASCII letters
+and digits (`extensionKept: false`). `export attachment` names it
+`<entry stem>-attachment-<index>`, never from the attachment's name, with
+the extension of a kind recognised from the bytes (an image, a PDF or
+plain text, so that script source is written as `.txt`), else the last
+extension of the attachment's name under the same rule, with a warning
+that it may not match the content, else none (`extensionKept: false`).
+The result's `path` can therefore end in an extension the sender chose.
+The caution names the kinds that act when a file browser merely shows them
+or when they are opened (shortcuts such as `.url`, `.lnk`, `.scf`,
+`.library-ms` and `.searchConnector-ms`, scripts and HTML applications
+such as `.hta`, `.js`, `.ps1`, `.sh` and `.py`, programs, installers and
+disk images such as `.exe`, `.msi` and `.cab`, Office files that can hold
+macros, legacy `.doc`, `.xls` and `.ppt` and Access databases among them,
+registry and remote desktop files, and web pages, help files, OneNote
+files, Office add-ins and web queries such as `.html`, `.svg`, `.chm`,
+`.one`, `.xll` and `.iqy`), and `activeKind` with a fixed warning flags a
+document entry whose last extension is one of them, or an attachment whose
+written extension or own last extension is, or whose declared type is a
+program's, installer's, shortcut's, script's or macro-enabled add-in's
+(such as `application/x-msdownload`), so that a `.url` whose bytes are
+text, written as `.txt`, is still flagged. No warning repeats the
+attachment's name, extension or declared type. The list, the marker
+and the caution live in `src/export/untrusted_file.rs`, which both
+commands share.
 
 `purview operation get <case> <op> --check` runs the same collection
 check on an existing operation, downloading its evidence file into the

@@ -95,8 +95,7 @@ query (PR 8.2), and `hold release` (PR 8.3). Sites, OneDrives and teams (PR 8.0b
 - **Rendering attachments, or extracting them in bulk.** `export read` reports each
   attachment's name, size, `contentType` and whether it is embedded, not its content.
   `export attachment` writes one attachment of one item to disk, named by `--entry` (and
-  `--index` when the item has more than one), only when its bytes show an image, a PDF
-  or plain text.
+  `--index` when the item has more than one), whatever its kind.
 - **Anything specific to one organisation.** No tenant id, client id, organisation name,
   domain, naming policy or policy text appears in code, docs, tests or fixtures. All of these
   come from config or flags.
@@ -3896,26 +3895,53 @@ Writes one attachment of one `.msg` into `--out`, an existing directory that is 
 (on Windows, not a reparse point), with no sign-in. `--entry` is matched exactly against the
 zip's entry names, and `--index` is the attachment's place in the record's `attachments`,
 from 0, needed when there is more than one. The entry is read under the limits of `export
-read`, `--max-entry-bytes` included. Only content recognised from its leading bytes is written: PNG, JPEG, GIF, BMP (with
-a known header size), WebP, TIFF, PDF, and UTF-8 text with no control character but tab,
-line feed, carriage return and form feed, and not starting `#!`. Anything else (programs,
-archives, office files with possible macros, scripts starting `#!`) is refused, as are an
-embedded message and an attachment with no data. Other text, script source among it, is
-written as `.txt`. The attachment's name decides nothing: the file is
-`<entry stem>-attachment-<index>.<extension of the kind found>`, created new with mode 0600
-on Unix and, on Windows, with the permissions `--out` gives it (no ACL is set, as for
-`config.json`, so the directory should be private), and an existing file is never
-replaced. The result gives `entry`, `index`,
-`attachmentName` and `declaredType` (both wrapped by `--wrap-untrusted`), `type`, `size`,
-`sha256`, `path`, `caution` and, for a PDF, `activeContent`; nothing of the content is
-printed. None of the kinds written is safe to open as such (an image or text can carry a
-parser exploit, a PDF script and embedded files), so `caution`, also a `warning:` line on
-stderr, says to look at the file raw first. `activeContent` lists the PDF names `/JavaScript`,
-`/JS`, `/OpenAction`, `/AA`, `/Launch`, `/EmbeddedFile` and `/EmbeddedFiles` found in the uncompressed bytes;
-a marker inside a compressed object stream is not seen, so an empty list proves nothing.
+read`, `--max-entry-bytes` included. Every kind of attachment is written, as the `.msg`
+holds it, with no refusal by kind; an embedded message and an attachment with no data are
+refused, since neither is a file. The maintainer's decision of 15 December 2026:
+`export attachment` behaves as `export document` does, writing every kind and warning
+about the kinds worth a second look, so that a Word or Excel attachment, or a program an
+outside sender attached, can be looked at too. The attachment's name never makes the file
+name: the file is `<entry stem>-attachment-<index>` and an extension, the stem `item`
+unless the entry's stem is ASCII letters and digits only. The extension is that of a kind
+recognised from the leading bytes when there is one (PNG, JPEG, GIF, BMP with a known
+header size, WebP, TIFF, PDF, and UTF-8 text with no control character but tab, line feed,
+carriage return and form feed), so that other text, script source among it (a `#!` line
+included), is written as `.txt`; else the last extension of the attachment's name, as the
+sender gave it, when it is 1 to 16 ASCII letters and digits (the rule `export document`
+applies to an entry), with a warning that it may not match the content; else none, with
+`extensionKept: false` and a warning. No other part of the attachment's name is used. The
+file is created new with mode 0600 on Unix and, on Windows, with the permissions `--out`
+gives it (no ACL is set, as for `config.json`, so the directory should be private), an
+existing file is never replaced, and it is then marked as downloaded from elsewhere as
+`export document` marks a file (`export::untrusted_file::mark_origin`); a marker that cannot
+be set is a warning and `originMark.set: false`, and the file is kept. The result gives
+`entry`, `index`, `attachmentName` and `declaredType` (both wrapped by `--wrap-untrusted`),
+`type` (the kind recognised, `null` when none was), `size`, `sha256`, `path` (which can
+end in the extension the sender gave, such as `.exe`),
+`extensionKept` (whether the file has an extension), `originMark`, `activeKind`,
+`caution`, `warnings` and, for a PDF, `activeContent`; nothing of the content is printed.
+No kind is safe to open as such (an image or text can carry a parser exploit, a PDF
+script and embedded files, an Office file macros), so `caution`, also a `warning:` line on
+stderr, says to look at the file raw first and to open it only with macros and scripts
+off, and names the kinds that act when shown or opened, as for `export document`.
+`activeKind` is true, with a fixed warning, when the extension written or the last
+extension of the attachment's own name (lower-cased, after trailing dots and white space,
+which Windows drops, are removed; the written extension is taken from the name as given,
+so `setup.exe. ` is written with none and still flagged) is one of them
+(`untrusted_file::acts_when_shown`), or when `declaredType`, in any case and without its
+parameters, is one of `application/x-msdownload`, `application/x-msdos-program`,
+`application/x-ms-shortcut`, `application/x-ms-installer`, `application/x-msi`,
+`application/hta`, `application/x-sh`, `application/javascript`, `text/javascript`,
+`application/x-python-code` and `application/vnd.ms-excel.addin.macroEnabled.12`
+(`untrusted_file::type_acts_when_opened`; a nameless program declared as one is flagged):
+a `.url` whose bytes are text is written as `.txt`
+and still flagged, and so is a `.library-ms`, whose extension is not kept. Warnings are
+fixed text and never repeat the attachment's name, extension or declared type.
+`activeContent` lists the PDF names `/JavaScript`, `/JS`, `/OpenAction`,
+`/AA`, `/Launch`, `/EmbeddedFile` and `/EmbeddedFiles` found in the uncompressed bytes; a
+marker inside a compressed object stream is not seen, so an empty list proves nothing.
 Abe's decision of 29 November 2026: tell the reader to be careful with every type and to
-read it raw first, rather than refuse PDF. Messages never repeat `--entry` or
-`--index`.
+read it raw first, rather than refuse PDF. Messages never repeat `--entry` or `--index`.
 
 #### `purview export document <items.zip> --entry <entry> --out <dir>` (local; PR 7.2)
 
@@ -3928,7 +3954,7 @@ then opened as `export attachment` opens it, a part of a PST export refused with
 `--max-entry-bytes`, default 64 MiB, and held in memory; a larger one is `entryTooLarge`,
 with a hint to raise the flag. Its bytes are written as the export holds them: documents
 are Office files, PDFs, archives and whatever else a OneDrive holds, so no kind is
-refused, unlike `export attachment`. The file is the entry's own name, `<32 hex
+refused, as for `export attachment`. The file is the entry's own name, `<32 hex
 digits>.<extension>`, when the extension is 1 to 16 ASCII letters and digits, else `<32
 hex digits>` alone with `extensionKept: false` and a warning; never the document's `File
 name`. It is created new with mode 0600 on Unix and, on Windows, with the permissions
@@ -3946,11 +3972,19 @@ The result gives `entry` (wrapped by `--wrap-untrusted`), `size`, `sha256`, `pat
 `caution`, also a `warning:` line on stderr, says to look at the file raw first and to
 open it only with macros and scripts off, and names the kinds that act when a file
 browser merely shows them or when they are opened (`.url`, `.lnk`, `.scf`,
-`.library-ms`, `.searchConnector-ms`, `.hta`, `.js`, programs, disk images and
-macro-enabled Office files). `activeKind` is true, with a fixed warning, when the entry's
-last extension is one of them (`untrusted_file::acts_when_shown`). The list and the
-marker are in one module so that `export attachment` can use them later. open it only with macros and scripts off. Whether `sha256` equals the row's `Native SHA
-256` has not been observed. Messages never repeat `--entry`.
+`.library-ms`, `.searchConnector-ms`, `.hta`, `.js`, scripts such as `.ps1`, `.psm1`,
+`.psd1`, `.sh`, `.bash`, `.zsh`, `.command`, `.tool`, `.py`, `.pyw`, `.pl` and `.rb`,
+programs, installers (`.msi`, `.msp`, `.mst`, `.cab`, `.diagcab`), disk images, registry
+and remote desktop files (`.reg`, `.rdp`), Office files that can hold macros, the legacy
+`.doc`, `.dot`, `.xls`, `.xlt`, `.ppt`, `.pot`, `.pps` and `.pub` and the Access
+`.mdb`, `.mde`, `.accdb` and `.accde` among them, and web pages, help files, OneNote
+files, Office add-ins and web queries: `.html`, `.htm`, `.mht`, `.mhtml`, `.xhtml`,
+`.svg`, `.chm`, `.one`,
+`.onepkg`, `.xll`, `.xla`, `.xlam`, `.wll`, `.ppa`, `.ppam`, `.xlsb` and `.iqy`).
+`activeKind` is true, with a fixed warning, when the entry's
+last extension is one of them (`untrusted_file::acts_when_shown`). The list, the marker
+and the caution are in one module, which `export attachment` shares. Whether `sha256`
+equals the row's `Native SHA 256` has not been observed. Messages never repeat `--entry`.
 
 **Documents.** An export holds documents from OneDrive and SharePoint in their own
 format beside the `.msg` items (Observed, PR 7.0). `export index` and `export read`
@@ -4568,8 +4602,9 @@ the `.pst` and `--item` the item; `--item` is required for a `.pst` and refused 
 refused as today. Section 4.11's file name comes from the entry's stem and the index,
 which for a PST would hold the mailbox address and repeat for every item of one `.pst`,
 so a PST attachment's file is
-`pst-<part number>-<position of the .pst in the part>-<item>-attachment-<index>.<extension>`,
-still created new. The part number is the digits after `PSTs.` in the part's name
+`pst-<part number>-<position of the .pst in the part>-<item>-attachment-<index>`, with the
+extension section 4.11 chooses when there is one, still created new. The part number is
+the digits after `PSTs.` in the part's name
 (`PSTs.001.…` gives `001`), never the rest of the name, which holds the export's name;
 positions restart in each part and node identifiers repeat across files, so both are
 needed. When the part's name (the manifest's server name, else the zip's own name) has no
@@ -7752,6 +7787,10 @@ the check.
   `export attachment`: it writes into an existing directory that is not a link, creates
   the file new at 0600 and never replaces one (named by the maintainer, 15 December 2026).
   The layout was observed in PR 7.0 (`docs/api-notes.md`). Built in PR 7.2.
+- **`export attachment` writes every kind** (the maintainer's decision of 15 December
+  2026), as `export document` does, with its origin marker, caution and warnings; the
+  extension comes from the kind found, else from the attachment's name under the narrow
+  rule, else none (section 4.11). Built.
 - **Review sets, all of phase 10**: `review-set create` and `review-set add` (PR 10.2,
   with the weaker check of section 12.6, question 8; built, its live acceptance check
   not yet run), `review-set export`

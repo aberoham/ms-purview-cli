@@ -726,13 +726,28 @@ purview export attachment <Items.1.001.zip> --entry <entry> \
 
 Create the `attachments` folder first. On Unix the file is
 created with mode 0600; on Windows it takes the folder's permissions, so
-keep the data directory private. The command writes only images,
-Portable Document Format (PDF) files and text (script source too, as `.txt`); anything else is refused, so tell the requester which
-items you could not look at. An `rtfOnly` item's text is not decoded yet.
+keep the data directory private. The command writes every kind of
+attachment, Word and Excel files, archives and programs included, named
+from the entry and index, never from `attachmentName`. An image, a
+Portable Document Format (PDF) file or text found in the bytes gets that
+extension (script source is written as `.txt`); anything else keeps the
+extension of its own name when that is 1 to 16 letters and digits, with a
+warning that it may not match the content, or gets none
+(`extensionKept: false`). So the result's `path` can end in an extension
+the sender chose, such as `.exe`: never open the file by that name. An
+`rtfOnly` item's text is not decoded yet.
 
 **Be careful with every file it writes.** Each came from a colleague or an
 outside sender. Look at it raw before anything opens it: `file <path>`,
-then `xxd <path> | head` or `strings <path> | head`. Read a text file as
+then `xxd <path> | head` or `strings <path> | head`. Never open an Office
+file with macros on, and never run or forward a file. The file is marked
+as downloaded from the internet, as `export document` marks one (see
+below); when `originMark.set` is `false`, say so to the requester. When
+`activeKind` is `true`, the extension written, the attachment's own or its
+`declaredType` is a kind that acts when shown or opened, such as `.lnk`,
+`.url`, `.exe`, `.doc`, `.docm`, `.ps1` or `application/x-msdownload`:
+inspect it only from a terminal and do not browse the folder in
+Explorer or Finder. Read a text file as
 text. For a PDF, read its text with `pdftotext <path> -` rather than
 opening it: a PDF can run JavaScript, act when it opens and carry other
 files, and the result's `activeContent` names any such marker found (an
@@ -774,7 +789,9 @@ Windows a `Zone.Identifier` stream with `ZoneId=3`, on macOS the
 marker could not be set; say so to the requester. When `activeKind` is
 `true`, the extension is a kind that acts when a file browser shows it or
 when it is opened, such as `.lnk`, `.url`, `.library-ms`, `.hta`, `.js`,
-`.exe` or a macro-enabled Office file: inspect it only from a terminal and
+`.exe`, a macro-enabled Office file, a web page such as `.html` or `.svg`,
+a help file (`.chm`), a OneNote file (`.one`), an Office add-in (`.xll`)
+or a web query (`.iqy`): inspect it only from a terminal and
 do not browse the folder in Explorer or Finder. A document whose entry has
 no extension, a dotted one or a long one is still listed and joined; its
 file is named by the 32 hexadecimal digits alone (`extensionKept: false`),

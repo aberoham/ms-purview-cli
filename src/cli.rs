@@ -2532,16 +2532,25 @@ its attachments list (needed when there is more than one). A part of a \
 PST export, and an --entry that names a .pst file, are refused with \
 PstPart before any entry is read.
 
-Only an image (PNG, JPEG, GIF, BMP, WebP, TIFF), a PDF or UTF-8 text is \
-written, judged from its bytes, never its name; anything else, such as a \
-program, an archive, an office file or a script starting #!, is refused. \
-Other text, script source among it, is written as .txt. The file is \
-named from the entry and the index, with the extension of what was found, \
-and never replaces an existing file. On Unix it is created with mode 0600; on \
-Windows it takes the permissions of --out, so choose a private directory. Nothing of the \
-attachment is printed. None of these kinds is safe to open as such: look \
-at the file raw first ('file', 'xxd | head', 'strings'); a PDF can run \
-JavaScript, so read its text with 'pdftotext', and the result's \
+Every kind of attachment is written, as the .msg holds it: images, PDFs, \
+Office files, archives and programs alike. The file is named from the entry \
+and the index, never from the attachment's own name. Its extension is that \
+of an image (PNG, JPEG, GIF, BMP, WebP, TIFF), a PDF or UTF-8 text when its \
+bytes show one (script source is written as .txt), \
+else the last extension of the attachment's name when it is 1 to 16 \
+letters and digits, else none; the result and a warning say which. It \
+never replaces an existing file. On Unix it is created with mode 0600; on \
+Windows it takes the permissions of --out, so choose a private directory. \
+The file is marked as downloaded from the internet: a Zone.Identifier \
+stream with ZoneId=3 on Windows, the com.apple.quarantine attribute on \
+macOS, nothing on Linux; a marker that cannot be set is a warning, and the \
+file is kept. Nothing of the attachment is printed. No attachment is safe \
+to open as such: it can carry macros, scripts or a program, and some kinds \
+(.url, .lnk, .scf, .library-ms, .searchConnector-ms) act when a file \
+browser merely shows them. Look at the file raw first ('file', \
+'xxd | head', 'strings'), and open it only in a viewer you trust with \
+macros and scripts off; activeKind flags such a kind, by the extension \
+written, the attachment's own or its declared type, and for a PDF the result's \
 activeContent names the markers found.",
         after_help = "\
 Examples:

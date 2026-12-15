@@ -19,8 +19,8 @@
 //! warning, never a failure. The result says to look at the file raw
 //! before anything opens it, names the kinds that act when shown or
 //! opened, warns when the entry's extension is one of them, and for a PDF
-//! names the active-content markers found in it, as for `export
-//! attachment`. A part of a PST export is refused (`PstPart`) before any
+//! names the active-content markers found in it, as `export attachment`
+//! does. A part of a PST export is refused (`PstPart`) before any
 //! entry is read.
 
 use std::io::Write;
@@ -35,7 +35,7 @@ use crate::error::{PurviewError, Result};
 use crate::export::attachment::{checked_out, hex, pdf_markers, write_new};
 use crate::export::join::{document_extension, document_file_name};
 use crate::export::untrusted_file::{
-    acts_when_shown, mark_origin, ACTIVE_KINDS_TEXT, ACTIVE_KIND_WARNING,
+    self, acts_when_shown, mark_origin, origin_mark_warning, ACTIVE_KIND_WARNING,
 };
 use crate::output::{sanitize, OutputFormat, OutputOptions};
 use crate::zipread::{ZipLimits, ZipReader, EXPORT_ZIP_ENTRIES, MAX_RATIO};
@@ -52,25 +52,7 @@ pub struct DocumentRequest {
 
 /// What the person or agent is told about the file written.
 fn caution(pdf: bool, markers: &[&str]) -> String {
-    let base = "this file comes from a colleague's OneDrive or a SharePoint site and is \
-                untrusted: look at it raw first (such as 'file', 'xxd | head' or 'strings'), \
-                open it only in a viewer you trust with macros and scripts off, never run or \
-                forward it, and remove it with the export";
-    let base = format!("{base}. Also, {ACTIVE_KINDS_TEXT}");
-    if !pdf {
-        return format!("{base}.");
-    }
-    let found = if markers.is_empty() {
-        "no active-content marker was found in its uncompressed bytes, which proves nothing"
-            .to_owned()
-    } else {
-        format!("it holds {}", markers.join(", "))
-    };
-    format!(
-        "{base}. A PDF can run JavaScript, act on opening and carry embedded files ({found}): \
-         prefer its text through a converter such as 'pdftotext', or a viewer with JavaScript \
-         off"
-    )
+    untrusted_file::caution("a colleague's OneDrive or a SharePoint site", pdf, markers)
 }
 
 pub fn run(env: &mut Env, output: &OutputOptions, request: &DocumentRequest) -> Result<Produced> {
@@ -136,13 +118,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &DocumentRequest) -> 
     if active_kind {
         warnings.push(ACTIVE_KIND_WARNING.to_owned());
     }
-    if origin_mark["set"] == false {
-        warnings.push(format!(
-            "the file was written but could not be marked as coming from elsewhere ({}): \
-             Protected View, macro blocking and Gatekeeper may not apply to it",
-            origin_mark["error"].as_str().unwrap_or("unknown")
-        ));
-    }
+    warnings.extend(origin_mark_warning(&origin_mark));
     let result = json!({
         "entry": request.entry,
         "size": bytes.len(),

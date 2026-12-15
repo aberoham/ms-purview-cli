@@ -1,7 +1,7 @@
 //! Marking a file written out of an export as coming from elsewhere, and
-//! warning about kinds that act when shown or opened. `export document`
-//! uses both; they are kept here so that `export attachment` can share
-//! them.
+//! warning about kinds that act when shown or opened, with the caution
+//! that every such file carries. `export document` and `export attachment`
+//! share them.
 //!
 //! The origin marker is what a browser leaves on a download, so that the
 //! operating system treats the file as untrusted when it is opened: on
@@ -19,7 +19,10 @@ use serde_json::{json, Value};
 /// The extensions of kinds that can act when merely shown in a file
 /// browser, or when opened: shortcuts and search or library descriptions
 /// that a folder view resolves, scripts, programs, disk images and
-/// macro-enabled Office files. Lower case, without the dot.
+/// Office files that can hold macros, and the web pages, help files,
+/// OneNote files, Office add-ins, databases, remote desktop and registry
+/// files and web queries that render or run code when opened. Lower case,
+/// without the dot.
 const ACTIVE_KINDS: &[&str] = &[
     // Shortcuts and descriptions a file browser reads to show them.
     "url",
@@ -42,9 +45,22 @@ const ACTIVE_KINDS: &[&str] = &[
     "bat",
     "cmd",
     "command",
+    "tool",
     "sh",
+    "bash",
+    "zsh",
+    "psm1",
+    "psd1",
+    "py",
+    "pyw",
+    "pl",
+    "rb",
     "applescript",
     "scpt",
+    // Registry files, which merge into the registry when opened, and
+    // remote desktop files, which connect where they say.
+    "reg",
+    "rdp",
     // Programs, installers and containers that hold them.
     "exe",
     "com",
@@ -63,32 +79,137 @@ const ACTIVE_KINDS: &[&str] = &[
     "img",
     "vhd",
     "vhdx",
-    // Office files that can hold macros.
+    "cab",
+    "diagcab",
+    "msp",
+    "mst",
+    // Office files that can hold macros: the legacy binary formats, which
+    // have no separate macro-enabled extension, the macro-enabled Open XML
+    // ones, and Publisher and Access files.
+    "doc",
+    "dot",
+    "xls",
+    "xlt",
+    "ppt",
+    "pot",
+    "pps",
+    "pub",
+    "mdb",
+    "mde",
+    "accdb",
+    "accde",
     "docm",
     "dotm",
     "xlsm",
+    "xlsb",
     "xltm",
     "xlam",
     "pptm",
     "potm",
     "ppam",
+    "ppa",
     "ppsm",
     "sldm",
+    // Web pages and help files, which render and can run script when
+    // opened.
+    "html",
+    "htm",
+    "mht",
+    "mhtml",
+    "xhtml",
+    "svg",
+    "chm",
+    // OneNote files, which can embed files that run when clicked.
+    "one",
+    "onepkg",
+    // Office add-ins, which run code when loaded, and web queries, which
+    // fetch content into Excel.
+    "xll",
+    "xla",
+    "wll",
+    "iqy",
 ];
 
 /// The caution every written file carries about these kinds.
 pub const ACTIVE_KINDS_TEXT: &str =
     "some kinds act when a file browser merely shows them or when they are opened: shortcuts \
      and search or library files (.url, .lnk, .scf, .library-ms, .searchConnector-ms), \
-     scripts and HTML applications (.hta, .js), programs and disk images (.exe, .iso) and \
-     macro-enabled Office files (.docm, .xlsm), so do not browse the folder in Explorer or \
-     Finder, and open nothing by double-clicking";
+     scripts and HTML applications (.hta, .js, .ps1, .sh, .py), programs, installers and disk \
+     images (.exe, .msi, .cab, .iso), Office files that can hold macros (.doc, .xls, .docm, \
+     .xlsm, .mdb), registry and remote desktop files (.reg, .rdp), and web pages, help files, \
+     OneNote files, Office add-ins and web queries (.html, .svg, .chm, .one, .xll, .iqy), so \
+     do not browse the folder in Explorer or Finder, and open nothing by double-clicking";
 
-/// The warning for a file whose extension is one of those kinds. Fixed
-/// text: the extension is the file owner's and is not repeated.
+/// The warning for a file whose extension, the extension of the name it
+/// had in the export, or the type its sender declared is one of those
+/// kinds. Fixed text: these are the file owner's or the sender's and are
+/// not repeated.
 pub const ACTIVE_KIND_WARNING: &str =
-    "this file's extension is one of the kinds that can act when shown or opened: inspect it \
-     only from a terminal";
+    "this file, by its extension, the extension of its original name or its declared type, is \
+     one of the kinds that can act when shown or opened: inspect it only from a terminal";
+
+/// The declared (MIME) types of programs, installers, shortcuts, HTML
+/// applications, scripts and macro-enabled add-ins, lower case.
+const ACTIVE_TYPES: &[&str] = &[
+    "application/x-msdownload",
+    "application/x-msdos-program",
+    "application/x-ms-shortcut",
+    "application/x-ms-installer",
+    "application/x-msi",
+    "application/hta",
+    "application/x-sh",
+    "application/javascript",
+    "text/javascript",
+    "application/x-python-code",
+    "application/vnd.ms-excel.addin.macroenabled.12",
+];
+
+/// Whether a declared type, in any case and with any parameters after `;`
+/// ignored, is one of the types that act when opened.
+pub fn type_acts_when_opened(declared: &str) -> bool {
+    let essence = declared.split(';').next().unwrap_or_default().trim();
+    ACTIVE_TYPES
+        .iter()
+        .any(|kind| kind.eq_ignore_ascii_case(essence))
+}
+
+/// The caution a file written out of an export carries: look at it raw,
+/// the kinds that act when shown or opened and, for a PDF, the
+/// active-content markers found in its bytes. `from` says where the file
+/// came from, such as "a colleague or an outside sender".
+pub fn caution(from: &str, pdf: bool, markers: &[&str]) -> String {
+    let base = format!(
+        "this file comes from {from} and is untrusted: look at it raw first (such as 'file', \
+         'xxd | head' or 'strings'), open it only in a viewer you trust with macros and scripts \
+         off, never run or forward it, and remove it with the export. Also, {ACTIVE_KINDS_TEXT}"
+    );
+    if !pdf {
+        return format!("{base}.");
+    }
+    let found = if markers.is_empty() {
+        "no active-content marker was found in its uncompressed bytes, which proves nothing"
+            .to_owned()
+    } else {
+        format!("it holds {}", markers.join(", "))
+    };
+    format!(
+        "{base}. A PDF can run JavaScript, act on opening and carry embedded files ({found}): \
+         prefer its text through a converter such as 'pdftotext', or a viewer with JavaScript \
+         off"
+    )
+}
+
+/// The warning for a file whose origin marker could not be set, from the
+/// result's `originMark`; `None` when it was set or the platform has none.
+pub fn origin_mark_warning(origin_mark: &Value) -> Option<String> {
+    (origin_mark["set"] == false).then(|| {
+        format!(
+            "the file was written but could not be marked as coming from elsewhere ({}): \
+             Protected View, macro blocking and Gatekeeper may not apply to it",
+            origin_mark["error"].as_str().unwrap_or("unknown")
+        )
+    })
+}
 
 /// Whether `extension`, without its dot, in any case, is one of the kinds
 /// that can act when shown or opened.
@@ -187,6 +308,58 @@ mod tests {
             "xlsm",
         ] {
             assert!(acts_when_shown(kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn web_pages_help_files_onenote_add_ins_and_web_queries_act() {
+        for kind in [
+            "html", "HTM", "mht", "mhtml", "xhtml", "SVG", "chm", "one", "onepkg", "xll", "xla",
+            "xlam", "ppam", "iqy", "wll", "ppa", "XLSB",
+        ] {
+            assert!(acts_when_shown(kind), "{kind}");
+        }
+        for plain in ["htmlx", "on", "xl", "svgz"] {
+            assert!(!acts_when_shown(plain), "{plain}");
+        }
+        assert!(ACTIVE_KINDS_TEXT.contains(".chm"));
+    }
+
+    #[test]
+    fn legacy_office_databases_installers_and_scripts_act() {
+        for kind in [
+            "doc", "DOT", "xls", "xlt", "ppt", "pot", "pps", "pub", "mdb", "accdb", "accde", "mde",
+            "rdp", "reg", "cab", "diagcab", "msp", "mst", "py", "pyw", "pl", "rb", "sh", "bash",
+            "zsh", "command", "tool", "ps1", "psm1", "psd1",
+        ] {
+            assert!(acts_when_shown(kind), "{kind}");
+        }
+        for plain in ["docx", "xlsx", "pptx", "csv", "rtf", "pdf"] {
+            assert!(!acts_when_shown(plain), "{plain}");
+        }
+    }
+
+    #[test]
+    fn declared_types_that_act_are_known_in_any_case_with_parameters() {
+        for declared in [
+            "application/x-msdownload",
+            "Application/X-MSDownload; name=\"a\"",
+            " application/hta ",
+            "text/javascript;charset=utf-8",
+            "application/vnd.ms-excel.addin.macroEnabled.12",
+            "application/x-python-code",
+        ] {
+            assert!(type_acts_when_opened(declared), "{declared}");
+        }
+        for plain in [
+            "application/pdf",
+            "image/png",
+            "text/plain",
+            "",
+            "application/x-msdownloads",
+            "x-sh",
+        ] {
+            assert!(!type_acts_when_opened(plain), "{plain}");
         }
         for plain in ["pdf", "docx", "xlsx", "txt", "zip", "", "ex"] {
             assert!(!acts_when_shown(plain), "{plain}");

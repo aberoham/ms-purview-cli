@@ -2552,27 +2552,58 @@ and so is an
 whose name ends in
 .Pa .pst ,
 in any zip, before any entry is read.
-Only images
-.Pq PNG, JPEG, GIF, BMP, WebP, TIFF ,
-Portable Document Format (PDF) files, and UTF-8 plain text not starting with
-.Li #!
-are written, judged from leading bytes rather than file name; executables,
-scripts starting with
-.Li #! ,
-archives, office documents, and embedded messages are refused.
+Every kind of attachment is written, as the
+.Pa .msg
+holds it, with no refusal by kind.
 Files are named
 .Pa <entry-stem>-attachment-<index>.<ext> ,
 where the stem is
 .Li item
-unless the entry's stem is ASCII letters and digits only, are created with
-mode 0600 on Unix, take the permissions of
+unless the entry's stem is ASCII letters and digits only, never from the
+attachment's own name.
+The extension is that of an image
+.Pq PNG, JPEG, GIF, BMP, WebP, TIFF ,
+a Portable Document Format (PDF) file or UTF-8 plain text when the leading
+bytes show one
+.Pq so script source is written as Pa .txt ,
+else the last extension of the attachment's name when it is 1 to 16 ASCII
+letters and digits, else none, and the file is named
+.Pa <entry-stem>-attachment-<index>
+alone; the result and a warning say which.
+The result's
+.Li path
+can therefore end in an extension the sender chose, such as
+.Pa .exe .
+Files are created with mode 0600 on Unix, take the permissions of
 .Fl -out
 on Windows, so choose a private directory there, and never replace existing
 files.
+The file is marked as downloaded from elsewhere, as for
+.Cm export document ;
+a marker that cannot be set is a warning on standard error and in the
+result, and the file is kept.
+The caution names the kinds that act when a file browser merely shows them
+or when they are opened, as for
+.Cm export document ,
+and a further warning is given when the extension written, or the last
+extension of the attachment's own name, is one of them, or when the
+declared type is a program's, installer's, shortcut's, script's or
+macro-enabled add-in's, such as
+.Li application/x-msdownload .
 For PDF files, scans uncompressed bytes for active-content markers
 .Pq Li /JavaScript , /JS , /OpenAction , /AA , /Launch , /EmbeddedFile , /EmbeddedFiles
 and reports them in
 .Li activeContent .
+The result gives
+.Li entry , index , attachmentName , declaredType ,
+.Li type
+.Pq Li null No when the kind was not recognised ,
+.Li size , sha256 , path , extensionKept , originMark , activeKind ,
+.Li caution ,
+.Li warnings
+and, for a PDF,
+.Li activeContent .
+Embedded messages and attachments with no data are refused.
 Accepts:
 .Bl -tag -width Ds -compact
 .It Fl -entry Ar ENTRY
@@ -2641,7 +2672,7 @@ A marker that cannot be set is a warning on standard error and in the
 result, and the file is kept.
 The caution names the kinds that act when a file browser merely shows them
 or when they are opened
-.Pq shortcuts such as Li .url , .lnk , .scf , .library-ms No and Li .searchConnector-ms ; scripts and HTML applications such as Li .hta No and Li .js ; programs and disk images; macro-enabled Office files ,
+.Pq shortcuts such as Li .url , .lnk , .scf , .library-ms No and Li .searchConnector-ms ; scripts and HTML applications such as Li .hta No and Li .js ; scripts such as Li .ps1 , .sh No and Li .py ; programs, installers and disk images such as Li .exe , .msi No and Li .cab ; Office files that can hold macros, legacy Li .doc , .xls No and Li .ppt No and Access databases among them; registry and remote desktop files; web pages, help files, OneNote files, Office add-ins and web queries such as Li .html , .svg , .chm , .one , .xll No and Li .iqy ,
 and a further warning is given when the entry's last extension is one of
 them.
 The result gives
@@ -5400,10 +5431,13 @@ markers.
 refuses terminal standard output and strips link targets and URL queries from
 text bodies.
 .Cm export attachment
-writes only images, PDFs, and UTF-8 text recognised from magic bytes, never
-trusting the attachment name, and scans uncompressed PDF bytes for
-active-content markers; inspect extracted files raw before opening them in a
-viewer.
+and
+.Cm export document
+write every kind of file under a name made from the entry, never from the
+attachment's or document's own name, mark it as downloaded from elsewhere,
+flag kinds that act when shown or opened, and scan uncompressed PDF bytes
+for active-content markers; inspect extracted files raw before opening them
+in a viewer.
 .It Em Data on disk
 Downloaded zips,
 .Fl -trace

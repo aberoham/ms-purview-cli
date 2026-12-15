@@ -567,7 +567,9 @@ pub fn check_query_shown(what: &str, value: &str) -> Result<()> {
 }
 
 /// Refuses text for the tenant that holds a control or invisible
-/// character. `what` names where the text came from.
+/// character, or that a plan would not show as it is sent
+/// (`check_query_shown`). `what` names where the text came from: a flag,
+/// or the setting a rendered name or description came from.
 pub fn check_sent_text(what: &str, value: &str) -> Result<()> {
     if value.chars().any(crate::kql::lexer::is_unsendable) {
         return Err(PurviewError::message(format!(
@@ -575,7 +577,7 @@ pub fn check_sent_text(what: &str, value: &str) -> Result<()> {
              zero-width space; type it again without one"
         )));
     }
-    Ok(())
+    check_query_shown(what, value)
 }
 
 /// `text` with `marker` appended after a space, unless it holds the marker

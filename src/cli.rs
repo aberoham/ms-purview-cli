@@ -1566,7 +1566,6 @@ fn checked_query_flags(
         for (index, value) in values.iter().enumerate() {
             let what = format!("{flag} #{}", index + 1);
             commands::check_sent_text(&what, value)?;
-            commands::check_query_shown(&what, value)?;
         }
     }
     flags.kql = flags
@@ -1590,7 +1589,6 @@ fn built_query(flags: &crate::kql::build::QueryFlags) -> Result<String> {
     if flags.kql.is_none() {
         let what = "the query built from --term, --participant and the other query flags";
         commands::check_sent_text(what, &query)?;
-        commands::check_query_shown(what, &query)?;
     }
     Ok(query)
 }

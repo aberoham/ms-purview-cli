@@ -812,6 +812,26 @@ fn search_candidates(searches: &[SearchRecord]) -> String {
     }))
 }
 
+/// Refuses to add `list`'s source at `index` while one of the search's
+/// additional sources could be it but cannot be read
+/// (`sources::unreadable_for`): adding it could make a second.
+fn unread_source(
+    list: &IntendedList,
+    index: usize,
+    search: SearchId,
+    items: &[Value],
+) -> Result<()> {
+    if crate::sources::unreadable_for(&list.sources()[index], items) {
+        return Err(PurviewError::SourcesUnverified(format!(
+            "search {search} has an additional source that cannot be read and could be {} of \
+             the intended list, so whether it is missing is unknown; nothing was sent. Check \
+             the search in the Purview portal",
+            list.label(index)
+        )));
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl WriteCommand for SearchCreate {
     fn expected_digest(&self) -> Option<&str> {
@@ -1060,6 +1080,39 @@ impl WriteCommand for SearchCreate {
         };
         self.list = list;
         Ok(Planned::Write(plan))
+    }
+
+    /// With named sources, the directory lookups again after approval: each
+    /// `--person` and `--team` must still give the intended list the plan
+    /// showed, as `hold create` checks its hold list.
+    async fn recheck(&mut self, preflight: &mut Preflight<'_>) -> Result<()> {
+        let Some(planned) = self.list.clone() else {
+            return Ok(());
+        };
+        let changed = |what: String| {
+            PurviewError::SearchChanged(format!(
+                "the search's sources changed after the plan was shown ({what}); nothing was \
+                 sent. Run the command again to see a new plan"
+            ))
+        };
+        let (list, _) = self.intended(preflight).await.map_err(|error| {
+            if error.is_token_unavailable() {
+                error
+            } else {
+                changed(format!(
+                    "the directory lookup of the search's sources after approval did not \
+                     succeed: {error}"
+                ))
+            }
+        })?;
+        if list != planned {
+            return Err(changed(
+                "the directory no longer gives each --person and --team as the plan's intended \
+                 list holds them"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     async fn applied(&mut self, after: &mut After<'_>, response: WriteResponse) -> Result<Applied> {
@@ -1419,6 +1472,7 @@ impl WriteCommand for SourceAdd {
                 search.id
             )));
         }
+        unread_source(&list, index, search.id, &items)?;
         conflicting_user_source(&list, index, &items)?;
         let body = serde_json::to_value(source.body())?;
         let effects = vec![
@@ -1492,6 +1546,7 @@ impl WriteCommand for SourceAdd {
         if crate::sources::is_present(&list.sources()[index], &items) {
             return Err(changed(&format!("{} is present now", list.label(index))));
         }
+        unread_source(&list, index, search, &items)?;
         conflicting_user_source(&list, index, &items)?;
         // The person again: the directory must still give the listed user
         // the listed address (or OneDrive) just before it is sent.

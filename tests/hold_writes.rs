@@ -1553,6 +1553,62 @@ async fn hold_create_refuses_a_query_a_plan_would_not_show_as_sent() {
 }
 
 #[tokio::test]
+async fn hold_create_refuses_a_name_or_description_a_plan_would_not_show() {
+    let [token, spaced] = unshown_terms();
+    for (flags, what) in [
+        (vec!["--name", token.as_str()], "--name"),
+        (vec!["--description", spaced.as_str()], "--description"),
+        (vec!["--requester", token.as_str()], "--requester"),
+    ] {
+        let harness = signed_in().await;
+        let mut args = vec!["hold", "create", CASE, "--person", ALEX];
+        args.extend(flags);
+        if what != "--name" {
+            args.extend(["--name", "Hold orders"]);
+        }
+        args.extend(["--json", "--yes"]);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{what}: {}", run.stdout());
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(
+            message.starts_with(&format!("{what} holds text a plan would not show")),
+            "{message}"
+        );
+        assert!(!message.contains("canary"), "{message}");
+        assert!(graph_requests(&harness).await.is_empty());
+    }
+    // Rendered from the naming templates: the name before any read, the
+    // description with its hold list before any write.
+    for (key, text, what) in [
+        (
+            "hold_name",
+            token.clone(),
+            "the hold name from naming.hold_name",
+        ),
+        ("hold_description", spaced.clone(), "the hold description"),
+    ] {
+        let harness = signed_in().await;
+        ready(&harness, json_response(201, policy("", "pending"))).await;
+        let mut naming = harness.config()["naming"].clone();
+        if !naming.is_object() {
+            naming = json!({});
+        }
+        naming[key] = json!(text);
+        set_naming(&harness, naming);
+        let run = harness
+            .run(&["hold", "create", CASE, "--person", ALEX, "--json", "--yes"])
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{key}: {}", run.stdout());
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(
+            message.starts_with(&format!("{what} holds text a plan would not show")),
+            "{message}"
+        );
+        assert!(writes(&harness).await.is_empty(), "{key}");
+    }
+}
+
+#[tokio::test]
 async fn hold_source_add_refuses_a_hold_whose_query_a_plan_would_not_show() {
     for term in unshown_terms() {
         let harness = signed_in().await;

@@ -601,6 +601,104 @@ async fn wrap_untrusted_wraps_a_sent_name_that_holds_a_web_address() {
 // Flow 2: search create.
 
 #[tokio::test]
+async fn names_and_descriptions_a_plan_would_not_show_are_refused() {
+    // Joined from pieces for the public-data lint.
+    let token = ["ey", "Jcanary.def.ghi"].concat();
+    let spaced = "canary\u{a0}orders".to_owned();
+    let flagged: Vec<(Vec<&str>, &str)> = vec![
+        (case_create(&["--name", token.as_str()]), "--name"),
+        (
+            case_create(&["--description", spaced.as_str()]),
+            "--description",
+        ),
+        (
+            vec![
+                "search",
+                "create",
+                CASE,
+                "--name",
+                token.as_str(),
+                "--term",
+                "orders-api",
+                "--participant",
+                "alex@contoso.example",
+            ],
+            "--name",
+        ),
+        (
+            vec![
+                "search",
+                "create",
+                CASE,
+                "--name",
+                "n",
+                "--description",
+                spaced.as_str(),
+                "--term",
+                "orders-api",
+                "--participant",
+                "alex@contoso.example",
+            ],
+            "--description",
+        ),
+        (
+            vec!["review-set", "create", CASE, "--name", token.as_str()],
+            "--name",
+        ),
+    ];
+    for (mut args, what) in flagged {
+        let harness = signed_in().await;
+        args.extend(["--json", "--yes"]);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{args:?}: {}", run.stdout());
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(
+            message.starts_with(&format!("{what} holds text a plan would not show")),
+            "{args:?}: {message}"
+        );
+        assert!(!message.contains("canary"), "{message}");
+        assert!(graph_requests(&harness).await.is_empty(), "{args:?}");
+    }
+    // Rendered from the naming templates, before any request.
+    for (key, args) in [
+        ("case_name", case_create(&["--json", "--yes"])),
+        (
+            "search_description",
+            vec![
+                "search",
+                "create",
+                CASE,
+                "--name",
+                "n",
+                "--term",
+                "orders-api",
+                "--participant",
+                "alex@contoso.example",
+                "--json",
+                "--yes",
+            ],
+        ),
+    ] {
+        let harness = signed_in().await;
+        let mut naming = harness.config()["naming"].clone();
+        if !naming.is_object() {
+            naming = json!({});
+        }
+        naming[key] = json!(token);
+        set_naming(&harness, naming);
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{key}: {}", run.stdout());
+        let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(
+            message.contains("holds text a plan would not show"),
+            "{message}"
+        );
+        assert!(message.contains(&format!("naming.{key}")), "{message}");
+        assert!(writes(&harness).await.is_empty(), "{key}");
+    }
+}
+
+#[tokio::test]
 async fn search_create_refuses_a_query_a_plan_would_not_show_as_sent() {
     // A token-shaped word is shown redacted and a non-breaking space as a
     // plain space; joined from pieces for the public-data lint.

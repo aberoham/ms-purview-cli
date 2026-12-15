@@ -1284,6 +1284,111 @@ async fn source_add_sends_a_missing_listed_source_once() {
 }
 
 #[tokio::test]
+async fn source_add_refuses_while_an_unreadable_source_could_be_the_listed_one() {
+    // Shown with its final segment withheld, so `from_graph` refuses it.
+    let unreadable = site_source("https://contoso.sharepoint.example/sites/groups/");
+    // In the plan's read, and only in the read after approval.
+    for reads_before_change in [0, 1] {
+        let harness = signed_in().await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}"),
+            graph_fixture("case-get.json", &harness.graph.uri()),
+        )
+        .await;
+        get(
+            &harness,
+            &format!("{CASES}/{CASE}/searches/{SEARCH}"),
+            search_record(Some(&alex_and_site())),
+        )
+        .await;
+        let alex = user_source(ALEX_ID, ALEX);
+        let both = vec![alex.clone(), unreadable.clone()];
+        if reads_before_change == 0 {
+            get(&harness, &sources_path(SEARCH), page(both)).await;
+        } else {
+            get_n_then(
+                &harness,
+                &sources_path(SEARCH),
+                1,
+                page(vec![alex]),
+                page(both),
+            )
+            .await;
+        }
+        post(
+            &harness,
+            &sources_path(SEARCH),
+            json_response(200, json!({"id": "x"})),
+        )
+        .await;
+        // A dry run reads only for the plan, so the plan's own check must
+        // refuse it.
+        let approval = if reads_before_change == 0 {
+            "--dry-run"
+        } else {
+            "--yes"
+        };
+        let run = harness
+            .run(&[
+                "search", "source", "add", CASE, SEARCH, "--site", SITE, "--json", approval,
+            ])
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        let error = &run.json()["error"];
+        assert_eq!(error["code"], "SourcesUnverified", "{error}");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("could be site #1 of the intended list"),
+            "{error}"
+        );
+        assert!(writes(&harness).await.is_empty(), "{reads_before_change}");
+    }
+}
+
+#[tokio::test]
+async fn search_create_reads_the_directory_again_after_approval() {
+    let harness = signed_in().await;
+    ready(&harness).await;
+    person(&harness, SAM, SAM_ID, None).await;
+    // The plan's lookup gives Alex; the one after approval another user.
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .and(query_param("$filter", format!("mail eq '{ALEX}'")))
+        .respond_with(json_response(
+            200,
+            page(vec![
+                json!({"id": ALEX_ID, "userPrincipalName": ALEX, "mail": ALEX}),
+            ]),
+        ))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&harness.graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/users"))
+        .and(query_param("$filter", format!("mail eq '{ALEX}'")))
+        .respond_with(json_response(
+            200,
+            page(vec![
+                json!({"id": SAM_ID, "userPrincipalName": ALEX, "mail": ALEX}),
+            ]),
+        ))
+        .with_priority(2)
+        .mount(&harness.graph)
+        .await;
+    post(&harness, &searches_path(), created(Some(NEW_SEARCH))).await;
+    let run = harness.run(&named_create(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "SearchChanged", "{error}");
+    assert!(!error.to_string().contains("@contoso"), "{error}");
+    assert!(writes(&harness).await.is_empty());
+}
+
+#[tokio::test]
 async fn source_add_refuses_a_present_source_and_one_not_listed() {
     let harness = signed_in().await;
     ready_for_add(

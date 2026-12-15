@@ -545,6 +545,26 @@ pub fn user_source_present(id: &str, items: &[Value]) -> bool {
         .any(|item| matches!(present(item).0, Present::User { id: Some(found), .. } if found == id))
 }
 
+/// Whether a source in `items` could be `intended` but cannot be read to
+/// tell: a site source whose URL `SiteUrl::from_graph` refuses, for a
+/// listed OneDrive or site, or a user source with no readable id, for a
+/// listed mailbox or team. Such a source leaves `intended` neither present
+/// nor absent.
+pub fn unreadable_for(intended: &Intended, items: &[Value]) -> bool {
+    items.iter().any(|item| {
+        matches!(
+            (intended, present(item).0),
+            (
+                Intended::OneDrive { .. } | Intended::Site { .. },
+                Present::Site { url: None }
+            ) | (
+                Intended::Mailbox { .. } | Intended::Team { .. },
+                Present::User { id: None, .. }
+            )
+        )
+    })
+}
+
 /// Whether `intended` is among `items`, by the same rule as `differences`.
 pub fn is_present(intended: &Intended, items: &[Value]) -> bool {
     items.iter().any(|item| matches(intended, &present(item).0))
@@ -724,6 +744,29 @@ mod tests {
         // One dot short of a token, the same text passes.
         let text = format!("{scheme}contoso.sharepoint.example/sites/eyJabc.def");
         assert_eq!(site(&text).as_str(), text);
+    }
+
+    #[test]
+    fn an_unreadable_source_of_the_listed_kind_may_be_the_listed_one() {
+        let site = Intended::Site {
+            url: site("https://contoso.sharepoint.example/sites/orders"),
+        };
+        let mailbox = Intended::Mailbox {
+            id: ALEX.into(),
+            mail: "alex@contoso.example".into(),
+        };
+        let bad_site = json!({"@odata.type": "#microsoft.graph.security.siteSource",
+                              "site": {"webUrl": "not a url"}});
+        let bad_user = json!({"@odata.type": "#microsoft.graph.security.userSource",
+                              "email": "alex@contoso.example", "includedSources": "mailbox"});
+        let good_user = json!({"@odata.type": "#microsoft.graph.security.userSource",
+                               "id": SAM, "email": "sam@contoso.example",
+                               "includedSources": "mailbox"});
+        assert!(unreadable_for(&site, std::slice::from_ref(&bad_site)));
+        assert!(!unreadable_for(&mailbox, std::slice::from_ref(&bad_site)));
+        assert!(unreadable_for(&mailbox, std::slice::from_ref(&bad_user)));
+        assert!(!unreadable_for(&site, std::slice::from_ref(&bad_user)));
+        assert!(!unreadable_for(&mailbox, std::slice::from_ref(&good_user)));
     }
 
     #[test]

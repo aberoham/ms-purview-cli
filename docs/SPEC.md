@@ -669,13 +669,7 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   group directory path; an upper-case scheme and a host with no `/` would be rewritten); one that
   fails leaves the source unestablished. Whether Graph gives a root site's `webUrl` with
   its final `/` is Not checked; without it, a root site source reads unestablished.
-- **Queries shown as sent.** `search create` and `hold create` refuse each `--term`,
-  `--participant`, `--exclude-from` and `--kql`, and the query built from them, that a plan
-  would not show as sent (`commands::shown_as_sent`: `redact::shown` with a fresh Redactor
-  and `sanitize_multiline` leave it unchanged, carriage returns aside), naming the flag
-  and its position only: a token-shaped word would be shown redacted and a non-breaking
-  space as a plain space. `hold source add` refuses a hold whose stored query fails the
-  same check (`HoldNotAddable`). SharePoint site and OneDrive URLs
+  SharePoint site and OneDrive URLs
   are ASCII slugs of this form (Observed on one tenant's team site and OneDrive;
   Assumption beyond); a site whose URL has another form is held or searched in the Purview
   portal. A OneDrive URL (a `mySite`, a list's `onedrive` entry, a hold user source's
@@ -701,6 +695,20 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   These checks run before sign-in. Repeatable `--team TEAM` accepts a group object id or
   full mail address, with case-insensitive duplicates refused. A team suffices for
   `--site`. Only a person qualifies for `--with-onedrive`.
+- **Text shown as sent.** Every text the tool sends, from a flag or rendered from the
+  `naming` templates, must be shown by a plan exactly as it is sent
+  (`commands::check_sent_text`, which adds `commands::shown_as_sent` to the control and
+  invisible character check: `redact::shown` with a fresh Redactor and
+  `sanitize_multiline` leave it unchanged, carriage returns aside). A token-shaped word
+  would be shown redacted and a non-breaking space as a plain space. This covers each
+  `--term`, `--participant`, `--exclude-from` and `--kql` of `search create` and `hold
+  create`, and the query built from them; `--name`, `--description`, `--topic`,
+  `--requester`, `--reason` and `--agreed-term`; and the rendered names and descriptions
+  of a case, search, hold, review set and export (`naming.case_name`,
+  `naming.search_description`, `naming.hold_name` and the others), each checked whole
+  before the plan. A refusal names the flag, its position or the setting, never the value.
+  `hold source add` refuses a hold whose stored query fails the same check
+  (`HoldNotAddable`).
 - **Directory lookup, in preflight** (`commands/directory.rs`). Each `--person` is resolved
   to one user: `GET /users?$filter=mail eq
   '<address>'&$select=id,userPrincipalName,mail,displayName,givenName,surname` (the three
@@ -758,6 +766,10 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
 - **The plan** names every source, with its kind and position, and says that until the
   first mailbox source is added the search covers every mailbox. It warns that a source
   cannot be removed. "Places no hold" stays.
+- **After approval**, `search create` with named sources looks each `--person` and `--team`
+  up again (with `--with-onedrive`, each `mySite` too) and refuses with `SearchChanged`,
+  nothing sent, when the list built is not the plan's intended list or a lookup fails, as
+  `hold create` does with `HoldChanged`.
 - **The guard** on `search create --person` or `--team` follows section 6.3's named rule.
 - **The result** is Graph's search record with `sourceOutcomes`: one entry per intended
   source, `{"source": "mailbox #1", "sent", "status"?, "code"?, "readBack"}`. Exit 4 when any
@@ -770,9 +782,13 @@ Searches over named people, teams and sites (phase 7, PR 7.1).
   refuses a source not in the list, one a complete read shows already present, and a
   person whose `mail` in the directory is no longer the address the list holds, since that
   address may now be someone else's (`SourceRefused`); and a search with no list or a
-  malformed one (`SourcesUnverified`). After approval it reads the search and its sources
-  again: a list other than the plan's, or the source now present, refuses with
-  `SearchChanged`.
+  malformed one (`SourcesUnverified`). An additional source that cannot be read and could
+  be the listed one (`sources::unreadable_for`: a site source whose URL `from_graph`
+  refuses, for a listed site or OneDrive; a user source with no readable id, for a listed
+  mailbox or team) leaves it neither present nor absent, and the command refuses with
+  `SourcesUnverified`, in the plan and after approval, rather than add a second. After
+  approval it reads the search and its sources again: a list other than the plan's, or
+  the source now present, refuses with `SearchChanged`.
   Its result is Graph's answer with `readBack`; exit 4 when the read does not show the
   source. After an unclear outcome it reads the sources and says whether the source is
   present.

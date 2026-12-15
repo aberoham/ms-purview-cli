@@ -151,12 +151,13 @@ run with `python3`.
   character, refused; the query built) and handed to `write_command`.
   `checked_query_flags` and `built_query` are the query checks of
   `search create` and `hold create`: each raw `--term`, `--participant`
-  and `--exclude-from` checked with `check_sent_text` and
-  `check_query_shown` (`commands::shown_as_sent`: the plan would show it
-  as sent) by flag and position before building, `--kql` trimmed and checked as `KqlText` says (`Strict`,
+  and `--exclude-from` checked with `check_sent_text` (which also needs
+  `commands::shown_as_sent`: the plan would show it as sent, as for
+  every flag and rendered name or description sent) by flag and
+  position before building, `--kql` trimmed and checked as `KqlText` says (`Strict`,
   `sent_text`, for `hold create`; `Separators`, `sent_query_text`, which
   keeps tabs and line breaks inside, for `search create`), then
-  `check_query_shown`, and the built query under those flags' names. `purview kql` builds its query without
+  `check_query_shown` on `--kql`, and the built query under those flags' names. `purview kql` builds its query without
   them and prints `--kql` as given.
   A write resolves a `<case>` or `<search>` given by name with
   `resolve_case_quietly`, `case_id_quietly` or `resolve_search_quietly`
@@ -201,11 +202,15 @@ run with `python3`.
   (`GroupMember.Read.All`, Docs), then
   writes the intended list (`src/sources.rs`, `IntendedList::render`) into
   the description, runs the guard with `Override::Named`, and plans the
-  series with `WritePlan::with_sources`; `applied` reads the search's
+  series with `WritePlan::with_sources`; `recheck` looks every source up
+  again and refuses with `SearchChanged` when the list differs or a
+  lookup fails (a broken sign-in kept); `applied` reads the search's
   additional sources back and returns `sourceOutcomes`, exiting 4 for any
   source not present. `search.rs` also holds `SourceAdd`, the
   `WriteCommand` of `search source add`: one listed source that a complete
-  read shows missing. A
+  read shows missing, refused with `SourcesUnverified` in the plan and the
+  recheck while an additional source that could be it cannot be read
+  (`sources::unreadable_for`). A
   `<case>` or `<search>` that is an id is used as given, with no read; a
   name is matched exactly against the whole list, which must reach its
   last page. A command returns `Produced { exit_code, document }`, and

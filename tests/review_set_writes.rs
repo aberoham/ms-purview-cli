@@ -1806,3 +1806,59 @@ async fn an_account_with_no_object_id_sends_no_add() {
     }
     assert!(setup.posts().await.is_empty());
 }
+
+#[tokio::test]
+async fn an_adds_file_takes_content_length_when_graph_gives_no_size() {
+    // With `size` 0 or missing, the length still comes from Content-Length,
+    // not from the limit for a file of unknown size.
+    for size in [Some(json!(0)), None] {
+        let setup = Setup::new().await;
+        let mut operation = setup.succeeded();
+        match &size {
+            Some(size) => operation["reportFileMetadata"][0]["size"] = size.clone(),
+            None => {
+                operation["reportFileMetadata"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("size");
+            }
+        }
+        setup.get(&operation_path(), operation).await;
+        setup.serve_file().await;
+        download_limits(&setup, json!({"max_unknown_size": "16B"}));
+        let run = setup
+            .harness
+            .run_with(&["--json", "download", CASE, OP], |env, _| {
+                setup.configure(env)
+            })
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{size:?}: {}", run.stdout());
+        let file = &run.json()["results"][0];
+        assert_eq!(file["size"], report_file().len(), "{file}");
+        assert!(file.get("declaredSize").is_none(), "{file}");
+    }
+}
+
+#[tokio::test]
+async fn an_unrecorded_file_is_never_recovered_as_an_adds() {
+    let setup = Setup::new().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    setup.serve_file().await;
+    let download = || {
+        setup
+            .harness
+            .run_with(&["--json", "download", CASE, OP], |env, _| {
+                setup.configure(env)
+            })
+    };
+    let first = download().await;
+    assert_eq!(first.outcome.exit_code, 0, "{}", first.stdout());
+    // With the manifest lost, the zip on disk passes every local check, but
+    // only the server gives an add's file's length.
+    let dir = setup.data_root().join("cases").join(CASE).join(OP);
+    std::fs::remove_file(dir.join("manifest.json")).unwrap();
+    let run = download().await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "TargetExists");
+    assert_eq!(setup.downloads().await.len(), 1);
+}

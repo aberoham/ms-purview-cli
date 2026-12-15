@@ -384,13 +384,14 @@ run with `python3`.
   `download` on an add puts each path under `localPath` in JSON. Every
   fetch of an add's files (`commands::download::fetch`, `size_is_length`
   false only for the add action with add detail) builds each
-  `DownloadableFile` with `size` `None` and Graph's figure in
-  `declared_size`, since an add's `size` is not its file's length
-  (Observed, PR 10.2): `DownloadClient::fetch` caps it at Content-Length
-  (else `max_unknown_size`), within `max_size`, checks the body against
-  Content-Length and the zip check, and `download`'s JSON adds
-  `declaredSize` and the note; every other action's files are still
-  compared with Graph's `size`. After an
+  `DownloadableFile` with `size` `None`, `length_from_server` true and
+  Graph's figure, when not 0, in `declared_size`, since an add's `size`
+  is not its file's length (Observed, PR 10.2): `DownloadClient::fetch`
+  caps it at Content-Length (else `max_unknown_size`), within
+  `max_size`, checks the body against Content-Length and the zip check,
+  and `download`'s JSON adds `declaredSize` and the note; such a file is
+  never recovered from disk without a manifest entry; every other
+  action's files are still compared with Graph's `size`. After an
   `--after-running` wait, the rest of the plan and the check after
   approval (`WriteCommand::recheck_or_stop`) listen for Ctrl-C, since
   tokio's handler stays installed, and stop with exit 130, nothing sent.
@@ -897,7 +898,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   refused without being repeated.
 - `src/download.rs` is `DownloadRule` (the host pattern of `docs/SPEC.md`
   section 4.7), `DownloadClient` (the download token and
-  `X-AllowWithAADToken` only, same-origin redirects followed by hand, no
+  `X-AllowWithAADToken` only, only a `200` taken as a file, same-origin
+  redirects followed by hand, no
   decompression, streaming with SHA-256 under the size limits, reqwest's
   `read_timeout` as the idle timeout), and publishing: a `.part` file, the
   length and zip central-directory checks, then a hard link (or a rename
@@ -907,7 +909,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `src/commands/download.rs` holds the directory lock (`DirLock`) from
   reading the manifest to its last write, plans every file before any
   download request, recovers verified files that no manifest entry
-  reaches, exits 4 when a file cannot be downloaded or the operation did
+  reaches (never one over `max_size`, nor an add's file, whose length
+  only the server gives; `DownloadableFile::length_from_server`), exits
+  4 when a file cannot be downloaded or the operation did
   not succeed, and 130 on Ctrl-C.
 - `src/trace.rs` is `TraceSink` (`docs/SPEC.md` section 4.9). Only
   `GraphClient` and `DownloadClient` record, and a download's body never;

@@ -1765,3 +1765,57 @@ async fn a_body_shorter_than_the_size_graph_gave_is_refused_outside_an_add() {
         assert_eq!(entries(&setup.target_dir()), Vec::<String>::new());
     }
 }
+
+/// Writes `download` limits into `config.json`.
+fn download_limits(setup: &Setup, limits: Value) {
+    let path = setup.harness.config_dir().join("config.json");
+    let mut config = setup.harness.config();
+    config["download"] = limits;
+    std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn an_unrecorded_file_over_max_size_is_not_recovered() {
+    let setup = Setup::new().await;
+    setup.serve(zip_bytes("x\n")).await;
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    let first = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(first.outcome.exit_code, 0, "{}", first.stdout());
+    // The manifest is lost, so no entry reaches the file; a limit below its
+    // length then keeps it from being recovered.
+    std::fs::remove_file(setup.target_dir().join("manifest.json")).unwrap();
+    download_limits(&setup, json!({"max_size": "16B"}));
+    let run = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "TargetExists");
+    assert_eq!(Setup::requests(&setup.alpha).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_206_partial_answer_is_refused() {
+    let setup = Setup::new().await;
+    let body = zip_bytes("x\n");
+    setup
+        .operation(
+            "succeeded",
+            json!([file(NAME, body.len() as u64, &setup.file_url())]),
+        )
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(206).set_body_bytes(body))
+        .mount(&setup.alpha)
+        .await;
+    let run = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert!(
+        run.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("answered HTTP 206"),
+        "{}",
+        run.stdout()
+    );
+    assert_eq!(entries(&setup.target_dir()), Vec::<String>::new());
+}

@@ -215,6 +215,9 @@ pub struct DownloadableFile {
     /// compared: it was about the search estimate's indexed size, and the
     /// file about 5% of it (Observed, PR 10.2). `None` for other actions.
     pub declared_size: Option<u64>,
+    /// Whether the server's `Content-Length` is taken as the file's length,
+    /// whatever Graph gave: true for an add to a review set's files.
+    pub length_from_server: bool,
 }
 
 /// What a fetch wrote.
@@ -384,7 +387,9 @@ impl DownloadClient {
             // command that makes new files.
             return Err(PurviewError::DownloadBadRequest { rerun: None });
         }
-        if !status.is_success() {
+        // The tool never asks for a range, so only 200 is the whole file: a
+        // 206's Content-Length describes a part.
+        if status != StatusCode::OK {
             self.record(&current, Some((status, &headers, 0)), None, log);
             return Err(PurviewError::message(format!(
                 "the download service answered HTTP {}",
@@ -394,9 +399,10 @@ impl DownloadClient {
         let declared = response.content_length();
         // An add's file takes Content-Length as its length, when the server
         // gives one: the size Graph gave is not it (`declared_size`).
-        let cap = match (file.size, file.declared_size, declared) {
-            (None, Some(_), Some(length)) => length.min(limits.max_size),
-            _ => limits.cap(file.size),
+        let cap = match (file.length_from_server, declared) {
+            (true, Some(length)) => length.min(limits.max_size),
+            (true, None) => limits.cap(None),
+            (false, _) => limits.cap(file.size),
         };
         if let Some(length) = declared {
             if length > cap {

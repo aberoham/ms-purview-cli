@@ -3511,7 +3511,12 @@ the bytes the service sent.
 - **Recovery:** the next `download` or `--check` in that directory finds, under the local
   names of the operation's files, files that have no manifest entry. It verifies each one (size when known, central directory, SHA-256) and adds
   an entry marked `recovered: true`. A file that fails verification is left in place and
-  reported, and is never overwritten without `--overwrite`.
+  reported, and is never overwritten without `--overwrite`. A file over
+  `download.max_size` is never recovered, nor an add to a review set's file: only the
+  server gives its length, so any zip of the same name would pass the local checks.
+- **Status.** Only `200` is a whole file. The tool never asks for a range, so any other
+  success, a `206 Partial Content` included, whose `Content-Length` describes a part, is
+  refused.
 
 #### 4.7.1 File names
 

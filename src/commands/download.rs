@@ -338,7 +338,14 @@ pub async fn fetch(
     let mut plans = Vec::new();
     let mut recovered = false;
     for (file, name) in candidates {
-        let plan = plan(&dir, &manifest, &ids, file, name, request.overwrite)?;
+        let plan = plan(
+            &dir,
+            &manifest,
+            &ids,
+            (file, name),
+            request.overwrite,
+            context.limits.max_size,
+        )?;
         if let Plan::Done(done) = &plan {
             if done.status == Status::Recovered {
                 manifest.record(entry(&ids, done, &now, true));
@@ -575,6 +582,7 @@ fn downloadable(
                     origin,
                     size: file.size.filter(|_| size_is_length),
                     declared_size: file.size.filter(|_| !size_is_length),
+                    length_from_server: !size_is_length,
                 },
                 name,
             )),
@@ -663,14 +671,15 @@ pub(crate) fn same_file(path: &Path, metadata: &fs::Metadata, other: &Path) -> b
     }
 }
 
-/// The plan for one file whose target is `dir/name`.
+/// The plan for one file whose target is `dir/name`; a file found there
+/// that no entry reaches is recovered only up to `max_size` bytes.
 fn plan(
     dir: &Path,
     manifest: &Manifest,
     ids: &Ids,
-    file: DownloadableFile,
-    name: String,
+    (file, name): (DownloadableFile, String),
     overwrite: bool,
+    max_size: u64,
 ) -> Result<Plan> {
     let path = dir.join(&name);
     let shown_path = || sanitize(&path.display().to_string());
@@ -725,9 +734,11 @@ fn plan(
                 }));
             }
         }
-        (None, _) => {
-            // A file no entry reaches: verified and recorded, as after a
-            // manifest write that failed.
+        // A file no entry reaches: verified and recorded, as after a
+        // manifest write that failed. Not for an add's file, whose length
+        // only the server gives: an unrelated zip of the same name would
+        // pass every local check. Never above `max_size`.
+        (None, _) if !file.length_from_server && metadata.len() <= max_size => {
             let size_ok = file.size.is_none_or(|size| size == metadata.len());
             if size_ok && check_zip(&path).is_ok() {
                 let (bytes, sha256) = digest_file(&path)?;
@@ -743,7 +754,7 @@ fn plan(
                 }
             }
         }
-        (Some(_), false) => {}
+        (None, _) | (Some(_), false) => {}
     }
     Err(PurviewError::TargetExists { path: shown_path() })
 }

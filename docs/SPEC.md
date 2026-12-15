@@ -2886,7 +2886,7 @@ check settles them.
 - **Stopped early.** Three stages, as `ActionRun` and `wait_for_active` tell them apart
   today (`commands/action.rs`). The first exists as it is; the second and third come from
   `operation::stopped`, whose output today gives the operation, its last status and the
-  resume command but not what was sent. PR 10.2 extends that output (`Applied::Produced`)
+  resume command but not what was sent. PR 10.2 (built) extends that output (`Applied::Produced`)
   with the review set id and the search id, which are validated ids and stay unwrapped as
   every other id does, and the `itemsToInclude` and `additionalDataOptions` sent, fixed
   values also unwrapped, and PR 10.3 with the `outputName`, under its key of
@@ -3136,7 +3136,8 @@ the reads `LegalHolds`, `LegalHold` and `LegalHoldSources`.
 
 `GraphClient` has two request methods: `get(ReadRoute)` (from PR 1.3) and
 `send_write(ApprovedWrite)` (from PR 2.1, together with its argument type). A unit test
-asserts that `WriteRoute::all()` equals the table above, with the hold routes built so far. No `PATCH` or `PUT`
+asserts that `WriteRoute::all()` equals the table above, with the hold and review-set
+routes built so far. No `PATCH` or `PUT`
 exists anywhere in the crate, and `DELETE` only in the production code of `src/routes.rs`
 for `ReleaseHold`, with its one call in `send_write`; a test scans the source tree for
 those method names.
@@ -3175,11 +3176,14 @@ refuses every hold route, so these three are the only ways to build one. The sev
 routes before phase 8 keep today's constructor; the typed guarantee covers the phase 8 routes
 only.
 
-**Review-set routes (phase 10; the reads built in PR 10.1).** Phase 10 adds three write
-routes, then two more in PR 10.4, all `POST`, none built; and the reads `ReviewSets(case)`,
-`ReviewSet(case, set)` and `ReviewSetQueries(case, set)`, built in PR 10.1. Each PR adds its routes to whatever
-`WriteRoute::all()` holds when it lands: with phase 8, fourteen variants, sixteen after
-PR 10.4. `ReleaseHold`, built in PR 8.3, stays the only `DELETE`.
+**Review-set routes (phase 10; the reads built in PR 10.1, `CreateReviewSet` and
+`AddToReviewSet` in PR 10.2).** Phase 10 adds three write routes, then two more in PR 10.4,
+all `POST`; and the reads `ReviewSets(case)`, `ReviewSet(case, set)` and
+`ReviewSetQueries(case, set)`, built in PR 10.1. Each PR adds its routes to whatever
+`WriteRoute::all()` holds when it lands: PR 10.2 makes it twelve (eleven `POST`s and the
+release), PR 10.3 thirteen, and PR 10.4 fifteen, with sixteen once `AddHoldSiteSource`
+lands. `WritePlan::create_review_set` and `WritePlan::add_to_review_set` build the two
+plans of PR 10.2, and `WritePlan::new` refuses every review-set route. `ReleaseHold`, built in PR 8.3, stays the only `DELETE`.
 
 | Variant | Method and path | Graph answers (Docs) |
 |---|---|---|
@@ -6223,7 +6227,7 @@ tests/fixtures/exchanges/          estimate-flow, report-flow, export-flow, toke
   - the Redactor replaces live secrets and JSON Web Tokens.
 - **`Location`:** key form and path form, mixed case, a wrong case id, a foreign host and a
   malformed operation id each give the expected result or error.
-- **Routes:** `WriteRoute::all()` equals the ten pairs (nine POSTs and the release); the
+- **Routes:** `WriteRoute::all()` equals the twelve pairs (eleven POSTs and the release); the
   source scan finds no `PATCH`/`PUT`, and `DELETE` only where section 4.3 allows it.
 - **Model:**
   - placeholder date and seven-digit fractions;
@@ -7259,7 +7263,9 @@ only.
   `operation list`. No PR is assigned yet to add `operations` to `review-set get` and its
   canary after PR 10.0.
 
-**PR 10.2: `review-set create` and `review-set add`.**
+**PR 10.2: `review-set create` and `review-set add`.** Built: both commands, the two routes
+and the tests below; its live acceptance check has not run, so the Assumptions it names
+stay open.
 - Scope: `WriteRoute::CreateReviewSet` and `AddToReviewSet`, their typed plans,
   `WriteRoute` losing `Copy` and `ALL` becoming `all()` (`ReviewSetId` holds a `String`,
   as `HoldId` does) and `decide`'s prompt text made a parameter of the plan, each only if
@@ -7743,8 +7749,8 @@ the check.
   the file new at 0600 and never replaces one (named by the maintainer, 15 December 2026).
   The layout was observed in PR 7.0 (`docs/api-notes.md`). Built in PR 7.2.
 - **Review sets, all of phase 10**: `review-set create` and `review-set add` (PR 10.2,
-  with the weaker check of section 12.6, question 8; buildable now, its design
-  questions settled), `review-set export`
+  with the weaker check of section 12.6, question 8; built, its live acceptance check
+  not yet run), `review-set export`
   (PR 10.3, gated on the rest of PR 10.0), and saved queries and tags (PR 10.4, gated on
   its own design and live check).
 - **`NEAR` and `ONEAR` in search queries** (issue #127). Gated on a live check of whether

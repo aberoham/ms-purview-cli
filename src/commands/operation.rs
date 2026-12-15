@@ -546,7 +546,7 @@ async fn check_collection(
     let collects = matches!(
         record.action(Source::Single),
         Action::Estimate | Action::ExportReport | Action::ExportResult
-    );
+    ) || super::review_set_write::is_add(record);
     if !collects {
         return Ok(Some(Checked::UNCHECKED));
     }
@@ -599,6 +599,37 @@ async fn check_collection(
         }
         return Ok(Some(Checked::UNCHECKED));
     }
+    // An add's files are downloaded and listed, never read (`docs/SPEC.md`
+    // section 3.5, "Evidence"); its relationships are shown, never checked.
+    let Some(evidence_of) = evidence_of else {
+        let request = super::download::Request {
+            case: CaseKey::Id(case),
+            operation: operation.clone(),
+            out: None,
+            file: None,
+            overwrite: false,
+            keep,
+            just_submitted: false,
+        };
+        let fetched =
+            super::download::fetch(session, case, record, &request, check.download).await?;
+        if fetched.interrupted {
+            return Ok(None);
+        }
+        for done in &fetched.done {
+            let _ = writeln!(
+                session.env.stderr,
+                "notice: downloaded {}",
+                sanitize(&done.path.display().to_string())
+            );
+        }
+        let _ = writeln!(
+            session.env.stderr,
+            "warning: collection unchecked: {}",
+            super::action::ADD_FILES_UNREAD
+        );
+        return Ok(Some(Checked::UNCHECKED));
+    };
     // Each candidate in Graph's order, fetched on its own, until one holds
     // the evidence: a later file that fails cannot hide an earlier result.
     let mut fetched_reports: Vec<super::download::Done> = Vec::new();
@@ -752,10 +783,15 @@ fn show(
     let checked = checked.unwrap_or(Checked::UNCHECKED);
     let collection_text = checked.collection.as_str();
     let action = record.action(Source::Single);
+    let add = super::review_set_write::is_add(record)
+        && matches!(record.detail(), Some(OperationDetail::AddToReviewSet(_)));
     let collects = matches!(
         action,
         Action::Estimate | Action::ExportReport | Action::ExportResult
-    );
+    ) || add;
+    // An add's review set and search, when Graph gives them (`docs/SPEC.md`
+    // section 3.5): each id, else `null` with `relationships: unread`.
+    let related = add.then(|| super::review_set_write::shown_relationships(&record.raw));
     // The reason is fixed text, but redaction is kept as a second guard.
     let reason = incomplete_reason(record, MessageAt::Record).map(|mut reason| {
         let message = shown(session, reason["message"].as_str().unwrap_or_default());
@@ -767,6 +803,11 @@ fn show(
         let mut raw = record.raw.clone();
         if let (true, Value::Object(object)) = (collects, &mut raw) {
             object.insert("collection".into(), json!(collection_text));
+        }
+        if let (Some((set, search, read)), Value::Object(object)) = (&related, &mut raw) {
+            object.insert("reviewSetId".into(), set.clone());
+            object.insert("searchId".into(), search.clone());
+            object.insert("relationships".into(), json!(read));
         }
         // On an estimate `settings` is the tool's key: one of Graph's own
         // with this name is replaced or removed there, so that it is only
@@ -856,6 +897,21 @@ fn show(
                 export.additional_options.clone().unwrap_or_default(),
             ),
         ]),
+        Some(OperationDetail::AddToReviewSet(detail)) => {
+            let option = |value: &Option<Value>| match value {
+                Some(Value::String(text)) => text.clone(),
+                Some(_) => "(unreadable)".to_owned(),
+                None => String::new(),
+            };
+            fields.push(("Items to include", option(&detail.items_to_include)));
+            fields.push(("Data options", option(&detail.additional_data_options)));
+            if let Some((set, search, read)) = &related {
+                let id = |value: &Value| value.as_str().unwrap_or("(not given)").to_owned();
+                fields.push(("Review set", id(set)));
+                fields.push(("Search", id(search)));
+                fields.push(("Relationships", (*read).to_owned()));
+            }
+        }
         None => {}
     }
     if let Some(detail) = &detail {

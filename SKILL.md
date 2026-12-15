@@ -246,11 +246,30 @@ read the hold again before you rely on it. Pass
 `--wrap-untrusted`: hold errors, source addresses and URLs, and identity
 sets are wrapped.
 
-## Read review sets, never change them
+## Review sets: read freely, create and add only when asked
 
-The tool has no command to create a review set, add to one or export one.
-Do not try another way: a review set cannot be deleted from its case and
-items cannot be removed from it (Docs).
+A review set cannot be deleted from its case and items cannot be removed
+from it (Docs). Create one or add to one only when the requester asks for a
+review set, and show the dry-run plan first. The tool has no command to
+export a review set; do not try another way.
+
+- `purview review-set create <case> --name <name> --dry-run`, then `--yes`.
+  A name a review set of the case already has is refused
+  (`ReviewSetNameInUse`).
+- `purview review-set add <case> --review-set-id <id> <search>
+  --no-teams-context --dry-run`, then `--yes`. Choose `--teams-context`
+  only when the requester wants the messages around Teams hits; that it
+  gives them is an Assumption until a live check. The search must pass the
+  same checks as for `report`, and its latest estimate the size limit.
+  An unfinished add in the case blocks the plan: wait with
+  `--after-running`, not `--allow-concurrent`, unless you know it is for
+  another review set.
+- The result's `relationships: "unread"` means Graph did not say which
+  review set and search the add used; the tool checked the operation its
+  own request named by creator, time and options. The add's report files
+  are downloaded but not read (`collection: "unchecked"`).
+- A stopped add (exit 5 or 130) resumes with the `operation get` command it
+  prints, never by running the add again.
 
 You may read review sets: `purview review-set list <case>` lists a case's
 review sets, and `purview review-set get <case> --review-set-id <id>` shows

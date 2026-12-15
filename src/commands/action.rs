@@ -995,9 +995,17 @@ pub struct ActionRun {
     pub label: &'static str,
     /// `an estimate` or `an item report`.
     pub noun: &'static str,
-    /// The operation's `action`: `estimateStatistics` or `exportReport`.
+    /// The operation's `action`: `estimateStatistics`, `exportReport`,
+    /// `exportResult` or `addToReviewSet`.
     pub action: &'static str,
-    pub evidence_of: EvidenceOf,
+    /// What the evidence file is read as; `None` for an add to a review
+    /// set, whose files are downloaded and listed, never read, since no
+    /// report parser is known to apply to them (`docs/SPEC.md` section
+    /// 3.5, "Evidence").
+    pub evidence_of: Option<EvidenceOf>,
+    /// The weaker operation check of an add to a review set, and what it
+    /// sent (`docs/SPEC.md` section 3.5, "Sending and after").
+    pub add: Option<super::review_set_write::AddCheck>,
     /// The command that lists the operation, after the case id.
     pub list_hint: &'static str,
     pub no_wait: bool,
@@ -1453,6 +1461,10 @@ pub struct Finished {
     pub collection: Collection,
     /// An export's counts and limits, when a gate checked them.
     pub items: Option<Value>,
+    /// For an add to a review set: `read` when Graph gave both its
+    /// `reviewSet` and `search` and they were the ones sent, `unread` when
+    /// either could not be compared.
+    pub relationships: Option<&'static str>,
 }
 
 impl ActionRun {
@@ -1466,10 +1478,28 @@ impl ActionRun {
     }
 
     fn hint(&self, case: CaseId) -> String {
+        let hint = if self.list_hint.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", self.list_hint)
+        };
         format!(
-            "the {} may be running; 'purview operation list {case} {}' lists it",
-            self.label, self.list_hint
+            "the {} may be running; 'purview operation list {case}{hint}' lists it",
+            self.label
         )
+    }
+
+    /// A stopped run's document, with what an add sent when this is one.
+    fn stopped_after(
+        &self,
+        session: &mut crate::commands::Session<'_>,
+        produced: Produced,
+        verified: bool,
+    ) -> Produced {
+        match &self.add {
+            Some(add) => add.stopped(session, produced, verified),
+            None => produced,
+        }
     }
 
     /// The run after the one `POST`. Before returning a finished run, it
@@ -1538,7 +1568,7 @@ impl ActionRun {
         let record = match end {
             PollEnd::Finished(record) => record,
             PollEnd::TimedOut { last } => {
-                return Ok(Sent::Produced(stopped(
+                let produced = stopped(
                     session,
                     case,
                     &operation,
@@ -1546,10 +1576,11 @@ impl ActionRun {
                     waited,
                     false,
                     self.resume_kind(true),
-                )?))
+                )?;
+                return Ok(Sent::Produced(self.stopped_after(session, produced, false)));
             }
             PollEnd::Interrupted { last } => {
-                return Ok(Sent::Produced(stopped(
+                let produced = stopped(
                     session,
                     case,
                     &operation,
@@ -1557,15 +1588,21 @@ impl ActionRun {
                     waited,
                     true,
                     self.resume_kind(true),
-                )?))
+                )?;
+                return Ok(Sent::Produced(self.stopped_after(session, produced, false)));
             }
         };
         // The operation the header named must be of the action sent: its
         // files are then a report, never item content.
         let detail_matches = matches!(
             (self.evidence_of, record.detail()),
-            (EvidenceOf::Estimate, Some(OperationDetail::Estimate(_)))
-                | (EvidenceOf::Report, Some(OperationDetail::SearchExport(_)))
+            (
+                Some(EvidenceOf::Estimate),
+                Some(OperationDetail::Estimate(_))
+            ) | (
+                Some(EvidenceOf::Report),
+                Some(OperationDetail::SearchExport(_))
+            ) | (None, Some(OperationDetail::AddToReviewSet(_)))
         );
         if record.action.as_deref() != Some(self.action) || !detail_matches {
             return Err(PurviewError::UnexpectedLocation(format!(
@@ -1574,6 +1611,20 @@ impl ActionRun {
                 self.noun
             )));
         }
+        // An add's review set and search cannot be read back (Observed, PR
+        // 10.0), so the check is the weaker one the maintainer chose: the
+        // account, the time, the options sent, and any relationship Graph
+        // does give.
+        let relationships = match &self.add {
+            Some(add) => Some(add.verify(&record, &after.session.account).map_err(|why| {
+                PurviewError::UnexpectedLocation(format!(
+                    "operation {operation} of case {case}, which the {label}'s Location \
+                             header named, is not the add that was sent: {why}; nothing was \
+                             downloaded. {hint}"
+                ))
+            })?),
+            None => None,
+        };
         super::operation::warn_invalid_counts(
             &after.session.env.redactor.clone(),
             &mut after.session.env.stderr,
@@ -1650,7 +1701,7 @@ impl ActionRun {
             // reports the time since the action was sent.
             if fetched.interrupted {
                 let waited = clock.elapsed().saturating_sub(started);
-                return Ok(Sent::Produced(stopped(
+                let produced = stopped(
                     &mut after.session,
                     case,
                     &operation,
@@ -1658,7 +1709,12 @@ impl ActionRun {
                     waited,
                     true,
                     self.resume_kind(false),
-                )?));
+                )?;
+                return Ok(Sent::Produced(self.stopped_after(
+                    &mut after.session,
+                    produced,
+                    true,
+                )));
             }
             reasons.extend(fetched.reasons);
             // The detail matches the action, checked above.
@@ -1673,9 +1729,12 @@ impl ActionRun {
                     "sha256": done.sha256,
                     "status": done.status(),
                 }));
+                let Some(evidence_of) = self.evidence_of else {
+                    continue;
+                };
                 if evidence.is_none() && evidence_names.contains(&done.server_name) {
-                    match ReportFiles::read_for(&done.path, limits, self.evidence_of) {
-                        Ok(read) if read.has_evidence_for(self.evidence_of) => {
+                    match ReportFiles::read_for(&done.path, limits, evidence_of) {
+                        Ok(read) if read.has_evidence_for(evidence_of) => {
                             evidence = Some(read);
                             evidence_path = Some(done.path.clone());
                             // A note about an earlier file no longer
@@ -1692,6 +1751,9 @@ impl ActionRun {
                     }
                 }
             }
+            if self.evidence_of.is_none() {
+                evidence_note = Some(ADD_FILES_UNREAD.into());
+            }
             if evidence.is_none() && evidence_note.is_none() {
                 evidence_note = Some(if evidence_names.is_empty() {
                     NO_EVIDENCE_FILE.into()
@@ -1700,9 +1762,10 @@ impl ActionRun {
                 });
             }
         }
-        let collection = evidence.as_ref().map_or(Collection::Unchecked, |files| {
-            files.collection(self.evidence_of)
-        });
+        let collection = match (&evidence, self.evidence_of) {
+            (Some(files), Some(evidence_of)) => files.collection(evidence_of),
+            _ => Collection::Unchecked,
+        };
         let log = &mut after.session.env.stderr;
         if let Some(files) = &evidence {
             super::parse::warn_missing_columns(log, files);
@@ -1728,6 +1791,7 @@ impl ActionRun {
             reasons,
             collection,
             items,
+            relationships,
         }))
     }
 }
@@ -1764,6 +1828,12 @@ impl Finished {
     }
 }
 
+/// Why an add's collection is unchecked: its files are downloaded and
+/// listed, never read.
+pub const ADD_FILES_UNREAD: &str =
+    "no report parser is applied to the files of an add to a review set until a live check shows \
+     which file and layout give the collection";
+
 /// Why the collection is unchecked when an operation lists no file that
 /// can hold its evidence.
 pub const NO_EVIDENCE_FILE: &str =
@@ -1782,18 +1852,25 @@ pub fn is_content_part(name: &str) -> bool {
 /// The one rule for which files of a finished operation may hold the
 /// collection evidence of its own action, used by every action and by
 /// `operation get --check` (`docs/SPEC.md` section 3.5). `None` unless the
-/// operation is an estimate with estimate detail, or an item report or
-/// export with export detail. Otherwise the action's evidence kind and the
-/// server names to try, in Graph's order: for an export, the files named
-/// `Reports-…` (Observed); for an estimate or item report, every file that
-/// is not an items part. No items part is ever a candidate.
-pub fn evidence_files(record: &OperationRecord) -> Option<(EvidenceOf, Vec<String>)> {
+/// operation is an estimate with estimate detail, an item report or
+/// export with export detail, or an add to a review set with add detail.
+/// Otherwise the action's evidence kind (`None` for an add, whose files are
+/// downloaded and never read) and the server names to try, in Graph's
+/// order: for an export, the files named `Reports-…` (Observed); for an
+/// estimate, item report or add, every file that is not a content part. No
+/// content part is ever a candidate.
+pub fn evidence_files(record: &OperationRecord) -> Option<(Option<EvidenceOf>, Vec<String>)> {
     let action = record.action(Source::Single);
     let detail = record.detail()?;
     let evidence_of = match (&action, &detail) {
-        (Action::Estimate, OperationDetail::Estimate(_)) => EvidenceOf::Estimate,
+        (Action::Estimate, OperationDetail::Estimate(_)) => Some(EvidenceOf::Estimate),
         (Action::ExportReport | Action::ExportResult, OperationDetail::SearchExport(_)) => {
-            EvidenceOf::Report
+            Some(EvidenceOf::Report)
+        }
+        (Action::Other(other), OperationDetail::AddToReviewSet(_))
+            if other == super::review_set_write::ADD_ACTION =>
+        {
+            None
         }
         _ => return None,
     };

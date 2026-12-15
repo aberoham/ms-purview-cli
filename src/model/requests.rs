@@ -103,6 +103,85 @@ impl Serialize for HoldSource<'_> {
     }
 }
 
+/// `POST …/{case}/reviewSets` (`docs/SPEC.md` section 3.5): the review
+/// set's name and description, nothing else (Docs).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateReviewSet<'a> {
+    pub display_name: &'a str,
+    pub description: &'a str,
+}
+
+/// The search an add copies from: `{"id": <search id>}`. That Graph takes
+/// the search as an object holding its id follows the parameter's type
+/// (Docs); the exact shape is an Assumption until PR 10.2's acceptance
+/// check.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct SearchReference {
+    pub id: crate::routes::SearchId,
+}
+
+impl Serialize for crate::routes::SearchId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+/// `itemsToInclude` of an add: the search's hits, and with
+/// `--include-partially-indexed` its partially indexed items too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemsToInclude {
+    /// `searchHits`.
+    SearchHits,
+    /// `searchHits,partiallyIndexed` (Observed, PR 10.0: an add with it
+    /// succeeded).
+    WithPartiallyIndexed,
+}
+
+impl ItemsToInclude {
+    /// The value as sent.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SearchHits => "searchHits",
+            Self::WithPartiallyIndexed => "searchHits,partiallyIndexed",
+        }
+    }
+}
+
+impl Serialize for ItemsToInclude {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// `additionalDataOptions` of an add under `--teams-context`. That it is
+/// the review set's form of an export's Teams context is an Assumption
+/// until PR 10.2's acceptance check (`docs/SPEC.md` section 3.5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConversationExpansion;
+
+impl ConversationExpansion {
+    pub const VALUE: &'static str = "messageConversationExpansion";
+}
+
+impl Serialize for ConversationExpansion {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(Self::VALUE)
+    }
+}
+
+/// `POST …/reviewSets/{set}/addToReviewSet` (`docs/SPEC.md` section 3.5):
+/// the search, the items to include and, under `--teams-context`, the
+/// conversation expansion. No other option is sent.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddToReviewSet {
+    pub search: SearchReference,
+    pub items_to_include: ItemsToInclude,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additional_data_options: Option<ConversationExpansion>,
+}
+
 /// `POST …/searches/{search}/estimateStatistics`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -884,7 +884,7 @@ fn operation_json(entry: &Entry, local: &Local, case: CaseId) -> Value {
             object.insert("displayName".into(), json!(export.display_name));
             object.insert("description".into(), json!(export.description));
         }
-        None => {}
+        Some(OperationDetail::AddToReviewSet(_)) | None => {}
     }
     if let Some((code, status)) = &entry.not_read {
         object.insert(

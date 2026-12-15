@@ -50,7 +50,7 @@ const NO_REVIEW_SETS: &str = "this case does not support review sets: it is a co
 /// with a message naming "the content search case" (Observed,
 /// `docs/api-notes.md`, PR 10.1); that answer keeps Graph's code and status
 /// and gets `NO_REVIEW_SETS` in place of Graph's text.
-fn list_error(error: PurviewError) -> PurviewError {
+pub(crate) fn list_error(error: PurviewError) -> PurviewError {
     let content_search = matches!(
         &error,
         PurviewError::Graph(details) if details.status == 400

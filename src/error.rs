@@ -136,6 +136,16 @@ pub enum PurviewError {
     #[error("{0}")]
     ReviewSetPrecheckFailed(String),
 
+    /// `review-set create` found a review set in the case with the name
+    /// already. The message lists ids and creation dates, never the name.
+    #[error("{0}")]
+    ReviewSetNameInUse(String),
+
+    /// `review-set add` read the review set again after approval and found
+    /// it renamed or gone; nothing was sent.
+    #[error("{0}")]
+    ReviewSetChanged(String),
+
     /// A filter that needs each operation read on its own (`--resolve`),
     /// because the operation list cannot tell the actions apart.
     #[error("{0}")]
@@ -580,6 +590,8 @@ impl PurviewError {
             Self::ReviewSetNotFound(_) => ("ReviewSetNotFound", 0),
             Self::AmbiguousReviewSet(_) => ("AmbiguousReviewSet", 0),
             Self::ReviewSetPrecheckFailed(_) => ("ReviewSetPrecheckFailed", 0),
+            Self::ReviewSetNameInUse(_) => ("ReviewSetNameInUse", 0),
+            Self::ReviewSetChanged(_) => ("ReviewSetChanged", 0),
             Self::ResolveRequired(_) => ("ResolveRequired", 0),
             Self::DownloadRefused { status } => ("DownloadRefused", *status),
             Self::DownloadBadRequest { rerun: Some(_) } => ("DownloadLinkExpired", 400),

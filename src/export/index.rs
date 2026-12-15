@@ -437,7 +437,8 @@ pub(crate) fn pst_export() -> PurviewError {
     )
 }
 
-/// Whether a zip's entries include report files (`Items_N_*.csv`,
+/// Whether a zip's entries include report files (`Items_N_*.csv` or
+/// `Items_N-*.csv`,
 /// `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv`) or a zip,
 /// as a report, an estimate or a whole export package would. A document's
 /// entry (`is_document_entry`) is a user's own file and is not judged: a
@@ -450,7 +451,7 @@ fn holds_report_files(names: &[String]) -> bool {
         .any(|name| {
             let base = name.rsplit('/').next().unwrap_or(name);
             let lower = base.to_ascii_lowercase();
-            // `Items_N_*.csv` with `Items_` in any ASCII case.
+            // An items file with `Items_` in any ASCII case.
             let items_file = lower.strip_prefix("items_").is_some_and(|rest| {
                 crate::report::items_file_number(&format!("Items_{rest}")).is_some()
             });

@@ -83,17 +83,28 @@ fn estimate(size: u64, unindexed: Option<u64>) -> Value {
     estimate
 }
 
+/// An add's report file, shaped as the field's were (Observed, PR 10.2):
+/// items files named `Items_N-<date>.csv`, which `parse` reads when given
+/// the path, with Locations and Summary files.
 fn report_file() -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut buffer);
         let options = zip::write::SimpleFileOptions::default();
-        writer
-            .start_file("Summary-2026-01-05_09-00-00.csv", options)
-            .unwrap();
-        writer
-            .write_all("\u{feff}Job ID,j,x\r\n".as_bytes())
-            .unwrap();
+        for (name, body) in [
+            (
+                "Items_1-2026-01-05_09-00-00.csv",
+                "\u{feff}Internet message ID,Item class\r\n<m1@contoso.example>,IPM.Note\r\n",
+            ),
+            (
+                "Locations-2026-01-05_09-00-00.csv",
+                "\u{feff}Location,Status\r\nalex@contoso.example,Succeeded\r\n",
+            ),
+            ("Summary-2026-01-05_09-00-00.csv", "\u{feff}Job ID,j,x\r\n"),
+        ] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(body.as_bytes()).unwrap();
+        }
         writer.finish().unwrap();
     }
     buffer.into_inner()
@@ -1262,14 +1273,30 @@ async fn parse_never_reads_an_adds_file_as_a_report() {
     setup.ready_with(setup.succeeded()).await;
     let run = setup.add(&["--json", "--yes"]).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
-    let parse = setup
+    // The add's file reads as an item report by its path, but never by
+    // the case and operation ids.
+    for command in ["summary", "items", "locations"] {
+        let parse = setup
+            .harness
+            .run_with(&["--json", "parse", command, CASE, OP], |env, _| {
+                setup.configure(env)
+            })
+            .await;
+        assert_eq!(parse.outcome.exit_code, 1, "{command}: {}", parse.stdout());
+        assert_eq!(parse.json()["error"]["code"], "ReportNotDownloaded");
+    }
+    let local = run.json()["results"]["result"]["files"][0]["localPath"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let by_path = setup
         .harness
-        .run_with(&["--json", "parse", "summary", CASE, OP], |env, _| {
+        .run_with(&["--json", "parse", "items", &local], |env, _| {
             setup.configure(env)
         })
         .await;
-    assert_eq!(parse.outcome.exit_code, 1, "{}", parse.stdout());
-    assert_eq!(parse.json()["error"]["code"], "ReportNotDownloaded");
+    assert_eq!(by_path.outcome.exit_code, 0, "{}", by_path.stdout());
+    assert_eq!(by_path.json()["results"][0]["key"], "<m1@contoso.example>");
 }
 
 #[tokio::test]

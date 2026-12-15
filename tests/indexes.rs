@@ -639,6 +639,7 @@ async fn a_whole_export_package_is_refused_as_an_items_zip() {
     // A report's items file, a nested zip, and each report CSV, alone.
     for (n, (name, body)) in [
         ("Items_1_a.csv", b"Target path\n".to_vec()),
+        ("Items_1-a.csv", b"Target path\n".to_vec()),
         (PART, b"PK".to_vec()),
         ("Locations-1.csv", b"Location\n".to_vec()),
         ("ITEMS_2_b.CSV", b"Target path\n".to_vec()),

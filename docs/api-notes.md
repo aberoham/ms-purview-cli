@@ -1319,8 +1319,12 @@ search (each point Observed unless labelled otherwise):
   limit for a file of unknown size, and reports `size` as `declaredSize`.
 - Each report zip held Items, Locations, Settings and Summary CSV files, as an item
   report does, but its items files are named `Items_1-<date>.csv` (and `Items_2-…` in the
-  larger one), not `Items_N_*.csv`, so `parse items` refuses the zip ("not an item report
-  zip"). The readers never read an add's files by design.
+  larger one), not `Items_N_*.csv`, so `parse items` refused the zip ("not an item report
+  zip"). The items files had the item report's columns, `Item class` and an id column
+  among them. The report reader now takes `Items_N-*.csv` as items files too, so
+  `parse` reads an add's report given by its path; found by case and operation ids it
+  is still never read as a search's report. The keys of the add's Settings file were not
+  compared with an estimate's (Not checked); `parse summary` lists whatever rows it has.
 - Teams context, compared by item id: the `--teams-context` add listed every item of the
   `--no-teams-context` add plus about 1.3% more, mostly Teams messages, some mail items and
   one meeting; no item was only in the add without Teams context. So

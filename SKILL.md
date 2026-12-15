@@ -278,7 +278,9 @@ export a review set; do not try another way.
 - The result's `relationships: "unread"` means Graph did not say which
   review set and search the add used; the tool checked the operation its
   own request named by creator, time and options. The add's report files
-  are downloaded but not read (`collection: "unchecked"`). Each file's
+  are downloaded but not read (`collection: "unchecked"`); to read one,
+  give its `localPath` to `purview parse items` or `parse summary`, since
+  `parse <case> <op>` does not find an add's file. Each file's
   `declaredSize` is the size Graph gives, not the file's length; `size`
   is the length downloaded.
 - An add stopped while `--after-running` waited (exit 5 or 130, "nothing

@@ -1180,8 +1180,9 @@ fn merged(
     }
 }
 
-/// Whether the zip at `path` names an `Items_N_*.csv` file; `true` when
-/// it cannot be opened, so that doubt stops the items download.
+/// Whether the zip at `path` names an items file (`Items_N_*.csv` or
+/// `Items_N-*.csv`); `true` when it cannot be opened, so that doubt stops
+/// the items download.
 fn has_items_file(path: &std::path::Path, limits: ReportLimits) -> bool {
     match crate::zipread::ZipReader::open(path, limits.zip) {
         Ok(zip) => zip.names().iter().any(|name| {
@@ -1301,7 +1302,7 @@ impl ExportCount {
             .unwrap_or_default();
         // Every report part is counted, and the counts added, so that a
         // second part cannot hold items the limit did not see. A part that
-        // is not an item report (no `Items_N_*.csv`) adds nothing; one that
+        // is not an item report (no items file) adds nothing; one that
         // was not downloaded, or cannot be read, leaves the count unknown.
         if names.is_empty() {
             count.set_unknown("no report part was downloaded");

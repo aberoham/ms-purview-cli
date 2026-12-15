@@ -269,8 +269,8 @@ export a review set; do not try another way.
   (`ReviewSetNameInUse`).
 - `purview review-set add <case> --review-set-id <id> <search>
   --no-teams-context --dry-run`, then `--yes`. Choose `--teams-context`
-  only when the requester wants the messages around Teams hits; that it
-  gives them is an Assumption until a live check. The search must pass the
+  only when the requester wants the messages around Teams hits; in field
+  use it added a few percent more items, mostly Teams messages. The search must pass the
   same checks as for `report`, and its latest estimate the size limit.
   An unfinished add in the case blocks the plan: wait with
   `--after-running`, not `--allow-concurrent`, unless you know it is for
@@ -278,7 +278,9 @@ export a review set; do not try another way.
 - The result's `relationships: "unread"` means Graph did not say which
   review set and search the add used; the tool checked the operation its
   own request named by creator, time and options. The add's report files
-  are downloaded but not read (`collection: "unchecked"`).
+  are downloaded but not read (`collection: "unchecked"`). Each file's
+  `declaredSize` is the size Graph gives, not the file's length; `size`
+  is the length downloaded.
 - An add stopped while `--after-running` waited (exit 5 or 130, "nothing
   was sent") sent nothing: run the same command again when you are ready.
   An add stopped after it was submitted (`--no-wait`, the deadline, or

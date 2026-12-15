@@ -1713,3 +1713,109 @@ async fn a_new_file_takes_over_a_stale_entry_for_the_same_file() {
     let left = manifest(&out)["files"].as_array().unwrap().len();
     assert_eq!(left, if insensitive { 1 } else { 2 });
 }
+
+/// Only an add to a review set's `size` is not its file's length (Observed,
+/// PR 10.2): an export part, or an estimate's file, whose body is shorter
+/// than the size Graph gave is still refused and not published.
+#[tokio::test]
+async fn a_body_shorter_than_the_size_graph_gave_is_refused_outside_an_add() {
+    let body = zip_bytes("Job ID,j\r\n");
+    let declared = body.len() as u64 * 20;
+    for export in [true, false] {
+        let setup = Setup::new().await;
+        if export {
+            setup.harness.graph.reset().await;
+            let record = json!({
+                "@odata.type": "#microsoft.graph.security.ediscoverySearchExportOperation",
+                "id": OP,
+                "action": "exportResult",
+                "status": "succeeded",
+                "createdDateTime": "2026-01-05T09:00:00Z",
+                "exportFileMetadata": [file(NAME, declared, &setup.file_url())],
+            });
+            Mock::given(method("GET"))
+                .and(path(format!("{CASES}/{CASE}/operations/{OP}")))
+                .respond_with(json_response(200, record))
+                .mount(&setup.harness.graph)
+                .await;
+        } else {
+            setup
+                .operation(
+                    "succeeded",
+                    json!([file(NAME, declared, &setup.file_url())]),
+                )
+                .await;
+        }
+        setup.serve(body.clone()).await;
+        let run = setup.run(&["download", CASE, OP]).await;
+        assert_eq!(
+            run.outcome.exit_code,
+            1,
+            "export {export}: {}",
+            run.stdout()
+        );
+        assert!(
+            run.stderr().contains(&format!(
+                "the download ended after {} bytes, but the size Graph gave is {declared}",
+                body.len()
+            )),
+            "export {export}: {}",
+            run.stderr()
+        );
+        assert_eq!(entries(&setup.target_dir()), Vec::<String>::new());
+    }
+}
+
+/// Writes `download` limits into `config.json`.
+fn download_limits(setup: &Setup, limits: Value) {
+    let path = setup.harness.config_dir().join("config.json");
+    let mut config = setup.harness.config();
+    config["download"] = limits;
+    std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn an_unrecorded_file_over_max_size_is_not_recovered() {
+    let setup = Setup::new().await;
+    setup.serve(zip_bytes("x\n")).await;
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    let first = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(first.outcome.exit_code, 0, "{}", first.stdout());
+    // The manifest is lost, so no entry reaches the file; a limit below its
+    // length then keeps it from being recovered.
+    std::fs::remove_file(setup.target_dir().join("manifest.json")).unwrap();
+    download_limits(&setup, json!({"max_size": "16B"}));
+    let run = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "TargetExists");
+    assert_eq!(Setup::requests(&setup.alpha).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_206_partial_answer_is_refused() {
+    let setup = Setup::new().await;
+    let body = zip_bytes("x\n");
+    setup
+        .operation(
+            "succeeded",
+            json!([file(NAME, body.len() as u64, &setup.file_url())]),
+        )
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(206).set_body_bytes(body))
+        .mount(&setup.alpha)
+        .await;
+    let run = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert!(
+        run.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("answered HTTP 206"),
+        "{}",
+        run.stdout()
+    );
+    assert_eq!(entries(&setup.target_dir()), Vec::<String>::new());
+}

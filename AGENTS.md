@@ -54,11 +54,12 @@ PR 8.1 (`hold list` and `hold get`, read-only), PR 8.2's mailbox part
 (`hold create` and `hold source add` with `--person`, with or without a
 query), PR 8.3 (`hold release`), PR 9.1 (`export create --format`, in
 report-only mode), PR 10.1 (`review-set list` and `review-set get`,
-read-only) and PR 10.2 (`review-set create` and `review-set add`) are
+read-only) and PR 10.2 (`review-set create` and `review-set add`, with
+its live acceptance check) are
 built; PR 8.2's
 sites, OneDrives and teams (after PR 8.0b and 8.0c), PR 9.0 (the
 live check of a PST export made by the tool, which would lift the
-report-only rule), PR 10.2's live acceptance check, PR 10.3
+report-only rule), PR 10.3
 (`review-set export`) and PR 10.4 are not. Until a pull request
 implements one, the rules in this file describe the tool. The later phase 8
 write pull requests change this paragraph, the write allow list below and
@@ -364,13 +365,15 @@ run with `python3`.
   its end; `applied` runs `ActionRun` with `evidence_of: None` and
   `AddCheck`, whose `verify` is the weaker operation check (action and
   add detail, `createdBy.user.id` the account's oid, `createdDateTime`
-  in the window, the options as sets through `wire::option_set`, and any
+  in the window, the options as sets through `wire::option_set`, where
+  `0` is the empty set as Graph echoes it (Observed, PR 10.2), and any
   `reviewSet` or `search` Graph gives), anything else
   `UnexpectedLocation`; the result has `verified`, `relationships`
   (`unread` when either cannot be compared), `sent`,
   `collection: "unchecked"` and `files` (each downloaded file's path under
-  `localPath`, an untrusted key, and each file not downloaded by name and
-  size only), and a stopped run adds `verified`, `sent`
+  `localPath`, an untrusted key, and `declaredSize`, Graph's `size`, which
+  is not the file's length, and each file not downloaded by name and
+  `declaredSize` only, with `DECLARED_SIZE_NOTE` in `notes`), and a stopped run adds `verified`, `sent`
   and `earliestCreatedDateTime` (`AddCheck::stopped`). `reconcile` lists
   adds since the window's start through `action::started_since`, reads up
   to ten for their options, and notes they cannot be told apart by
@@ -378,7 +381,17 @@ run with `python3`.
   `searchId` and `relationships` (`shown_relationships`), and `--check`
   downloads its files without reading them, naming each on stderr by
   position, never by name; its human view shows `createdBy.user.id`.
-  `download` on an add puts each path under `localPath` in JSON. After an
+  `download` on an add puts each path under `localPath` in JSON. Every
+  fetch of an add's files (`commands::download::fetch`, `size_is_length`
+  false only for the add action with add detail) builds each
+  `DownloadableFile` with `size` `None`, `length_from_server` true and
+  Graph's figure, when not 0, in `declared_size`, since an add's `size`
+  is not its file's length (Observed, PR 10.2): `DownloadClient::fetch`
+  caps it at Content-Length (else `max_unknown_size`), within
+  `max_size`, checks the body against Content-Length and the zip check,
+  and `download`'s JSON adds `declaredSize` and the note; such a file is
+  never recovered from disk without a manifest entry; every other
+  action's files are still compared with Graph's `size`. After an
   `--after-running` wait, the rest of the plan and the check after
   approval (`WriteCommand::recheck_or_stop`) listen for Ctrl-C, since
   tokio's handler stays installed, and stop with exit 130, nothing sent.
@@ -885,7 +898,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   refused without being repeated.
 - `src/download.rs` is `DownloadRule` (the host pattern of `docs/SPEC.md`
   section 4.7), `DownloadClient` (the download token and
-  `X-AllowWithAADToken` only, same-origin redirects followed by hand, no
+  `X-AllowWithAADToken` only, only a `200` taken as a file, same-origin
+  redirects followed by hand, no
   decompression, streaming with SHA-256 under the size limits, reqwest's
   `read_timeout` as the idle timeout), and publishing: a `.part` file, the
   length and zip central-directory checks, then a hard link (or a rename
@@ -895,7 +909,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `src/commands/download.rs` holds the directory lock (`DirLock`) from
   reading the manifest to its last write, plans every file before any
   download request, recovers verified files that no manifest entry
-  reaches, exits 4 when a file cannot be downloaded or the operation did
+  reaches (never one over `max_size`, nor an add's file, whose length
+  only the server gives; `DownloadableFile::length_from_server`), exits
+  4 when a file cannot be downloaded or the operation did
   not succeed, and 130 on Ctrl-C.
 - `src/trace.rs` is `TraceSink` (`docs/SPEC.md` section 4.9). Only
   `GraphClient` and `DownloadClient` record, and a download's body never;
@@ -944,9 +960,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   and `review-set get` the same way (the lookup and id pinning, the saved
   queries, and the wrapping); `tests/review_set_writes.rs` runs
   `review-set create` and `review-set add` (approval, the preflight and
-  recheck refusals, the operation check, the stopped runs, `operation get
-  --check` on an add, reconciliation, the wrapping, and `parse` and `case
-  record` leaving an add's file alone); `tests/records.rs` runs `case record` with a data directory holding
+  recheck refusals, the operation check with the `"0"` echo, the stopped
+  runs, `operation get --check` on an add, `download` of an add's file
+  shorter than its `size`, cut off, or with no Content-Length,
+  reconciliation, the wrapping, and `parse` and `case record` leaving an
+  add's file alone); `tests/records.rs` runs `case record` with a data directory holding
   a hand-written `manifest.json` and an estimate zip built in the test; `tests/actions.rs` runs `estimate` and `operation get
   --check` against the mock Graph and a mock download origin (flows 3, 4
   and 5); `tests/reports.rs` runs `report` the same way, and

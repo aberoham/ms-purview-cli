@@ -112,7 +112,8 @@ From the queries sampled in one tenant (Observed):
   `FolderType`, and no signature or token. Its only query key is `downloadType`. (Observed,
   PR 1.5)
 - Estimate report files had `size: 0` and were well under a megabyte; item report zips had
-  their real size. (Observed)
+  their real size. (Observed) An add to a review set's report file had a `size` about 20
+  times its length, about the search estimate's indexed size (Observed, PR 10.2, below).
 - An export's `exportFileMetadata` listed two files: a `Reports-…zip` in the item report
   layout, on the order of a megabyte, and an `Items.1.001.<export name>.zip`, on the order of
   gigabytes for a few thousand items. (Observed) The `1.001` suggests numbered parts for
@@ -1281,3 +1282,50 @@ In field use of v0.9.0, on a search over one consenting mailbox (a named search)
   unquoted words and phrases as operands and a pair in parentheses of its own anywhere
   in a query, each an Assumption, on any named search, and refuses the rest
   (`docs/SPEC.md` section 6.3).
+
+### PR 10.2: two adds to a review set
+
+In field use of the tool built from `main`, on one consenting mailbox, in a case made for
+the check: one add with `--no-teams-context` and one with `--teams-context`, of the same
+search (each point Observed unless labelled otherwise):
+
+- Both requests, `{"search": {"id": "<search>"}, "itemsToInclude": "searchHits"}` with and
+  without `additionalDataOptions` `messageConversationExpansion`, were answered `202
+  Accepted` with a `Location` that passed the tool's rule (`docs/SPEC.md` section 4.4).
+  The operation read through the canonical route built from that header answered, and
+  each operation reached `succeeded` within tens of minutes.
+- `messageConversationExpansion` alone succeeded (PR 10.0's add that failed also sent
+  `linkedFiles`).
+- The operation record's keys were `action`, `additionalDataOptions`,
+  `cloudAttachmentVersion`, `completedDateTime`, `createdBy`, `createdDateTime`,
+  `documentVersion`, `id`, `itemsToInclude`, `percentProgress`, `reportFileMetadata` and
+  `status`, with the `@odata` keys; `reviewSet` and `search` were not returned, so the
+  tool's result read `relationships: "unread"`. A trace of the operation read showed
+  Graph's answer held exactly those keys with `@odata.context` and `@odata.type`, and no
+  `reviewSetId`, `searchId` or `collection`: `operation get` adds those three to an add's
+  record itself, so they hold nothing of Graph's.
+- With no `additionalDataOptions` sent, Graph echoed `"additionalDataOptions": "0"`, a
+  string. The tool's operation check, which counted only absent, `null`, empty and `none`
+  as no option, refused that add with `UnexpectedLocation` ("not the add that was
+  sent"); `0` now counts as no option too. With `messageConversationExpansion` sent, it
+  echoed `messageConversationExpansion`. `itemsToInclude` echoed `searchHits` in both.
+- `reportFileMetadata` held one file per add, named `Reports-…-AddToReview-….zip`. Its
+  `size` was about the search estimate's indexed size: about 1.0 times without Teams
+  context and about 1.07 times with it. It is not the file's length: the download answered
+  `200` with a `Content-Length` of about 5% of that `size`, and the body ended there, whole.
+  So `size` is most likely the size of what was added (Derived). The tool compared the
+  download with `size` and stopped with "the download ended after N bytes, but the size
+  Graph gave is M"; `download` now checks an add's file against `Content-Length` and the
+  limit for a file of unknown size, and reports `size` as `declaredSize`.
+- Each report zip held Items, Locations, Settings and Summary CSV files, as an item
+  report does, but its items files are named `Items_1-<date>.csv` (and `Items_2-…` in the
+  larger one), not `Items_N_*.csv`, so `parse items` refuses the zip ("not an item report
+  zip"). The readers never read an add's files by design.
+- Teams context, compared by item id: the `--teams-context` add listed every item of the
+  `--no-teams-context` add plus about 1.3% more, mostly Teams messages, some mail items and
+  one meeting; no item was only in the add without Teams context. So
+  `messageConversationExpansion` gives a review set the messages around Teams hits, as an
+  export's Teams context does (Derived from these two adds).
+- A build with only the comparison with Graph's `size` removed downloaded both add report
+  files in full: the `Content-Length` check, the zip central-directory check and the size
+  limits passed, and the files were published.

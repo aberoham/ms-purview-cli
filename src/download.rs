@@ -15,7 +15,10 @@
 //!   `.<name>.<random>.part` (mode 0600) while its SHA-256 is computed, and
 //!   is cut off past the known size, `max_unknown_size` when the size is
 //!   unknown, and `max_size` always. The length is then checked, the file
-//!   synced, and its zip central directory opened.
+//!   synced, and its zip central directory opened. An add to a review set's
+//!   files take `Content-Length` as their known size, or count as of
+//!   unknown size without one: the `size` Graph gives them is not their
+//!   length (`DownloadableFile::declared_size`).
 //! - Only then is it published: by a hard link, which fails if another
 //!   writer created the name meanwhile (`TargetAppeared`), or with
 //!   `--overwrite` by a rename. A failure before publication removes the
@@ -204,8 +207,17 @@ pub struct DownloadableFile {
     pub server_name: String,
     pub url: Url,
     pub origin: Origin,
-    /// `None` when Graph gave 0 or nothing.
+    /// The file's length as Graph gave it, which the download must match:
+    /// `None` when Graph gave 0 or nothing, and for an add to a review set,
+    /// whose `size` is not the file's length (`declared_size`).
     pub size: Option<u64>,
+    /// For an add to a review set, the `size` Graph gave, shown but never
+    /// compared: it was about the search estimate's indexed size, and the
+    /// file about 5% of it (Observed, PR 10.2). `None` for other actions.
+    pub declared_size: Option<u64>,
+    /// Whether the server's `Content-Length` is taken as the file's length,
+    /// whatever Graph gave: true for an add to a review set's files.
+    pub length_from_server: bool,
 }
 
 /// What a fetch wrote.
@@ -375,15 +387,23 @@ impl DownloadClient {
             // command that makes new files.
             return Err(PurviewError::DownloadBadRequest { rerun: None });
         }
-        if !status.is_success() {
+        // The tool never asks for a range, so only 200 is the whole file: a
+        // 206's Content-Length describes a part.
+        if status != StatusCode::OK {
             self.record(&current, Some((status, &headers, 0)), None, log);
             return Err(PurviewError::message(format!(
                 "the download service answered HTTP {}",
                 status.as_u16()
             )));
         }
-        let cap = limits.cap(file.size);
         let declared = response.content_length();
+        // An add's file takes Content-Length as its length, when the server
+        // gives one: the size Graph gave is not it (`declared_size`).
+        let cap = match (file.length_from_server, declared) {
+            (true, Some(length)) => length.min(limits.max_size),
+            (true, None) => limits.cap(None),
+            (false, _) => limits.cap(file.size),
+        };
         if let Some(length) = declared {
             if length > cap {
                 self.record(&current, Some((status, &headers, 0)), None, log);

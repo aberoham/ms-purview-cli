@@ -35,6 +35,9 @@ const FILE_PATH: &str = "/ediscovery/api/proxy/exportaedblobFileResult";
 const SET_NAME: &str = "Orders review set";
 const MARKER: &str = "[created-by:purview-cli]";
 const GIB: u64 = 1 << 30;
+/// The `size` Graph gives an add's file: far more than the file's length,
+/// as in field use, where the file was about 5% of it (Observed, PR 10.2).
+const DECLARED: u64 = 1 << 24;
 
 fn case_path(tail: &str) -> String {
     format!("{CASES}/{CASE}{tail}")
@@ -238,7 +241,9 @@ impl Setup {
         )
     }
 
-    /// A finished add by Alex, as sent with `--no-teams-context`.
+    /// A finished add by Alex, as sent with `--no-teams-context`: Graph
+    /// echoes `additionalDataOptions` as `"0"` and gives a `size` that is
+    /// not the file's length (Observed, PR 10.2).
     fn succeeded(&self) -> Value {
         json!({
             "@odata.type": "#microsoft.graph.security.ediscoveryAddToReviewSetOperation",
@@ -248,9 +253,9 @@ impl Setup {
             "createdDateTime": "2026-01-05T09:00:00Z",
             "createdBy": {"user": {"id": ALEX_OID, "displayName": "Alex Wilber"}},
             "itemsToInclude": "searchHits",
-            "additionalDataOptions": "",
+            "additionalDataOptions": "0",
             "reportFileMetadata": [
-                {"fileName": "add_report.zip", "size": report_file().len(), "downloadUrl": self.file_url()}
+                {"fileName": "add_report.zip", "size": DECLARED, "downloadUrl": self.file_url()}
             ],
         })
     }
@@ -486,6 +491,15 @@ async fn add_sends_nothing_before_approval_then_one_post_waits_and_downloads() {
     assert!(result["notes"].to_string().contains("Observed, PR 10.0"));
     assert_eq!(result["files"][0]["fileName"], "add_report.zip");
     assert_eq!(result["files"][0]["status"], "downloaded", "{result}");
+    // The body is far shorter than the size Graph gave, and is taken whole.
+    assert_eq!(result["files"][0]["size"], report_file().len(), "{result}");
+    assert_eq!(result["files"][0]["declaredSize"], DECLARED, "{result}");
+    assert!(
+        result["notes"]
+            .to_string()
+            .contains("it is not the file's length"),
+        "{result}"
+    );
     assert_eq!(setup.downloads().await.len(), 1);
 }
 
@@ -561,6 +575,30 @@ async fn the_teams_context_flags_are_required_and_sent_as_chosen() {
             "additionalDataOptions": "messageConversationExpansion",
         })
     );
+
+    // "0" is the empty set: an add sent with Teams context whose operation
+    // echoes it is not the add that was sent.
+    let setup = Setup::new().await;
+    let mut operation = setup.succeeded();
+    operation["additionalDataOptions"] = json!("0");
+    setup.ready_with(operation).await;
+    let run = setup.add(&["--json", "--yes", "--teams-context"]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "UnexpectedLocation");
+    assert!(message(&run).contains("itemsToInclude or additionalDataOptions"));
+}
+
+#[tokio::test]
+async fn an_add_echoing_no_options_in_any_observed_form_is_verified() {
+    for additional in [json!("0"), json!(""), json!("none"), Value::Null] {
+        let setup = Setup::new().await;
+        let mut operation = setup.succeeded();
+        operation["additionalDataOptions"] = additional.clone();
+        setup.ready_with(operation).await;
+        let run = setup.add(&["--json", "--yes"]).await;
+        assert_eq!(run.outcome.exit_code, 0, "{additional}: {}", run.stdout());
+        assert_eq!(run.json()["results"]["result"]["verified"], true);
+    }
 }
 
 #[tokio::test]
@@ -1364,7 +1402,8 @@ async fn an_adds_files_keep_their_local_path_under_an_untrusted_key() {
     assert!(local.contains("[UNTRUSTED:"), "{local}");
     let refused = &files[1];
     assert_eq!(refused["status"], "notDownloaded", "{files}");
-    assert_eq!(refused["size"], 77);
+    assert!(refused.get("size").is_none(), "{files}");
+    assert_eq!(refused["declaredSize"], 77);
     assert!(refused["fileName"]
         .as_str()
         .unwrap()
@@ -1591,12 +1630,148 @@ async fn download_of_an_add_keeps_the_local_path_under_an_untrusted_key() {
         run.stdout(),
         run.stderr()
     );
-    let file = &run.json()["results"][0];
+    let document = run.json();
+    let file = &document["results"][0];
     assert!(file.get("path").is_none(), "{file}");
     assert!(
         file["localPath"].as_str().unwrap().contains("[UNTRUSTED:"),
         "{file}"
     );
+    // The body is far shorter than the size Graph gave, and is taken whole:
+    // the file's length is Content-Length's.
+    assert_eq!(file["size"], report_file().len(), "{file}");
+    assert_eq!(file["declaredSize"], DECLARED, "{file}");
+    assert_eq!(file["status"], "downloaded", "{file}");
+    assert!(
+        document["notes"]
+            .to_string()
+            .contains("not the file's length"),
+        "{document}"
+    );
+}
+/// A server that answers every request with `head` and then `body`, then
+/// closes.
+async fn raw_server(head: &'static [u8], body: Vec<u8>) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer).await;
+            let _ = stream.write_all(head).await;
+            let _ = stream.write_all(&body).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    address
+}
+
+/// `download` of the add's one file from `address`, with `limits` in
+/// `config.json` when given.
+async fn download_add_from(address: SocketAddr, limits: Option<Value>) -> (Setup, Run) {
+    let setup = Setup::new().await;
+    let mut operation = setup.succeeded();
+    operation["reportFileMetadata"][0]["downloadUrl"] =
+        json!(format!("http://{ALPHA}:{}/x", address.port()));
+    setup.get(&operation_path(), operation).await;
+    if let Some(limits) = limits {
+        download_limits(&setup, limits);
+    }
+    let run = setup
+        .harness
+        .run_with(&["--json", "download", CASE, OP], |env, _| {
+            setup.configure(env);
+            env.download_resolve = vec![(ALPHA.to_owned(), address)];
+        })
+        .await;
+    (setup, run)
+}
+
+#[tokio::test]
+async fn download_of_an_add_still_refuses_a_body_shorter_than_content_length() {
+    let address = raw_server(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n",
+        b"0123456789".to_vec(),
+    )
+    .await;
+    let (setup, run) = download_add_from(address, None).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert!(
+        message(&run).contains("cut off before it ended"),
+        "{}",
+        message(&run)
+    );
+    assert!(!setup
+        .data_root()
+        .join("cases")
+        .join(CASE)
+        .join(OP)
+        .join("add_report.zip")
+        .exists());
+}
+
+#[tokio::test]
+async fn download_of_an_add_with_no_content_length_obeys_the_unknown_size_limit() {
+    let mut body = Vec::new();
+    for _ in 0..4 {
+        body.extend_from_slice(b"400\r\n");
+        body.extend_from_slice(&[b'x'; 1024]);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"0\r\n\r\n");
+    let address = raw_server(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+        body,
+    )
+    .await;
+    // Graph's size would allow the body; the limit for a file of unknown
+    // size does not.
+    let (_setup, run) = download_add_from(address, Some(json!({"max_unknown_size": "1KiB"}))).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert!(
+        message(&run).contains("1024-byte limit"),
+        "{}",
+        message(&run)
+    );
+}
+
+/// Writes `download` limits into `config.json`.
+fn download_limits(setup: &Setup, limits: Value) {
+    let path = setup.harness.config_dir().join("config.json");
+    let mut config = setup.harness.config();
+    config["download"] = limits;
+    std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn download_of_an_add_takes_content_length_as_its_length() {
+    // The limit for a file of unknown size does not apply: Content-Length
+    // gives the length. `max_size` still does.
+    for (limits, exit_code) in [
+        (json!({"max_unknown_size": "16B"}), 0),
+        (json!({"max_size": "16B"}), 1),
+    ] {
+        let setup = Setup::new().await;
+        setup.get(&operation_path(), setup.succeeded()).await;
+        setup.serve_file().await;
+        download_limits(&setup, limits.clone());
+        let run = setup
+            .harness
+            .run_with(&["--json", "download", CASE, OP], |env, _| {
+                setup.configure(env)
+            })
+            .await;
+        assert_eq!(
+            run.outcome.exit_code,
+            exit_code,
+            "{limits}: {}",
+            run.stdout()
+        );
+        if exit_code == 1 {
+            assert!(message(&run).contains("16-byte limit"), "{}", message(&run));
+        }
+    }
 }
 
 #[tokio::test]
@@ -1630,4 +1805,60 @@ async fn an_account_with_no_object_id_sends_no_add() {
         assert!(text.contains("purview auth login"), "{text}");
     }
     assert!(setup.posts().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_adds_file_takes_content_length_when_graph_gives_no_size() {
+    // With `size` 0 or missing, the length still comes from Content-Length,
+    // not from the limit for a file of unknown size.
+    for size in [Some(json!(0)), None] {
+        let setup = Setup::new().await;
+        let mut operation = setup.succeeded();
+        match &size {
+            Some(size) => operation["reportFileMetadata"][0]["size"] = size.clone(),
+            None => {
+                operation["reportFileMetadata"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("size");
+            }
+        }
+        setup.get(&operation_path(), operation).await;
+        setup.serve_file().await;
+        download_limits(&setup, json!({"max_unknown_size": "16B"}));
+        let run = setup
+            .harness
+            .run_with(&["--json", "download", CASE, OP], |env, _| {
+                setup.configure(env)
+            })
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{size:?}: {}", run.stdout());
+        let file = &run.json()["results"][0];
+        assert_eq!(file["size"], report_file().len(), "{file}");
+        assert!(file.get("declaredSize").is_none(), "{file}");
+    }
+}
+
+#[tokio::test]
+async fn an_unrecorded_file_is_never_recovered_as_an_adds() {
+    let setup = Setup::new().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    setup.serve_file().await;
+    let download = || {
+        setup
+            .harness
+            .run_with(&["--json", "download", CASE, OP], |env, _| {
+                setup.configure(env)
+            })
+    };
+    let first = download().await;
+    assert_eq!(first.outcome.exit_code, 0, "{}", first.stdout());
+    // With the manifest lost, the zip on disk passes every local check, but
+    // only the server gives an add's file's length.
+    let dir = setup.data_root().join("cases").join(CASE).join(OP);
+    std::fs::remove_file(dir.join("manifest.json")).unwrap();
+    let run = download().await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "TargetExists");
+    assert_eq!(setup.downloads().await.len(), 1);
 }

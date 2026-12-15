@@ -1766,6 +1766,9 @@ impl ActionRun {
                     "status": done.status(),
                 });
                 entry[path_key] = json!(done.path.to_string_lossy());
+                if let Some(declared) = done.declared_size {
+                    entry["declaredSize"] = json!(declared);
+                }
                 files.push(entry);
                 let Some(evidence_of) = self.evidence_of else {
                     continue;
@@ -1811,9 +1814,11 @@ impl ActionRun {
                     if name.is_some_and(|name| fetched_names.contains(&name)) {
                         continue;
                     }
+                    // Graph's `size` for an add's file is not its length
+                    // (Observed, PR 10.2), so it is named for what it is.
                     files.push(json!({
                         "fileName": name,
-                        "size": file.size,
+                        "declaredSize": file.size,
                         "status": "notDownloaded",
                     }));
                 }

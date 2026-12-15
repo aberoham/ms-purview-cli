@@ -2688,8 +2688,8 @@ preserved between the two holds, and promises no unbroken protection.
 `review-set list` and `review-set get` are built (PR 10.1), read-only, as their subsections
 below describe; `--review-set-id`, the `<review-set>` resolution, `ReviewSetId` and the
 three read routes are built with them. `review-set create` and `review-set add` are built
-(PR 10.2), with the write rules here that apply to them; their live acceptance check has
-not run. `review-set export`, saved queries and tags, and the write rules for them are
+(PR 10.2), with the write rules here that apply to them; their live acceptance check ran
+in field use (section 11, PR 10.2). `review-set export`, saved queries and tags, and the write rules for them are
 designed, not built. This
 is the design for phase 10 (section 11), which replaces section
 1's non-goal for review sets (issue #62); analytics stay a non-goal. In field use of
@@ -2807,11 +2807,11 @@ wording route-specific, since today's speaks of a source.
 `--include-partially-indexed`), and `additionalDataOptions` set to
 `messageConversationExpansion` under `--teams-context` and left out under
 `--no-teams-context`. That the search is sent as an object holding its `id` follows the
-parameter's type (Docs); the exact shape, and that `messageConversationExpansion` is the
-review set's form of an export's Teams context, are Assumptions that PR 10.0 did not
-settle (`docs/api-notes.md` records no `search` body shape, and its one add with
-`messageConversationExpansion` also sent `linkedFiles` and failed); PR 10.2's acceptance
-check settles them.
+parameter's type (Docs), and Graph accepted that body, with and without
+`messageConversationExpansion` (Observed, PR 10.2). `messageConversationExpansion` is the
+review set's form of an export's Teams context: an add of one search with it listed every
+item of the add without it, plus about 1.3% more, mostly Teams messages (Observed, PR
+10.2; `docs/api-notes.md`).
 
 - **Flags.** As for `report` (section 3.5, PR 2.4): `--allow-generic` and `--allow-large`
   share one `--reason`, which either override needs and which needs one of them;
@@ -2872,11 +2872,11 @@ check settles them.
   - have a `createdDateTime` no earlier than five minutes before the end of the recheck,
     the window `started_since` uses;
   - echo the `itemsToInclude` and `additionalDataOptions` sent, each compared as a set of
-    the comma-separated values. A property absent, `null`, empty or `none` counts as the
-    empty set, on either side, so an add under `--no-teams-context`, which sends no
-    `additionalDataOptions`, is not refused when Graph echoes `none` (as `exportReport`
-    echoed `additionalOptions: none`, Observed, PR 2.5; what an add echoes is for PR
-    10.2's acceptance check);
+    the comma-separated values. A property absent, `null`, empty, `none` or `0` counts as
+    the empty set, on either side: an add sent with no `additionalDataOptions` echoed
+    `"0"`, a string (Observed, PR 10.2), and `exportReport` echoed `additionalOptions:
+    none` (Observed, PR 2.5). An add sent with `messageConversationExpansion` echoed it,
+    and `itemsToInclude` echoed `searchHits` (Observed, PR 10.2);
   - and, when it carries a `reviewSet` or `search` with an id, carry the ids sent. A
     relationship that is `null` or absent is not a mismatch.
 
@@ -2893,12 +2893,21 @@ check settles them.
   (`is_content_part`); for any other action and detail pair, nothing, as today. A file is
   downloaded only through `DownloadClient` under section 4.7's host rule. An add's report
   file was named on a host that matches that rule (Observed, PR 10.0), so it is
-  downloaded; a file on any other host is listed by name and size only. Whether that file
-  is a zip, which every download is checked to be, is not recorded (Assumption); PR
-  10.2's acceptance check downloads one, and if it is not a zip the design lists it by
-  name and size only and is revised before release.
-  `collection` stays `unchecked` until PR 10.0 shows which file and layout give it; no
-  existing report parser is applied to these files by assumption. `operation get --check`
+  downloaded; a file on any other host is listed by `fileName` and `declaredSize` only.
+  An add's `size` is not its file's length: in field use the file was about 5% of it,
+  and the `size` about the search estimate's indexed size (about 1.0 times without Teams
+  context, 1.07 times with it) (Observed, PR 10.2), so it is most likely the size of what
+  was added (Derived). So an add's file takes `Content-Length` as its length (section
+  4.7), and each file in the result carries Graph's figure as `declaredSize`, with a note
+  that it is not the file's length; every other action's files are still compared with
+  the `size` Graph gives. The add's report file was a zip by name
+  (`Reports-…-AddToReview-….zip`, Observed, PR 10.2), and held Items, Locations, Settings
+  and Summary files as an item report does, but its items files are named
+  `Items_1-<date>.csv` (and `Items_2-…`), not `Items_N_*.csv`, so `parse items` refuses
+  it (Observed, PR 10.2). Without the comparison with Graph's `size`, the tool's download
+  of both add report files passed the `Content-Length` check, the zip central-directory
+  check and the size limits (Observed, PR 10.2). `collection` stays `unchecked`; no report parser is applied to these
+  files. `operation get --check`
   uses the same rule, and `manifest.json` records the files with the operation's action,
   so that `parse`, `case record` and the PR 4.1 report lookup, whose rule names only
   `estimate`, `report` and `export`, never take one as a search's report.
@@ -2938,7 +2947,9 @@ check settles them.
   `operation get --check` on an `addToReviewSet` operation shows its `reviewSet` and
   `search` ids when Graph gives them, else `null` with `relationships: "unread"`, and
   downloads the evidence files only after the action and detail agree; it never refuses
-  an operation for an unreadable relationship. `--check` knows only the operation id, so
+  an operation for an unreadable relationship. The `reviewSetId` and `searchId` keys it
+  adds are the tool's own: Graph's answer for an add carries no keys of those names, nor
+  `collection` (Observed, PR 10.2, from a trace). `--check` knows only the operation id, so
   it checks the action and detail alone; it does not know the recheck's time, the
   options or output name sent, or the ids sent. After the second stage the operator
   makes those checks: the operation id is the one the submitted result names (from the
@@ -3461,8 +3472,11 @@ the bytes the service sent.
 4. Stream into it, computing SHA-256. Abort when the byte count passes the known `size`, or,
    when `size` is unknown, passes `download.max_unknown_size` (default 1 GiB; estimate report
    files had `size: 0`, Observed, and were well under a megabyte). Every download also obeys
-   `download.max_size` (default 64 GiB).
-5. Check the length against `size` when known, or against `Content-Length` when present.
+   `download.max_size` (default 64 GiB). An add to a review set's `size` is not its file's
+   length (Observed, PR 10.2; section 3.5, "Review-set commands"), so its file's known size
+   is `Content-Length`, or, without one, it counts as of unknown size; the `size` Graph
+   gave is reported as `declaredSize`.
+5. Check the length against `size` when known, and against `Content-Length` when present.
 6. Run `sync_all` (on a blocking thread).
 7. Open the zip's central directory from the temporary file. Every file the service offers
    is a zip (Observed), so a file that is not one is refused.
@@ -3497,7 +3511,12 @@ the bytes the service sent.
 - **Recovery:** the next `download` or `--check` in that directory finds, under the local
   names of the operation's files, files that have no manifest entry. It verifies each one (size when known, central directory, SHA-256) and adds
   an entry marked `recovered: true`. A file that fails verification is left in place and
-  reported, and is never overwritten without `--overwrite`.
+  reported, and is never overwritten without `--overwrite`. A file over
+  `download.max_size` is never recovered, nor an add to a review set's file: only the
+  server gives its length, so any zip of the same name would pass the local checks.
+- **Status.** Only `200` is a whole file. The tool never asks for a range, so any other
+  success, a `206 Partial Content` included, whose `Content-Length` describes a part, is
+  refused.
 
 #### 4.7.1 File names
 
@@ -7407,8 +7426,31 @@ only.
   canary after PR 10.0.
 
 **PR 10.2: `review-set create` and `review-set add`.** Built: both commands, the two routes
-and the tests below; its live acceptance check has not run, so the Assumptions it names
-stay open.
+and the tests below. Its live acceptance check ran in field use of the tool built from
+`main`, on one consenting mailbox, and is complete apart from closing its case
+(`docs/api-notes.md`, "PR 10.2: two adds to a review set"). It settled:
+- the `search` body shape: `{"search": {"id": …}, "itemsToInclude": "searchHits"}`, with
+  and without `additionalDataOptions`, was accepted with `202` and a `Location` that
+  passed section 4.4's rule (Observed);
+- the operation read: the canonical route built from the header read the operation,
+  and each add reached `succeeded` (Observed);
+- the echo: with no `additionalDataOptions` sent, Graph echoed `"0"`, a string, which the
+  operation check refused until it was made the empty set; with
+  `messageConversationExpansion` sent it echoed that; `itemsToInclude` echoed
+  `searchHits` (Observed);
+- `messageConversationExpansion` alone succeeded (Observed);
+- the report file: one per add, a zip by name (`Reports-…-AddToReview-….zip`), whose
+  `size` in `reportFileMetadata` is not its length but about the search estimate's
+  indexed size; the file was about 5% of it (Observed). The download that compared the
+  two failed, so an add's file now takes `Content-Length` as its length;
+- Teams context: the `--teams-context` add listed every item of the `--no-teams-context`
+  add of the same search plus about 1.3% more, mostly Teams messages, some mail and one
+  meeting, and none only in the add without it (Observed, by item id). So
+  `messageConversationExpansion` gives Teams context, and `--teams-context` stays.
+
+Open: an add's items files are named `Items_1-<date>.csv`, not `Items_N_*.csv`, so
+`parse items` refuses its report (Observed); the readers never read an add's files by
+design, and no PR is assigned to read them.
 - Scope: `WriteRoute::CreateReviewSet` and `AddToReviewSet`, their typed plans,
   `WriteRoute` losing `Copy` and `ALL` becoming `all()` (`ReviewSetId` holds a `String`,
   as `HoldId` does) and `decide`'s prompt text made a parameter of the plan, each only if
@@ -7439,7 +7481,10 @@ stay open.
   `WriteOutcomeUnknown` with its fixed reason, with no canary in stdout or stderr;
   Ctrl-C during
   `--after-running` reporting nothing sent, Ctrl-C during the download reporting a verified
-  operation with `operation get --check`, and `operation get --check` on an
+  operation with `operation get --check`, an echoed `additionalDataOptions` of `"0"`
+  accepted without Teams context and refused with it, an add's file whose body is
+  shorter than its `size` downloaded with `declaredSize` while an export part or
+  estimate file with the same mismatch is refused, and `operation get --check` on an
   add showing its `reviewSet` and `search` ids when Graph gives them and `null` with
   `relationships: "unread"` when it does not; a duplicate
   operation blocking the plan; an unusable `Location`, one on another host included,
@@ -7457,9 +7502,8 @@ stay open.
   required; `parse` and `case record` never reading an add's file as a search's report.
 - Gate: PR 10.0 had to show, for an add, a `202` whose `Location` header passes section
   4.4's rule, and a read of the operation. Both were observed (`docs/api-notes.md`, "PR
-  10.0 (partial)"); the notes do not record the route of that read, and that it was the
-  canonical route built from the header is an Assumption that the acceptance check
-  confirms. PR 10.0 also found the operation's `reviewSet` and `search` unreadable in
+  10.0 (partial)"); the notes did not record the route of that read, and the acceptance
+  check showed it was the canonical route built from the header (Observed, PR 10.2). PR 10.0 also found the operation's `reviewSet` and `search` unreadable in
   every way tried, and the maintainer chose the weaker operation check of section 3.5 on
   15 December 2026 (section 12.6, question 8), and settled questions 1 to 4 and 6 of
   section 12.6 as designed the same day. So PR 10.2 can be built now.
@@ -7833,8 +7877,8 @@ open, and is settled before PR 10.3.
 3. `itemsToInclude` is `searchHits` unless `--include-partially-indexed` is given. Is that
    the right default for a review set?
    Settled (maintainer, 15 December 2026): as designed.
-4. `--teams-context` maps to `messageConversationExpansion` (Assumption until PR 10.2's
-   acceptance check). Is
+4. `--teams-context` maps to `messageConversationExpansion` (Observed to add Teams context
+   in PR 10.2's acceptance check). Is
    the required choice between the two flags right for review sets, as it is for `report`?
    Settled (maintainer, 15 December 2026): as designed. One of the two flags is required.
 5. `review-set export` downloads only its summary and load files until PR 10.0 shows the

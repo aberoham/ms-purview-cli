@@ -20,7 +20,7 @@ and the query flags), `hold source add` (with `--hold-id` and `--person`), `hold
 `--review-set-id` and the Teams context choice),
 `case close`, `search create` (with `--person`, `--team`, `--with-onedrive` and
 `--site`), `search source add`, `estimate`, `report`, `export create` (with
-`--format msg|pst`), `export index`, `export read`,
+`--format msg|pst`, `--include-partially-indexed` and `--advanced-indexing`), `export index`, `export read`,
 `export attachment`, `export document`,
 `operation list` and
 `operation get` (with
@@ -53,7 +53,8 @@ list, create, add a search, export) are such designs, written for review.
 PR 8.1 (`hold list` and `hold get`, read-only), PR 8.2's mailbox part
 (`hold create` and `hold source add` with `--person`, with or without a
 query), PR 8.3 (`hold release`), PR 9.1 (`export create --format`, in
-report-only mode), PR 10.1 (`review-set list` and `review-set get`,
+report-only mode), PR 9.8 (`export create --include-partially-indexed`
+and `--advanced-indexing`, pending its live check), PR 10.1 (`review-set list` and `review-set get`,
 read-only) and PR 10.2 (`review-set create` and `review-set add`, with
 its live acceptance check) are
 built; PR 8.2's
@@ -519,6 +520,39 @@ run with `python3`.
   with it before sign-in; `export_size` puts
   `size` in the result (the estimate's size, the factor, and once every
   items part is downloaded their total and its ratio to the estimate).
+  `--include-partially-indexed` (`ReportFlags::partially_indexed`, a
+  `model::requests::PartiallyIndexed`, with `--advanced-indexing`, which
+  Clap's `requires` refuses alone) sends `ExportOptions`' criteria
+  `searchHits,partiallyIndexed` and, with advanced indexing, appends
+  `advancedIndexing` to `additionalOptions`; without them the body is byte
+  for byte as before. `unindexed()` makes `latest_estimate` add
+  `unindexedItemsSize` in `plan` and `recheck`, as `review-set add` does;
+  the plan adds a preflight line with the criteria, options and location,
+  `PARTIALLY_INDEXED_WARNING` and, when the default item limit applies,
+  `LOW_DEFAULT_WARNING`; and `ActionRun::export_echo`
+  (`action::ExportEcho::check`, run only on an operation that succeeded
+  in full or in part) makes `after_send` refuse with
+  `UnexpectedLocation`, before any download, an operation whose
+  `exportCriteria` or `exportLocation` is not the set sent
+  (`Echo::Refused`; `wire::option_set` keeps every member of a list, `none`
+  and `0` included; only a whole value `none`, `0` or empty is the empty
+  set). Its `additionalOptions` is `Verified` as sent, or with its one
+  value Graph hides without `Prefer: include-unknown-enum-members`
+  (`includeReport`) read back as `unknownFutureValue` or left out (Derived
+  from the Docs and the fixture `operation-exportresult-succeeded.json`);
+  `Unverified` when that sentinel replaces, or both are left out of, two
+  such values
+  (`--advanced-indexing`, which `ADVANCED_INDEXING_WARNING` warns of); else
+  `OptionsMismatch`. The last two, and an echo not checked because the
+  export did not succeed (`OPTIONS_NOT_CHECKED`), set the gate to
+  `ItemsGate::options_unconfirmed` (report part only, other parts give
+  `ItemsNotDownloaded`; under `--no-download`, the last two still give it
+  when the export lists parts beyond the report), and the result's
+  `optionsEcho` says which.
+  `ExportEcho::sent` goes into the `--no-wait` result and, through
+  `ActionRun::stopped_after`, the stopped documents; `operation get` adds
+  `optionsEcho` (`read` or `unverified`, `action::recorded_echo`) to an
+  export whose criteria include `partiallyIndexed`.
   `commands/parse.rs` is `parse locations|failures|coverage|
   summary|items|profile`, local (`coverage` reads several estimates of one
   query through `report::estimate::coverage`, where only a row with the status `Succeeded`, in a run whose collection
@@ -1137,7 +1171,10 @@ check whether the other repository needs the same fix.
   record), and the three source lists that `search get` adds under Graph's
   navigation property names, replacing any list Graph sent inline, when
   the list reached its last page; otherwise the key is removed.
-  `review-set get` adds `queries` by the same rule. `hold list` gives
+  `review-set get` adds `queries` by the same rule. `operation get` on an
+  export whose `exportCriteria` includes `partiallyIndexed` adds
+  `optionsEcho` (`read`, or `unverified` when `additionalOptions` holds
+  `unknownFutureValue` or is not a string). `hold list` gives
   each hold's record as its read by id returned it; an entry it could not
   read is the list's, without `status`, `contentQuery` and `isEnabled`
   (the list answer leaves the first two `null` and empty, Observed), with `readError`

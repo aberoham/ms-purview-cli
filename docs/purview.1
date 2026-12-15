@@ -224,6 +224,7 @@
 .Op Fl -max-items Ar N
 .Op Fl -max-size Ar SIZE
 .Op Fl -format Cm msg | pst
+.Op Fl -include-partially-indexed Op Fl -advanced-indexing
 .Ar CASE Ar SEARCH
 .Nm
 .Cm export index
@@ -2074,6 +2075,85 @@ Refused with
 .Fl -max-items
 or
 .Fl -max-size .
+.It Fl -include-partially-indexed
+Send
+.Li exportCriteria: searchHits,partiallyIndexed
+in place of
+.Li searchHits ;
+the size compared adds the estimate's
+.Li unindexedItemsSize ,
+and an estimate without it fails with
+.Li VolumeUnchecked
+unless
+.Fl -allow-large .
+The plan shows the criteria, the
+.Li additionalOptions
+and the
+.Li exportLocation ,
+and warns that what partially indexed items add to the report rows is not
+checked.
+The default item limit counts the estimate's indexed items only, so it may be
+low;
+.Fl -max-items
+replaces it.
+After an export that succeeded, its operation must echo the
+.Li exportCriteria
+and
+.Li exportLocation
+sent, each compared as a set that keeps every member, or the command exits 1
+with
+.Li UnexpectedLocation
+and downloads nothing.
+Its
+.Li additionalOptions
+is
+.Li verified
+as sent, or with
+.Li includeReport
+alone read back as
+.Li unknownFutureValue
+or left out;
+.Li unverified
+when that value replaces, or both are left out of,
+.Li includeReport
+and
+.Li advancedIndexing ;
+else
+.Li mismatch .
+The last two download the report part only and exit 4 with
+.Li ItemsNotDownloaded
+and the
+.Cm download
+command, also under
+.Fl -no-download
+when there are parts beyond the report.
+An export that did not succeed is not checked, keeps its own failure, and
+downloads its report part only.
+The result's
+.Li optionsEcho
+gives which.
+A
+.Fl -no-wait
+or stopped run's document carries what was sent under
+.Li sent ,
+and
+.Cm operation get
+on such an export adds
+.Li optionsEcho
+.Pq Li read No or Li unverified ,
+.Dq Options echo
+in human output
+from the record alone.
+.It Fl -advanced-indexing
+Add
+.Li advancedIndexing
+to the
+.Li additionalOptions
+sent.
+Graph may not show it when the export is read back, so the items parts may not
+be downloaded automatically; the plan warns of this.
+Requires
+.Fl -include-partially-indexed .
 .El
 .It Cm export index Ar ITEMS_ZIP ...
 Local command.

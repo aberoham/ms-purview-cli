@@ -1308,6 +1308,7 @@ impl WriteCommand for ReviewSetAdd {
             action: ADD_ACTION,
             evidence_of: None,
             add: Some(check.clone()),
+            export_echo: None,
             list_hint: "",
             no_wait: self.flags.no_wait,
             no_download: self.flags.no_download,
@@ -1494,6 +1495,16 @@ mod tests {
             Some(&json!("searchHits,partiallyIndexed")),
             Some(&json!("messageConversationExpansion,linkedFiles"))
         ));
+        // `none` or `0` inside a list is a value of its own, not nothing.
+        assert!(!on.echoed(
+            Some(&json!("searchHits,partiallyIndexed")),
+            Some(&json!("messageConversationExpansion,none"))
+        ));
+        assert!(!on.echoed(
+            Some(&json!("searchHits,partiallyIndexed,0")),
+            Some(&json!("messageConversationExpansion"))
+        ));
+        assert!(!off.echoed(Some(&json!("searchHits,")), None));
     }
 
     #[test]

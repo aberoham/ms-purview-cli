@@ -935,7 +935,8 @@ Settled in PR 3.2:
 Required: exactly one of `--teams-context` and `--no-teams-context` (section 6.6).
 Further flags: `--name`, `--no-download`, `--strict`, `--max-items N`, `--max-size SIZE`,
 `--format msg|pst` (built in PR 9.1; `--max-items` and `--max-size` are refused with
-`pst`).
+`pst`), `--include-partially-indexed` and `--advanced-indexing` (built in PR 9.8, pending
+its live check; partially indexed items, below).
 
 Body: `exportCriteria: searchHits`, `exportLocation: responsiveLocations`,
 `exportFormat: msg` (or `pst` with `--format pst`), `additionalOptions:
@@ -944,7 +945,9 @@ teamsAndYammerConversations,includeReport`
 includeReport`, asking for the hits without the messages around them. Graph accepted it,
 and the export's report held about one row per estimated item (Observed, in field use of
 v0.7.1), so the flag is no longer experimental. `msg` is the default, and `pst` is offered
-in report-only mode (PST export, below). There is no `--no-report`: the report part of the package carries the metadata that
+in report-only mode (PST export, below). `--include-partially-indexed` sends
+`exportCriteria: searchHits,partiallyIndexed`, and `--advanced-indexing` appends
+`advancedIndexing` to `additionalOptions` (partially indexed items, below). There is no `--no-report`: the report part of the package carries the metadata that
 `export index` and `export read` join on.
 
 `exportFileMetadata` lists two files (Observed):
@@ -1028,7 +1031,7 @@ Settled in the export-unique-and-size PR (#79, #15):
   cannot let a size pass. The scaled size is compared with the limit without saturating. The
   recheck after approval uses the same factor. The tool never asks
   for cloud attachments (`additionalOptions` is `teamsAndYammerConversations,includeReport`
-  or `includeReport` for an export, `teamsAndYammerConversations` or nothing for a report),
+  or `includeReport` for an export, with `,advancedIndexing` under `--advanced-indexing`, `teamsAndYammerConversations` or nothing for a report),
   so there is no factor for them.
 - An export's result has `size`: `estimatedSize` (the plan's estimate, `null` when it had
   none), `estimatePartial`, `sizeFactor`, `scaledEstimate`, `downloadedSize` and `ratio`.
@@ -1183,8 +1186,9 @@ made by the tool, and the rule that lifts report-only mode is still designed.
   The zip refusals read only entry names; the report refusal of `export index` and `export
   read` reads the report's `Target path` column (`export/index.rs`), as today.
 - **Out of scope here.** `--include-partially-indexed` and `--advanced-indexing` (issue #60)
-  are a separate item, since what partially indexed items add to a report's rows is not
-  observed. Further `additionalOptions` values come only as each is observed.
+  are a separate item, PR 9.8 (partially indexed items, below), built pending its live
+  check, since what partially indexed items add to a report's rows is not observed.
+  Further `additionalOptions` values come only as each is observed.
 
 Settled in PR 9.1:
 - Without `--format`, or with `--format msg`, the body, the plan and its digest are as
@@ -1201,6 +1205,86 @@ Settled in PR 9.1:
   opens the zip through `export::index::Parts` and refuses a PST export's part, both before
   it reads an entry. A `manifest.json` beside the zip that cannot be read is a warning on
   stderr, as in `export index`.
+
+Partially indexed items (issue #60, PR 9.8; built, pending its live check). Nothing below
+is Observed for an export made by the tool.
+
+- **Graph (Docs, "ediscoverySearch: exportResult").** `exportCriteria` takes `searchHits`
+  and `partiallyIndexed`, sent together as `searchHits,partiallyIndexed`; `advancedIndexing`
+  in `additionalOptions` needs `partiallyIndexed`. An add to a review set with
+  `itemsToInclude: searchHits,partiallyIndexed` succeeded (Observed, PR 10.0); that an
+  export takes the same two-valued string is Derived from it and the Docs.
+- **Flags.** `--include-partially-indexed` sends `exportCriteria:
+  searchHits,partiallyIndexed` in place of `searchHits`. `--advanced-indexing` appends
+  `advancedIndexing` to `additionalOptions` (`teamsAndYammerConversations,includeReport,
+  advancedIndexing` or `includeReport,advancedIndexing`) and is valid only with
+  `--include-partially-indexed`: alone it is Clap's error (`CommandFailed`, exit 1) before
+  sign-in. Both work with `--format msg` and `--format pst`. One type,
+  `model::requests::ExportOptions`, makes both values (section 7.5), so `advancedIndexing`
+  cannot be sent without `partiallyIndexed`. Without the flags the body, its bytes and the
+  plan's digest are as before.
+- **Size.** With the flag, the size compared with `volume.max_export_size` is the latest
+  estimate's `indexedItemsSize` plus `unindexedItemsSize`, both properties of an estimate
+  (Docs), scaled by the Teams context factor as before, as `review-set add
+  --include-partially-indexed` does (`report::latest_estimate` with `unindexed`). An
+  estimate without `unindexedItemsSize` cannot be compared (`VolumeUnchecked`, unless
+  `--allow-large`). The recheck after approval reads the estimate by the same rule, and
+  another size than the plan's is `SearchChanged`. `result.size.estimatedSize` is that sum,
+  and the stderr line after the download calls it the estimate's "indexed and partially
+  indexed size".
+- **Item limit.** The default item limit is still `volume.export_items_per_estimated_item`
+  times `indexedItemCount`, which does not count partially indexed items, so it may be low
+  (Derived). When that default applies (the run downloads, no `--max-items`, not
+  `--format pst`), the plan warns so and names `--max-items`, which replaces it.
+- **Plan.** A preflight line gives `exportCriteria`, `additionalOptions` and
+  `exportLocation` as sent, and says the size compared is `indexedItemsSize` plus
+  `unindexedItemsSize`. A fixed warning says that what partially indexed items add to the
+  report's rows and the items parts, with advanced indexing on or off, is Not checked. The
+  export warning names the indexed item count and the size with partially indexed items.
+- **After the export.** When the operation succeeded, in full or in part, and before any
+  file is fetched, it must echo what was sent (`action::ExportEcho`), each value a string
+  compared as a set through `wire::option_set`, which keeps every member of a list
+  (`none`, `0` and an empty member included), so `searchHits,partiallyIndexed,none` is not
+  the criteria sent. An export with any other status (failed, `submissionFailed`, or one
+  the tool does not know) is not checked: it keeps its own failure and exit 4, and
+  downloads its report part only, since its options were not checked.
+  - Another `exportCriteria` or `exportLocation`, or one absent or not a string, is not
+    the export sent: `UnexpectedLocation`, exit 1, nothing downloaded.
+  - Values from `htmlTranscripts` on, `includeReport` and `advancedIndexing` among them,
+    are returned only with `Prefer: include-unknown-enum-members` (Docs), which the tool
+    does not send; its effect on this route is not observed. So `additionalOptions` is
+    `verified` when it is the set sent, or that set with its one such value
+    (`includeReport`, always sent) replaced by `unknownFutureValue` or left out, which can
+    stand for nothing else. The hand-written fixture `operation-exportresult-succeeded.json`
+    echoes `teamsAndYammerConversations` without `includeReport`, so both shapes are
+    accepted (Derived from the fixture and the Docs; neither checked live).
+  - Under `--advanced-indexing` two such values are sent, and one `unknownFutureValue` in
+    their place, or both left out, cannot show whether both were applied: `unverified`.
+    Any other `additionalOptions`, one of the two left out among them, is `mismatch`.
+  - An `unverified` or `mismatch` export downloads its report part only, through the gate
+    `ItemsGate::options_unconfirmed`, and when it lists other parts exits 4 with
+    `ItemsNotDownloaded`, whose message gives the reason and `purview download <case>
+    <op>`. The plan under `--advanced-indexing` warns that this may happen.
+  - Under `--no-download` nothing is fetched, but an `unverified` or `mismatch` export that
+    lists parts beyond the report still exits 4 with `ItemsNotDownloaded`, whose message
+    says its items were not checked against the options sent.
+  - The result's `optionsEcho` is `verified`, `unverified` or `mismatch`. An export without
+    the flag is not held to its echo, as before, and has no `optionsEcho`.
+- **Stopped and resumed.** `--no-wait`, the wait deadline and Ctrl-C end before the check;
+  their documents carry `sent` (`exportCriteria`, `exportLocation`, `additionalOptions`), or
+  a `Sent:` line on stderr in human output. `operation get` (and `--check`) on an export
+  whose `exportCriteria` includes `partiallyIndexed` adds `optionsEcho` from the record
+  alone, with nothing to compare it with (an `Options echo` line in human output, where a
+  non-string `additionalOptions` shows as `(unreadable)`): `unverified` when
+  `additionalOptions` holds `unknownFutureValue` or is not a string, else `read` (the criteria, location and options
+  are Graph's own, in the record). `download` is the operator's explicit command and checks
+  nothing.
+- **Live check (PR 9.8, not done).** On a small named search over a consenting mailbox
+  whose estimate has partially indexed items: whether Graph accepts the body with and
+  without `advancedIndexing`; what the finished operation echoes for `exportCriteria` and
+  `additionalOptions`, without the `Prefer` header; what partially indexed items add to the
+  report's rows and the items parts, with advanced indexing on and off; and whether the
+  default item limit stops the items download. Until then the plan's warning stands.
 
 #### `purview operation list <case>` (read)
 
@@ -2891,8 +2975,11 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   - have a `createdDateTime` no earlier than five minutes before the end of the recheck,
     the window `started_since` uses;
   - echo the `itemsToInclude` and `additionalDataOptions` sent, each compared as a set of
-    the comma-separated values. A property absent, `null`, empty, `none` or `0` counts as
-    the empty set, on either side: an add sent with no `additionalDataOptions` echoed
+    the comma-separated values. A property absent or `null`, or a whole value that is
+    empty, `none` or `0`, counts as the empty set, on either side; inside a list every
+    member counts, so `messageConversationExpansion,none` is not
+    `messageConversationExpansion` (PR 9.8 made this strict; before, the add check dropped
+    `none` and `0` from a list too): an add sent with no `additionalDataOptions` echoed
     `"0"`, a string (Observed, PR 10.2), and `exportReport` echoed `additionalOptions:
     none` (Observed, PR 2.5). An add sent with `messageConversationExpansion` echoed it,
     and `itemsToInclude` echoed `searchHits` (Observed, PR 10.2);
@@ -5805,7 +5892,7 @@ no other write.
 | `warn_hits_per_location` | 1,000 | each `Locations-*.csv` row's `Count` | One mailbox with that many hits usually means the query matches a person's own name or address (Assumption) |
 | `warn_location_share` | 50 | the largest `Count` (on a named search, the largest sum of one source's `Count`s) as a percentage of all rows' `Count`, a whole number from 1 to 100 | In field use `warn_hits_per_location` fired for a requester's own mailbox searched by their name and for busy shared mailboxes (Observed, #15); one location holding most of a modest total is the same pattern below that count (Assumption) |
 | `warn_location_share_min_hits` | 100 | the sum of the rows' `Count` | A floor, so that a search with a handful of hits does not warn (Assumption) |
-| `max_export_size` | `10GiB` | `indexedItemsSize` | The size threshold of the same team; an export held items on the order of gigabytes for a few thousand items (Observed) |
+| `max_export_size` | `10GiB` | `indexedItemsSize`, plus `unindexedItemsSize` for `export create` and `review-set add` with `--include-partially-indexed` | The size threshold of the same team; an export held items on the order of gigabytes for a few thousand items (Observed) |
 | `export_items_per_estimated_item` | 10 | the export report's rows, against `indexedItemCount` | Exports with Teams context on held about 4 and 52 times the estimated count (Observed, two runs); 10 lets the first through and stops the second (section 3.5) |
 | `size_factor_teams_context` | 4 | multiplies `indexedItemsSize` for `report` and `export create` with Teams context on and a query that can match Teams items, before `max_export_size`; a number from 1 to 100 with at most three decimal places | One export with Teams context on held about four times its estimated item count, another about fifty-two times (Observed, two runs); using that count ratio as a size factor is an Assumption. Exports with cloud attachments on came out 1.2 to 2.5 times their estimated size (Observed by a user, #15), but the tool never asks for cloud attachments, so no factor exists for them |
 
@@ -5873,7 +5960,9 @@ operation in it (204 or `null`), an answer that is not an
 `estimateStatistics` operation with estimate detail, one not finished or that did not
 succeed, a partial success within the limit (its size is a lower bound; above the limit it
 is `TooLarge`), an estimate created before the search's `lastModifiedDateTime` (it may count
-another query), either time missing, no readable id, or no `indexedItemsSize`. Running an
+another query), either time missing, no readable id, or no `indexedItemsSize` (or, with
+`--include-partially-indexed` on `export create` or `review-set add`, no
+`unindexedItemsSize`). Running an
 estimate does not change the search's `lastModifiedDateTime` (Observed). `--allow-large
 --reason` overrides all of these, and the plan warns `VOLUME:`. A read that gets no answer
 from Graph, or a token that cannot be refreshed, is the command's error, which no flag
@@ -6243,11 +6332,18 @@ pub struct ExportReportRequest<'a> {
 pub struct ExportResultRequest<'a> {
     pub display_name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")] pub description: Option<&'a str>,
-    pub export_criteria: &'static str,
+    #[serde(flatten)] pub options: ExportOptions, // exportCriteria and additionalOptions
     pub export_location: &'static str,
-    pub additional_options: &'static str, // "teamsAndYammerConversations,includeReport" or "includeReport"
     pub export_format: ExportFormat,      // serialises only as "msg" (the default) or "pst"
 }
+
+/// Built in PR 9.8. Serialises as two keys: exportCriteria "searchHits", or
+/// "searchHits,partiallyIndexed" under --include-partially-indexed; and additionalOptions
+/// "teamsAndYammerConversations,includeReport" or "includeReport", with ",advancedIndexing"
+/// appended under --advanced-indexing, which only PartiallyIndexed::WithAdvancedIndexing
+/// sends.
+pub struct ExportOptions { pub teams_context: bool, pub partially_indexed: PartiallyIndexed }
+pub enum PartiallyIndexed { #[default] Excluded, Included, WithAdvancedIndexing }
 
 /// Built in PR 9.1. Serialises only as "msg" or "pst"; "eml" is deprecated (Docs) and never
 /// sent.
@@ -7299,7 +7395,7 @@ checked: the tool sends it, and a release without it was not sent.
 
 **Release:** the next minor version after the PR that completes the phase.
 
-### Phase 9: PST export (PR 9.1 built; PR 9.0 not done; PRs 9.2 to 9.7 designed)
+### Phase 9: PST export (PR 9.1 and PR 9.8 built; PR 9.0 not done; PRs 9.2 to 9.7 designed)
 
 Issue #60. The maintainer approved writing this design, which was written on 13 December
 2026 for review: `export create --format pst`. Section 3.5 (`export create`) and section
@@ -7446,6 +7542,30 @@ settled).
 **PR 9.7: CI cross-check.**
 - Scope: `tests/scripts/pst-crosscheck.py` (development only), a CI job that runs it on
   generated PSTs, and the release smoke test reading a generated PST export.
+
+**PR 9.8: `export create --include-partially-indexed` and `--advanced-indexing` (built,
+pending its live check).**
+- Scope: issue #60's remaining part, as section 3.5 ("Partially indexed items") describes
+  it: the two flags, `ExportOptions` and `PartiallyIndexed`, the size rule of `review-set
+  add --include-partially-indexed` in the plan and the recheck, the plan's line and
+  warnings, and the echo check after the export (`action::ExportEcho`). Section 12.5,
+  question 11 placed it after PR 9.0; it was built before PR 9.0, with the plan's Not
+  checked warning.
+- Tests: without the flags, the body's bytes and the plan's digest are those recorded
+  before `--format`; the body with each flag; `--advanced-indexing` alone refused before
+  any request; the size compared with and without the flag, and an estimate without
+  `unindexedItemsSize`; the recheck's `VolumeUnchecked`, `TooLarge` and `SearchChanged`;
+  the low-default warning only where the default limit applies; the echo accepted as a set
+  `includeReport` alone read back as `unknownFutureValue` or left out as verified; with
+  `advancedIndexing` too, either shape as unverified, and another `additionalOptions` as mismatch, each
+  downloading the report part only (exit 4, `ItemsNotDownloaded`); another criteria or
+  location, a `none` member included, refused with nothing downloaded; a failed,
+  `submissionFailed` or unknown-status export not checked and listing items within the
+  limits, with no items request; `--no-download` with options unverified or mismatched,
+  exit 4; `sent` in the `--no-wait` and deadline documents; `optionsEcho` from `operation
+  get --check`.
+- Live check, not done: the list under "Live check" in section 3.5, recorded in
+  `docs/api-notes.md` as ratios and shapes only.
 
 ### Phase 10: review sets (designed; PR 10.1 built)
 
@@ -7739,6 +7859,11 @@ that does not depend on whether the claim is true. The table says which:
     `PidTagInternetMessageId` and recipient rows `PidTagSmtpAddress`, the shape of a row's
     `Target path` inside a `.pst`, and whether Teams items and Copilot conversations
     appear inside a `.pst`.
+20. An export of partially indexed items made by the tool (PR 9.8, built): whether Graph
+    accepts `exportCriteria: searchHits,partiallyIndexed`, with and without
+    `advancedIndexing`; what the operation echoes for `exportCriteria` and
+    `additionalOptions` without `Prefer: include-unknown-enum-members`; and what partially
+    indexed items add to the report's rows and the items parts (section 3.5).
 
 ### 12.3 Risks
 
@@ -7872,7 +7997,9 @@ answers.
 11. `--include-partially-indexed` (issue #60) is left out of phase 9. Should it be the next
     item after it?
     Settled (maintainer, 14 December 2026): yes, after PR 9.0, since what partially indexed
-    items add to a report is not observed.
+    items add to a report is not observed. Changed by the maintainer's decision of 15
+    December 2026: build it now, before PR 9.0, as PR 9.8, with a plan warning that what
+    they add is Not checked.
 12. If PR 8.0a shows that a mailbox held by the case's hold reads `holdStatus: applied` on a
     search's `additionalSources`, the action preflight (section 6.4) will refuse every named
     search over a held person. Should it then accept `applied` for a source that a hold in

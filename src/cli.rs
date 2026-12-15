@@ -2427,6 +2427,13 @@ which export index, export read and export attachment do not read; until a \
 PST export made by this tool has been observed, only its report part is \
 downloaded, the command exits 4 with ItemsNotDownloaded when there are other \
 parts, and --max-items and --max-size are refused with it. \
+--include-partially-indexed adds the search's partially indexed items \
+(exportCriteria searchHits,partiallyIndexed), and the size compared then \
+adds the estimate's unindexedItemsSize; an estimate without it cannot be \
+compared. The default item limit counts indexed items only, so it may be \
+low then; --max-items replaces it. --advanced-indexing, valid only with \
+--include-partially-indexed, adds advancedIndexing to additionalOptions. \
+What partially indexed items add to the report's rows is not yet checked. \
 --strict makes incomplete or unchecked exit 4. A stopped export resumes with 'operation get --wait \
 --check', which fetches only the report part and prints its counts; \
 'download' then fetches the items with no limit. The command waits by \
@@ -2945,6 +2952,19 @@ minutes, then 60s after 10)"
 in PSTs.* parts, of which only the report part is downloaded"
     )]
     format: FormatArg,
+    #[arg(
+        long,
+        help = "Export the search's partially indexed items too (exportCriteria \
+searchHits,partiallyIndexed); the size compared includes them"
+    )]
+    include_partially_indexed: bool,
+    #[arg(
+        long,
+        requires = "include_partially_indexed",
+        help = "Ask for advanced indexing of the partially indexed items (additionalOptions \
+advancedIndexing); needs --include-partially-indexed"
+    )]
+    advanced_indexing: bool,
 }
 
 /// `export create --format`.
@@ -3825,6 +3845,7 @@ async fn run(
                 max_items: None,
                 max_size: None,
                 format: crate::model::requests::ExportFormat::Msg,
+                partially_indexed: crate::model::requests::PartiallyIndexed::Excluded,
                 timing: poll::timing(
                     args.wait_timeout.as_deref(),
                     args.poll_interval.as_deref(),
@@ -3881,6 +3902,11 @@ async fn run(
                 max_items: args.max_items,
                 max_size: args.max_size,
                 format: args.format.into(),
+                partially_indexed: match (args.include_partially_indexed, args.advanced_indexing) {
+                    (false, _) => crate::model::requests::PartiallyIndexed::Excluded,
+                    (true, false) => crate::model::requests::PartiallyIndexed::Included,
+                    (true, true) => crate::model::requests::PartiallyIndexed::WithAdvancedIndexing,
+                },
                 timing: poll::timing(
                     args.wait_timeout.as_deref(),
                     args.poll_interval.as_deref(),

@@ -472,6 +472,28 @@ other parts. `--max-items` and `--max-size` are refused with it. Show the
 requester the report's counts, then run the `purview download` command the
 message names only when they agree.
 
+## Partially indexed items in an export
+
+`export create --include-partially-indexed` exports the search's partially
+indexed items too: items Purview could not fully index. Add `--advanced-indexing`, which needs it, to ask Purview to
+index them further first. The size checked then adds the estimate's
+`unindexedItemsSize`; an estimate without it refuses with `VolumeUnchecked`.
+The default item limit counts indexed items only, so pass `--max-items`
+when the plan warns that it may be low. What these items add to the report
+has not yet been checked live, so tell the requester the counts may differ
+from the estimate.
+
+After the export, its operation must show the `exportCriteria` and
+`exportLocation` sent. If either differs, the command exits 1 with
+`UnexpectedLocation` and downloads nothing; find the export with
+`purview operation list <case>`. If only its `additionalOptions` cannot be
+confirmed, as is likely with `--advanced-indexing`, the result says
+`optionsEcho: unverified` or `mismatch`, only the report part is downloaded,
+and the command exits 4 with `ItemsNotDownloaded` (with `--no-download` too).
+An export that did not succeed also downloads its report part only. The
+message gives the `download` command for the rest, to run only when the
+requester agrees. `operation get` on such an export shows `Options echo`.
+
 ## Check `collection` before you trust a count
 
 An estimate, item report or export can succeed while some mailboxes were

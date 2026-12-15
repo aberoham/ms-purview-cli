@@ -1035,6 +1035,9 @@ pub struct ActionRun {
     /// The weaker operation check of an add to a review set, and what it
     /// sent (`docs/SPEC.md` section 3.5, "Sending and after").
     pub add: Option<super::review_set_write::AddCheck>,
+    /// The options an export of partially indexed items sent, which its
+    /// operation must echo; `None` for every other run.
+    pub export_echo: Option<ExportEcho>,
     /// The command that lists the operation, after the case id.
     pub list_hint: &'static str,
     pub no_wait: bool,
@@ -1045,6 +1048,201 @@ pub struct ActionRun {
     /// An export's check between its report part and its items parts;
     /// `None` for an estimate or item report.
     pub gate: Option<ItemsGate>,
+}
+
+/// The `exportCriteria`, `exportLocation` and `additionalOptions` an export
+/// of partially indexed items sent (`export create
+/// --include-partially-indexed`, `docs/SPEC.md` section 3.5), which the
+/// finished operation must echo, each compared as a set through
+/// `wire::option_set`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportEcho {
+    pub criteria: &'static str,
+    pub location: &'static str,
+    pub additional: String,
+}
+
+/// What an export's operation echoes of the options sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Echo {
+    /// Every value sent and nothing else, or the one value sent that Graph
+    /// hides read back as `unknownFutureValue`, which can stand for nothing
+    /// else.
+    Verified,
+    /// The criteria and location sent, and `additionalOptions` holding one
+    /// `unknownFutureValue` in place of two or more values Graph hides
+    /// without `Prefer: include-unknown-enum-members`: which of them the
+    /// export ran with cannot be told, so its items parts are not
+    /// downloaded.
+    Unverified,
+    /// The criteria and location sent, and any other `additionalOptions`
+    /// (another set, absent, or not a string): its items parts are not
+    /// downloaded.
+    OptionsMismatch,
+    /// Another `exportCriteria` or `exportLocation`, or one absent or not a
+    /// string: not the export sent, so nothing is downloaded.
+    Refused,
+}
+
+impl Echo {
+    /// `optionsEcho` in the result.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Unverified => "unverified",
+            Self::OptionsMismatch => "mismatch",
+            Self::Refused => "refused",
+        }
+    }
+
+    /// Why the items parts are withheld, for `ItemsNotDownloaded`.
+    fn withheld(self) -> Option<&'static str> {
+        match self {
+            Self::Unverified => Some(
+                "the export's additionalOptions read back without includeReport and \
+                 advancedIndexing, which Graph hides on a read, so which options it ran with \
+                 is unverified",
+            ),
+            Self::OptionsMismatch => Some(
+                "the export's additionalOptions read back are not the ones the tool sent, so \
+                 which options it ran with is unverified",
+            ),
+            Self::Verified | Self::Refused => None,
+        }
+    }
+}
+
+/// The `additionalOptions` values that Graph returns on a read only with
+/// `Prefer: include-unknown-enum-members`, which the tool does not send
+/// (Docs, "ediscoverySearch: exportResult": the values from
+/// `htmlTranscripts` on).
+const UNKNOWN_ENUM_OPTIONS: [&str; 8] = [
+    "htmlTranscripts",
+    "advancedIndexing",
+    "allItemsInFolder",
+    "includeFolderAndPath",
+    "condensePaths",
+    "friendlyName",
+    "splitSource",
+    "includeReport",
+];
+
+/// Why a flagged export that did not succeed downloads its report part
+/// only: its options were not checked.
+const OPTIONS_NOT_CHECKED: &str =
+    "the export did not succeed, so its options were not checked against those sent";
+
+/// The sentinel Graph returns in place of such a value (Docs).
+const UNKNOWN_FUTURE_VALUE: &str = "unknownFutureValue";
+
+/// A string property of `raw` as a set, or `None` when it is absent or not
+/// a string.
+fn string_set(raw: &Value, key: &str) -> Option<std::collections::BTreeSet<String>> {
+    match raw.get(key) {
+        Some(value @ Value::String(_)) => crate::model::wire::option_set(Some(value)),
+        _ => None,
+    }
+}
+
+/// `optionsEcho` of an export read on its own, by `operation get`, with
+/// nothing sent to compare it with: `null` unless its `exportCriteria`
+/// includes `partiallyIndexed`; then `unverified` when its
+/// `additionalOptions` holds `unknownFutureValue` or is not a string, else
+/// `read`, the options shown being Graph's own (`docs/SPEC.md` section
+/// 3.5).
+pub fn recorded_echo(raw: &Value) -> Option<&'static str> {
+    let criteria = string_set(raw, "exportCriteria")?;
+    if !criteria.contains("partiallyIndexed") {
+        return None;
+    }
+    Some(match string_set(raw, "additionalOptions") {
+        Some(options) if !options.contains(UNKNOWN_FUTURE_VALUE) => "read",
+        _ => "unverified",
+    })
+}
+
+impl ExportEcho {
+    /// What was sent, for a submitted or stopped run's document.
+    pub fn sent(&self) -> Value {
+        json!({
+            "exportCriteria": self.criteria,
+            "exportLocation": self.location,
+            "additionalOptions": self.additional,
+        })
+    }
+
+    /// How `raw`, an export operation, echoes what was sent. Its
+    /// `exportCriteria` and `exportLocation` must be the sets sent, else
+    /// `Refused`. Its `additionalOptions` is `Verified` when it is the set
+    /// sent, or that set with its one value of `UNKNOWN_ENUM_OPTIONS`
+    /// (always `includeReport`) replaced by `unknownFutureValue`, as Graph
+    /// is documented to read it without the `Prefer` header (Docs), or left
+    /// out, as the hand-written fixture `operation-exportresult-succeeded.json`
+    /// echoes `teamsAndYammerConversations` alone (Derived from the fixture
+    /// and the Docs; neither shape checked live). With two such values sent
+    /// (`includeReport` and `advancedIndexing`), either shape cannot show
+    /// whether both were applied: `Unverified`. Anything else is
+    /// `OptionsMismatch`.
+    pub fn check(&self, raw: &Value) -> Echo {
+        let sent = |text: &str| crate::model::wire::option_set(Some(&json!(text)));
+        let (Some(criteria), Some(location)) = (
+            string_set(raw, "exportCriteria"),
+            string_set(raw, "exportLocation"),
+        ) else {
+            return Echo::Refused;
+        };
+        if sent(self.criteria) != Some(criteria) || sent(self.location) != Some(location) {
+            return Echo::Refused;
+        }
+        let Some(additional) = string_set(raw, "additionalOptions") else {
+            return Echo::OptionsMismatch;
+        };
+        let sent = sent(&self.additional).unwrap_or_default();
+        if additional == sent {
+            return Echo::Verified;
+        }
+        let (hidden, mut masked): (Vec<String>, std::collections::BTreeSet<String>) = (
+            sent.iter()
+                .filter(|value| UNKNOWN_ENUM_OPTIONS.contains(&value.as_str()))
+                .cloned()
+                .collect(),
+            sent.iter()
+                .filter(|value| !UNKNOWN_ENUM_OPTIONS.contains(&value.as_str()))
+                .cloned()
+                .collect(),
+        );
+        let dropped = masked.clone();
+        masked.insert(UNKNOWN_FUTURE_VALUE.to_owned());
+        match hidden.len() {
+            0 => Echo::OptionsMismatch,
+            _ if additional != masked && additional != dropped => Echo::OptionsMismatch,
+            1 => Echo::Verified,
+            _ => Echo::Unverified,
+        }
+    }
+
+    /// A stopped run's document with what was sent: in `sent` under JSON,
+    /// else a line on stderr.
+    pub fn stopped(
+        &self,
+        session: &mut crate::commands::Session<'_>,
+        produced: Produced,
+    ) -> Produced {
+        if session.output.format == crate::output::OutputFormat::Json {
+            let mut produced = produced;
+            if let Some(Value::Object(document)) = produced.document.as_mut() {
+                document.insert("sent".into(), self.sent());
+            }
+            return produced;
+        }
+        let _ = writeln!(
+            session.env.stderr,
+            "Sent: exportCriteria {}, exportLocation {}, additionalOptions {}; the operation's \
+             own values are not yet checked against them",
+            self.criteria, self.location, self.additional
+        );
+        produced
+    }
 }
 
 /// What `export create` checks after downloading its report part and
@@ -1077,6 +1275,19 @@ impl ItemsGate {
             source: "--format pst downloads the report part only, until a PST export made by \
                      this tool has been observed to list one report row per exported item"
                 .to_owned(),
+            max_size: None,
+            report_only: true,
+        }
+    }
+
+    /// The gate of an export of partially indexed items whose
+    /// `additionalOptions` could not be verified (`Echo::Unverified` or
+    /// `Echo::OptionsMismatch`): the report part alone is downloaded, as
+    /// under `report_only`, for the reason given.
+    pub fn options_unconfirmed(why: &str) -> Self {
+        Self {
+            max_items: None,
+            source: why.to_owned(),
             max_size: None,
             report_only: true,
         }
@@ -1536,6 +1747,10 @@ pub struct Finished {
     /// `reviewSet` and `search` and they were the ones sent, `unread` when
     /// either could not be compared.
     pub relationships: Option<&'static str>,
+    /// For an export of partially indexed items that succeeded, in full or
+    /// in part, how its operation echoed the options sent: never
+    /// `Refused`, which ends the run.
+    pub options_echo: Option<Echo>,
 }
 
 impl ActionRun {
@@ -1560,16 +1775,18 @@ impl ActionRun {
         )
     }
 
-    /// A stopped run's document, with what an add sent when this is one.
+    /// A stopped run's document, with what an add, or an export of
+    /// partially indexed items, sent when this is one.
     fn stopped_after(
         &self,
         session: &mut crate::commands::Session<'_>,
         produced: Produced,
         verified: bool,
     ) -> Produced {
-        match &self.add {
-            Some(add) => add.stopped(session, produced, verified),
-            None => produced,
+        match (&self.add, &self.export_echo) {
+            (Some(add), _) => add.stopped(session, produced, verified),
+            (None, Some(echo)) => echo.stopped(session, produced),
+            (None, None) => produced,
         }
     }
 
@@ -1682,6 +1899,43 @@ impl ActionRun {
                 self.noun
             )));
         }
+        // An export of partially indexed items must echo the options sent:
+        // otherwise its report may not hold what the plan asked for. An
+        // echo that hides values behind unknownFutureValue cannot show them,
+        // so only the report part is downloaded.
+        // A failed export keeps its own failure: the echo is checked only
+        // on one that succeeded, in full or in part.
+        let ran = matches!(
+            record.status,
+            OperationStatus::Succeeded | OperationStatus::PartiallySucceeded
+        );
+        let options_echo = self
+            .export_echo
+            .as_ref()
+            .filter(|_| ran)
+            .map(|echo| echo.check(&record.raw));
+        if options_echo == Some(Echo::Refused) {
+            let echo = self.export_echo.as_ref().expect("checked above");
+            return Err(PurviewError::UnexpectedLocation(format!(
+                "operation {operation} of case {case}, which the {label}'s Location header \
+                 named, does not echo the exportCriteria ({}) and exportLocation ({}) sent, \
+                 so it may not include the partially indexed items asked for; nothing was \
+                 downloaded. {hint}",
+                echo.criteria, echo.location
+            )));
+        }
+        // For an export of partially indexed items, only a verified echo
+        // lets the ordinary gate decide: one not checked, because the export
+        // did not succeed, or not verified downloads the report part only.
+        let unconfirmed = match (&self.export_echo, options_echo) {
+            (None, _) | (Some(_), Some(Echo::Verified)) => None,
+            (Some(_), Some(echo)) => echo.withheld(),
+            (Some(_), None) => Some(OPTIONS_NOT_CHECKED),
+        };
+        let gate = match unconfirmed {
+            Some(why) => Some(ItemsGate::options_unconfirmed(why)),
+            None => self.gate.clone(),
+        };
         // An add's review set and search cannot be read back (Observed, PR
         // 10.0), so the check is the weaker one the maintainer chose: the
         // account, the time, the options sent, and any relationship Graph
@@ -1716,6 +1970,26 @@ impl ActionRun {
                     operation: &operation,
                 },
             ));
+            // Options that could not be verified are a reason whether or not
+            // anything is downloaded, when there are parts to withhold.
+            if let Some(why) = options_echo.and_then(Echo::withheld) {
+                let beyond = record.detail().is_some_and(|detail| {
+                    detail
+                        .files()
+                        .iter()
+                        .any(|file| file.file_name.as_deref().is_some_and(beyond_report))
+                });
+                if beyond {
+                    let command = download_command(after, case, &operation, &self.out);
+                    let message = format!(
+                        "the items parts of export {operation} were not checked against the \
+                         options sent and were not downloaded (--no-download): {why}. To \
+                         download them after the requester agrees: '{command}'"
+                    );
+                    let _ = writeln!(after.session.env.stderr, "warning: {message}");
+                    reasons.push(json!({"code": "ItemsNotDownloaded", "message": message}));
+                }
+            }
             evidence_note = Some("--no-download: the report zip was not read".into());
         } else {
             let context = after
@@ -1733,7 +2007,7 @@ impl ActionRun {
                 // An export collects its parts, its report part first when
                 // a gate checks it; an estimate or item report fetches only
                 // what can be its evidence, never an items part.
-                keep: match (self.action, &self.gate) {
+                keep: match (self.action, &gate) {
                     ("exportResult", Some(_)) => super::download::Keep::Reports,
                     ("exportResult", None) => super::download::Keep::Every,
                     _ => super::download::Keep::NoItems,
@@ -1764,7 +2038,7 @@ impl ActionRun {
                 )
                 .await?
             };
-            if let (Some(gate), false) = (&self.gate, fetched.interrupted) {
+            if let (Some(gate), false) = (&gate, fetched.interrupted) {
                 if let (Some(hook), Some(first)) =
                     (&context.faults.before_count, fetched.done.first())
                 {
@@ -1950,6 +2224,7 @@ impl ActionRun {
             collection,
             items,
             relationships,
+            options_echo,
         }))
     }
 }
@@ -2125,6 +2400,216 @@ mod or_terms_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_echo_is_compared_as_sets_and_only_an_ambiguous_sentinel_is_unverified() {
+        let echo = ExportEcho {
+            criteria: "searchHits,partiallyIndexed",
+            location: "responsiveLocations",
+            additional: "teamsAndYammerConversations,includeReport,advancedIndexing".into(),
+        };
+        let raw = |criteria: Value, location: Value, additional: Value| {
+            json!({
+                "exportCriteria": criteria,
+                "exportLocation": location,
+                "additionalOptions": additional,
+            })
+        };
+        let criteria = json!("searchHits,partiallyIndexed");
+        let location = json!("responsiveLocations");
+        let sent = json!("teamsAndYammerConversations,includeReport,advancedIndexing");
+        use Echo::{OptionsMismatch, Refused, Unverified, Verified};
+        for (criteria, location, additional, expected) in [
+            (criteria.clone(), location.clone(), sent.clone(), Verified),
+            (
+                json!("partiallyIndexed, searchHits"),
+                json!(" responsiveLocations "),
+                json!("advancedIndexing,teamsAndYammerConversations,includeReport"),
+                Verified,
+            ),
+            // Two hidden values in one sentinel: ambiguous.
+            (
+                criteria.clone(),
+                location.clone(),
+                json!("teamsAndYammerConversations,unknownFutureValue"),
+                Unverified,
+            ),
+            (
+                criteria.clone(),
+                location.clone(),
+                json!("teamsAndYammerConversations,includeReport,unknownFutureValue"),
+                OptionsMismatch,
+            ),
+            // Both hidden values left out rather than replaced: ambiguous too.
+            (
+                criteria.clone(),
+                location.clone(),
+                json!("teamsAndYammerConversations"),
+                Unverified,
+            ),
+            // One hidden value kept and the other left out.
+            (
+                criteria.clone(),
+                location.clone(),
+                json!("teamsAndYammerConversations,includeReport"),
+                OptionsMismatch,
+            ),
+            (
+                criteria.clone(),
+                location.clone(),
+                json!("teamsAndYammerConversations,advancedIndexing"),
+                OptionsMismatch,
+            ),
+            (
+                criteria.clone(),
+                location.clone(),
+                json!("includeReport"),
+                OptionsMismatch,
+            ),
+            (
+                criteria.clone(),
+                location.clone(),
+                json!("teamsAndYammerConversations,includeReport,advancedIndexing,none"),
+                OptionsMismatch,
+            ),
+            (
+                criteria.clone(),
+                location.clone(),
+                json!("unknownFutureValue"),
+                OptionsMismatch,
+            ),
+            (
+                criteria.clone(),
+                location.clone(),
+                Value::Null,
+                OptionsMismatch,
+            ),
+            (
+                criteria.clone(),
+                location.clone(),
+                json!(["includeReport"]),
+                OptionsMismatch,
+            ),
+            (json!("searchHits"), location.clone(), sent.clone(), Refused),
+            (
+                json!("searchHits,partiallyIndexed,none"),
+                location.clone(),
+                sent.clone(),
+                Refused,
+            ),
+            (
+                json!("searchHits,partiallyIndexed,"),
+                location.clone(),
+                sent.clone(),
+                Refused,
+            ),
+            (Value::Null, location.clone(), sent.clone(), Refused),
+            (
+                json!(["searchHits", "partiallyIndexed"]),
+                location.clone(),
+                sent.clone(),
+                Refused,
+            ),
+            (
+                criteria.clone(),
+                json!("allLocations"),
+                sent.clone(),
+                Refused,
+            ),
+            (criteria.clone(), Value::Null, sent.clone(), Refused),
+            (
+                criteria.clone(),
+                json!("responsiveLocations,none"),
+                sent.clone(),
+                Refused,
+            ),
+        ] {
+            assert_eq!(
+                echo.check(&raw(criteria.clone(), location.clone(), additional.clone())),
+                expected,
+                "{criteria} {location} {additional}"
+            );
+        }
+        // includeReport alone, the only hidden value sent, is unambiguous.
+        let report_only = ExportEcho {
+            additional: "teamsAndYammerConversations,includeReport".into(),
+            ..echo.clone()
+        };
+        let collapsed = raw(
+            criteria.clone(),
+            location.clone(),
+            json!("teamsAndYammerConversations,unknownFutureValue"),
+        );
+        assert_eq!(report_only.check(&collapsed), Verified);
+        // Or left out, as the fixture echoes it.
+        let left_out = raw(
+            criteria.clone(),
+            location.clone(),
+            json!("teamsAndYammerConversations"),
+        );
+        assert_eq!(report_only.check(&left_out), Verified);
+        for other in ["", "teamsAndYammerConversations,none", "includeReport,none"] {
+            assert_eq!(
+                report_only.check(&raw(criteria.clone(), location.clone(), json!(other))),
+                OptionsMismatch,
+                "{other}"
+            );
+        }
+        let plain = ExportEcho {
+            additional: "includeReport".into(),
+            ..echo.clone()
+        };
+        assert_eq!(
+            plain.check(&raw(
+                criteria.clone(),
+                location.clone(),
+                json!("unknownFutureValue")
+            )),
+            Verified
+        );
+        // With advancedIndexing too, the same read back is ambiguous.
+        let advanced = ExportEcho {
+            additional: "includeReport,advancedIndexing".into(),
+            ..echo.clone()
+        };
+        assert_eq!(
+            advanced.check(&raw(
+                criteria.clone(),
+                location.clone(),
+                json!("unknownFutureValue")
+            )),
+            Unverified
+        );
+        // Nothing sent that Graph hides: the sentinel is no echo.
+        let none_hidden = ExportEcho {
+            additional: "teamsAndYammerConversations".into(),
+            ..echo
+        };
+        assert_eq!(
+            none_hidden.check(&raw(criteria, location, json!("unknownFutureValue"))),
+            OptionsMismatch
+        );
+    }
+
+    #[test]
+    fn an_export_read_on_its_own_shows_whether_its_options_can_be_read() {
+        let raw = |criteria: Value, additional: Value| json!({"exportCriteria": criteria, "additionalOptions": additional});
+        let partial = json!("searchHits,partiallyIndexed");
+        assert_eq!(recorded_echo(&raw(json!("searchHits"), json!("x"))), None);
+        assert_eq!(recorded_echo(&raw(Value::Null, json!("x"))), None);
+        assert_eq!(
+            recorded_echo(&raw(
+                partial.clone(),
+                json!("includeReport,advancedIndexing")
+            )),
+            Some("read")
+        );
+        assert_eq!(
+            recorded_echo(&raw(partial.clone(), json!("unknownFutureValue"))),
+            Some("unverified")
+        );
+        assert_eq!(recorded_echo(&raw(partial, json!(3))), Some("unverified"));
+    }
 
     #[test]
     fn a_pst_part_is_content_and_no_items_never_fetches_it() {

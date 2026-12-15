@@ -534,6 +534,35 @@ and `--max-size` are refused with it, before sign-in. The plan says that
 `export index`, `export read` and `export attachment` do not read PST parts,
 and `case close` counts a `PSTs.*` part as message content.
 
+`export create --include-partially-indexed` sends `exportCriteria:
+searchHits,partiallyIndexed`, and `--advanced-indexing`, valid only with it,
+adds `advancedIndexing` to `additionalOptions`; without them the body is
+unchanged. With the flag the size limit compares the latest estimate's
+`indexedItemsSize` plus `unindexedItemsSize`, before the plan and again
+after approval, and an estimate without `unindexedItemsSize` refuses with
+`VolumeUnchecked` unless `--allow-large`. The default item limit counts
+indexed items only, so the plan warns that it may be low and names
+`--max-items`, and that what partially indexed items add to the report is
+not yet observed. After an export that succeeded, in full or in part, and
+before any file is fetched, the operation must echo the criteria and location
+sent, compared as sets that keep every member; otherwise the command exits 1
+with `UnexpectedLocation` and downloads nothing. An export that did not
+succeed keeps its own failure and downloads its report part only, since its
+options were not checked. Graph is documented to read `includeReport` and `advancedIndexing`
+back as `unknownFutureValue` without a `Prefer` header the tool does not send.
+`includeReport` alone read back that way, or left out as the tool's own
+hand-written fixture shows it, is unambiguous and accepted (neither shape is
+checked live). With `--advanced-indexing` both collapse to one
+`unknownFutureValue` or are both left out, which cannot show whether advanced
+indexing ran (`optionsEcho: unverified`), and any other
+difference in `additionalOptions` is `optionsEcho: mismatch`: in both cases
+the command downloads the report part only and exits 4 with
+`ItemsNotDownloaded` and the `download` command, under `--no-download` too
+when the export lists parts beyond the report. The plan warns of this under
+`--advanced-indexing`. A `--no-wait`, deadline or Ctrl-C document carries
+what was sent under `sent`, and `operation get` on such an export shows
+`optionsEcho` (`read` or `unverified`) from the record alone.
+
 `export index` and `export read` refuse a part of a PST export with
 `PstPart`, from its entry names, and a report of one from the report's
 `Target path` column, before they write anything. `export attachment`
@@ -654,7 +683,9 @@ description, removes no single hold source, and creates, adds to and exports no 
 set. Whether Graph needs `Content-Length: 0` on the release, as it did on the close of a
 case, has not been checked live; the release sends it. Phase 9's `export create --format` is built in report-only mode and
 described above; the live check that would let it download a PST export's other parts
-(PR 9.0) has not been done.
+(PR 9.0) has not been done. `export create --include-partially-indexed` and
+`--advanced-indexing` (PR 9.8) are built and described above; their live check has not
+been done.
 
 ### Holds (phase 8)
 

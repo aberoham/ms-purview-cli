@@ -659,6 +659,22 @@ struct First {
     listed: Option<Vec<Active>>,
 }
 
+/// Refuses an account whose object id is empty: the operation check after
+/// an add compares the operation's creator with it, so it could never
+/// pass, after an add that cannot be undone. Loading a credential already
+/// refuses one without an object id, and the account file must match it;
+/// this keeps the add safe if that ever changes. The message names no
+/// value.
+fn require_object_id(account: &AccountRecord) -> Result<()> {
+    if account.oid.trim().is_empty() {
+        return Err(PurviewError::message(
+            "the signed-in account records no object id, which the check of an add's operation \
+             needs; nothing was sent. Sign in again with 'purview auth login'",
+        ));
+    }
+    Ok(())
+}
+
 /// Ctrl-C after an `--after-running` wait, before the add was sent.
 fn interrupted_after_wait(case: CaseId) -> Planned {
     let message = format!(
@@ -1080,6 +1096,11 @@ impl WriteCommand for ReviewSetAdd {
             .guard
             .clone()
             .ok_or_else(|| PurviewError::message("review-set add ran without its settings"))?;
+        // The operation check after the send compares the operation's
+        // creator with the account's object id. Without one it could never
+        // pass, after an add that cannot be undone, so nothing is read or
+        // sent.
+        require_object_id(preflight.account)?;
         let case = active_case(
             preflight,
             &self.flags.case,
@@ -1460,6 +1481,25 @@ mod tests {
             Some(&json!("searchHits,partiallyIndexed")),
             Some(&json!("messageConversationExpansion,linkedFiles"))
         ));
+    }
+
+    #[test]
+    fn an_account_without_an_object_id_cannot_add() {
+        let mut account: AccountRecord = serde_json::from_value(json!({
+            "email": "alex.wilber@contoso.example",
+            "oid": "00000000-0000-4000-8000-000000000011",
+        }))
+        .unwrap();
+        assert!(require_object_id(&account).is_ok());
+        for empty in ["", "  "] {
+            account.oid = empty.to_owned();
+            let error = require_object_id(&account).unwrap_err().to_string();
+            assert!(error.contains("purview auth login"), "{error}");
+            assert!(error.contains("nothing was sent"), "{error}");
+        }
+        let missing: AccountRecord =
+            serde_json::from_value(json!({"email": "alex.wilber@contoso.example"})).unwrap();
+        assert!(require_object_id(&missing).is_err());
     }
 
     #[test]

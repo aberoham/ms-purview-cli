@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use ms_purview_cli::download::DownloadRule;
 use ms_purview_cli::env::{Env, ScriptedInput};
+use ms_purview_cli::secrets::CredentialStore;
 use serde_json::{json, Value};
 use support::*;
 use wiremock::matchers::{method, path};
@@ -25,6 +26,7 @@ const CASE: &str = "00000000-0000-4000-8000-000000000031";
 const SEARCH: &str = "00000000-0000-4000-8000-000000000051";
 const SET: &str = "00000000-0000-4000-8000-000000000081";
 const OTHER_SET: &str = "00000000-0000-4000-8000-000000000082";
+const ALEX: &str = "alex.wilber@contoso.example";
 const ALEX_OID: &str = "00000000-0000-4000-8000-000000000011";
 const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
 const ESTIMATE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0009";
@@ -1595,4 +1597,37 @@ async fn download_of_an_add_keeps_the_local_path_under_an_untrusted_key() {
         file["localPath"].as_str().unwrap().contains("[UNTRUSTED:"),
         "{file}"
     );
+}
+
+#[tokio::test]
+async fn an_account_with_no_object_id_sends_no_add() {
+    let setup = Setup::new().await;
+    let file = setup
+        .harness
+        .config_dir()
+        .join("accounts")
+        .join(format!("{ALEX}.json"));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    record.as_object_mut().unwrap().remove("oid");
+    std::fs::write(&file, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+    // The stored credential records the same identity, without its oid.
+    let key = &format!("purview:token:{ALEX}");
+    let stored = setup.harness.store.get_password(key).unwrap().unwrap();
+    let mut credential: Value = serde_json::from_str(&stored).unwrap();
+    credential["oid"] = json!("");
+    setup
+        .harness
+        .store
+        .set_password(key, &credential.to_string())
+        .unwrap();
+    setup.ready_with(setup.succeeded()).await;
+    // Loading the credential refuses it before the plan; the add's own
+    // guard (`require_object_id`, unit-tested) stands behind that.
+    for args in [&["--json", "--yes"][..], &["--json", "--dry-run"][..]] {
+        let run = setup.add(args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        let text = message(&run);
+        assert!(text.contains("purview auth login"), "{text}");
+    }
+    assert!(setup.posts().await.is_empty());
 }

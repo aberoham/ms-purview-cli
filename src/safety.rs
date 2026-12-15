@@ -4,11 +4,12 @@
 //! the account and tenant, the `WriteRoute`, the body serialised once to
 //! bytes, a SHA-256 digest of method, path and body, the effects as plain
 //! sentences, warnings and the preflight results. `decide` turns the plan
-//! into a `Decision` from `--dry-run`, `--yes`, `--no-input` and, at a
-//! terminal, the person's answer. Only `approve` builds an `ApprovedWrite`,
-//! and only this module can make the `Approval` it needs, so the one
-//! request method that sends a POST, `GraphClient::send_write`, can only
-//! send a plan that was approved, exactly as it was shown.
+//! into a `Decision` from `--dry-run`, `--yes`, `--no-input`, the digest
+//! given with `--expect-digest` and, at a terminal, the person's answer.
+//! Only `approve` builds an `ApprovedWrite`, and only this module can make
+//! the `Approval` it needs, so the one request method that sends a write,
+//! `GraphClient::send_write`, can only send a plan that was approved,
+//! exactly as it was shown.
 //!
 //! A search with sources, and a hold, is one plan holding an ordered series
 //! (`docs/SPEC.md` section 6.2): the create, then one source request per
@@ -16,8 +17,11 @@
 //! answers. One approval covers the series; `ApprovedWrite::split_series`
 //! yields the create, and `PendingSources::bind_sources` the source
 //! requests, each sent once. A hold plan is built only by
-//! `WritePlan::create_hold` or `WritePlan::add_hold_source`, never by
-//! `WritePlan::new`, so a hold route is never paired with another body.
+//! `WritePlan::create_hold`, `WritePlan::add_hold_source` or
+//! `WritePlan::release_hold`, never by `WritePlan::new`, so a hold route is
+//! never paired with another body. A release plan's digest also covers the
+//! hold as read (`docs/SPEC.md` section 3.5, "Digest"), and `--yes`
+//! approves it only with that digest given (`requires_digest`).
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -52,8 +56,14 @@ pub struct WritePlan {
     preflight: Vec<Value>,
     blocked: Option<Blocked>,
     /// Text the person must type at the terminal to approve, instead of
-    /// `y`: the case name for `case close`.
+    /// `y`: the case name for `case close`, the hold name for `hold
+    /// release`.
     typed: Option<String>,
+    /// What `typed` is, for the prompt: `case name` or `hold name`.
+    typed_label: &'static str,
+    /// Whether `--yes` approves the plan only with its digest given with
+    /// `--expect-digest` (`hold release`).
+    requires_digest: bool,
     own_text: bool,
     /// The source requests that follow a create, in send order; empty for
     /// a single request.
@@ -217,7 +227,7 @@ impl WritePlan {
             Vec::new()
         };
         let path = format!("/{}", input.route.segments().join("/"));
-        let digest = digest(input.route.method(), &path, &body);
+        let digest = digest(input.route.method().as_str(), &path, &body);
         Ok(Self {
             command: input.command,
             account: input.account,
@@ -232,6 +242,8 @@ impl WritePlan {
             blocked: input.blocked,
             reuse_hint: None,
             typed: None,
+            typed_label: "case name",
+            requires_digest: false,
             own_text: false,
             sources: Vec::new(),
         })
@@ -308,12 +320,31 @@ impl WritePlan {
         ))
     }
 
+    /// The plan of releasing one hold (`hold release`, `docs/SPEC.md`
+    /// sections 3.5 and 6.2): the one request deletes the policy and has no
+    /// body. Its digest covers the method, the path, the empty body and
+    /// `subject`, the hold as read (`holds::subject`), under the tag
+    /// `SUBJECT_TAG`, so that `--expect-digest` binds the hold someone saw,
+    /// not only its id. There is no other way to build a release plan, so
+    /// none lacks its subject. The plan is marked `requires_digest`.
+    pub fn release_hold(
+        text: PlanText,
+        case: CaseId,
+        hold: HoldId,
+        subject: &Value,
+    ) -> Result<Self> {
+        let mut plan = Self::build(text.input(WriteRoute::ReleaseHold(case, hold), Value::Null))?;
+        plan.digest = subject_digest(plan.method(), &plan.path, &plan.body, subject);
+        plan.requires_digest = true;
+        Ok(plan)
+    }
+
     /// Every request in send order, as (method, path, body).
     fn requests_raw(&self, case: CaseId) -> Vec<(&'static str, String, &[u8])> {
         let mut requests = vec![(self.method(), self.path.clone(), self.body.as_slice())];
         requests.extend(self.sources.iter().map(|entry| {
             (
-                entry.route.method(),
+                entry.route.method().as_str(),
                 entry.template(case),
                 entry.body.as_slice(),
             )
@@ -335,11 +366,19 @@ impl WritePlan {
     }
 
     /// The plan, approved at a terminal only when the person types `text`
-    /// exactly (ignoring surrounding spaces), rather than `y`. `--yes`
-    /// still approves it.
-    pub fn with_typed_confirmation(mut self, text: String) -> Self {
+    /// exactly (ignoring surrounding spaces), rather than `y`. `label` says
+    /// what it is in the prompt, such as `case name`. `--yes` still
+    /// approves it, under the plan's digest rule.
+    pub fn with_typed_confirmation(mut self, label: &'static str, text: String) -> Self {
         self.typed = Some(text);
+        self.typed_label = label;
         self
+    }
+
+    /// Whether `--yes` approves this plan only with its digest given with
+    /// `--expect-digest`.
+    pub fn requires_digest(&self) -> bool {
+        self.requires_digest
     }
 
     /// The plan, marked as one whose name, description and query the
@@ -386,7 +425,7 @@ impl WritePlan {
     }
 
     pub fn method(&self) -> &'static str {
-        self.route.method()
+        self.route.method().as_str()
     }
 
     /// The path below the Graph base, such as
@@ -399,7 +438,9 @@ impl WritePlan {
         &self.body
     }
 
-    /// Lowercase hexadecimal SHA-256 of method, path and body.
+    /// Lowercase hexadecimal SHA-256 of method, path and body; for a
+    /// series, of every request; for a release, of the request and the
+    /// hold as read.
     pub fn digest(&self) -> &str {
         &self.digest
     }
@@ -592,6 +633,67 @@ pub fn series_digest(requests: &[(&str, String, &[u8])]) -> String {
         .collect()
 }
 
+/// The tag a release plan's digest starts with, so that no subject digest
+/// can equal a series digest or a single request's (`docs/SPEC.md` section
+/// 3.5, "Digest").
+pub const SUBJECT_TAG: &str = "purview-hold-subject-v1";
+
+/// The keys of a hold's subject (`holds::subject`), in the order the digest
+/// takes them, then the keys of one source.
+const SUBJECT_KEYS: [&str; 5] = [
+    "id",
+    "displayName",
+    "description",
+    "contentQuery",
+    "isEnabled",
+];
+const SOURCE_KEYS: [&str; 5] = ["id", "email", "includedSources", "siteWebUrl", "webUrl"];
+
+/// SHA-256 of a release: `SUBJECT_TAG`, the method, the path and the body,
+/// then the subject field by field in a fixed order, never through a JSON
+/// object's key order. Each field is preceded by its length as eight
+/// bytes, big-endian, as in `series_digest`. A field's value is its JSON
+/// text, so `null` and `""` differ; a key a source lacks is an empty field,
+/// which no JSON text is. Each source list gives its length first.
+pub fn subject_digest(method: &str, path: &str, body: &[u8], subject: &Value) -> String {
+    let mut fields: Vec<Vec<u8>> = vec![
+        SUBJECT_TAG.as_bytes().to_vec(),
+        method.as_bytes().to_vec(),
+        path.as_bytes().to_vec(),
+        body.to_vec(),
+    ];
+    let json_text = |value: Option<&Value>| {
+        value
+            .map(|value| serde_json::to_vec(value).unwrap_or_default())
+            .unwrap_or_default()
+    };
+    for key in SUBJECT_KEYS {
+        fields.push(key.as_bytes().to_vec());
+        fields.push(json_text(subject.get(key)));
+    }
+    for key in ["users", "sites"] {
+        let entries = subject[key].as_array().cloned().unwrap_or_default();
+        fields.push(key.as_bytes().to_vec());
+        fields.push(entries.len().to_string().into_bytes());
+        for entry in &entries {
+            for field in SOURCE_KEYS {
+                fields.push(field.as_bytes().to_vec());
+                fields.push(json_text(entry.get(field)));
+            }
+        }
+    }
+    let mut hasher = Sha256::new();
+    for field in &fields {
+        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(field);
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// Proof that a plan was approved: by `--yes`, or by the person at the
 /// terminal. Only this module can make one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -761,7 +863,7 @@ impl PendingSources {
                         command: self.command,
                         account: self.account.clone(),
                         tenant: self.tenant.clone(),
-                        digest: digest(route.method(), &path, &body),
+                        digest: digest(route.method().as_str(), &path, &body),
                         route,
                         path,
                         body,
@@ -771,6 +873,8 @@ impl PendingSources {
                         blocked: None,
                         reuse_hint: None,
                         typed: None,
+                        typed_label: "case name",
+                        requires_digest: false,
                         own_text: false,
                         sources: Vec::new(),
                     },
@@ -794,13 +898,16 @@ fn approve(plan: WritePlan, approval: Approval) -> ApprovedWrite {
 }
 
 /// The flags and terminal state approval depends on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApprovalSettings {
     pub dry_run: bool,
     pub yes: bool,
     pub no_input: bool,
     /// Standard input and standard error are both terminals.
     pub interactive: bool,
+    /// The digest given with `--expect-digest`, already checked, which a
+    /// plan marked `requires_digest` must have for `--yes` to approve it.
+    pub expected_digest: Option<String>,
 }
 
 /// Why a write was not sent, for exit 3.
@@ -812,12 +919,16 @@ pub enum NotApplied {
     Declined,
     /// The plan's digest is not the one given with `--expect-digest`.
     DigestMismatch,
+    /// A plan marked `requires_digest` (`hold release`) without `--yes`
+    /// and the plan's own digest given with `--expect-digest`, and no one
+    /// to type the name: its code is `ConfirmationRequired`.
+    DigestRequired,
 }
 
 impl NotApplied {
     pub fn code(self) -> &'static str {
         match self {
-            Self::ConfirmationRequired => "ConfirmationRequired",
+            Self::ConfirmationRequired | Self::DigestRequired => "ConfirmationRequired",
             Self::Declined => "Declined",
             Self::DigestMismatch => "DigestMismatch",
         }
@@ -830,6 +941,13 @@ impl NotApplied {
                  terminal without --no-input to be asked"
             }
             Self::Declined => "the write was not sent: it was declined",
+            Self::DigestRequired => {
+                "the write was not sent: --yes (or PURVIEW_YES=true) approves this write only \
+                 together with --expect-digest and the digest of a plan shown first. Run the \
+                 command with --dry-run, check the plan, then run it again with --yes \
+                 --expect-digest and the plan's digest; or run it at a terminal without --yes or \
+                 --no-input and type the name it asks for"
+            }
             Self::DigestMismatch => {
                 "the write was not sent: the plan's digest is not the one given with \
                  --expect-digest, so this is not the request that was approved. Compare the \
@@ -869,8 +987,11 @@ pub enum Decision {
 }
 
 /// Decides what to do with `plan`. `--dry-run` wins over `--yes`; `--yes`
-/// approves; without either, the person is asked only when both standard
-/// input and standard error are terminals and `--no-input` is not given.
+/// approves, except a plan marked `requires_digest`, which it approves only
+/// when `settings.expected_digest` is the plan's digest, at a terminal or
+/// not (`NotApplied::DigestRequired` otherwise, with no prompt); without
+/// either, the person is asked only when both standard input and standard
+/// error are terminals and `--no-input` is not given.
 /// The prompt is `Apply? [y/N]` on `prompt`, after the plan; `y` or `yes`,
 /// in any case, approves, and anything else, end of input included,
 /// declines. A plan with a typed confirmation asks for that text instead,
@@ -886,14 +1007,23 @@ pub(crate) async fn decide(
     if settings.dry_run {
         return Ok(Decision::DryRun(plan));
     }
+    let digest_given = settings.expected_digest.as_deref() == Some(plan.digest());
     if settings.yes {
+        if plan.requires_digest && !digest_given {
+            return Ok(Decision::NotApplied(plan, NotApplied::DigestRequired));
+        }
         return Ok(Decision::Approved(approve(
             plan,
             Approval(Approver::YesFlag),
         )));
     }
     if settings.no_input || !settings.interactive {
-        return Ok(Decision::NotApplied(plan, NotApplied::ConfirmationRequired));
+        let reason = if plan.requires_digest {
+            NotApplied::DigestRequired
+        } else {
+            NotApplied::ConfirmationRequired
+        };
+        return Ok(Decision::NotApplied(plan, reason));
     }
     plan.write_text(prompt, redactor)?;
     // The text is tenant text: shown as every printed value is. Either the
@@ -904,7 +1034,7 @@ pub(crate) async fn decide(
         .as_deref()
         .map(|text| sanitize(&crate::redact::shown(text, redactor)));
     match &shown {
-        Some(shown) => write!(prompt, "Type the case name to apply ({shown}): ")?,
+        Some(shown) => write!(prompt, "Type the {} to apply ({shown}): ", plan.typed_label)?,
         None => write!(prompt, "Apply? [y/N] ")?,
     }
     prompt.flush()?;
@@ -1639,7 +1769,7 @@ mod tests {
             interactive: true,
             ..Default::default()
         };
-        let (decision, prompt) = decision(settings, &["y"]).await;
+        let (decision, prompt) = decision(settings.clone(), &["y"]).await;
         assert!(matches!(decision, Decision::DryRun(_)));
         assert!(prompt.is_empty());
     }
@@ -1670,7 +1800,7 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            let (decision, prompt) = decision(settings, &["y"]).await;
+            let (decision, prompt) = decision(settings.clone(), &["y"]).await;
             assert!(
                 matches!(
                     decision,
@@ -1689,7 +1819,7 @@ mod tests {
             ..Default::default()
         };
         for answer in ["y", "Y", "yes", " YES\n"] {
-            let (decision, prompt) = decision(settings, &[answer]).await;
+            let (decision, prompt) = decision(settings.clone(), &[answer]).await;
             let Decision::Approved(write) = decision else {
                 panic!("{answer:?}: {decision:?}")
             };
@@ -1701,7 +1831,7 @@ mod tests {
             assert!(prompt.ends_with("Apply? [y/N] "), "{prompt}");
         }
         for answers in [&["n"][..], &[""], &["no"], &["yess"], &[]] {
-            let (decision, _) = decision(settings, answers).await;
+            let (decision, _) = decision(settings.clone(), answers).await;
             assert!(
                 matches!(decision, Decision::NotApplied(_, NotApplied::Declined)),
                 "{answers:?}"
@@ -1790,5 +1920,194 @@ mod tests {
         assert!(text.contains("  preflight:\n"), "{text}");
         assert!(text.contains("none with that name"), "{text}");
         assert!(text.contains("    - holds: none\n"), "{text}");
+    }
+    const RELEASE_HOLD: &str = "00000000-0000-4000-8000-000000000041";
+
+    fn subject() -> Value {
+        json!({
+            "id": RELEASE_HOLD,
+            "displayName": "h",
+            "description": "d",
+            "contentQuery": "",
+            "isEnabled": true,
+            "users": [{"id": "u1", "email": "alex@contoso.example", "includedSources": ["mailbox"]}],
+            "sites": [],
+        })
+    }
+
+    fn release(subject: &Value) -> WritePlan {
+        WritePlan::release_hold(
+            PlanText {
+                command: "hold release",
+                ..hold_text()
+            },
+            CaseId::parse(HOLD_CASE).unwrap(),
+            HoldId::parse(RELEASE_HOLD).unwrap(),
+            subject,
+        )
+        .unwrap()
+        .with_typed_confirmation("hold name", "h".into())
+    }
+
+    #[test]
+    fn a_release_digest_covers_the_hold_as_read() {
+        let plan = release(&subject());
+        let method = ["DEL", "ETE"].concat();
+        assert_eq!(plan.method(), method);
+        assert!(plan.body().is_empty());
+        assert!(plan.requires_digest());
+        assert_eq!(
+            plan.path(),
+            format!("/security/cases/ediscoveryCases/{HOLD_CASE}/legalHolds/{RELEASE_HOLD}")
+        );
+        assert_eq!(plan.to_value()["body"], Value::Null);
+        // Not the digest of the request alone, nor of a one-request series.
+        assert_ne!(plan.digest(), digest(&method, plan.path(), b""));
+        assert_ne!(
+            plan.digest(),
+            series_digest(&[(method.as_str(), plan.path().to_owned(), b"")])
+        );
+        assert_eq!(plan.digest(), release(&subject()).digest());
+        // Every field of the subject counts, and null is not "".
+        for (pointer, value) in [
+            ("/displayName", json!("h2")),
+            ("/description", Value::Null),
+            ("/description", json!("")),
+            ("/contentQuery", Value::Null),
+            ("/isEnabled", json!(false)),
+            ("/users/0/email", json!("sam@contoso.example")),
+            ("/users/0/id", json!("u2")),
+            ("/users/0/includedSources", json!(["mailbox", "site"])),
+        ] {
+            let mut changed = subject();
+            *changed.pointer_mut(pointer).unwrap() = value.clone();
+            assert_ne!(
+                release(&changed).digest(),
+                plan.digest(),
+                "{pointer} {value}"
+            );
+        }
+        let mut more = subject();
+        more["sites"] = json!([{"id": "s1", "webUrl": "https://contoso.example/sites/a"}]);
+        assert_ne!(release(&more).digest(), plan.digest());
+        let mut with_url = subject();
+        with_url["users"][0]["siteWebUrl"] = Value::Null;
+        assert_ne!(release(&with_url).digest(), plan.digest());
+        // Only the typed constructor builds a release.
+        let refused = WritePlan::new(PlanInput {
+            command: "hold release",
+            account: String::new(),
+            tenant: String::new(),
+            route: WriteRoute::ReleaseHold(CaseId::NIL, HoldId::nil()),
+            body: Value::Null,
+            effects: Vec::new(),
+            warnings: Vec::new(),
+            preflight: Vec::new(),
+            blocked: None,
+        });
+        assert!(refused.is_err());
+        assert!(!self::plan().requires_digest());
+    }
+
+    async fn release_decision(
+        settings: ApprovalSettings,
+        answers: &[&str],
+    ) -> (Decision, String, usize) {
+        let input = ScriptedInput::new(answers);
+        let mut prompt = Vec::new();
+        let decision = decide(
+            release(&subject()),
+            settings,
+            &input,
+            &mut prompt,
+            &Redactor::new(),
+        )
+        .await
+        .unwrap();
+        (decision, String::from_utf8(prompt).unwrap(), input.reads())
+    }
+
+    #[tokio::test]
+    async fn yes_approves_a_release_only_with_its_digest() {
+        let digest = release(&subject()).digest().to_owned();
+        for interactive in [false, true] {
+            for expected in [None, Some("0".repeat(64))] {
+                let settings = ApprovalSettings {
+                    yes: true,
+                    interactive,
+                    expected_digest: expected.clone(),
+                    ..Default::default()
+                };
+                let (decision, prompt, reads) = release_decision(settings, &["h"]).await;
+                assert!(
+                    matches!(
+                        decision,
+                        Decision::NotApplied(_, NotApplied::DigestRequired)
+                    ),
+                    "{interactive} {expected:?}"
+                );
+                assert!(prompt.is_empty());
+                assert_eq!(reads, 0);
+            }
+            let settings = ApprovalSettings {
+                yes: true,
+                interactive,
+                expected_digest: Some(digest.clone()),
+                ..Default::default()
+            };
+            let (decision, _, reads) = release_decision(settings, &[]).await;
+            let Decision::Approved(write) = decision else {
+                panic!("{decision:?}")
+            };
+            assert!(write.by_flag());
+            assert_eq!(reads, 0);
+        }
+        // No one to ask: the digest rule's message, whatever the digest.
+        for settings in [
+            ApprovalSettings::default(),
+            ApprovalSettings {
+                no_input: true,
+                interactive: true,
+                expected_digest: Some(digest.clone()),
+                ..Default::default()
+            },
+        ] {
+            let (decision, _, reads) = release_decision(settings, &["h"]).await;
+            assert!(matches!(
+                decision,
+                Decision::NotApplied(_, NotApplied::DigestRequired)
+            ));
+            assert_eq!(reads, 0);
+        }
+        assert_eq!(NotApplied::DigestRequired.code(), "ConfirmationRequired");
+        let message = NotApplied::DigestRequired.message();
+        assert!(message.contains("--yes"), "{message}");
+        assert!(message.contains("--expect-digest"), "{message}");
+        assert!(message.contains("--dry-run"), "{message}");
+        // Other plans keep today's message.
+        assert!(!NotApplied::ConfirmationRequired
+            .message()
+            .contains("--expect-digest"));
+    }
+
+    #[tokio::test]
+    async fn at_a_terminal_a_release_needs_the_hold_name_typed() {
+        let settings = ApprovalSettings {
+            interactive: true,
+            ..Default::default()
+        };
+        let (decision, prompt, _) = release_decision(settings.clone(), &[" h "]).await;
+        assert!(matches!(decision, Decision::Approved(_)), "{decision:?}");
+        assert!(
+            prompt.ends_with("Type the hold name to apply (h): "),
+            "{prompt}"
+        );
+        for answers in [&["y"][..], &["yes"], &[""], &[]] {
+            let (decision, _, _) = release_decision(settings.clone(), answers).await;
+            assert!(
+                matches!(decision, Decision::NotApplied(_, NotApplied::Declined)),
+                "{answers:?}"
+            );
+        }
     }
 }

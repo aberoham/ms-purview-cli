@@ -17,7 +17,7 @@ use crate::model::valid::CaseKey;
 use crate::model::wire::{identity, CaseRecord, CaseStatus};
 use crate::naming::{Naming, Values};
 use crate::output::{write_fields, write_rows, OutputFormat};
-use crate::routes::{CaseId, Query, ReadRoute, WriteRoute};
+use crate::routes::{CaseId, HoldId, Query, ReadRoute, WriteRoute};
 use crate::safety::{
     After, Applied, PlanInput, Planned, Preflight, Reconciled, WriteCommand, WritePlan,
     WriteSettings,
@@ -536,8 +536,9 @@ pub const CLOSE_WAIT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// `case close` (`docs/SPEC.md` section 3.5): closes a case the tool made,
 /// after showing that it has no custodians, data sources or holds. Every
-/// preflight read must succeed and every list reach its last page; the
-/// tool never releases a hold and never reopens a case.
+/// preflight read must succeed and every list reach its last page. Closing
+/// releases no hold, since the case has none; the tool never reopens a
+/// case.
 pub struct CaseClose {
     key: CaseKey,
     any_case: bool,
@@ -704,12 +705,21 @@ fn precheck_failed(what: &str, error: PurviewError) -> PurviewError {
     ))
 }
 
-/// How many entries each hold read lists, each read to its last page.
-async fn hold_counts(
-    preflight: &mut Preflight<'_>,
-    case: CaseId,
-) -> Result<Vec<(&'static str, usize)>> {
-    let mut counts = Vec::new();
+/// What the three hold reads listed, each read to its last page: how many
+/// entries each has, and the ids of the legal holds, each through
+/// `HoldId::parse`, with a count of those whose id is missing, not a
+/// string or refused by it.
+#[derive(Debug, Default)]
+struct HoldCounts {
+    counts: Vec<(&'static str, usize)>,
+    hold_ids: Vec<HoldId>,
+    unshown_ids: usize,
+}
+
+/// How many entries each hold read lists, each read to its last page, and
+/// the legal holds' ids.
+async fn hold_counts(preflight: &mut Preflight<'_>, case: CaseId) -> Result<HoldCounts> {
+    let mut found = HoldCounts::default();
     for (name, route) in hold_reads(case) {
         let what = format!("reading the case's {name} to their end");
         // A paging link to any other collection is refused: the count must
@@ -720,28 +730,83 @@ async fn hold_counts(
             .await
             .and_then(crate::graph::Listing::complete)
             .map_err(|error| precheck_failed(&what, error))?;
-        counts.push((name, items.len()));
+        if matches!(route, ReadRoute::LegalHolds(_)) {
+            for item in &items {
+                match item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(HoldId::parse)
+                {
+                    Some(id) => found.hold_ids.push(id),
+                    None => found.unshown_ids += 1,
+                }
+            }
+        }
+        found.counts.push((name, items.len()));
     }
-    Ok(counts)
+    Ok(found)
 }
 
-/// `CaseHasHolds` when any read listed an entry, with the counts.
-fn refuse_holds(case: CaseId, counts: &[(&'static str, usize)]) -> Result<()> {
-    if counts.iter().all(|(_, count)| *count == 0) {
+/// How many release commands `CaseHasHolds` names at most.
+const RELEASE_COMMANDS_SHOWN: usize = 10;
+
+/// `CaseHasHolds` when any read listed an entry, with the counts and, for
+/// each hold, the command the release rule governs: at most ten, each id
+/// through `shell_word`, with the count of the rest. A hold whose id
+/// cannot be shown is counted and pointed at `purview hold list`.
+fn refuse_holds(case: CaseId, found: &HoldCounts) -> Result<()> {
+    if found.counts.iter().all(|(_, count)| *count == 0) {
         return Ok(());
     }
-    Err(PurviewError::CaseHasHolds(format!(
-        "case {case} has {}; nothing was sent. This tool closes only a case that has \
-         none of them, and never releases a hold or removes a custodian or data source. \
-         Whether to release a hold, or to remove a custodian or data source and so its hold, is \
-         the case owner's decision; for a hold, {}",
-        counts
+    let mut message = format!(
+        "case {case} has {}; nothing was sent. This tool closes only a case that has none of \
+         them, and removes no custodian or data source. Whether to release a hold, or to remove \
+         a custodian or data source and so its hold, is the case owner's decision; for a hold, {}",
+        found
+            .counts
             .iter()
             .map(|(name, count)| format!("{count} {name}"))
             .collect::<Vec<_>>()
             .join(", "),
         crate::commands::hold_write::RELEASE_ADVICE,
-    )))
+    );
+    if !found.hold_ids.is_empty() {
+        let commands: Vec<String> = found
+            .hold_ids
+            .iter()
+            .take(RELEASE_COMMANDS_SHOWN)
+            .map(|id| {
+                format!(
+                    "purview hold release {case} --hold-id={}",
+                    shell_word(id.as_str())
+                )
+            })
+            .collect();
+        message.push_str(&format!(
+            ". Under that rule, a hold is released with: {}",
+            commands.join("; ")
+        ));
+        let rest = found.hold_ids.len().saturating_sub(RELEASE_COMMANDS_SHOWN);
+        if rest > 0 {
+            message.push_str(&format!(
+                ", and {rest} more hold{} ('purview hold list {case}' lists them)",
+                if rest == 1 { "" } else { "s" }
+            ));
+        }
+    }
+    if found.unshown_ids > 0 {
+        message.push_str(&format!(
+            ". {} hold{} an id that cannot be shown; 'purview hold list {case}' lists the case's \
+             holds",
+            found.unshown_ids,
+            if found.unshown_ids == 1 {
+                " has"
+            } else {
+                "s have"
+            }
+        ));
+    }
+    Err(PurviewError::CaseHasHolds(message))
 }
 
 /// How a case was shown to be one `case close` may close.
@@ -838,8 +903,8 @@ impl WriteCommand for CaseClose {
             .ok_or_else(|| PurviewError::message("case close ran without its settings"))?;
         let case = active_case(preflight, &self.key).await?;
         let ownership = ownership(&case, &marker, preflight.account, self.any_case)?;
-        let counts = hold_counts(preflight, case.id).await?;
-        refuse_holds(case.id, &counts)?;
+        let found = hold_counts(preflight, case.id).await?;
+        refuse_holds(case.id, &found)?;
         self.planned = Some(case.id);
         let name = case
             .record
@@ -859,7 +924,8 @@ impl WriteCommand for CaseClose {
             Value::String(format!("ownership: {}", ownership.text())),
         ];
         lines.extend(
-            counts
+            found
+                .counts
                 .iter()
                 .map(|(name, count)| Value::String(format!("{name}: {count}, to the last page"))),
         );
@@ -886,7 +952,7 @@ impl WriteCommand for CaseClose {
                 preflight: lines,
                 blocked: None,
             })?
-            .with_typed_confirmation(name),
+            .with_typed_confirmation("case name", name),
         ))
     }
 
@@ -899,8 +965,8 @@ impl WriteCommand for CaseClose {
         let case = active_case(preflight, &CaseKey::Id(planned)).await?;
         let marker = self.marker.clone().unwrap_or_default();
         ownership(&case, &marker, preflight.account, self.any_case)?;
-        let counts = hold_counts(preflight, case.id).await?;
-        refuse_holds(case.id, &counts)
+        let found = hold_counts(preflight, case.id).await?;
+        refuse_holds(case.id, &found)
     }
 
     async fn applied(&mut self, after: &mut After<'_>, response: WriteResponse) -> Result<Applied> {

@@ -13,7 +13,8 @@ the binary has `purview version`, `purview auth login` (device code, or
 `--browser`), `auth refresh`, `auth status`, `auth list` and `auth logout`,
 `case list`, `case get`, `case record`, `case create`, `search list`, `search get`,
 `hold list`, `hold get` (with `--hold-id`), `hold create` (with `--person`
-and the query flags), `hold source add` (with `--hold-id` and `--person`),
+and the query flags), `hold source add` (with `--hold-id` and `--person`), `hold release` (with
+`--hold-id`, `--wait` and `--expect-digest`),
 `review-set list`, `review-set get` (with `--review-set-id`),
 `case close`, `search create` (with `--person`, `--team`, `--with-onedrive` and
 `--site`), `search source add`, `estimate`, `report`, `export create` (with
@@ -24,15 +25,17 @@ and the query flags), `hold source add` (with `--hold-id` and `--person`),
 `--wait` and `--check`), `download`, `parse locations`, `parse failures`, `parse coverage`,
 `parse summary`, `parse items`, `parse profile`, `kql`, and the global options `--verbose`, `--timeout`,
 `--trace` and `--wrap-untrusted`. `case create`, `case close`, `search create`,
-`search source add`, `hold create`, `hold source add`, `estimate`, `report`
-and `export create` are the write commands so far; they
+`search source add`, `hold create`, `hold source add`, `hold release`,
+`estimate`, `report` and `export create` are the write commands so far; they
 run through the safety
 framework (`src/safety.rs`) with `--yes`, `--dry-run` and `--no-write`. Do not add
 stubs for commands that a later pull request owns.
 
 The tool places a hold only through `hold create` and `hold source add`, on
-named people's mailboxes, and never releases a hold, changes its query or
-description, or removes a source (`hold list` and `hold get` only read). It
+named people's mailboxes, releases one only through `hold release` (one named
+hold policy per approved plan, whose digest covers the hold as read), and
+never changes a hold's query or description or removes a single source
+(`hold list` and `hold get` only read). It
 never creates, adds to or exports a review set (`review-set list` and
 `review-set get` only read), never deletes or reopens a case, and sends a Purview write only after a plan has been approved
 (`docs/SPEC.md` section 6). Keep it that way unless a change introduces a
@@ -43,9 +46,10 @@ sources, release), 9 (`export create --format pst`) and 10 (review sets:
 list, create, add a search, export) are such designs, written for review.
 PR 8.1 (`hold list` and `hold get`, read-only), PR 8.2's mailbox part
 (`hold create` and `hold source add` with `--person`, with or without a
-query), PR 9.1 (`export create --format`, in report-only mode) and PR 10.1
-(`review-set list` and `review-set get`, read-only) are built; PR 8.2's
-sites, OneDrives and teams (after PR 8.0b and 8.0c), PR 8.3, PR 9.0 (the
+query), PR 8.3 (`hold release`), PR 9.1 (`export create --format`, in
+report-only mode) and PR 10.1 (`review-set list` and `review-set get`,
+read-only) are built; PR 8.2's
+sites, OneDrives and teams (after PR 8.0b and 8.0c), PR 9.0 (the
 live check of a PST export made by the tool, which would lift the
 report-only rule), PR 10.0 (the live check of review sets) and the writes
 of phase 10 are not. Until a pull request
@@ -155,7 +159,9 @@ run with `python3`.
   by the signed-in account) unless `--any-case`; its `custodians`,
   `noncustodialDataSources` and `legalHolds` are each read to the last
   page through paging links to that list alone, any entry refusing with
-  `CaseHasHolds` and a failed read with `ClosePrecheckFailed` (a broken
+  `CaseHasHolds` (whose message names `hold release` for each legal hold
+  id `HoldId::parse` accepts, at most `RELEASE_COMMANDS_SHOWN`, under
+  `RELEASE_ADVICE`) and a failed read with `ClosePrecheckFailed` (a broken
   sign-in keeps `TokenUnavailable`), and read again, ownership included,
   after approval (`recheck`). The
   POST has no body (`WriteRoute::takes_body`), the plan asks for the case
@@ -254,6 +260,26 @@ run with `python3`.
   `recheck` reads the case (still active), then compares `holds::subject`,
   the source's state and the directory (`HoldChanged`); `applied` reads the hold again and fails closed as
   `hold create` does, `SourcesUnverified` included.
+- `src/commands/hold_release.rs` is `hold release` (`docs/SPEC.md`
+  sections 3.5 and 6.10, PR 8.3), `HoldRelease`: `plan` needs an active
+  case (`hold_write::active_case`), finds the hold by `--hold-id` with
+  `hold::resolve_hold_listed` (which also returns the case's hold list),
+  reads both source lists to their last pages (`HoldPrecheckFailed` by
+  code and status for any failure, a broken sign-in kept) and
+  `holds::subject` (`HoldScopeUnverified`); any hold, marked or not, is
+  released. The preflight holds the hold's state under
+  `output::UNTRUSTED_KEYS` (`hold_state`, with `query`: `matches`,
+  `changed`, `unreadable` or `unrecorded`, and `scopeEqualsList`) and the
+  other holds (`others_line`, ids only); `release_warnings` always gives
+  `RELEASE_ADVICE` when another hold exists. The plan is
+  `WritePlan::release_hold` with the hold name typed. `recheck` reads the
+  case and the hold again and compares the subject and the query check
+  (`HoldChanged`); `refusal` drops Graph's message, as `cli`'s
+  `without_release_text` does for an unclear outcome. `applied` gives
+  `deleteAccepted`, `policyGone`, `holdId` and `sources`; `--wait` runs
+  `Poller::until_gone` (exit 5 or 130 in the release's own shape, a 403
+  or other read failure exit 1), then `close_notice` names `case close`
+  after three complete empty reads. `reconcile` reads the hold once.
 - `src/commands/review_set.rs` is `review-set list` and `review-set get`,
   read-only (`docs/SPEC.md` section 3.5, phase 10, PR 10.1), modelled on
   `hold.rs`. `review-set list` reads `ReadRoute::ReviewSets` through
@@ -544,6 +570,9 @@ run with `python3`.
   fails with no response, 429 or 5xx, including a `Retry-After` longer than
   `GraphClient` waits for, does not end the wait; the next read comes
   after the interval or the `Retry-After`, whichever is longer.
+  `Poller::until_gone` is the release's wait: it ends only on 404
+  (`GoneEnd::Gone`), continues on 200 and on those transient failures,
+  and ends with any other error.
 - `src/env.rs` defines `Env`: stdout and stderr (each through the
   Redactor), terminal detection, the configuration directory override
   (`PURVIEW_CONFIG_DIR`) and the `PURVIEW_*` variables that give flags their
@@ -639,7 +668,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   also pass `is_hyphenated_guid`, the form observed in PR 8.0a),
   `ReviewSetId` (the same rules, opaque), `LegalHold`, `ReviewSets`,
   `ReviewSet` and `ReviewSetQueries` among the reads, `WriteRoute` with
-  `WriteRoute::all()`, `Query` and
+  `WriteRoute::all()` and `WriteRoute::method()` (a `WriteMethod`,
+  `ReleaseHold` the only one that is not `Post`), `Query` and
   `build_url`, which encodes each path segment on its own and refuses
   `.`, `..` and empty segments.
 - `src/graph.rs` is `GraphClient`, the only Graph transport: `get`,
@@ -655,12 +685,14 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   Every request method takes the command's stderr for `--verbose` lines.
   A token the provider cannot supply is `PurviewError::TokenUnavailable`,
   so a caller can tell a broken sign-in from Graph's answer. `send_write`
-  takes a `safety::ApprovedWrite` and sends its one POST with the planned
-  bytes, its token valid for five minutes, never again: a refused
+  takes a `safety::ApprovedWrite` and sends its one request (the method
+  from `WriteRoute::method()`, the only `.delete(` call in the crate) with
+  the planned bytes, its token valid for five minutes, never again: a refused
   connection is `GraphUnreachable` (nothing sent), a 4xx is Graph's error,
   and no answer, a timeout, 429, a 5xx or an unreadable 2xx is
   `WriteOutcomeUnknown`. A write with no body sends `Content-Length: 0`
-  and no `Content-Type` (Graph answers 411 without the length, Observed).
+  and no `Content-Type` (Graph answers 411 without the length, Observed
+  on a case's close; on the release, Not checked).
   The trace records the POST body.
 - `src/safety.rs` is `WritePlan` (the body serialised once, the SHA-256 of
   method, path and body, effects, warnings, preflight), `decide` (dry run,
@@ -670,7 +702,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `--expect-digest` value; a command returns it from
   `WriteCommand::expected_digest`, and `cli`'s runner exits 3 with
   `DigestMismatch` instead of calling `decide` when the plan's digest
-  differs; a dry run prints the plan with a warning and exits 0),
+  differs; a dry run prints the plan with a warning and exits 0; a plan
+  with `requires_digest`, the release's, is approved under `--yes` only
+  when `ApprovalSettings::expected_digest` matches, else
+  `NotApplied::DigestRequired`, also when no one can be asked;
+  `subject_digest` is its digest),
   `ApprovedWrite`, which only
   `approve` builds from an `Approval` only this module makes, and the
   `WriteCommand` trait (`check`, `plan`, `applied`, `reconcile`, which
@@ -747,7 +783,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   8); `tests/hold_writes.rs` runs `hold create` and `hold source add` (the
   series, the id from the body with `Location` on another origin never
   requested, the 409 refusal with a canary name, the result's exit-4
-  reasons, and the checks before and after approval); `tests/holds.rs` runs `hold list` and `hold get` (the lookup and id
+  reasons, and the checks before and after approval); `tests/hold_releases.rs`
+  runs `hold release` (the digest rule under `--yes` and `PURVIEW_YES`, the
+  typed hold name, the recheck, the scope refusals, the wait, the unclear
+  outcome, the replacement warning, the close notice and the wrapping);
+  `tests/holds.rs` runs `hold list` and `hold get` (the lookup and id
   pinning, the scope, the source check, `effective`, and the wrapping in
   both and in `search get`); `tests/review_sets.rs` runs `review-set list`
   and `review-set get` the same way (the lookup and id pinning, the saved
@@ -769,7 +809,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   writes;
   `tests/write_allow_list.rs` scans `src/` and `build.rs` for HTTP write
   methods, and allows a POST to be built only in `send_write` and the
-  identity client; `tests/fixture_lint.rs` is the public-data lint;
+  identity client, the release's word only in the production code of
+  `src/routes.rs` (twice at most) and its call once in `send_write`; `tests/fixture_lint.rs` is the public-data lint;
   `tests/man_page.rs` checks that `docs/purview.1`, the manual page, names
   exactly the flags of the Clap tree (`cli::command`), and that each
   command's SYNOPSIS lists exactly its own flags. A change to a flag
@@ -942,36 +983,42 @@ These rules apply to Graph and to downloads. Do not weaken them.
 ## Write allow list
 
 Every Purview write is a `WriteRoute` variant, and `WriteRoute::all()` is the
-nine POSTs in `docs/SPEC.md` section 4.3: create case, close case, create
-search, estimate statistics, export report, export result, add source,
-create hold and add a user source to a hold. They are sent
+ten writes in `docs/SPEC.md` section 4.3: nine POSTs (create case, close
+case, create search, estimate statistics, export report, export result, add
+source, create hold and add a user source to a hold) and one `DELETE`
+(release hold). Each route's `WriteMethod` comes from the exhaustive match in
+`WriteRoute::method()`. They are sent
 only by `GraphClient::send_write`, which takes an `ApprovedWrite`;
 `case create`, `case close`, `search create`, `estimate`, `report` and
 `export create` send create case, close case, create search, estimate
 statistics, export report and export result, `search create --person`
 and `search source add` send add source, `hold create` sends create hold
-and then add a user source per person, and `hold source add` sends add a
-user source. No
-`PATCH`, `PUT` or `DELETE` may exist in the crate, in code, strings or
-comments, and `tests/write_allow_list.rs` scans the source tree for them
-and for calls that would choose a method at run time. Adding a write needs a
+and then add a user source per person, `hold source add` sends add a
+user source, and `hold release` sends release hold. No `PATCH` or `PUT`;
+one `DELETE`, the release of a hold policy. `PATCH` and `PUT` may not exist
+in the crate, in code, strings or comments; the word `DELETE` may appear
+only in the production code of `src/routes.rs`, at most twice (elsewhere in
+`src/`, write "deletes the policy" or build the word from pieces), and the
+one `.delete(` call only in `GraphClient::send_write`.
+`tests/write_allow_list.rs` scans the source tree for them and for calls
+that would choose a method at run time. Adding a write needs a
 reviewed design, a change to that test and an update to `docs/safety.md`.
 Designed, not built (`docs/SPEC.md` sections 4.3, 6.10 and 3.5): phase 8
-adds add a site source to a hold (a `POST`, PR 8.2 after PR 8.0b) and
-release hold (PR 8.3). Release is a `DELETE`, the
-only one; once PR 8.3 lands the rule above reads "no `PATCH` or `PUT`; one
-`DELETE`, the release of a hold policy", and the test allows the word in
-`src/routes.rs` and one `.delete(` call in `GraphClient::send_write` only.
-Until PR 8.3 lands, no `DELETE` may exist. Phase 10 adds three `POST`s
+adds add a site source to a hold (a `POST`, PR 8.2 after PR 8.0b). Phase 10 adds three `POST`s
 (create review set, add to review set, export review set), and two later
 (create a saved query, apply tags). Phases 8 and 10 may land in either
 order, so each write pull request adds its routes to the count it finds
 and updates this paragraph. Until then the rule above stands.
 No route may add custodians or non-custodial data sources;
 `AddSource` adds a search's additional sources (a mailbox or a site) only,
-and only `CreateHold` and `AddHoldUserSource` touch holds. Their plans are
-built only by `WritePlan::create_hold` and `WritePlan::add_hold_source`;
-`WritePlan::new` refuses a hold route. Two plans hold several requests: a
+and only `CreateHold`, `AddHoldUserSource` and `ReleaseHold` touch holds.
+Their plans are built only by `WritePlan::create_hold`,
+`WritePlan::add_hold_source` and `WritePlan::release_hold`;
+`WritePlan::new` refuses a hold route. `release_hold`'s plan has no body,
+a digest from `safety::subject_digest` (the request and the hold as read,
+field by field) and `requires_digest`, so `decide` approves it under
+`--yes` only with a matching `--expect-digest` (`ApprovalSettings::
+expected_digest`), else `NotApplied::DigestRequired` (`ConfirmationRequired`). Two plans hold several requests: a
 search with sources (the create, then one `AddSource` per source,
 `WritePlan::with_sources`) and `hold create` (the create, then one
 `AddHoldUserSource` per mailbox), each under one approval.

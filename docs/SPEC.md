@@ -58,12 +58,13 @@ the notes and follows the same rule.
   list`, `review-set get`).
 
 The tool places a hold only on named people's mailboxes, through `hold create` and `hold
-source add` (PR 8.2, mailbox part), and never releases one. Phase 8 (section 11) designs
+source add` (PR 8.2, mailbox part), and releases one hold policy per approved plan through
+`hold release` (PR 8.3). Phase 8 (section 11) designs
 commands that place, extend and release holds. The design is in sections 3.5 (`hold`),
 4.3, 5.5, 6.2, 6.10, 7.5, 11 and 12.5. The read-only `hold list` and `hold get` are built
 (PR 8.1), and so are `hold create` and `hold source add` for mailboxes, with or without a
-query (PR 8.2). Sites, OneDrives, teams (PR 8.0b and 8.0c) and `hold release` (PR 8.3)
-are designed, not built.
+query (PR 8.2), and `hold release` (PR 8.3). Sites, OneDrives and teams (PR 8.0b and
+8.0c) are designed, not built.
 
 ### Non-goals
 
@@ -165,8 +166,8 @@ offered: `entra` keeps it only for compatibility, and `purview` has none to keep
 | **read** | Graph `GET`, download `GET`, and token-endpoint refreshes | nothing in the tenant; downloads write local files |
 | **write** | Graph `GET` for preflight, token-endpoint refreshes, then exactly one Graph `POST` after approval (a search with sources, and `hold create`, send an approved series, section 6.2) | Purview state: see section 6.1 |
 
-Designed, not built (phase 8): `hold release` sends one Graph `DELETE` after approval in
-place of the `POST`, the only `DELETE` the tool would send (sections 4.3 and 6.10). The
+Built in PR 8.3: `hold release` sends one Graph `DELETE` after approval in place of the
+`POST`, the only `DELETE` the tool sends (sections 4.3 and 6.10). The
 review-set writes of phase 10 are `POST`s.
 
 `--no-write` blocks the write class. It does not block auth commands, which change only
@@ -1952,7 +1953,7 @@ effective scope and the hold list's parser are built with them. `hold create` an
 source add` are built for mailboxes, with or without a query (PR 8.2, mailbox part): their
 `--team`, `--site`, `--with-onedrive` and `--onedrive` flags, and the rules here that only
 those flags reach, are designed, not built, and do not exist in the binary until PR 8.0b
-and 8.0c. `hold release` is designed, not built (PR 8.3). This is
+and 8.0c. `hold release` is built (PR 8.3). This is
 the design for phase 8 (section 11), which replaces the non-goal of section 1. The safety rules are in section 6.10, the routes in
 section 4.3, the bodies in section 7.5 and the templates in section 5.5. Every Graph fact
 here comes from Microsoft Learn (Docs) unless it is labelled otherwise. The pages read on
@@ -2564,7 +2565,7 @@ Deletes one hold policy, which releases every mailbox and site in it (Docs).
 them without this command's checks. Built (PR 8.2): its message gives the counts, says the
 tool closes only a case with none of them, and that releasing a hold, or removing a
 custodian or data source and so its hold, is the case owner's decision, under the release
-rule (`RELEASE_ADVICE`, "Replacing a hold" below); it instructs no removal. Designed for
+rule (`RELEASE_ADVICE`, "Replacing a hold" below); it instructs no removal. Built in
 PR 8.3: the message also names `purview hold release <case-id> --hold-id=<id>` for each
 hold, as the command that rule governs, at most ten, with the count of the rest, each id
 through `shell_word`. `case::hold_counts` keeps the ids of the holds it reads for this and runs each
@@ -2962,7 +2963,9 @@ src/
   commands/      bodies of the read commands (case.rs, search.rs, operation.rs, record.rs) and key
                  resolution (mod.rs); cli.rs checks arguments, signs in and dispatches;
                  directory.rs is the directory lookup behind --person (phase 7);
-                 hold.rs is hold list and hold get (PR 8.1)
+                 hold.rs is hold list and hold get (PR 8.1); hold_write.rs is hold
+                 create and hold source add (PR 8.2); hold_release.rs is hold
+                 release (PR 8.3)
                  review_set.rs is review-set list and review-set get (PR 10.1); the
                  review-set writes (phase 10) are designed
   sources.rs     a search's named sources: SiteUrl, the intended list in a description,
@@ -3079,8 +3082,8 @@ Adding a write needs a reviewed design, a change to that test and an update to
 **Hold routes (phase 8; `CreateHold` and `AddHoldUserSource` built in PR 8.2).** Phase 8
 adds four write routes and one read route, so `WriteRoute::all()` (below) gains four
 variants: eleven if phase 8 ships before phase 10. PR 8.2's mailbox part adds the first two,
-so `WriteRoute::all()` lists nine; `AddHoldSiteSource` comes with the site flags after PR
-8.0b, and `ReleaseHold` with PR 8.3.
+so `WriteRoute::all()` lists nine, and PR 8.3 adds `ReleaseHold`, so it lists ten;
+`AddHoldSiteSource` comes with the site flags after PR 8.0b.
 
 | Variant | Method and path | Graph answers (Docs) |
 |---|---|---|
@@ -3112,8 +3115,7 @@ only.
 routes, then two more in PR 10.4, all `POST`, none built; and the reads `ReviewSets(case)`,
 `ReviewSet(case, set)` and `ReviewSetQueries(case, set)`, built in PR 10.1. Each PR adds its routes to whatever
 `WriteRoute::all()` holds when it lands: with phase 8, fourteen variants, sixteen after
-PR 10.4. Until PR 8.3 lands no `DELETE` exists, and afterwards `ReleaseHold` stays the
-only one.
+PR 10.4. `ReleaseHold`, built in PR 8.3, stays the only `DELETE`.
 
 | Variant | Method and path | Graph answers (Docs) |
 |---|---|---|
@@ -4813,8 +4815,8 @@ In the prototype the caller's local time ended up in that file name (Observed).
 | `contrib/create-purview-app.sh --apply` | tenant directory | Creates or updates directory objects, assignments and consent grants (section 5.2) |
 
 Built in PR 8.2 for mailboxes (section 6.10): `hold create` (create) places a hold policy
-and adds its sources; `hold source add` (create) adds one listed source to it. Designed,
-not built (PR 8.3): `hold release` (state) deletes the policy, which releases every source
+and adds its sources; `hold source add` (create) adds one listed source to it. Built in
+PR 8.3: `hold release` (state) deletes the policy, which releases every source
 in it.
 
 Designed, not built (phase 10, section 3.5): `review-set create` (create) adds an empty
@@ -5540,8 +5542,8 @@ overrides. `report` reads only `volume.max_export_size` and
 ### 6.10 Holds (phase 8; mailbox holds built in PR 8.2)
 
 `hold create` and `hold source add` for mailboxes, with or without a query, are built (PR
-8.2). The rules for sites, OneDrives and teams wait for PR 8.0b and 8.0c, and those for
-`hold release` for PR 8.3. This section replaces section 6.5's rule that no write route
+8.2), and so is `hold release` (PR 8.3). The rules for sites, OneDrives and teams wait for
+PR 8.0b and 8.0c. This section replaces section 6.5's rule that no write route
 touches holds, and section 1's non-goal. The commands, the effective scope,
 and the replacement procedure are in section 3.5.
 
@@ -6725,13 +6727,13 @@ approved on 30 November 2026 after the live check of PR 7.0. PR 7.1 built it; se
 - Tests: generated exports holding documents, a `.zip` document among them, next to
   `.msg` items.
 
-### Phase 8: holds (designed; PR 8.1 and PR 8.2's mailbox part built)
+### Phase 8: holds (designed; PR 8.1, PR 8.2's mailbox part and PR 8.3 built)
 
 Issue #61. The maintainer approved writing this design, which was written on 13 December
 2026 for review: commands that place a hold on named people, teams and sites, add listed
 sources to it, and release a hold in an active case. It is a design for review; only PR
-8.1, the read-only `hold list` and `hold get`, and PR 8.2's mailbox part, `hold create`
-and `hold source add` for mailboxes, are built. Sections 3.5 (`hold`),
+8.1, the read-only `hold list` and `hold get`, PR 8.2's mailbox part, `hold create`
+and `hold source add` for mailboxes, and PR 8.3, `hold release`, are built. Sections 3.5 (`hold`),
 4.3, 5.5, 6.2, 6.10, 7.5 and 12.5 describe it. Phase 8 and phase 9 are independent, and
 either may ship first.
 
@@ -6903,7 +6905,9 @@ is: it already asks for the case name, so making it a parameter is left to PR 8.
   `date<=` are each accepted only if PR 8.0b's comparison passes that operator over known
   documents on both sides of the cutoff, and refused otherwise.
 
-**PR 8.3: `hold release`.**
+**PR 8.3: `hold release`.** Built, with the scope and tests below; the acceptance check is
+live and has not been run, so the release request itself, including whether Graph needs
+`Content-Length: 0` on it, is Not checked.
 - Scope: `WriteRoute::ReleaseHold` and `WriteMethod`; the one `.delete(` in `send_write`;
   the allow-list test change of section 4.3, with `DELETE` counted in `routes.rs`'s
   production code only; `WritePlan::release_hold`; `--hold-id`; the marker shown for

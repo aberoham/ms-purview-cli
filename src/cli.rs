@@ -1099,8 +1099,9 @@ Close an active case. The case must carry naming.marker in its description \
 or have been created by the signed-in account, unless --any-case is given. \
 Its custodians, non-custodial data sources and legal holds are each read to \
 the last page, and any entry refuses the close (CaseHasHolds); a read that \
-fails refuses it too (ClosePrecheckFailed). This tool never releases a hold \
-and never reopens a case: reopening is done by hand in the Purview portal.
+fails refuses it too (ClosePrecheckFailed); 'hold release' releases a hold, \
+under the rule its plan gives. This tool never reopens a case: reopening is \
+done by hand in the Purview portal.
 
 This command changes Purview: it shows a plan and sends it only when \
 approved, by --yes or by typing the case name at a terminal. --dry-run shows \
@@ -1332,6 +1333,37 @@ Examples:
     Create(HoldCreateArgs),
     #[command(about = "Add a missing mailbox to a hold this tool placed")]
     Source(HoldSourceArgs),
+    #[command(
+        about = "Release one hold policy, after checking what it holds",
+        long_about = "\
+Delete one hold policy in an active case, which releases every mailbox and \
+site in it. The hold is named by --hold-id only, never by a name, and found in \
+the case's full hold list. The policy and its user and site sources are each \
+read to the last page; a read that fails or stops early refuses \
+(HoldPrecheckFailed), as does a scope that cannot be established \
+(HoldScopeUnverified). Any hold in an active case may be released; \
+naming.marker is shown for information only. The plan shows the whole scope, \
+the hold's query against the list of intended sources in its description, and \
+a warning whenever the case holds another hold: never release a hold before a \
+replacement is verified.
+
+The plan's digest covers the hold as read. Approval needs the hold's display \
+name typed at a terminal (its id when the name shows as nothing). --yes, or \
+PURVIEW_YES=true, approves only together with --expect-digest and the digest \
+of a plan shown first, at a terminal or not; without it the command exits 3 \
+(ConfirmationRequired). The case, the policy and its sources are read again \
+after approval, and any change in the hold's name, description, query, \
+enabled state or sources refuses (HoldChanged). The request is sent once. \
+--wait reads the policy until it can no longer be read by its id \
+(policyGone), which does not show that each workload has removed the hold. \
+Content may be permanently deleted once no hold keeps it, and this tool \
+cannot undo the release.",
+        after_help = "\
+Examples:
+  purview hold release <case> --hold-id <id> --dry-run
+  purview hold release <case> --hold-id <id> --yes --expect-digest <sha256> --wait"
+    )]
+    Release(HoldReleaseArgs),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1503,6 +1535,40 @@ fn built_query(flags: &crate::kql::build::QueryFlags) -> Result<String> {
         )?;
     }
     Ok(query)
+}
+
+#[derive(Debug, Clone, Args)]
+struct HoldReleaseArgs {
+    #[arg(value_name = "CASE", help = CASE_HELP)]
+    case: String,
+    #[arg(
+        long = "hold-id",
+        value_name = "ID",
+        help = "The hold's id; matches ids only, never a name"
+    )]
+    hold_id: String,
+    #[arg(
+        long,
+        help = "Read the policy until it can no longer be read by its id"
+    )]
+    wait: bool,
+    #[arg(
+        long,
+        value_name = "DUR",
+        requires = "wait",
+        help = "How long to wait for the policy to go, such as 5m (default 15m, at most 24h)"
+    )]
+    wait_timeout: Option<String>,
+    #[arg(
+        long,
+        value_name = "DUR",
+        requires = "wait",
+        help = "A fixed interval between reads, at least 5s (default: 10s, then 30s after 2 \
+minutes, then 60s after 10)"
+    )]
+    poll_interval: Option<String>,
+    #[command(flatten)]
+    digest: DigestArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -3328,6 +3394,26 @@ async fn run(
             .expecting(args.digest.checked()?);
             write_command(env, output, globals, &mut command).await
         }
+        Command::Hold(HoldArgs {
+            command: HoldCommand::Release(args),
+        }) => {
+            let wait = if args.wait {
+                Some(poll::timing(
+                    args.wait_timeout.as_deref(),
+                    args.poll_interval.as_deref(),
+                    commands::hold_release::RELEASE_WAIT_TIMEOUT,
+                )?)
+            } else {
+                None
+            };
+            let HoldKey::Id(hold) = HoldKey::id(&args.hold_id)? else {
+                return Err(PurviewError::message("--hold-id takes an id"));
+            };
+            let mut command =
+                commands::hold_release::HoldRelease::new(CaseKey::parse(&args.case)?, hold, wait)
+                    .expecting(args.digest.checked()?);
+            write_command(env, output, globals, &mut command).await
+        }
         Command::Hold(hold) => {
             read_command(env, output, globals, ReadCommand::hold(hold.command)?).await
         }
@@ -4191,9 +4277,9 @@ impl ReadCommand {
                 };
                 Self::HoldGet(case, key)
             }
-            HoldCommand::Create(_) | HoldCommand::Source(_) => {
+            HoldCommand::Create(_) | HoldCommand::Source(_) | HoldCommand::Release(_) => {
                 return Err(PurviewError::message(
-                    "hold create and hold source add are writes",
+                    "hold create, hold source add and hold release are writes",
                 ))
             }
         })
@@ -4609,6 +4695,7 @@ async fn run_write(
         yes: globals.yes,
         no_input: globals.no_input,
         interactive: env.stdin_is_terminal && env.stderr_is_terminal,
+        expected_digest: command.expected_digest().map(str::to_owned),
     };
     let input = env.input.clone();
     let interrupt = env.interrupt.clone();
@@ -4689,7 +4776,14 @@ async fn run_write(
             ),
         ),
         (false, _) => {
-            safety::decide(plan, settings, input.as_ref(), &mut env.stderr, &redactor).await?
+            safety::decide(
+                plan,
+                settings.clone(),
+                input.as_ref(),
+                &mut env.stderr,
+                &redactor,
+            )
+            .await?
         }
     };
     match decision {
@@ -4767,6 +4861,9 @@ async fn run_write(
                 crate::routes::WriteRoute::AddSource(..)
                     | crate::routes::WriteRoute::AddHoldUserSource(..)
             );
+            // Graph's text about a hold policy can quote its name, as a 409
+            // that repeated a hold's name did (Observed, PR 8.0d).
+            let release = matches!(write.route(), crate::routes::WriteRoute::ReleaseHold(..));
             let (first, mut pending) = write.split_series();
             let mut queue = std::collections::VecDeque::from([first]);
             let mut created: Option<(safety::WritePlan, crate::graph::WriteResponse)> = None;
@@ -4790,6 +4887,8 @@ async fn run_write(
                             // A named create can echo the list in its description.
                             let error = if source_request || pending.is_some() {
                                 without_graph_text(error)
+                            } else if release {
+                                without_release_text(error)
                             } else {
                                 error
                             };
@@ -4895,6 +4994,24 @@ fn without_graph_text(error: PurviewError) -> PurviewError {
             notes,
         },
         other => other,
+    }
+}
+
+/// The error of a hold's release with Graph's own text removed: Graph's
+/// message about a hold policy can quote its name, so only its code and
+/// status are kept, and an unclear outcome gets a fixed reason.
+fn without_release_text(error: PurviewError) -> PurviewError {
+    match error {
+        PurviewError::WriteOutcomeUnknown {
+            candidates, notes, ..
+        } => PurviewError::WriteOutcomeUnknown {
+            reason: "the request was sent, but whether Graph applied it is not known (Graph's \
+                     message is not shown, because it can quote the hold's text)"
+                .to_owned(),
+            candidates,
+            notes,
+        },
+        other => commands::without_graph_message(other),
     }
 }
 

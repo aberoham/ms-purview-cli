@@ -1,6 +1,6 @@
 ---
 name: purview-cli
-description: Search mail, Microsoft Teams chats and channel posts, OneDrives and SharePoint sites in a Microsoft 365 tenant with the `purview` command-line interface (CLI), either across every mailbox or over named people, teams and sites, through Microsoft Purview eDiscovery (Premium) and Microsoft Graph. Use when a question needs other people's mail, Teams messages or documents, for read-only questions about existing eDiscovery cases, or to place a hold on named people's mailboxes when a person has asked for one. Not for releasing a hold, changing its query or description, or removing a source, which the tool cannot do.
+description: Search mail, Microsoft Teams chats and channel posts, OneDrives and SharePoint sites in a Microsoft 365 tenant with the `purview` command-line interface (CLI), either across every mailbox or over named people, teams and sites, through Microsoft Purview eDiscovery (Premium) and Microsoft Graph. Use when a question needs other people's mail, Teams messages or documents, for read-only questions about existing eDiscovery cases, or to place a hold on named people's mailboxes, or release one hold, when a person has asked for it. Not for changing a hold's query or description, or removing a single source, which the tool cannot do.
 ---
 
 # purview-cli
@@ -163,10 +163,11 @@ When the requester names the people, search only them:
 
 Place a hold only for preservation a requester has asked for in writing,
 never for research, and show them the dry-run plan first. Release one only
-after the person who asked for it agrees in writing. A hold keeps content,
-including items users delete, until it is released, and the tool cannot
-release it, change its query or remove a source; a mistaken hold is replaced
-under the release rule below, with `purview hold create`.
+after the person who asked for it agrees in writing, under the release rule
+below. A hold keeps content, including items users delete, until it is
+released; the tool releases a whole hold with `purview hold release`, and
+cannot change its query or remove a single source, so a mistaken hold is
+replaced under the release rule below, with `purview hold create`.
 
 - `purview hold create <case> --person ADDRESS... --dry-run` plans a hold on
   those people's mailboxes; add `search create`'s query flags (`--term`,
@@ -211,6 +212,28 @@ under the release rule below, with `purview hold create`.
   planned name with `purview hold get`, and follow the release rule above
   (`docs/troubleshooting.md`).
 
+Release a hold only when the person who asked for it agrees in writing and the
+release rule above is met:
+
+- `purview hold release <case> --hold-id <id> --dry-run` shows the plan: the
+  hold's whole scope, its query against the list in its description
+  (`matches`, `changed`, `unreadable` or `unrecorded`), and a warning whenever
+  the case holds another hold. Show the plan, including its warnings, to the
+  requester. Content the hold kept may be permanently deleted once no hold
+  keeps it, and the release cannot be undone.
+- After an explicit yes, run it again with `--yes --expect-digest <digest>`,
+  the plan's `digest`: `--yes` alone sends nothing and exits 3
+  (`ConfirmationRequired`). The digest covers the hold as read, so a hold
+  that changed after the dry run does not match (`DigestMismatch`); show the
+  new plan. At a terminal the hold's name typed approves instead.
+- `HoldChanged` means the hold or its sources changed after the plan; nothing
+  was sent. `HoldPrecheckFailed` and `HoldScopeUnverified` mean what the
+  release would remove could not be shown; nothing was sent.
+- `--wait` reads the policy until it no longer reads by its id
+  (`policyGone: true`), which does not show that each mailbox and site has
+  left the hold. On `WriteOutcomeUnknown`, read the hold with `purview hold
+  get` before anything else; never run the release again blindly.
+
 You may read holds: `purview hold list <case>` lists a case's hold
 policies, and `purview hold get <case> --hold-id <id>` shows one with its
 sources, `scope` (what it covers, as read), `sourceCheck` and `effective`.
@@ -248,7 +271,9 @@ wrapped.
   made by this tool.
 - When the question is answered, close the case:
   `purview case close <case> --dry-run`, then `--yes --wait`. A case with
-  custodians, data sources or holds is refused (`CaseHasHolds`). Do not
+  custodians, data sources or holds is refused (`CaseHasHolds`); its message
+  names `purview hold release` for each hold, which is still governed by the
+  release rule and needs the requester's written agreement. Do not
   pass `--any-case` without the requester's approval.
 - Closing a case leaves its downloads on this computer. `case close` names
   the case's folder in the data directory on stderr and says whether it
@@ -281,8 +306,8 @@ which on stderr and in `outcome`, and is not complete.
 ## Plan, show, then approve
 
 Every write (`case create`, `case close`, `search create`,
-`search source add`, `hold create`, `hold source add`, `estimate`, `report`,
-`export create`) runs the same way:
+`search source add`, `hold create`, `hold source add`, `hold release`,
+`estimate`, `report`, `export create`) runs the same way:
 
 1. Run it with `--dry-run`. It runs the read-only checks, prints the plan
    and sends nothing.
@@ -291,7 +316,8 @@ Every write (`case create`, `case close`, `search create`,
 3. After the requester approves, run the same command with `--yes`.
    Add `--expect-digest` with the plan's `digest`: every write command
    takes it, and a run whose plan's digest differs exits 3
-   (`DigestMismatch`) without sending. The digest covers the request only:
+   (`DigestMismatch`) without sending; `hold release` under `--yes` needs it.
+   The digest covers the request only (for `hold release`, the hold as read too):
    read the new plan's warnings and preflight too. A plan that a date or time in a `naming` template
    changed, such as the default case name's month, needs a fresh approval.
    For `estimate`, `report` and `export create` the digest does not cover

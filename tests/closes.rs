@@ -224,6 +224,55 @@ async fn holds_refuse_the_close_with_counts_and_no_entry() {
     }
 }
 
+/// `CaseHasHolds` names `hold release --hold-id=<id>` for each hold, at
+/// most ten and each id shell-quoted, with the count of the rest; an id
+/// that cannot be used in a path is counted, never shown.
+#[tokio::test]
+async fn the_hold_refusal_names_a_release_command_for_each_hold_up_to_ten() {
+    let harness = signed_in().await;
+    mount_case(&harness, &[case("active", MARKED)]).await;
+    let mut holds: Vec<Value> = (1..=11)
+        .map(|n| json!({"id": format!("00000000-0000-4000-8000-0000000000{}", 49 + n)}))
+        .collect();
+    // Opaque ids of a safe form are quoted for the shell; an unsafe one,
+    // a missing one and one that is not a string are counted.
+    holds[0] = json!({"id": "hold$one"});
+    holds.push(json!({"id": "a/b canary-unsafe-id"}));
+    holds.push(json!({"displayName": "no id"}));
+    holds.push(json!({"id": 7}));
+    mount_holds(&harness, &[("legalHolds", page(holds))]).await;
+    let run = harness.run(&close(&["--json", "--yes"])).await;
+    assert_eq!(run.outcome.exit_code, 1);
+    let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("14 legalHolds"), "{message}");
+    assert!(
+        message.contains(&format!("purview hold release {CASE} --hold-id='hold$one'")),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!(
+            "purview hold release {CASE} --hold-id=00000000-0000-4000-8000-000000000059"
+        )),
+        "{message}"
+    );
+    // The eleventh parsed id is counted with the rest.
+    assert!(!message.contains("000000000060"), "{message}");
+    assert_eq!(
+        message.matches("purview hold release").count(),
+        10,
+        "{message}"
+    );
+    assert!(message.contains("and 1 more hold"), "{message}");
+    assert!(
+        message.contains(&format!(
+            "3 holds have an id that cannot be shown; 'purview hold list {CASE}'"
+        )),
+        "{message}"
+    );
+    assert!(!message.contains("canary-unsafe-id"), "{message}");
+    assert!(writes(&harness).await.is_empty());
+}
+
 #[tokio::test]
 async fn a_hold_list_whose_second_page_fails_refuses_the_close() {
     let harness = signed_in().await;

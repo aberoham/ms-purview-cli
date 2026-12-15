@@ -7959,8 +7959,9 @@ answers.
 11. `--include-partially-indexed` (issue #60) is left out of phase 9. Should it be the next
     item after it?
     Settled (maintainer, 14 December 2026): yes, after PR 9.0, since what partially indexed
-    items add to a report is not observed. Built as PR 9.8 before PR 9.0, with a plan
-    warning that what they add is Not checked.
+    items add to a report is not observed. Changed by the maintainer's decision of 15
+    December 2026: build it now, before PR 9.0, as PR 9.8, with a plan warning that what
+    they add is Not checked.
 12. If PR 8.0a shows that a mailbox held by the case's hold reads `holdStatus: applied` on a
     search's `additionalSources`, the action preflight (section 6.4) will refuse every named
     search over a held person. Should it then accept `applied` for a source that a hold in

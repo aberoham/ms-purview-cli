@@ -3984,7 +3984,10 @@ not a link (on Windows, not a reparse point), with no sign-in; named by the main
 index`, "Settled in PR 7.2"), else it is refused before the zip is opened; the zip is
 then opened as `export attachment` opens it, a part of a PST export refused with
 `PstPart` before any entry is read, and the entry matched exactly, as given and with no
-white space trimmed. It is read under
+white space trimmed. On Windows a zip holding an entry whose name ends in a dot or a space
+is refused whole with `HostileZip` before any entry is read, since the zip reader's
+`enclosed_name` refuses such a name there (Observed in CI); the rule is unchanged and
+applies to every local command that opens the zip. It is read under
 `--max-entry-bytes`, default 64 MiB, and held in memory; a larger one is `entryTooLarge`,
 with a hint to raise the flag. Its bytes are written as the export holds them: documents
 are Office files, PDFs, archives and whatever else a OneDrive holds, so no kind is

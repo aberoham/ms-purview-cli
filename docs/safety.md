@@ -737,27 +737,36 @@ given (which overrides only that refusal). It also refuses while an add to that 
 set, or one whose review set cannot be read, has not finished, since the set's content is
 still changing; `--after-running` waits for it, and `--allow-concurrent` does not override
 it. It reads the review set again after approval, makes both checks again, and
-downloads nothing unless the operation Graph names is a review-set export of that set with
-the planned name; it then downloads the summary and load files only, until a live check
-shows the layout. A `Location` header the tool does not accept, or an operation that is
-not the one sent, stops either command with exit 1, nothing downloaded, and the
-`operation list` command to run. For an add that is another action or review set or
-search, or one whose review set or search cannot be read; for an export, another action,
-review set or output name, or one whose review set cannot be read (an export has no
-search). Only an unclear outcome lists candidate operations, shown by operation id,
-status and date only, never used. Graph's message is dropped when a create or export
+downloads nothing unless the operation Graph names is a review-set export with the
+planned name; it then downloads the summary and load files only, until a live check
+shows the layout. Graph does not let an add's review set and search be read back from
+its operation (Derived: every way tried failed, Observed), so both commands rely on the operation that
+the `Location` header of their own request names. A `Location` header the tool does not
+accept, or an operation that is not the one sent, stops either command with exit 1,
+nothing downloaded, and the `operation list` command to run: for an add, another action,
+another creator than the signed-in account, a creation time before the recheck's window,
+other options, or a review set or search that Graph does give and that differs; for an
+export, the same, with the output name in place of the options (an export has no
+search). A result that could not compare the review set or search says so, with
+`relationships: "unread"`. Only an unclear outcome lists candidate operations, shown by
+operation id, status and date only, never used; an add's candidates cannot be told
+apart by review set or search, and an export's are marked by output name, and by review
+set when Graph gives one. Graph's message is dropped when a create or export
 request fails or its outcome is unclear, since it could repeat the review set's or the
 export's name or description; a refusal (4xx) keeps its code and HTTP status, and an unclear outcome is
 `WriteOutcomeUnknown` with a fixed reason. A run stopped while `--after-running` waits has
 sent nothing. One stopped after the request and before the operation finished
 (`--no-wait`, the deadline or Ctrl-C) says the operation was submitted and not verified,
-and `operation get --wait --check` shows its review set, and the search for an add or
-the output name for an export, to compare. One stopped during the download says the
+and `operation get --wait --check` on the operation the request's own `Location` named
+checks only that its action and detail agree before any evidence is downloaded; it shows its creator, creation time and options, its review set
+and search when Graph gives them, and the output name for an export, for the operator to
+compare with what the submitted result says was sent and with the earliest creation
+time it gives. One stopped during the download says the
 operation was verified, that some files may already be downloaded, and gives
 `operation get --check`, which downloads into the default data directory, not into an
 `--out` directory the first run was given. `review-set add` reads the search's latest estimate again
 after approval and repeats the size check. Review-set names and export names are tenant
-text, wrapped by `--wrap-untrusted`. The allow list grows by three `POST`s, and two more if saved queries and tags are
+text, wrapped by `--wrap-untrusted`. The allow list grows by three `POST`s, and two more when saved queries and tags are
 built; no route updates or deletes a review set or a query, and the tool never sends
 `purgeData`.
 

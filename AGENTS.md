@@ -276,8 +276,8 @@ run with `python3`.
   answers 400 naming a content search case (Observed, `docs/api-notes.md`)
   keeps Graph's code and status with the fixed `NO_REVIEW_SETS` message
   (`list_error`). The case and name-match notices are
-  written only after the last read. No `operations` key until PR 10.0
-  shows an operation's relationships can be read.
+  written only after the last read. No `operations` key: an add's
+  relationships could not be read in PR 10.0 (`docs/SPEC.md` section 3.5).
 - `src/holds.rs` is a hold's intended list and state: `HoldList` and
   `find` (`[[purview-hold-sources v1: …]]`, the entry format of
   `sources::Intended`, sites alone allowed, an optional first `query

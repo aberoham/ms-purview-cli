@@ -3,16 +3,22 @@
 //! names, so that an item `export read` could not read (`attachmentOnly`,
 //! say) can be looked at. Local: no sign-in and no network.
 //!
-//! Only the image formats, PDF and plain text that `kind_of` recognises
-//! from the bytes themselves are written; programs, scripts, archives and
-//! office files are refused. None of these kinds is safe to open as such:
-//! an image or text can still carry an exploit for a parser, and a PDF can
-//! carry JavaScript, actions run on opening and embedded files. Every
-//! result therefore says to look at the file raw before any viewer opens
-//! it, and a PDF's result names the active-content markers found in it.
-//! The attachment's own name decides nothing: the file is named from the
-//! entry and the index, with the extension of the kind found, and an
-//! existing file is never replaced. A part of a PST export, and an
+//! Every kind is written, with no refusal by kind (the maintainer's
+//! decision of 15 December 2026): attachments are images, PDFs, Office
+//! files, archives and, from outside senders, programs. The file is named
+//! from the entry and the index, never from the attachment's own name: its
+//! extension is that of a kind `kind_of` recognises from the bytes (an
+//! image, a PDF or plain text), else the last extension of the
+//! attachment's name when it is 1 to 16 ASCII letters and digits, as
+//! `export document` names a file, else none (`extensionKept: false`). It
+//! is created new, never replacing a file, and marked as coming from
+//! elsewhere where the platform has a marker
+//! (`untrusted_file::mark_origin`); a marker that cannot be set is a
+//! warning, never a failure. No kind is safe to open as such, so every
+//! result says to look at the file raw before anything opens it, names the
+//! kinds that act when shown or opened, flags a file whose written or own
+//! extension is one of them (`activeKind`), and for a PDF names the
+//! active-content markers found in it. A part of a PST export, and an
 //! `--entry` that names a `.pst` file, are refused before any entry is
 //! read (`PstPart`).
 
@@ -25,7 +31,10 @@ use sha2::{Digest, Sha256};
 use crate::commands::Produced;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
-use crate::msg::{AttachmentError, MsgError};
+use crate::export::untrusted_file::{
+    self, acts_when_shown, mark_origin, origin_mark_warning, ACTIVE_KIND_WARNING,
+};
+use crate::msg::{AttachmentData, AttachmentError, MsgError};
 use crate::output::{sanitize, OutputFormat, OutputOptions};
 use crate::zipread::{ZipLimits, ZipReader, EXPORT_ZIP_ENTRIES, MAX_RATIO};
 
@@ -42,7 +51,8 @@ pub struct AttachmentRequest {
     pub max_entry_bytes: u64,
 }
 
-/// A kind of content that is written, by its leading bytes.
+/// A kind of content recognised by its leading bytes, which gives the
+/// written file its extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Png,
@@ -83,10 +93,6 @@ impl Kind {
     }
 }
 
-/// The kind of `data`, from its leading bytes, or `None` for anything
-/// else: executables, scripts, archives and office files among them.
-/// Text is UTF-8 with no control character but tab, line feed, carriage
-/// return and form feed; a script starting `#!` is not text here.
 /// The PDF names that mark active content: script, actions run on opening
 /// or on a form, launching a program, and embedded files (Docs: ISO
 /// 32000-1, sections 12.6 and 7.11.4).
@@ -123,26 +129,60 @@ pub(crate) fn pdf_markers(data: &[u8]) -> Vec<&'static str> {
 }
 
 /// What the person or agent is told about the file written.
-fn caution(kind: Kind, markers: &[&str]) -> String {
-    let base = "this file comes from a colleague or an outside sender and is untrusted: look at \
-                it raw first (such as 'file', 'xxd | head' or 'strings'), open it only in a \
-                viewer you trust, never run or forward it, and remove it with the export";
-    if kind != Kind::Pdf {
-        return format!("{base}.");
-    }
-    let found = if markers.is_empty() {
-        "no active-content marker was found in its uncompressed bytes, which proves nothing"
-            .to_owned()
-    } else {
-        format!("it holds {}", markers.join(", "))
-    };
-    format!(
-        "{base}. A PDF can run JavaScript, act on opening and carry embedded files ({found}): \
-         prefer its text through a converter such as 'pdftotext', or a viewer with JavaScript \
-         off"
-    )
+fn caution(pdf: bool, markers: &[&str]) -> String {
+    untrusted_file::caution("a colleague or an outside sender", pdf, markers)
 }
 
+/// The longest extension taken from an attachment's name, as for a
+/// document's entry (`join::document_file_name`).
+const NAME_EXTENSION_MAX: usize = 16;
+
+/// The extension of the file written, and the attachment's own extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Extensions {
+    /// From the kind found, else from the name when it passes the narrow
+    /// rule, else `None`.
+    written: Option<String>,
+    /// What follows the last dot of the attachment's name, lower-cased,
+    /// after trailing dots and white space, which Windows drops from a
+    /// file name; for warnings only.
+    own: Option<String>,
+}
+
+impl Extensions {
+    fn of(kind: Option<Kind>, name: Option<&str>) -> Self {
+        let own = name
+            .map(|name| name.trim_end_matches(|c: char| c == '.' || c.is_whitespace()))
+            .and_then(|name| name.rsplit_once('.'))
+            .map(|(_, extension)| extension)
+            .filter(|extension| !extension.is_empty());
+        let from_name = own.filter(|extension| {
+            extension.len() <= NAME_EXTENSION_MAX
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        });
+        let written = match kind {
+            Some(kind) => Some(kind.extension().to_owned()),
+            None => from_name.map(str::to_owned),
+        };
+        Self {
+            written,
+            own: own.map(str::to_ascii_lowercase),
+        }
+    }
+
+    /// Whether either extension is a kind that acts when shown or opened.
+    fn active(&self) -> bool {
+        [&self.written, &self.own]
+            .into_iter()
+            .flatten()
+            .any(|extension| acts_when_shown(extension))
+    }
+}
+
+/// The kind of `data`, from its leading bytes, or `None` for anything
+/// else: executables, scripts, archives and office files among them.
+/// Text is UTF-8 with no control character but tab, line feed, carriage
+/// return and form feed; a script starting `#!` is not text here.
 fn kind_of(data: &[u8]) -> Option<Kind> {
     let starts = |magic: &[u8]| data.starts_with(magic);
     if starts(b"\x89PNG\r\n\x1a\n") {
@@ -185,6 +225,110 @@ fn kind_of(data: &[u8]) -> Option<Kind> {
 
 pub fn run(env: &mut Env, output: &OutputOptions, request: &AttachmentRequest) -> Result<Produced> {
     let out = checked_out(&request.out)?;
+    let mut parts = crate::export::index::Parts::default();
+    let (index, attachment) = read_attachment(request, &mut parts)?;
+    let kind = kind_of(&attachment.data);
+    let extensions = Extensions::of(kind, attachment.info.name.as_deref());
+    let stem = Path::new(&request.entry)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| stem.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or("item");
+    let file_name = match &extensions.written {
+        Some(extension) => format!("{stem}-attachment-{index}.{extension}"),
+        None => format!("{stem}-attachment-{index}"),
+    };
+    let path = out.join(file_name);
+    write_new(&path, &attachment.data, "attachment")?;
+    let origin_mark = mark_origin(&path);
+    let sha256 = hex(&Sha256::digest(&attachment.data));
+    let pdf = kind == Some(Kind::Pdf);
+    let markers = if pdf {
+        pdf_markers(&attachment.data)
+    } else {
+        Vec::new()
+    };
+    let caution = caution(pdf, &markers);
+    let active_kind = extensions.active();
+    let warnings = warnings(kind, &extensions, active_kind, &origin_mark);
+    let label = kind.map(Kind::label);
+    let result = json!({
+        "entry": request.entry,
+        "index": index,
+        "attachmentName": attachment.info.name,
+        "declaredType": attachment.info.content_type,
+        "type": label,
+        "size": attachment.data.len(),
+        "sha256": sha256,
+        "path": path.to_string_lossy(),
+        "extensionKept": extensions.written.is_some(),
+        "originMark": origin_mark,
+        "activeKind": active_kind,
+        "activeContent": pdf.then_some(&markers),
+        "caution": caution,
+        "warnings": warnings,
+    });
+    // Written on success only: a failure under --json leaves stderr empty.
+    for warning in parts.warnings() {
+        let _ = writeln!(env.stderr, "warning: {warning}");
+    }
+    for warning in &warnings {
+        let _ = writeln!(env.stderr, "warning: {warning}");
+    }
+    let _ = writeln!(env.stderr, "warning: {caution}");
+    if output.format == OutputFormat::Json {
+        return Ok(Produced::success(Some(output.untrusted_json_value(
+            result,
+            1,
+            &env.redactor,
+        )?)));
+    }
+    let shown = sanitize(&path.to_string_lossy());
+    writeln!(
+        env.stdout,
+        "wrote {shown} ({}, {} bytes, SHA-256 {sha256})",
+        label.unwrap_or("kind not recognised"),
+        attachment.data.len()
+    )?;
+    Ok(Produced::success(None))
+}
+
+/// The warnings of a file written: fixed text, since the attachment's name
+/// and extension are the sender's and are not repeated.
+fn warnings(
+    kind: Option<Kind>,
+    extensions: &Extensions,
+    active_kind: bool,
+    origin_mark: &serde_json::Value,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    match (kind, &extensions.written) {
+        (Some(_), _) => {}
+        (None, Some(_)) => warnings.push(
+            "the attachment's kind was not recognised from its bytes, so the file has the \
+             extension of the attachment's own name, which may not match its content"
+                .to_owned(),
+        ),
+        (None, None) => warnings.push(
+            "the attachment's kind was not recognised from its bytes and its name has no \
+             extension of 1 to 16 letters and digits, so the file is written with no extension"
+                .to_owned(),
+        ),
+    }
+    if active_kind {
+        warnings.push(ACTIVE_KIND_WARNING.to_owned());
+    }
+    warnings.extend(origin_mark_warning(origin_mark));
+    warnings
+}
+
+/// The `.msg` entry read from the zip, and the attachment chosen from it
+/// with its index. A `.pst` entry and a part of a PST export are refused
+/// first, before any entry is read.
+fn read_attachment(
+    request: &AttachmentRequest,
+    parts: &mut crate::export::index::Parts,
+) -> Result<(usize, AttachmentData)> {
     let limits = ZipLimits {
         entries: EXPORT_ZIP_ENTRIES as usize,
         entry_bytes: request.max_entry_bytes,
@@ -198,7 +342,6 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &AttachmentRequest) -
     }
     // Opened as `export index` and `export read` open a part, so that the
     // `manifest.json` beside it can show a part of a PST export.
-    let mut parts = crate::export::index::Parts::default();
     let (file, _part, in_pst_export) = parts.open(&request.zip)?;
     let mut zip = ZipReader::from_file(file, limits).map_err(|error| match error {
         PurviewError::Io(io) => crate::export::index::unreadable_zip(io),
@@ -249,59 +392,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &AttachmentRequest) -
             "the attachment holds no data (it may be a link to a file elsewhere)",
         ),
     })?;
-    let Some(kind) = kind_of(&attachment.data) else {
-        return Err(PurviewError::message(
-            "the attachment is not an image, a PDF or plain text, so it is not written: it could \
-             be a program, a script or a document with macros. Open the .msg the entry names in \
-             a mail client on a machine meant for that",
-        ));
-    };
-    let stem = Path::new(&request.entry)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| stem.chars().all(|c| c.is_ascii_alphanumeric()))
-        .unwrap_or("item");
-    let path = out.join(format!("{stem}-attachment-{index}.{}", kind.extension()));
-    write_new(&path, &attachment.data, "attachment")?;
-    let sha256 = hex(&Sha256::digest(&attachment.data));
-    let markers = if kind == Kind::Pdf {
-        pdf_markers(&attachment.data)
-    } else {
-        Vec::new()
-    };
-    let caution = caution(kind, &markers);
-    let result = json!({
-        "entry": request.entry,
-        "index": index,
-        "attachmentName": attachment.info.name,
-        "declaredType": attachment.info.content_type,
-        "type": kind.label(),
-        "size": attachment.data.len(),
-        "sha256": sha256,
-        "path": path.to_string_lossy(),
-        "activeContent": (kind == Kind::Pdf).then_some(&markers),
-        "caution": caution,
-    });
-    // Written on success only: a failure under --json leaves stderr empty.
-    for warning in parts.warnings() {
-        let _ = writeln!(env.stderr, "warning: {warning}");
-    }
-    let _ = writeln!(env.stderr, "warning: {caution}");
-    if output.format == OutputFormat::Json {
-        return Ok(Produced::success(Some(output.untrusted_json_value(
-            result,
-            1,
-            &env.redactor,
-        )?)));
-    }
-    let shown = sanitize(&path.to_string_lossy());
-    writeln!(
-        env.stdout,
-        "wrote {shown} ({}, {} bytes, SHA-256 {sha256})",
-        kind.label(),
-        attachment.data.len()
-    )?;
-    Ok(Produced::success(None))
+    Ok((index, attachment))
 }
 
 fn msg_error(error: MsgError) -> PurviewError {
@@ -382,14 +473,95 @@ mod tests {
             pdf_markers(b"%PDF-1.7 << /Names << /EmbeddedFiles 3 0 R >> >>"),
             ["/EmbeddedFiles"]
         );
-        assert!(caution(Kind::Pdf, &[]).contains("which proves nothing"));
-        assert!(caution(Kind::Pdf, &["/JS"]).contains("it holds /JS"));
-        assert!(caution(Kind::Png, &[]).contains("look at it raw first"));
-        assert!(!caution(Kind::Png, &[]).contains("JavaScript"));
+        assert!(caution(true, &[]).contains("which proves nothing"));
+        assert!(caution(true, &["/JS"]).contains("it holds /JS"));
+        assert!(caution(false, &[]).contains("look at it raw first"));
+        assert!(caution(false, &[]).contains("an outside sender"));
+        assert!(caution(false, &[]).contains(".library-ms"));
+        assert!(!caution(false, &[]).contains("JavaScript"));
+    }
+
+    fn extensions(kind: Option<Kind>, name: Option<&str>) -> (Option<String>, Option<String>) {
+        let found = Extensions::of(kind, name);
+        (found.written, found.own)
+    }
+
+    fn some(text: &str) -> Option<String> {
+        Some(text.to_owned())
     }
 
     #[test]
-    fn only_viewable_kinds_are_recognised() {
+    fn the_extension_comes_from_the_kind_then_a_narrow_name_then_nothing() {
+        // A recognised kind decides, whatever the name says.
+        assert_eq!(
+            extensions(Some(Kind::Text), Some("shortcut.URL")),
+            (some("txt"), some("url"))
+        );
+        assert_eq!(extensions(Some(Kind::Png), None), (some("png"), None));
+        // Else the name's last extension, as given, when it is 1 to 16
+        // ASCII letters and digits.
+        assert_eq!(
+            extensions(None, Some("plan.v2.DOCX")),
+            (some("DOCX"), some("docx"))
+        );
+        assert_eq!(
+            extensions(None, Some("setup.exe. ")),
+            (some("exe"), some("exe"))
+        );
+        let long = "a".repeat(17);
+        for (name, own) in [
+            ("search.searchConnector-ms", some("searchconnector-ms")),
+            ("x.library-ms", some("library-ms")),
+            ("a/b.c d", some("c d")),
+            ("README", None),
+            ("trailing.", None),
+            ("", None),
+            ("dotted.é", some("é")),
+        ] {
+            assert_eq!(extensions(None, Some(name)), (None, own), "{name}");
+        }
+        assert_eq!(
+            extensions(None, Some(&format!("x.{long}"))),
+            (None, Some(long))
+        );
+        assert_eq!(
+            extensions(None, Some(&format!("x.{}", "a".repeat(16)))).0,
+            Some("a".repeat(16))
+        );
+        assert_eq!(extensions(None, None), (None, None));
+    }
+
+    #[test]
+    fn a_kind_that_acts_is_flagged_by_either_extension() {
+        assert!(Extensions::of(Some(Kind::Text), Some("go.url")).active());
+        assert!(Extensions::of(None, Some("x.library-ms")).active());
+        assert!(Extensions::of(None, Some("run.EXE")).active());
+        assert!(!Extensions::of(None, Some("plan.docx")).active());
+        assert!(!Extensions::of(Some(Kind::Pdf), Some("doc.pdf")).active());
+        assert!(!Extensions::of(None, None).active());
+    }
+
+    #[test]
+    fn warnings_are_fixed_text() {
+        let unmarked = serde_json::json!({"name": "x", "set": false, "error": "permission denied"});
+        let from_name = Extensions::of(None, Some("secret-name.exe"));
+        let all = warnings(None, &from_name, true, &unmarked);
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert!(all[0].contains("may not match its content"));
+        assert_eq!(all[1], ACTIVE_KIND_WARNING);
+        assert!(all[2].contains("(permission denied)"));
+        assert!(all
+            .iter()
+            .all(|w| !w.contains("secret") && !w.contains("exe")));
+        let none = Extensions::of(None, None);
+        assert!(warnings(None, &none, false, &serde_json::Value::Null)[0]
+            .contains("written with no extension"));
+        let png = Extensions::of(Some(Kind::Png), Some("a.png"));
+        assert!(warnings(Some(Kind::Png), &png, false, &serde_json::Value::Null).is_empty());
+    }
+
+    #[test]
+    fn kinds_are_recognised_from_their_leading_bytes() {
         assert_eq!(kind_of(b"\x89PNG\r\n\x1a\nrest"), Some(Kind::Png));
         assert_eq!(kind_of(b"\xff\xd8\xff\xe0"), Some(Kind::Jpeg));
         assert_eq!(kind_of(b"GIF89a.."), Some(Kind::Gif));
@@ -405,7 +577,7 @@ mod tests {
             kind_of(b"BMW quarterly figures, all regions"),
             Some(Kind::Text)
         );
-        for refused in [
+        for unrecognised in [
             &b"MZ\x90\0"[..],
             b"\x7fELF\x02",
             b"\xcf\xfa\xed\xfe",
@@ -417,7 +589,7 @@ mod tests {
             b"\x1b[31m escape",
             b"",
         ] {
-            assert_eq!(kind_of(refused), None, "{refused:?}");
+            assert_eq!(kind_of(unrecognised), None, "{unrecognised:?}");
         }
     }
 }

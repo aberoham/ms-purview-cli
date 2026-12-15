@@ -1,7 +1,7 @@
 //! Marking a file written out of an export as coming from elsewhere, and
-//! warning about kinds that act when shown or opened. `export document`
-//! uses both; they are kept here so that `export attachment` can share
-//! them.
+//! warning about kinds that act when shown or opened, with the caution
+//! that every such file carries. `export document` and `export attachment`
+//! share them.
 //!
 //! The origin marker is what a browser leaves on a download, so that the
 //! operating system treats the file as untrusted when it is opened: on
@@ -89,6 +89,44 @@ pub const ACTIVE_KINDS_TEXT: &str =
 pub const ACTIVE_KIND_WARNING: &str =
     "this file's extension is one of the kinds that can act when shown or opened: inspect it \
      only from a terminal";
+
+/// The caution a file written out of an export carries: look at it raw,
+/// the kinds that act when shown or opened and, for a PDF, the
+/// active-content markers found in its bytes. `from` says where the file
+/// came from, such as "a colleague or an outside sender".
+pub fn caution(from: &str, pdf: bool, markers: &[&str]) -> String {
+    let base = format!(
+        "this file comes from {from} and is untrusted: look at it raw first (such as 'file', \
+         'xxd | head' or 'strings'), open it only in a viewer you trust with macros and scripts \
+         off, never run or forward it, and remove it with the export. Also, {ACTIVE_KINDS_TEXT}"
+    );
+    if !pdf {
+        return format!("{base}.");
+    }
+    let found = if markers.is_empty() {
+        "no active-content marker was found in its uncompressed bytes, which proves nothing"
+            .to_owned()
+    } else {
+        format!("it holds {}", markers.join(", "))
+    };
+    format!(
+        "{base}. A PDF can run JavaScript, act on opening and carry embedded files ({found}): \
+         prefer its text through a converter such as 'pdftotext', or a viewer with JavaScript \
+         off"
+    )
+}
+
+/// The warning for a file whose origin marker could not be set, from the
+/// result's `originMark`; `None` when it was set or the platform has none.
+pub fn origin_mark_warning(origin_mark: &Value) -> Option<String> {
+    (origin_mark["set"] == false).then(|| {
+        format!(
+            "the file was written but could not be marked as coming from elsewhere ({}): \
+             Protected View, macro blocking and Gatekeeper may not apply to it",
+            origin_mark["error"].as_str().unwrap_or("unknown")
+        )
+    })
+}
 
 /// Whether `extension`, without its dot, in any case, is one of the kinds
 /// that can act when shown or opened.

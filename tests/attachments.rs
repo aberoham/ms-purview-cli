@@ -1,8 +1,8 @@
 //! Items `export read` cannot read, and `export attachment`, which writes
 //! one attachment out (`docs/SPEC.md` sections 3.5 and 4.11): the error
 //! codes that say why an item has no body, the attachments' declared
-//! types, the summary's list of unread items, and which attachments are
-//! written. Items come from `support::msggen`; nothing touches a network.
+//! types, the summary's list of unread items, and how attachments of
+//! every kind are written and named. Items come from `support::msggen`; nothing touches a network.
 
 mod support;
 
@@ -247,58 +247,254 @@ async fn export_attachment_writes_an_image_named_from_the_entry() {
     assert_eq!(std::fs::read(&written).unwrap(), PNG);
 }
 
+/// One case of `export_attachment_writes_every_kind_and_warns`: the
+/// attachment, the written file's suffix after `-attachment-<index>`, the
+/// `type`, and whether `activeKind` is set.
+struct Case {
+    attachment: Props,
+    suffix: &'static str,
+    kind: Option<&'static str>,
+    active: bool,
+}
+
+fn case(attachment: Props, suffix: &'static str, kind: Option<&'static str>, active: bool) -> Case {
+    Case {
+        attachment,
+        suffix,
+        kind,
+        active,
+    }
+}
+
 #[tokio::test]
-async fn export_attachment_writes_text_and_refuses_programs_and_unknown_kinds() {
-    let text = attachment(
-        "csp-report.json",
-        b"{\"csp-report\": {\"blocked-uri\": \"inline\"}}\n",
-    );
-    let program = attachment("invoice.pdf", b"MZ\x90\0\x03\0\0\0 program bytes");
-    let script = attachment("notes.txt", b"#!/bin/sh\necho hello\n");
-    let office = attachment("plan.docx", b"PK\x03\x04 office bytes");
+async fn export_attachment_writes_every_kind_and_warns() {
+    const OLE: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 compound file bytes";
+    let nameless = Props::default().with(ATTACH_DATA, P::Binary(b"\0\x01 opaque".to_vec()));
+    let cases = [
+        // Text is written as .txt, whatever the name says.
+        case(
+            attachment(
+                "csp-report.json",
+                b"{\"csp-report\": {\"blocked-uri\": \"inline\"}}\n",
+            ),
+            ".txt",
+            Some("UTF-8 text"),
+            false,
+        ),
+        // A program named as a PDF keeps the name's extension and is not
+        // flagged by it; the kind was not recognised.
+        case(
+            attachment("invoice.pdf", b"MZ\x90\0\x03\0\0\0 program bytes"),
+            ".pdf",
+            None,
+            false,
+        ),
+        case(
+            attachment("notes.txt", b"#!/bin/sh\necho hello\n"),
+            ".txt",
+            None,
+            false,
+        ),
+        case(
+            attachment("plan.docx", b"PK\x03\x04 office bytes"),
+            ".docx",
+            None,
+            false,
+        ),
+        case(
+            attachment("setup.EXE", b"MZ\x90\0 program bytes"),
+            ".EXE",
+            None,
+            true,
+        ),
+        case(
+            attachment("budget.docm", b"PK\x03\x04 macro bytes"),
+            ".docm",
+            None,
+            true,
+        ),
+        case(
+            attachment("Report.lnk", b"L\0\0\0\x01\x14\x02\0"),
+            ".lnk",
+            None,
+            true,
+        ),
+        case(attachment("old-plan.doc", OLE), ".doc", None, false),
+        // A shortcut whose bytes are text is written as .txt, and its own
+        // extension still flags it.
+        case(
+            attachment("go.url", b"[InternetShortcut]\r\nIconIndex=0\r\n"),
+            ".txt",
+            Some("UTF-8 text"),
+            true,
+        ),
+        // An extension outside the narrow rule is not kept, and still flags.
+        case(attachment("find.searchConnector-ms", OLE), "", None, true),
+        case(
+            attachment("run.sh", b"#!/bin/sh\necho hello\n"),
+            ".sh",
+            None,
+            true,
+        ),
+        case(nameless, "", None, false),
+    ];
+    let attachments = cases.iter().map(|case| case.attachment.clone()).collect();
     let harness = Harness::new().await;
     let (zip, out) = setup(
         &harness,
-        with_attachments(Message::note("Four"), vec![text, program, script, office]),
+        with_attachments(Message::note("Many"), attachments),
     );
     let out_text = out.to_string_lossy().into_owned();
-    let run_index = |index: &'static str| {
-        let zip = zip.clone();
-        let out_text = out_text.clone();
-        let harness = &harness;
-        async move {
-            harness
-                .run(&[
-                    "export",
-                    "attachment",
-                    &zip,
-                    "--entry",
-                    ENTRY,
-                    "--index",
-                    index,
-                    "--out",
-                    &out_text,
-                ])
-                .await
-        }
-    };
-    let run = run_index("0").await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
-    assert!(run.stdout().contains("UTF-8 text"), "{}", run.stdout());
-    assert!(out
-        .join("0000000000000000000000000000000a-attachment-0.txt")
-        .exists());
-    for index in ["1", "2", "3"] {
-        let run = run_index(index).await;
-        assert_eq!(run.outcome.exit_code, 1, "{index}");
-        assert!(
-            run.stderr().contains("not an image, a PDF or plain text"),
-            "{index}: {}",
-            run.stderr()
+    for (index, case) in cases.iter().enumerate() {
+        let index_text = index.to_string();
+        let run = harness
+            .run(&[
+                "--json",
+                "--wrap-untrusted",
+                "export",
+                "attachment",
+                &zip,
+                "--entry",
+                ENTRY,
+                "--index",
+                &index_text,
+                "--out",
+                &out_text,
+            ])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{index}: {}", run.stdout());
+        let results = &run.json()["results"];
+        let written = out.join(format!(
+            "0000000000000000000000000000000a-attachment-{index}{}",
+            case.suffix
+        ));
+        assert_eq!(
+            results["path"],
+            written.to_string_lossy().as_ref(),
+            "{index}"
         );
+        assert_eq!(
+            std::fs::read(&written).unwrap(),
+            read_attachment(
+                &with_attachments(Message::note("x"), vec![case.attachment.clone()]).build(),
+                0
+            )
+            .unwrap()
+            .data,
+            "{index}"
+        );
+        assert_eq!(results["type"], serde_json::json!(case.kind), "{index}");
+        // The last case has no name at all, which the result shows.
+        if index == cases.len() - 1 {
+            assert_eq!(results["attachmentName"], Value::Null, "{results}");
+        } else {
+            assert!(results["attachmentName"].is_string(), "{index}");
+        }
+        assert_eq!(results["activeKind"], case.active, "{index}");
+        assert_eq!(results["extensionKept"], !case.suffix.is_empty(), "{index}");
+        if cfg!(any(windows, target_os = "macos")) {
+            assert_eq!(results["originMark"]["set"], true, "{index}: {results}");
+        } else {
+            assert_eq!(results["originMark"], Value::Null, "{index}");
+        }
+        let warnings: Vec<&str> = results["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|warning| warning.as_str().unwrap())
+            .collect();
+        let stderr = run.stderr();
+        for warning in &warnings {
+            assert!(stderr.contains(warning), "{index}: {stderr}");
+        }
+        assert_eq!(
+            warnings
+                .iter()
+                .any(|w| w.contains("can act when shown or opened")),
+            case.active,
+            "{index}: {warnings:?}"
+        );
+        let expected = match (case.kind, case.suffix) {
+            (Some(_), _) => None,
+            (None, "") => Some("written with no extension"),
+            (None, _) => Some("may not match its content"),
+        };
+        match expected {
+            Some(text) => assert!(
+                warnings.iter().any(|w| w.contains(text)),
+                "{index}: {warnings:?}"
+            ),
+            None => assert!(
+                warnings
+                    .iter()
+                    .all(|w| w.contains("can act when shown or opened")),
+                "{index}: {warnings:?}"
+            ),
+        }
+        // The sender's name is never repeated outside attachmentName.
+        assert!(!stderr.contains("find."), "{index}: {stderr}");
+        assert!(!stderr.contains("Report.lnk"), "{index}: {stderr}");
+        assert!(results["caution"].as_str().unwrap().contains(".library-ms"));
     }
-    let written: Vec<_> = std::fs::read_dir(&out).unwrap().collect();
-    assert_eq!(written.len(), 1, "only the text attachment is written");
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), cases.len());
+    let run = harness
+        .run(&[
+            "export",
+            "attachment",
+            &zip,
+            "--entry",
+            ENTRY,
+            "--index",
+            &(cases.len() - 1).to_string(),
+            "--out",
+            &harness.root.path().join("look here").to_string_lossy(),
+        ])
+        .await;
+    // The file exists already: never replaced.
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stderr());
+    assert!(run.stderr().contains("is not replaced"), "{}", run.stderr());
+}
+
+#[tokio::test]
+async fn export_attachment_says_the_kind_is_not_recognised_in_the_human_line() {
+    let harness = Harness::new().await;
+    let (zip, out) = setup(
+        &harness,
+        with_attachments(
+            Message::note("One"),
+            vec![attachment("setup.exe", b"MZ\x90\0 program bytes")],
+        ),
+    );
+    let out_text = out.to_string_lossy().into_owned();
+    let run = harness
+        .run(&[
+            "export",
+            "attachment",
+            &zip,
+            "--entry",
+            ENTRY,
+            "--out",
+            &out_text,
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(
+        run.stdout().contains("(kind not recognised, "),
+        "{}",
+        run.stdout()
+    );
+    assert!(out
+        .join("0000000000000000000000000000000a-attachment-0.exe")
+        .exists());
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains("warning: this file's extension is one of the kinds"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("warning: this file comes from a colleague or an outside sender"),
+        "{stderr}"
+    );
 }
 
 #[tokio::test]

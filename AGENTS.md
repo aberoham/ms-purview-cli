@@ -551,16 +551,25 @@ run with `python3`.
   of an export: `mark_origin` (Windows `Zone.Identifier` stream with
   `ZoneId=3`, macOS `com.apple.quarantine` through `libc::setxattr`, Linux
   nothing; a failure is reported, never fatal), `acts_when_shown` (the
-  extensions that act when shown or opened) and the fixed texts
-  `ACTIVE_KINDS_TEXT` and `ACTIVE_KIND_WARNING`. Only `export document`
-  uses it so far.
+  extensions that act when shown or opened), `caution` (the text every
+  such file carries, by where it came from, with a PDF's markers),
+  `origin_mark_warning` and the fixed texts `ACTIVE_KINDS_TEXT` and
+  `ACTIVE_KIND_WARNING`. `export document` and `export attachment` share
+  it.
   `src/export/attachment.rs` is `export attachment`: local, one
   attachment of one `.msg` (`msg::attachment`, by its index in the order
   `parse_msg` lists them) written into an existing `--out` directory that
-  is not a link, only when `kind_of` recognises an image, a PDF or plain
-  text from its bytes; the file is named from the entry and index, created
-  new at 0600 on Unix (on Windows it takes `--out`'s permissions; no ACL
-  is set), and never replaces one. An `--entry` ending in `.pst` is
+  is not a link, whatever its kind (the maintainer's decision of 15
+  December 2026); the file is named from the entry and index, never the
+  attachment's name, with the extension `Extensions::of` chooses: the one
+  of a kind `kind_of` recognises from the bytes (an image, a PDF or
+  plain text), else the attachment's own last extension when it is 1 to
+  16 ASCII letters and digits, else none (`extensionKept: false`). It is
+  created new at 0600 on Unix (on Windows it takes `--out`'s permissions;
+  no ACL is set), never replaces one, and is marked by
+  `untrusted_file::mark_origin`; `activeKind` is set when the extension
+  written or the attachment's own is one `acts_when_shown` names, and the
+  result's `warnings` are fixed text. An `--entry` ending in `.pst` is
   refused first (`export::index::pst_entry`), then the zip is opened
   through `export::index::Parts` and a PST export's part refused
   (`refuse_pst_part`), both `PstPart` and before any entry is read. The attachment's name and declared

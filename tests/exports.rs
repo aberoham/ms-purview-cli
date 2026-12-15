@@ -9,6 +9,7 @@ mod support;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use ms_purview_cli::download::DownloadRule;
 use ms_purview_cli::env::Env;
@@ -2239,4 +2240,101 @@ async fn a_pst_plan_words_each_download_for_what_the_run_does() {
     assert!(shown.contains("but an export downloads them"), "{shown}");
     assert!(shown.contains("the download is large"), "{shown}");
     assert!(setup.posts().await.is_empty());
+}
+
+/// The report part's final path, for the hooks: an export's other parts
+/// are named `Items.…`.
+fn is_report(path: &std::path::Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("Reports-"))
+}
+
+#[tokio::test]
+async fn ctrl_c_after_the_report_part_stops_before_any_items_part() {
+    let mut setup = Setup::new().await;
+    setup.ready_with(5, 5, 0).await;
+    let interrupt = Arc::new(ms_purview_cli::env::ManualInterrupt::default());
+    let pulsed = interrupt.clone();
+    let mut argv = vec!["--json", "export", "create", CASE, SEARCH, "--yes"];
+    argv.extend(["--teams-context", "--max-items", "5"]);
+    let run = setup
+        .harness
+        .run_with(&argv, |env, _| {
+            setup.configure(env);
+            env.interrupt = interrupt.clone();
+            // A Ctrl-C as the report part is published, which only the
+            // listeners waiting then see, as a real one.
+            env.download_faults.before_publish = Some(Arc::new(move |path: &std::path::Path| {
+                if is_report(path) {
+                    pulsed.pulse();
+                }
+            }));
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 130, "{}", run.stdout());
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+}
+
+#[tokio::test]
+async fn a_report_part_changed_after_it_was_verified_is_neither_counted_nor_evidence() {
+    let mut setup = Setup::new().await;
+    setup.ready_with(5, 5, 0).await;
+    let swapped = report_part(false);
+    let mut argv = vec!["--json", "export", "create", CASE, SEARCH, "--yes"];
+    argv.extend(["--teams-context", "--max-items", "5"]);
+    let run = setup
+        .harness
+        .run_with(&argv, |env, _| {
+            setup.configure(env);
+            env.download_faults.after_publish = Some(Arc::new(move |path: &std::path::Path| {
+                if is_report(path) {
+                    std::fs::write(path, &swapped).unwrap();
+                }
+            }));
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let result = &run.json()["results"]["result"];
+    assert_eq!(result["collection"], "unchecked", "{result}");
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+    assert!(
+        run.stdout()
+            .contains("a report part changed after it was verified"),
+        "{}",
+        run.stdout()
+    );
+}
+
+#[tokio::test]
+async fn the_resume_check_does_not_read_a_report_part_changed_after_it_was_verified() {
+    let mut setup = Setup::new().await;
+    setup.ready_with(5, 5, 0).await;
+    let swapped = report_part(false);
+    let run = setup
+        .harness
+        .run_with(
+            &["--json", "operation", "get", CASE, OP, "--check"],
+            |env, _| {
+                setup.configure(env);
+                env.download_faults.after_publish =
+                    Some(Arc::new(move |path: &std::path::Path| {
+                        if is_report(path) {
+                            std::fs::write(path, &swapped).unwrap();
+                        }
+                    }));
+            },
+        )
+        .await;
+    assert_eq!(
+        run.json()["results"]["collection"],
+        "unchecked",
+        "{}",
+        run.stdout()
+    );
+    assert!(
+        run.stderr()
+            .contains("a report part changed after it was verified"),
+        "{}",
+        run.stderr()
+    );
 }

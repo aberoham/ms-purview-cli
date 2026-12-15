@@ -553,6 +553,8 @@ pub struct DownloadFaults {
     /// Called with the path of a file found at a target, just before its
     /// SHA-256 is read for the comparison with a fresh download.
     pub before_compare_hash: Option<PathHook>,
+    /// Called with the final path just after a file is published.
+    pub after_publish: Option<PathHook>,
     /// Makes every manifest write after a publication fail.
     pub manifest_write: bool,
     /// Makes publishing by hard link fail as on a file system without
@@ -567,6 +569,7 @@ impl std::fmt::Debug for DownloadFaults {
             .field("before_publish", &self.before_publish.is_some())
             .field("before_zip_check", &self.before_zip_check.is_some())
             .field("before_compare_hash", &self.before_compare_hash.is_some())
+            .field("after_publish", &self.after_publish.is_some())
             .field("manifest_write", &self.manifest_write)
             .field("no_hard_links", &self.no_hard_links)
             .finish()
@@ -717,6 +720,9 @@ impl Staged {
                 log,
                 "warning: a temporary .part file in the download directory could not be removed"
             );
+        }
+        if let Some(hook) = &faults.after_publish {
+            hook(&self.target);
         }
         Ok(Published {
             path: self.target,

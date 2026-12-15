@@ -143,6 +143,14 @@ pub struct Done {
 }
 
 impl Done {
+    /// Whether the file still has the length and SHA-256 its download or
+    /// comparison verified. Readers that reopen it by path check this
+    /// after reading, so that a file replaced meanwhile is not taken.
+    pub fn unchanged(&self) -> bool {
+        digest_file(&self.path)
+            .is_ok_and(|(bytes, sha256)| bytes == self.bytes && sha256 == self.sha256)
+    }
+
     /// `downloaded`, `alreadyDownloaded` or `recovered`.
     pub fn status(&self) -> &'static str {
         self.status.as_str()
@@ -194,7 +202,12 @@ pub async fn run(
         &mut session.env.stderr,
         std::iter::once(&record),
     );
-    let fetched = fetch(session, case, &record, request, context).await?;
+    // One listener for the whole run; Ctrl-C abandons the file in flight,
+    // whose temporary file is removed, and keeps the files already
+    // published.
+    let interrupt = session.env.interrupt.clone();
+    let mut interrupted: download::Interrupted<'_> = interrupt.wait();
+    let fetched = fetch(session, case, &record, request, context, &mut interrupted).await?;
     // An add's local file names come from the tenant's, so its JSON paths go
     // under `localPath`, which `--wrap-untrusted` wraps; other actions keep
     // `path`.
@@ -224,12 +237,16 @@ pub struct Fetched {
 
 /// Downloads the files of `record`, a finished operation of `case` read
 /// just before, as `request` asks, printing nothing but notices.
+///
+/// `interrupted` is the caller's Ctrl-C listener, kept for its whole run,
+/// so that a Ctrl-C between two fetches, or after one, is not lost.
 pub async fn fetch(
     session: &mut Session<'_>,
     case: CaseId,
     record: &crate::model::wire::OperationRecord,
     request: &Request,
     context: &Context,
+    interrupted: &mut download::Interrupted<'_>,
 ) -> Result<Fetched> {
     let detail = record.detail();
     let export_detail = matches!(detail, Some(OperationDetail::SearchExport(_)));
@@ -372,11 +389,6 @@ pub async fn fetch(
     for (index, (file, name)) in candidates.into_iter().enumerate() {
         plans.push(planner.plan(&manifest, index + 1, file, name)?);
     }
-    // One listener for the whole run; Ctrl-C abandons the file in flight,
-    // whose temporary file is removed, and keeps the files already
-    // published.
-    let interrupt = session.env.interrupt.clone();
-    let mut interrupted: download::Interrupted<'_> = interrupt.wait();
     // Files found with no entry that can be trusted are compared with a
     // fresh download first, so that a refusal comes before any new file is
     // published.
@@ -398,7 +410,7 @@ pub async fn fetch(
             of: planner.of,
             rerun,
         };
-        let compared = compare(session, context, file, &target, &mut interrupted).await;
+        let compared = compare(session, context, file, &target, interrupted).await;
         let found = match compared {
             Ok(Some(found)) => found,
             Ok(None) => {
@@ -481,7 +493,7 @@ pub async fn fetch(
             &file,
             &placement,
             context.limits,
-            &mut interrupted,
+            interrupted,
             &context.faults,
             &mut session.env.stderr,
         )
@@ -508,21 +520,25 @@ pub async fn fetch(
             of: planner.of,
         };
         if replace {
-            // Written ahead: the manifest names the replacement, and no
-            // longer the file it replaces (under this name or another for
-            // the same file), before the rename. If the manifest cannot be
-            // written, nothing is replaced; if the rename fails, the entry's
-            // hash does not match the old file, so no later run takes it
-            // for this one.
+            // Written ahead: the manifest no longer names the file being
+            // replaced (under this name or another for the same file)
+            // before the rename, so if the manifest cannot be written,
+            // nothing is replaced. The replacement's entry is written only
+            // after the rename, so if the rename fails, no entry describes
+            // the old file as the new one: it has none, and the next run
+            // compares it with the server's file.
             let replaced = owners(&dir, &manifest, &name);
-            manifest
-                .files
-                .retain(|entry| !replaced.contains(&entry.file_name));
-            manifest.record(recorded);
-            save_manifest(&manifest, &dir, session, context, Saving::BeforeReplacing)?;
+            if !replaced.is_empty() {
+                manifest
+                    .files
+                    .retain(|entry| !replaced.contains(&entry.file_name));
+                save_manifest(&manifest, &dir, session, context, Saving::BeforeReplacing)?;
+            }
             staged
                 .publish(true, &context.faults, &mut session.env.stderr)
                 .map_err(context_for)?;
+            manifest.record(recorded);
+            save_manifest(&manifest, &dir, session, context, saving)?;
         } else {
             staged
                 .publish(false, &context.faults, &mut session.env.stderr)

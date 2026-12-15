@@ -1318,11 +1318,12 @@ again, unless `--overwrite` is given. A URL cannot be passed on the command line
   files already published stay recorded, and the next run skips them. A download is not
   retried automatically.
 - Under `--overwrite`, the replacement is fetched and checked first. The manifest is then
-  written ahead of the rename: it names the replacement, with its size and SHA-256, and
-  drops every entry that reaches the target (under its name or another for the same file).
-  If that write fails, nothing is replaced. If the rename fails after it, the entry's hash
-  does not match the file left in place, so no later run takes that file for this
-  operation's. Without `--overwrite`, the file is published first and recorded after.
+  written ahead of the rename without every entry that reaches the target (under its name
+  or another for the same file); if that write fails, nothing is replaced. The
+  replacement's entry is written only after the rename, so a rename that fails leaves the
+  old file with no entry, which the next run compares with the server's file (section 4.7,
+  "Recovery"), and no reader ever finds the old file under the replacement's entry.
+  Without `--overwrite`, the file is published first and recorded after.
 - Ctrl-C ends the run with exit 130: the file in flight is abandoned and its temporary
   file removed, and the files already published are printed, with `"error": {"code":
   "Interrupted", …}` beside `results` under `--json`.
@@ -3507,10 +3508,10 @@ the bytes the service sent.
      the other process's file. A filesystem without hard links gives `PublishUnsupported`,
      naming `--overwrite` as the alternative.
    - **With `--overwrite`:** `std::fs::rename`, which replaces the old file on every
-     platform. The manifest is written first (step 9 before step 8): its entry names the
-     replacement, and every entry that reaches the target is dropped (section 3.5).
-9. Update `manifest.json` atomically (temporary file and rename): after publication by
-   default, before it with `--overwrite`. Each entry records:
+     platform. The manifest is first written without every entry that reaches the target
+     (section 3.5); the replacement's entry is added after the rename (step 9).
+9. Update `manifest.json` atomically (temporary file and rename) after publication. Each
+   entry records:
    - case id, operation id and action;
    - server file name and local file name;
    - size and SHA-256;
@@ -3529,9 +3530,10 @@ the bytes the service sent.
   among the files to download. `TargetExists`, `TargetAppeared`, `PublishUnsupported` and
   the refusal of a link at a target name the file the same way, or not at all, never by
   its local name, which is made from the tenant's.
-- With `--overwrite`, a manifest update that fails replaces nothing. A rename that fails
-  after it leaves the old file under an entry whose SHA-256 does not match it, so the next
-  run refuses it with `TargetExists` rather than recording it.
+- With `--overwrite`, a manifest update that fails before the rename replaces nothing. A
+  rename that fails leaves the old file with no entry, so the next run compares it with a
+  fresh download and refuses it with `TargetExists` unless the two match. A manifest
+  update that fails after the rename is `ManifestWriteFailed`, as by default.
 - **Recovery:** the next `download` or `--check` in that directory finds, under the local
   names of the operation's files, files that no entry it can trust reaches (no entry, or
   one of this file that is of another action, of a length other than Graph's current
@@ -3553,7 +3555,14 @@ the bytes the service sent.
   that refuses also drops every entry that reached the file, so no reader takes it for
   this file. `ItemsGate` counts the report parts by path, then reads each part's length
   and SHA-256 again and treats the count as unknown when any part differs from what its
-  download or comparison verified. `parse` and `case record`, finding a report through the
+  download or comparison verified. The actions and `operation get --check` likewise read
+  a report as evidence only when, after it is read, it still has the length and SHA-256
+  verified (`Done::unchanged`); otherwise the collection is unchecked with the reason "a
+  report part changed after it was verified". A run keeps one Ctrl-C listener across its
+  fetches and the count between them, so a Ctrl-C after the report part is published
+  stops `export create` with exit 130 before any items part is requested. A swap of a file
+  and its restoration between the read and the hash is not detected: it needs a
+  concurrent writer inside the operator's own data directory during the run. `parse` and `case record`, finding a report through the
   manifest, skip a `recovered` entry without `compared: true` and say so.
 - **Status.** Only `200` is a whole file. The tool never asks for a range, so any other
   success, a `206 Partial Content` included, whose `Content-Length` describes a part, is

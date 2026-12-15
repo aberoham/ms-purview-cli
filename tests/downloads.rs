@@ -2167,3 +2167,41 @@ async fn ctrl_c_during_the_hash_of_the_file_found_records_nothing() {
     assert_eq!(run.json()["count"], 0);
     assert_eq!(entries(&setup.target_dir()), [NAME]);
 }
+
+#[tokio::test]
+async fn an_overwrite_whose_rename_fails_leaves_no_entry_for_the_old_file() {
+    let setup = Setup::new().await;
+    let first = zip_bytes("v1\n");
+    let second = zip_bytes("v2\n");
+    assert_eq!(first.len(), second.len());
+    setup.serve(first.clone()).await;
+    setup
+        .operation("succeeded", json!([file(NAME, 0, &setup.file_url())]))
+        .await;
+    assert_eq!(
+        setup.run(&["download", CASE, OP]).await.outcome.exit_code,
+        0
+    );
+    setup.alpha.reset().await;
+    setup.serve(second.clone()).await;
+    let dir = setup.target_dir();
+    let failed = setup
+        .run_with(&["--json", "download", CASE, OP, "--overwrite"], |env| {
+            // The temporary file goes before the rename, which then fails.
+            env.download_faults.before_publish = Some(Arc::new(move |target: &Path| {
+                for entry in std::fs::read_dir(target.parent().unwrap()).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.extension().is_some_and(|ext| ext == "part") {
+                        std::fs::remove_file(path).unwrap();
+                    }
+                }
+            }));
+        })
+        .await;
+    assert_eq!(failed.outcome.exit_code, 1, "{}", failed.stdout());
+    assert_eq!(std::fs::read(dir.join(NAME)).unwrap(), first);
+    // Neither the old entry nor the replacement's describes the old file.
+    assert_eq!(manifest(&dir)["files"], json!([]));
+    let again = setup.run(&["--json", "download", CASE, OP]).await;
+    assert_eq!(again.json()["error"]["code"], "TargetExists");
+}

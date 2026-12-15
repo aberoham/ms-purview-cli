@@ -587,6 +587,9 @@ async fn check_collection(
         );
     }
     let export = record.action(Source::Single) == Action::ExportResult;
+    // One Ctrl-C listener for every fetch below.
+    let interrupt = session.env.interrupt.clone();
+    let mut interrupted: crate::download::Interrupted<'_> = interrupt.wait();
     if names.is_empty() {
         let _ = writeln!(
             session.env.stderr,
@@ -611,8 +614,15 @@ async fn check_collection(
             keep,
             just_submitted: false,
         };
-        let fetched =
-            super::download::fetch(session, case, record, &request, check.download).await?;
+        let fetched = super::download::fetch(
+            session,
+            case,
+            record,
+            &request,
+            check.download,
+            &mut interrupted,
+        )
+        .await?;
         if fetched.interrupted {
             return Ok(None);
         }
@@ -653,8 +663,15 @@ async fn check_collection(
             just_submitted: false,
         };
         // Its reasons were reported with the listing above.
-        let fetched =
-            super::download::fetch(session, case, record, &request, check.download).await?;
+        let fetched = super::download::fetch(
+            session,
+            case,
+            record,
+            &request,
+            check.download,
+            &mut interrupted,
+        )
+        .await?;
         if fetched.interrupted {
             return Ok(None);
         }
@@ -663,6 +680,15 @@ async fn check_collection(
         fetched_reports.extend(fetched.done);
         for done in &fetched_reports[start..] {
             match crate::report::ReportFiles::read_for(&done.path, check.limits, evidence_of) {
+                // Read by path, so a file replaced since it was verified is
+                // not evidence.
+                Ok(files) if files.has_evidence_for(evidence_of) && !done.unchanged() => {
+                    let _ = writeln!(
+                        session.env.stderr,
+                        "warning: {}",
+                        super::action::CHANGED_AFTER_VERIFIED
+                    );
+                }
                 Ok(files) if files.has_evidence_for(evidence_of) => {
                     super::parse::warn_missing_columns(&mut session.env.stderr, &files);
                     let _ = writeln!(

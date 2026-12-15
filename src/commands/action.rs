@@ -1248,6 +1248,10 @@ pub(crate) fn export_count_notice(
     )
 }
 
+/// Why a downloaded file read by path is not trusted: it no longer has
+/// the length and SHA-256 its download or comparison verified.
+pub(crate) const CHANGED_AFTER_VERIFIED: &str = "a report part changed after it was verified";
+
 /// A report part as verified: its path, length and SHA-256.
 struct Verified<'a> {
     path: &'a std::path::Path,
@@ -1349,7 +1353,7 @@ impl ExportCount {
                 bytes: self.bytes,
                 ..Self::default()
             };
-            self.set_unknown("a report part changed after it was verified");
+            self.set_unknown(CHANGED_AFTER_VERIFIED);
         }
     }
 
@@ -1731,19 +1735,43 @@ impl ActionRun {
                 },
                 just_submitted: true,
             };
-            let mut fetched = fetch(&mut after.session, case, &record, &request, context).await?;
+            // One Ctrl-C listener across both fetches and the count
+            // between them, so that a Ctrl-C after the report part is
+            // published stops the run before any items part is requested.
+            let interrupt = after.session.env.interrupt.clone();
+            let mut interrupted: crate::download::Interrupted<'_> = interrupt.wait();
+            let mut fetched = fetch(
+                &mut after.session,
+                case,
+                &record,
+                &request,
+                context,
+                &mut interrupted,
+            )
+            .await?;
             if let (Some(gate), false) = (&self.gate, fetched.interrupted) {
                 let counted = ExportCount::of(&record, &fetched.done, limits);
+                if crate::download::fired(&mut interrupted).await {
+                    fetched.interrupted = true;
+                }
                 let command = download_command(after, case, &operation, &self.out);
                 let log = &mut after.session.env.stderr;
                 let _ = writeln!(log, "{}", counted.line(&operation));
                 match gate.refusal(&counted) {
+                    _ if fetched.interrupted => {}
                     // Nothing past the report part: no second fetch.
                     None if counted.parts == 0 => items = Some(counted.to_json(gate, false)),
                     None => {
                         request.keep = super::download::Keep::Every;
-                        let second =
-                            fetch(&mut after.session, case, &record, &request, context).await?;
+                        let second = fetch(
+                            &mut after.session,
+                            case,
+                            &record,
+                            &request,
+                            context,
+                            &mut interrupted,
+                        )
+                        .await?;
                         fetched = merged(fetched, second);
                         let every = items_parts_done(&record, &fetched.done);
                         items = Some(counted.to_json(gate, every && !fetched.interrupted));
@@ -1809,6 +1837,11 @@ impl ActionRun {
                 };
                 if evidence.is_none() && evidence_names.contains(&done.server_name) {
                     match ReportFiles::read_for(&done.path, limits, evidence_of) {
+                        // Read by path, so a file replaced since it was
+                        // verified is not evidence.
+                        Ok(read) if read.has_evidence_for(evidence_of) && !done.unchanged() => {
+                            evidence_note = Some(CHANGED_AFTER_VERIFIED.into());
+                        }
                         Ok(read) if read.has_evidence_for(evidence_of) => {
                             evidence = Some(read);
                             evidence_path = Some(done.path.clone());

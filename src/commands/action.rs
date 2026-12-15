@@ -1126,6 +1126,11 @@ const UNKNOWN_ENUM_OPTIONS: [&str; 8] = [
     "includeReport",
 ];
 
+/// Why a flagged export that did not succeed downloads its report part
+/// only: its options were not checked.
+const OPTIONS_NOT_CHECKED: &str =
+    "the export did not succeed, so its options were not checked against those sent";
+
 /// The sentinel Graph returns in place of such a value (Docs).
 const UNKNOWN_FUTURE_VALUE: &str = "unknownFutureValue";
 
@@ -1915,7 +1920,15 @@ impl ActionRun {
                 echo.criteria, echo.location
             )));
         }
-        let gate = match options_echo.and_then(Echo::withheld) {
+        // For an export of partially indexed items, only a verified echo
+        // lets the ordinary gate decide: one not checked, because the export
+        // did not succeed, or not verified downloads the report part only.
+        let unconfirmed = match (&self.export_echo, options_echo) {
+            (None, _) | (Some(_), Some(Echo::Verified)) => None,
+            (Some(_), Some(echo)) => echo.withheld(),
+            (Some(_), None) => Some(OPTIONS_NOT_CHECKED),
+        };
+        let gate = match unconfirmed {
             Some(why) => Some(ItemsGate::options_unconfirmed(why)),
             None => self.gate.clone(),
         };
@@ -1953,6 +1966,26 @@ impl ActionRun {
                     operation: &operation,
                 },
             ));
+            // Options that could not be verified are a reason whether or not
+            // anything is downloaded, when there are parts to withhold.
+            if let Some(why) = options_echo.and_then(Echo::withheld) {
+                let beyond = record.detail().is_some_and(|detail| {
+                    detail
+                        .files()
+                        .iter()
+                        .any(|file| file.file_name.as_deref().is_some_and(beyond_report))
+                });
+                if beyond {
+                    let command = download_command(after, case, &operation, &self.out);
+                    let message = format!(
+                        "the items parts of export {operation} were not checked against the \
+                         options sent and were not downloaded (--no-download): {why}. To \
+                         download them after the requester agrees: '{command}'"
+                    );
+                    let _ = writeln!(after.session.env.stderr, "warning: {message}");
+                    reasons.push(json!({"code": "ItemsNotDownloaded", "message": message}));
+                }
+            }
             evidence_note = Some("--no-download: the report zip was not read".into());
         } else {
             let context = after

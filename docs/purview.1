@@ -2123,7 +2123,11 @@ The last two download the report part only and exit 4 with
 .Li ItemsNotDownloaded
 and the
 .Cm download
-command.
+command, also under
+.Fl -no-download
+when there are parts beyond the report.
+An export that did not succeed is not checked, keeps its own failure, and
+downloads its report part only.
 The result's
 .Li optionsEcho
 gives which.
@@ -2135,7 +2139,9 @@ and
 .Cm operation get
 on such an export adds
 .Li optionsEcho
-.Pq Li read No or Li unverified
+.Pq Li read No or Li unverified ,
+.Dq Options echo
+in human output
 from the record alone.
 .It Fl -advanced-indexing
 Add

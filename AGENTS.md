@@ -541,9 +541,12 @@ run with `python3`.
   (`includeReport`) read back as `unknownFutureValue` (Derived from the
   Docs); `Unverified` when that sentinel replaces two such values
   (`--advanced-indexing`, which `ADVANCED_INDEXING_WARNING` warns of); else
-  `OptionsMismatch`. The last two set the gate to
+  `OptionsMismatch`. The last two, and an echo not checked because the
+  export did not succeed (`OPTIONS_NOT_CHECKED`), set the gate to
   `ItemsGate::options_unconfirmed` (report part only, other parts give
-  `ItemsNotDownloaded`), and the result's `optionsEcho` says which.
+  `ItemsNotDownloaded`; under `--no-download`, the last two still give it
+  when the export lists parts beyond the report), and the result's
+  `optionsEcho` says which.
   `ExportEcho::sent` goes into the `--no-wait` result and, through
   `ActionRun::stopped_after`, the stopped documents; `operation get` adds
   `optionsEcho` (`read` or `unverified`, `action::recorded_echo`) to an

@@ -1245,7 +1245,9 @@ is Observed for an export made by the tool.
   file is fetched, it must echo what was sent (`action::ExportEcho`), each value a string
   compared as a set through `wire::option_set`, which keeps every member of a list
   (`none`, `0` and an empty member included), so `searchHits,partiallyIndexed,none` is not
-  the criteria sent. A failed export is not checked and keeps its own failure and exit 4.
+  the criteria sent. An export with any other status (failed, `submissionFailed`, or one
+  the tool does not know) is not checked: it keeps its own failure and exit 4, and
+  downloads its report part only, since its options were not checked.
   - Another `exportCriteria` or `exportLocation`, or one absent or not a string, is not
     the export sent: `UnexpectedLocation`, exit 1, nothing downloaded.
   - Values from `htmlTranscripts` on, `includeReport` and `advancedIndexing` among them,
@@ -1263,14 +1265,18 @@ is Observed for an export made by the tool.
     `ItemsGate::options_unconfirmed`, and when it lists other parts exits 4 with
     `ItemsNotDownloaded`, whose message gives the reason and `purview download <case>
     <op>`. The plan under `--advanced-indexing` warns that this may happen.
+  - Under `--no-download` nothing is fetched, but an `unverified` or `mismatch` export that
+    lists parts beyond the report still exits 4 with `ItemsNotDownloaded`, whose message
+    says its items were not checked against the options sent.
   - The result's `optionsEcho` is `verified`, `unverified` or `mismatch`. An export without
     the flag is not held to its echo, as before, and has no `optionsEcho`.
 - **Stopped and resumed.** `--no-wait`, the wait deadline and Ctrl-C end before the check;
   their documents carry `sent` (`exportCriteria`, `exportLocation`, `additionalOptions`), or
   a `Sent:` line on stderr in human output. `operation get` (and `--check`) on an export
   whose `exportCriteria` includes `partiallyIndexed` adds `optionsEcho` from the record
-  alone, with nothing to compare it with: `unverified` when `additionalOptions` holds
-  `unknownFutureValue` or is not a string, else `read` (the criteria, location and options
+  alone, with nothing to compare it with (an `Options echo` line in human output, where a
+  non-string `additionalOptions` shows as `(unreadable)`): `unverified` when
+  `additionalOptions` holds `unknownFutureValue` or is not a string, else `read` (the criteria, location and options
   are Graph's own, in the record). `download` is the operator's explicit command and checks
   nothing.
 - **Live check (PR 9.8, not done).** On a small named search over a consenting mailbox
@@ -7553,8 +7559,10 @@ pending its live check).**
   `includeReport` alone read back as `unknownFutureValue` as verified; with
   `advancedIndexing` too as unverified, and another `additionalOptions` as mismatch, each
   downloading the report part only (exit 4, `ItemsNotDownloaded`); another criteria or
-  location, a `none` member included, refused with nothing downloaded; a failed export not
-  checked; `sent` in the `--no-wait` and deadline documents; `optionsEcho` from `operation
+  location, a `none` member included, refused with nothing downloaded; a failed,
+  `submissionFailed` or unknown-status export not checked and listing items within the
+  limits, with no items request; `--no-download` with options unverified or mismatched,
+  exit 4; `sent` in the `--no-wait` and deadline documents; `optionsEcho` from `operation
   get --check`.
 - Live check, not done: the list under "Live check" in section 3.5, recorded in
   `docs/api-notes.md` as ratios and shapes only.

@@ -546,15 +546,17 @@ indexed items only, so the plan warns that it may be low and names
 not yet observed. After an export that succeeded, in full or in part, and
 before any file is fetched, the operation must echo the criteria and location
 sent, compared as sets that keep every member; otherwise the command exits 1
-with `UnexpectedLocation` and downloads nothing. A failed export keeps its own
-failure. Graph is documented to read `includeReport` and `advancedIndexing`
+with `UnexpectedLocation` and downloads nothing. An export that did not
+succeed keeps its own failure and downloads its report part only, since its
+options were not checked. Graph is documented to read `includeReport` and `advancedIndexing`
 back as `unknownFutureValue` without a `Prefer` header the tool does not send.
 `includeReport` alone read back that way is unambiguous and accepted. With
 `--advanced-indexing` both collapse to one `unknownFutureValue`, which cannot
 show whether advanced indexing ran (`optionsEcho: unverified`), and any other
 difference in `additionalOptions` is `optionsEcho: mismatch`: in both cases
 the command downloads the report part only and exits 4 with
-`ItemsNotDownloaded` and the `download` command. The plan warns of this under
+`ItemsNotDownloaded` and the `download` command, under `--no-download` too
+when the export lists parts beyond the report. The plan warns of this under
 `--advanced-indexing`. A `--no-wait`, deadline or Ctrl-C document carries
 what was sent under `sent`, and `operation get` on such an export shows
 `optionsEcho` (`read` or `unverified`) from the record alone.

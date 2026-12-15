@@ -2760,7 +2760,44 @@ async fn unconfirmed_options_download_the_report_part_only() {
 }
 
 #[tokio::test]
-async fn a_failed_export_keeps_its_own_failure_whatever_it_echoes() {
+async fn an_export_whose_echo_was_not_checked_downloads_the_report_part_only() {
+    // A failed or unknown status skips the echo check; its listed items
+    // parts, within the limits, are still not fetched.
+    for status in ["failed", "submissionFailed", "someNewStatus"] {
+        let setup = Setup::new().await;
+        setup
+            .preflight(json!({"value": []}), estimate_with(GIB, Some(GIB)))
+            .await;
+        setup.accept().await;
+        let mut record = setup.succeeded();
+        record["status"] = json!(status);
+        record["exportCriteria"] = json!("searchHits");
+        setup.get(&operation_path(), record).await;
+        setup.serve().await;
+        let run = setup
+            .run(&[
+                "--json",
+                "--yes",
+                "--max-items",
+                "1000",
+                "--include-partially-indexed",
+            ])
+            .await;
+        assert_eq!(run.outcome.exit_code, 4, "{status} {}", run.stdout());
+        let document = run.json();
+        assert_ne!(
+            document["error"]["code"], "UnexpectedLocation",
+            "{document}"
+        );
+        assert!(document["results"]["result"].get("optionsEcho").is_none());
+        let reasons = document["outcome"]["reasons"].to_string();
+        assert!(
+            reasons.contains("its options were not checked against those sent"),
+            "{status} {reasons}"
+        );
+        assert_eq!(setup.downloaded_keys().await, ["report"], "{status}");
+    }
+    // Without the flag a failed export downloads as before.
     let setup = Setup::new().await;
     setup
         .preflight(json!({"value": []}), estimate_with(GIB, Some(GIB)))
@@ -2768,19 +2805,67 @@ async fn a_failed_export_keeps_its_own_failure_whatever_it_echoes() {
     setup.accept().await;
     let mut record = setup.succeeded();
     record["status"] = json!("failed");
-    record["exportCriteria"] = json!("searchHits");
-    record["exportFileMetadata"] = json!([]);
     setup.get(&operation_path(), record).await;
-    let run = setup
-        .run(&["--json", "--yes", "--include-partially-indexed"])
-        .await;
+    setup.serve().await;
+    let run = setup.run(&["--json", "--yes", "--max-items", "1000"]).await;
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
-    let document = run.json();
-    assert_ne!(
-        document["error"]["code"], "UnexpectedLocation",
-        "{document}"
-    );
-    assert!(document["results"]["result"].get("optionsEcho").is_none());
+    assert_eq!(setup.downloaded_keys().await.len(), 2);
+}
+
+#[tokio::test]
+async fn no_download_still_reports_options_that_could_not_be_verified() {
+    let criteria = json!("searchHits,partiallyIndexed");
+    let advanced = ["--include-partially-indexed", "--advanced-indexing"];
+    for (additional, exit_code) in [
+        (json!("teamsAndYammerConversations,unknownFutureValue"), 4),
+        (json!("teamsAndYammerConversations"), 4),
+        (
+            json!("teamsAndYammerConversations,includeReport,advancedIndexing"),
+            0,
+        ),
+    ] {
+        let setup = Setup::new().await;
+        setup
+            .ready_partial(criteria.clone(), additional.clone())
+            .await;
+        let mut argv = vec!["--json", "--yes", "--no-download"];
+        argv.extend_from_slice(&advanced);
+        let run = setup.run(&argv).await;
+        assert_eq!(
+            run.outcome.exit_code,
+            exit_code,
+            "{additional} {}",
+            run.stdout()
+        );
+        if exit_code == 4 {
+            let reason = &run.json()["outcome"]["reasons"][0];
+            assert_eq!(reason["code"], "ItemsNotDownloaded");
+            let message = reason["message"].as_str().unwrap();
+            assert!(
+                message.contains("not checked against the options sent"),
+                "{message}"
+            );
+            assert!(
+                message.contains(&format!("download {CASE} {OP}")),
+                "{message}"
+            );
+        }
+        assert!(setup.downloads().await.is_empty());
+    }
+    // An export that lists no part beyond the report withholds nothing.
+    let mut setup = Setup::new().await;
+    setup.parts.truncate(1);
+    setup
+        .ready_partial(
+            criteria,
+            json!("teamsAndYammerConversations,unknownFutureValue"),
+        )
+        .await;
+    let mut argv = vec!["--json", "--yes", "--no-download"];
+    argv.extend_from_slice(&advanced);
+    let run = setup.run(&argv).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.json()["results"]["result"]["optionsEcho"], "unverified");
 }
 
 #[tokio::test]
@@ -2905,4 +2990,50 @@ async fn the_flags_send_their_bytes_and_the_plan_shows_one_additional_options() 
             .contains("\"Teams context: off (additionalOptions includeReport,advancedIndexing)\""),
         "{preflight}"
     );
+}
+
+#[tokio::test]
+async fn operation_get_shows_the_options_echo_in_its_human_view() {
+    for (additional, options, echo) in [
+        (json!(["includeReport"]), "(unreadable)", "unverified"),
+        (
+            json!("teamsAndYammerConversations,unknownFutureValue"),
+            "teamsAndYammerConversations,unknownFutureValue",
+            "unverified",
+        ),
+        (json!("includeReport"), "includeReport", "read"),
+    ] {
+        let setup = Setup::new().await;
+        let mut record = setup.succeeded();
+        record["exportCriteria"] = json!("searchHits,partiallyIndexed");
+        record["additionalOptions"] = additional.clone();
+        setup.get(&operation_path(), record).await;
+        let run = setup
+            .harness
+            .run_with(&["operation", "get", CASE, OP], |env, _| {
+                setup.configure(env)
+            })
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        let shown = run.stdout();
+        let line = |name: &str| {
+            shown
+                .lines()
+                .find(|line| line.trim_start().starts_with(name))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        assert!(line("Options:").ends_with(options), "{additional} {shown}");
+        assert!(line("Options echo").ends_with(echo), "{additional} {shown}");
+    }
+    // An export without partially indexed items has no such line.
+    let setup = Setup::new().await;
+    setup.get(&operation_path(), setup.succeeded()).await;
+    let run = setup
+        .harness
+        .run_with(&["operation", "get", CASE, OP], |env, _| {
+            setup.configure(env)
+        })
+        .await;
+    assert!(!run.stdout().contains("Options echo"), "{}", run.stdout());
 }

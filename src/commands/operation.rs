@@ -856,16 +856,17 @@ fn show(
         reason
     });
     let exit_code = if reason.is_some() { 4 } else { 0 };
+    // An export of partially indexed items: whether its options can be read
+    // from the record (`docs/SPEC.md` section 3.5).
+    let options_echo = matches!(action, Action::ExportResult)
+        .then(|| super::action::recorded_echo(&record.raw))
+        .flatten();
     if session.output.format == OutputFormat::Json {
         let mut raw = record.raw.clone();
         if let (true, Value::Object(object)) = (collects, &mut raw) {
             object.insert("collection".into(), json!(collection_text));
         }
-        // An export of partially indexed items: whether its options can be
-        // read from the record (`docs/SPEC.md` section 3.5).
-        if let (Action::ExportResult, Some(echo), Value::Object(object)) =
-            (&action, super::action::recorded_echo(&record.raw), &mut raw)
-        {
+        if let (Some(echo), Value::Object(object)) = (options_echo, &mut raw) {
             object.insert("optionsEcho".into(), json!(echo));
         }
         if let (Some((set, search, read)), Value::Object(object)) = (&related, &mut raw) {
@@ -958,7 +959,13 @@ fn show(
             ),
             (
                 "Options",
-                export.additional_options.clone().unwrap_or_default(),
+                // `ExportDetail` keeps only a string; another value is shown
+                // as such, as an add's options are.
+                match record.raw.get("additionalOptions") {
+                    Some(Value::String(text)) => text.clone(),
+                    None | Some(Value::Null) => String::new(),
+                    Some(_) => "(unreadable)".to_owned(),
+                },
             ),
         ]),
         Some(OperationDetail::AddToReviewSet(detail)) => {
@@ -987,6 +994,9 @@ fn show(
             }
         }
         None => {}
+    }
+    if let Some(echo) = options_echo {
+        fields.push(("Options echo", echo.to_owned()));
     }
     if let Some(detail) = &detail {
         for file in detail.files() {

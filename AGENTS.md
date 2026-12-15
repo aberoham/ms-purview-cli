@@ -551,7 +551,9 @@ run with `python3`.
   of an export: `mark_origin` (Windows `Zone.Identifier` stream with
   `ZoneId=3`, macOS `com.apple.quarantine` through `libc::setxattr`, Linux
   nothing; a failure is reported, never fatal), `acts_when_shown` (the
-  extensions that act when shown or opened), `caution` (the text every
+  extensions that act when shown or opened), `type_acts_when_opened`
+  (declared types of programs, installers, shortcuts, scripts and
+  macro-enabled add-ins, case and parameters ignored), `caution` (the text every
   such file carries, by where it came from, with a PDF's markers),
   `origin_mark_warning` and the fixed texts `ACTIVE_KINDS_TEXT` and
   `ACTIVE_KIND_WARNING`. `export document` and `export attachment` share
@@ -568,8 +570,9 @@ run with `python3`.
   created new at 0600 on Unix (on Windows it takes `--out`'s permissions;
   no ACL is set), never replaces one, and is marked by
   `untrusted_file::mark_origin`; `activeKind` is set when the extension
-  written or the attachment's own is one `acts_when_shown` names, and the
-  result's `warnings` are fixed text. An `--entry` ending in `.pst` is
+  written or the attachment's own is one `acts_when_shown` names, or the
+  declared type one `type_acts_when_opened` names, and the result's
+  `warnings` are fixed text. `path` can end in the sender's extension. An `--entry` ending in `.pst` is
   refused first (`export::index::pst_entry`), then the zip is opened
   through `export::index::Parts` and a PST export's part refused
   (`refuse_pst_part`), both `PstPart` and before any entry is read. The attachment's name and declared

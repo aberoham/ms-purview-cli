@@ -270,6 +270,12 @@ fn case(attachment: Props, suffix: &'static str, kind: Option<&'static str>, act
 async fn export_attachment_writes_every_kind_and_warns() {
     const OLE: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 compound file bytes";
     let nameless = Props::default().with(ATTACH_DATA, P::Binary(b"\0\x01 opaque".to_vec()));
+    let declared_program = Props::default()
+        .with(ATTACH_DATA, P::Binary(b"MZ\x90\0 program bytes".to_vec()))
+        .with(
+            ATTACH_MIME_TAG,
+            P::Unicode("Application/X-MSDownload; name=x".into()),
+        );
     let cases = [
         // Text is written as .txt, whatever the name says.
         case(
@@ -289,10 +295,11 @@ async fn export_attachment_writes_every_kind_and_warns() {
             None,
             false,
         ),
+        // A script is text: written as .txt.
         case(
             attachment("notes.txt", b"#!/bin/sh\necho hello\n"),
             ".txt",
-            None,
+            Some("UTF-8 text"),
             false,
         ),
         case(
@@ -319,7 +326,8 @@ async fn export_attachment_writes_every_kind_and_warns() {
             None,
             true,
         ),
-        case(attachment("old-plan.doc", OLE), ".doc", None, false),
+        // A legacy Office file can hold macros.
+        case(attachment("old-plan.doc", OLE), ".doc", None, true),
         // A shortcut whose bytes are text is written as .txt, and its own
         // extension still flags it.
         case(
@@ -351,13 +359,17 @@ async fn export_attachment_writes_every_kind_and_warns() {
         ),
         // An extension outside the narrow rule is not kept, and still flags.
         case(attachment("find.searchConnector-ms", OLE), "", None, true),
+        // A script is written as .txt and flagged by its own extension.
         case(
             attachment("run.sh", b"#!/bin/sh\necho hello\n"),
-            ".sh",
-            None,
+            ".txt",
+            Some("UTF-8 text"),
             true,
         ),
+        // The last two have no name; the second is flagged by the type its
+        // sender declared.
         case(nameless, "", None, false),
+        case(declared_program, "", None, true),
     ];
     let attachments = cases.iter().map(|case| case.attachment.clone()).collect();
     let harness = Harness::new().await;
@@ -405,8 +417,8 @@ async fn export_attachment_writes_every_kind_and_warns() {
             "{index}"
         );
         assert_eq!(results["type"], serde_json::json!(case.kind), "{index}");
-        // The last case has no name at all, which the result shows.
-        if index == cases.len() - 1 {
+        // The last two cases have no name at all, which the result shows.
+        if index + 2 >= cases.len() {
             assert_eq!(results["attachmentName"], Value::Null, "{results}");
         } else {
             assert!(results["attachmentName"].is_string(), "{index}");
@@ -510,7 +522,8 @@ async fn export_attachment_says_the_kind_is_not_recognised_in_the_human_line() {
     let stderr = run.stderr();
     assert!(
         stderr.contains(
-            "warning: this file, by its extension or by the extension of its original name"
+            "warning: this file, by its extension, the extension of its original name or its \
+             declared type"
         ),
         "{stderr}"
     );

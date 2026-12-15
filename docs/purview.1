@@ -2565,11 +2565,15 @@ The extension is that of an image
 .Pq PNG, JPEG, GIF, BMP, WebP, TIFF ,
 a Portable Document Format (PDF) file or UTF-8 plain text when the leading
 bytes show one
-.Pq so script source is written as Pa .txt No unless it starts with Li #! ,
+.Pq so script source is written as Pa .txt ,
 else the last extension of the attachment's name when it is 1 to 16 ASCII
 letters and digits, else none, and the file is named
 .Pa <entry-stem>-attachment-<index>
 alone; the result and a warning say which.
+The result's
+.Li path
+can therefore end in an extension the sender chose, such as
+.Pa .exe .
 Files are created with mode 0600 on Unix, take the permissions of
 .Fl -out
 on Windows, so choose a private directory there, and never replace existing
@@ -2582,7 +2586,10 @@ The caution names the kinds that act when a file browser merely shows them
 or when they are opened, as for
 .Cm export document ,
 and a further warning is given when the extension written, or the last
-extension of the attachment's own name, is one of them.
+extension of the attachment's own name, is one of them, or when the
+declared type is a program's, installer's, shortcut's, script's or
+macro-enabled add-in's, such as
+.Li application/x-msdownload .
 For PDF files, scans uncompressed bytes for active-content markers
 .Pq Li /JavaScript , /JS , /OpenAction , /AA , /Launch , /EmbeddedFile , /EmbeddedFiles
 and reports them in
@@ -2665,7 +2672,7 @@ A marker that cannot be set is a warning on standard error and in the
 result, and the file is kept.
 The caution names the kinds that act when a file browser merely shows them
 or when they are opened
-.Pq shortcuts such as Li .url , .lnk , .scf , .library-ms No and Li .searchConnector-ms ; scripts and HTML applications such as Li .hta No and Li .js ; programs and disk images; macro-enabled Office files; web pages, help files, OneNote files, Office add-ins and web queries such as Li .html , .svg , .chm , .one , .xll No and Li .iqy ,
+.Pq shortcuts such as Li .url , .lnk , .scf , .library-ms No and Li .searchConnector-ms ; scripts and HTML applications such as Li .hta No and Li .js ; scripts such as Li .ps1 , .sh No and Li .py ; programs, installers and disk images such as Li .exe , .msi No and Li .cab ; Office files that can hold macros, legacy Li .doc , .xls No and Li .ppt No and Access databases among them; registry and remote desktop files; web pages, help files, OneNote files, Office add-ins and web queries such as Li .html , .svg , .chm , .one , .xll No and Li .iqy ,
 and a further warning is given when the entry's last extension is one of
 them.
 The result gives

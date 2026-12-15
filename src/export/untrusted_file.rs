@@ -19,9 +19,10 @@ use serde_json::{json, Value};
 /// The extensions of kinds that can act when merely shown in a file
 /// browser, or when opened: shortcuts and search or library descriptions
 /// that a folder view resolves, scripts, programs, disk images and
-/// macro-enabled Office files, and the web pages, help files, OneNote
-/// files, Office add-ins and web queries that render or run code when
-/// opened. Lower case, without the dot.
+/// Office files that can hold macros, and the web pages, help files,
+/// OneNote files, Office add-ins, databases, remote desktop and registry
+/// files and web queries that render or run code when opened. Lower case,
+/// without the dot.
 const ACTIVE_KINDS: &[&str] = &[
     // Shortcuts and descriptions a file browser reads to show them.
     "url",
@@ -44,9 +45,22 @@ const ACTIVE_KINDS: &[&str] = &[
     "bat",
     "cmd",
     "command",
+    "tool",
     "sh",
+    "bash",
+    "zsh",
+    "psm1",
+    "psd1",
+    "py",
+    "pyw",
+    "pl",
+    "rb",
     "applescript",
     "scpt",
+    // Registry files, which merge into the registry when opened, and
+    // remote desktop files, which connect where they say.
+    "reg",
+    "rdp",
     // Programs, installers and containers that hold them.
     "exe",
     "com",
@@ -65,7 +79,25 @@ const ACTIVE_KINDS: &[&str] = &[
     "img",
     "vhd",
     "vhdx",
-    // Office files that can hold macros.
+    "cab",
+    "diagcab",
+    "msp",
+    "mst",
+    // Office files that can hold macros: the legacy binary formats, which
+    // have no separate macro-enabled extension, the macro-enabled Open XML
+    // ones, and Publisher and Access files.
+    "doc",
+    "dot",
+    "xls",
+    "xlt",
+    "ppt",
+    "pot",
+    "pps",
+    "pub",
+    "mdb",
+    "mde",
+    "accdb",
+    "accde",
     "docm",
     "dotm",
     "xlsm",
@@ -102,17 +134,44 @@ const ACTIVE_KINDS: &[&str] = &[
 pub const ACTIVE_KINDS_TEXT: &str =
     "some kinds act when a file browser merely shows them or when they are opened: shortcuts \
      and search or library files (.url, .lnk, .scf, .library-ms, .searchConnector-ms), \
-     scripts and HTML applications (.hta, .js), programs and disk images (.exe, .iso) and \
-     macro-enabled Office files (.docm, .xlsm), and web pages, help files, OneNote files, \
-     Office add-ins and web queries (.html, .svg, .chm, .one, .xll, .iqy), so do not browse \
-     the folder in Explorer or Finder, and open nothing by double-clicking";
+     scripts and HTML applications (.hta, .js, .ps1, .sh, .py), programs, installers and disk \
+     images (.exe, .msi, .cab, .iso), Office files that can hold macros (.doc, .xls, .docm, \
+     .xlsm, .mdb), registry and remote desktop files (.reg, .rdp), and web pages, help files, \
+     OneNote files, Office add-ins and web queries (.html, .svg, .chm, .one, .xll, .iqy), so \
+     do not browse the folder in Explorer or Finder, and open nothing by double-clicking";
 
-/// The warning for a file whose extension, or the extension of the name it
-/// had in the export, is one of those kinds. Fixed text: the extension is
-/// the file owner's or the sender's and is not repeated.
+/// The warning for a file whose extension, the extension of the name it
+/// had in the export, or the type its sender declared is one of those
+/// kinds. Fixed text: these are the file owner's or the sender's and are
+/// not repeated.
 pub const ACTIVE_KIND_WARNING: &str =
-    "this file, by its extension or by the extension of its original name, is one of the kinds \
-     that can act when shown or opened: inspect it only from a terminal";
+    "this file, by its extension, the extension of its original name or its declared type, is \
+     one of the kinds that can act when shown or opened: inspect it only from a terminal";
+
+/// The declared (MIME) types of programs, installers, shortcuts, HTML
+/// applications, scripts and macro-enabled add-ins, lower case.
+const ACTIVE_TYPES: &[&str] = &[
+    "application/x-msdownload",
+    "application/x-msdos-program",
+    "application/x-ms-shortcut",
+    "application/x-ms-installer",
+    "application/x-msi",
+    "application/hta",
+    "application/x-sh",
+    "application/javascript",
+    "text/javascript",
+    "application/x-python-code",
+    "application/vnd.ms-excel.addin.macroenabled.12",
+];
+
+/// Whether a declared type, in any case and with any parameters after `;`
+/// ignored, is one of the types that act when opened.
+pub fn type_acts_when_opened(declared: &str) -> bool {
+    let essence = declared.split(';').next().unwrap_or_default().trim();
+    ACTIVE_TYPES
+        .iter()
+        .any(|kind| kind.eq_ignore_ascii_case(essence))
+}
 
 /// The caution a file written out of an export carries: look at it raw,
 /// the kinds that act when shown or opened and, for a PDF, the
@@ -264,6 +323,44 @@ mod tests {
             assert!(!acts_when_shown(plain), "{plain}");
         }
         assert!(ACTIVE_KINDS_TEXT.contains(".chm"));
+    }
+
+    #[test]
+    fn legacy_office_databases_installers_and_scripts_act() {
+        for kind in [
+            "doc", "DOT", "xls", "xlt", "ppt", "pot", "pps", "pub", "mdb", "accdb", "accde", "mde",
+            "rdp", "reg", "cab", "diagcab", "msp", "mst", "py", "pyw", "pl", "rb", "sh", "bash",
+            "zsh", "command", "tool", "ps1", "psm1", "psd1",
+        ] {
+            assert!(acts_when_shown(kind), "{kind}");
+        }
+        for plain in ["docx", "xlsx", "pptx", "csv", "rtf", "pdf"] {
+            assert!(!acts_when_shown(plain), "{plain}");
+        }
+    }
+
+    #[test]
+    fn declared_types_that_act_are_known_in_any_case_with_parameters() {
+        for declared in [
+            "application/x-msdownload",
+            "Application/X-MSDownload; name=\"a\"",
+            " application/hta ",
+            "text/javascript;charset=utf-8",
+            "application/vnd.ms-excel.addin.macroEnabled.12",
+            "application/x-python-code",
+        ] {
+            assert!(type_acts_when_opened(declared), "{declared}");
+        }
+        for plain in [
+            "application/pdf",
+            "image/png",
+            "text/plain",
+            "",
+            "application/x-msdownloads",
+            "x-sh",
+        ] {
+            assert!(!type_acts_when_opened(plain), "{plain}");
+        }
         for plain in ["pdf", "docx", "xlsx", "txt", "zip", "", "ex"] {
             assert!(!acts_when_shown(plain), "{plain}");
         }

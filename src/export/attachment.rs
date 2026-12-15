@@ -32,7 +32,8 @@ use crate::commands::Produced;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
 use crate::export::untrusted_file::{
-    self, acts_when_shown, mark_origin, origin_mark_warning, ACTIVE_KIND_WARNING,
+    self, acts_when_shown, mark_origin, origin_mark_warning, type_acts_when_opened,
+    ACTIVE_KIND_WARNING,
 };
 use crate::msg::{AttachmentData, AttachmentError, MsgError};
 use crate::output::{sanitize, OutputFormat, OutputOptions};
@@ -187,7 +188,8 @@ impl Extensions {
 /// The kind of `data`, from its leading bytes, or `None` for anything
 /// else: executables, scripts, archives and office files among them.
 /// Text is UTF-8 with no control character but tab, line feed, carriage
-/// return and form feed; a script starting `#!` is not text here.
+/// return and form feed, script source starting `#!` included, so that a
+/// script is written as `.txt`.
 fn kind_of(data: &[u8]) -> Option<Kind> {
     let starts = |magic: &[u8]| data.starts_with(magic);
     if starts(b"\x89PNG\r\n\x1a\n") {
@@ -220,7 +222,6 @@ fn kind_of(data: &[u8]) -> Option<Kind> {
     let text = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     let printable = std::str::from_utf8(text).is_ok_and(|text| {
         !text.is_empty()
-            && !text.starts_with("#!")
             && text
                 .chars()
                 .all(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r' | '\x0c'))
@@ -254,7 +255,12 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &AttachmentRequest) -
         Vec::new()
     };
     let caution = caution(pdf, &markers);
-    let active_kind = extensions.active();
+    let active_kind = extensions.active()
+        || attachment
+            .info
+            .content_type
+            .as_deref()
+            .is_some_and(type_acts_when_opened);
     let warnings = warnings(kind, &extensions, active_kind, &origin_mark);
     let label = kind.map(Kind::label);
     let result = json!({
@@ -583,12 +589,12 @@ mod tests {
             kind_of(b"BMW quarterly figures, all regions"),
             Some(Kind::Text)
         );
+        assert_eq!(kind_of(b"#!/bin/sh\necho hello\n"), Some(Kind::Text));
         for unrecognised in [
             &b"MZ\x90\0"[..],
             b"\x7fELF\x02",
             b"\xcf\xfa\xed\xfe",
             b"\xca\xfe\xba\xbe",
-            b"#!/bin/sh\nrm -rf",
             b"PK\x03\x04",
             b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
             b"text with a NUL\0",

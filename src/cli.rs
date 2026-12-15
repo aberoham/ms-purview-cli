@@ -2536,7 +2536,7 @@ Every kind of attachment is written, as the .msg holds it: images, PDFs, \
 Office files, archives and programs alike. The file is named from the entry \
 and the index, never from the attachment's own name. Its extension is that \
 of an image (PNG, JPEG, GIF, BMP, WebP, TIFF), a PDF or UTF-8 text when its \
-bytes show one (script source not starting #! is written as .txt), \
+bytes show one (script source is written as .txt), \
 else the last extension of the attachment's name when it is 1 to 16 \
 letters and digits, else none; the result and a warning say which. It \
 never replaces an existing file. On Unix it is created with mode 0600; on \
@@ -2550,7 +2550,7 @@ to open as such: it can carry macros, scripts or a program, and some kinds \
 browser merely shows them. Look at the file raw first ('file', \
 'xxd | head', 'strings'), and open it only in a viewer you trust with \
 macros and scripts off; activeKind flags such a kind, by the extension \
-written or the attachment's own, and for a PDF the result's \
+written, the attachment's own or its declared type, and for a PDF the result's \
 activeContent names the markers found.",
         after_help = "\
 Examples:

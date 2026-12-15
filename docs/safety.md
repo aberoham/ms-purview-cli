@@ -562,20 +562,25 @@ entry, or `<32 hex>` alone when the extension is not 1 to 16 ASCII letters
 and digits (`extensionKept: false`). `export attachment` names it
 `<entry stem>-attachment-<index>`, never from the attachment's name, with
 the extension of a kind recognised from the bytes (an image, a PDF or
-plain text, so that script source not starting `#!` is written as
-`.txt`), else the last
+plain text, so that script source is written as `.txt`), else the last
 extension of the attachment's name under the same rule, with a warning
 that it may not match the content, else none (`extensionKept: false`).
+The result's `path` can therefore end in an extension the sender chose.
 The caution names the kinds that act when a file browser merely shows them
 or when they are opened (shortcuts such as `.url`, `.lnk`, `.scf`,
 `.library-ms` and `.searchConnector-ms`, scripts and HTML applications
-such as `.hta` and `.js`, programs and disk images, macro-enabled Office
-files, and web pages, help files, OneNote files, Office add-ins and web
-queries such as `.html`, `.svg`, `.chm`, `.one`, `.xll` and `.iqy`), and `activeKind` with a fixed warning
-flags a document entry whose last extension is one of them, or an
-attachment whose written extension or own last extension is, so that a
-`.url` whose bytes are text, written as `.txt`, is still flagged. No
-warning repeats the attachment's name or extension. The list, the marker
+such as `.hta`, `.js`, `.ps1`, `.sh` and `.py`, programs, installers and
+disk images such as `.exe`, `.msi` and `.cab`, Office files that can hold
+macros, legacy `.doc`, `.xls` and `.ppt` and Access databases among them,
+registry and remote desktop files, and web pages, help files, OneNote
+files, Office add-ins and web queries such as `.html`, `.svg`, `.chm`,
+`.one`, `.xll` and `.iqy`), and `activeKind` with a fixed warning flags a
+document entry whose last extension is one of them, or an attachment whose
+written extension or own last extension is, or whose declared type is a
+program's, installer's, shortcut's, script's or macro-enabled add-in's
+(such as `application/x-msdownload`), so that a `.url` whose bytes are
+text, written as `.txt`, is still flagged. No warning repeats the
+attachment's name, extension or declared type. The list, the marker
 and the caution live in `src/export/untrusted_file.rs`, which both
 commands share.
 

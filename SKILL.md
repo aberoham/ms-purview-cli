@@ -730,10 +730,12 @@ keep the data directory private. The command writes every kind of
 attachment, Word and Excel files, archives and programs included, named
 from the entry and index, never from `attachmentName`. An image, a
 Portable Document Format (PDF) file or text found in the bytes gets that
-extension (script source not starting `#!` is written as `.txt`); anything else keeps the
+extension (script source is written as `.txt`); anything else keeps the
 extension of its own name when that is 1 to 16 letters and digits, with a
 warning that it may not match the content, or gets none
-(`extensionKept: false`). An `rtfOnly` item's text is not decoded yet.
+(`extensionKept: false`). So the result's `path` can end in an extension
+the sender chose, such as `.exe`: never open the file by that name. An
+`rtfOnly` item's text is not decoded yet.
 
 **Be careful with every file it writes.** Each came from a colleague or an
 outside sender. Look at it raw before anything opens it: `file <path>`,
@@ -741,9 +743,10 @@ then `xxd <path> | head` or `strings <path> | head`. Never open an Office
 file with macros on, and never run or forward a file. The file is marked
 as downloaded from the internet, as `export document` marks one (see
 below); when `originMark.set` is `false`, say so to the requester. When
-`activeKind` is `true`, the extension written or the attachment's own is
-a kind that acts when shown or opened, such as `.lnk`, `.url`, `.exe` or
-`.docm`: inspect it only from a terminal and do not browse the folder in
+`activeKind` is `true`, the extension written, the attachment's own or its
+`declaredType` is a kind that acts when shown or opened, such as `.lnk`,
+`.url`, `.exe`, `.doc`, `.docm`, `.ps1` or `application/x-msdownload`:
+inspect it only from a terminal and do not browse the folder in
 Explorer or Finder. Read a text file as
 text. For a PDF, read its text with `pdftotext <path> -` rather than
 opening it: a PDF can run JavaScript, act when it opens and carry other

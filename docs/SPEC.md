@@ -3905,8 +3905,8 @@ name: the file is `<entry stem>-attachment-<index>` and an extension, the stem `
 unless the entry's stem is ASCII letters and digits only. The extension is that of a kind
 recognised from the leading bytes when there is one (PNG, JPEG, GIF, BMP with a known
 header size, WebP, TIFF, PDF, and UTF-8 text with no control character but tab, line feed,
-carriage return and form feed, and not starting `#!`), so that other text, script source
-among it, is written as `.txt`; else the last extension of the attachment's name, as the
+carriage return and form feed), so that other text, script source among it (a `#!` line
+included), is written as `.txt`; else the last extension of the attachment's name, as the
 sender gave it, when it is 1 to 16 ASCII letters and digits (the rule `export document`
 applies to an entry), with a warning that it may not match the content; else none, with
 `extensionKept: false` and a warning. No other part of the attachment's name is used. The
@@ -3916,7 +3916,8 @@ existing file is never replaced, and it is then marked as downloaded from elsewh
 `export document` marks a file (`export::untrusted_file::mark_origin`); a marker that cannot
 be set is a warning and `originMark.set: false`, and the file is kept. The result gives
 `entry`, `index`, `attachmentName` and `declaredType` (both wrapped by `--wrap-untrusted`),
-`type` (the kind recognised, `null` when none was), `size`, `sha256`, `path`,
+`type` (the kind recognised, `null` when none was), `size`, `sha256`, `path` (which can
+end in the extension the sender gave, such as `.exe`),
 `extensionKept` (whether the file has an extension), `originMark`, `activeKind`,
 `caution`, `warnings` and, for a PDF, `activeContent`; nothing of the content is printed.
 No kind is safe to open as such (an image or text can carry a parser exploit, a PDF
@@ -3927,10 +3928,16 @@ off, and names the kinds that act when shown or opened, as for `export document`
 extension of the attachment's own name (lower-cased, after trailing dots and white space,
 which Windows drops, are removed; the written extension is taken from the name as given,
 so `setup.exe. ` is written with none and still flagged) is one of them
-(`untrusted_file::acts_when_shown`): a `.url` whose bytes are text is written as `.txt`
+(`untrusted_file::acts_when_shown`), or when `declaredType`, in any case and without its
+parameters, is one of `application/x-msdownload`, `application/x-msdos-program`,
+`application/x-ms-shortcut`, `application/x-ms-installer`, `application/x-msi`,
+`application/hta`, `application/x-sh`, `application/javascript`, `text/javascript`,
+`application/x-python-code` and `application/vnd.ms-excel.addin.macroEnabled.12`
+(`untrusted_file::type_acts_when_opened`; a nameless program declared as one is flagged):
+a `.url` whose bytes are text is written as `.txt`
 and still flagged, and so is a `.library-ms`, whose extension is not kept. Warnings are
-fixed text and never repeat the attachment's name or
-extension. `activeContent` lists the PDF names `/JavaScript`, `/JS`, `/OpenAction`,
+fixed text and never repeat the attachment's name, extension or declared type.
+`activeContent` lists the PDF names `/JavaScript`, `/JS`, `/OpenAction`,
 `/AA`, `/Launch`, `/EmbeddedFile` and `/EmbeddedFiles` found in the uncompressed bytes; a
 marker inside a compressed object stream is not seen, so an empty list proves nothing.
 Abe's decision of 29 November 2026: tell the reader to be careful with every type and to
@@ -3965,9 +3972,14 @@ The result gives `entry` (wrapped by `--wrap-untrusted`), `size`, `sha256`, `pat
 `caution`, also a `warning:` line on stderr, says to look at the file raw first and to
 open it only with macros and scripts off, and names the kinds that act when a file
 browser merely shows them or when they are opened (`.url`, `.lnk`, `.scf`,
-`.library-ms`, `.searchConnector-ms`, `.hta`, `.js`, programs, disk images,
-macro-enabled Office files, and web pages, help files, OneNote files, Office add-ins and
-web queries: `.html`, `.htm`, `.mht`, `.mhtml`, `.xhtml`, `.svg`, `.chm`, `.one`,
+`.library-ms`, `.searchConnector-ms`, `.hta`, `.js`, scripts such as `.ps1`, `.psm1`,
+`.psd1`, `.sh`, `.bash`, `.zsh`, `.command`, `.tool`, `.py`, `.pyw`, `.pl` and `.rb`,
+programs, installers (`.msi`, `.msp`, `.mst`, `.cab`, `.diagcab`), disk images, registry
+and remote desktop files (`.reg`, `.rdp`), Office files that can hold macros, the legacy
+`.doc`, `.dot`, `.xls`, `.xlt`, `.ppt`, `.pot`, `.pps` and `.pub` and the Access
+`.mdb`, `.mde`, `.accdb` and `.accde` among them, and web pages, help files, OneNote
+files, Office add-ins and web queries: `.html`, `.htm`, `.mht`, `.mhtml`, `.xhtml`,
+`.svg`, `.chm`, `.one`,
 `.onepkg`, `.xll`, `.xla`, `.xlam`, `.wll`, `.ppa`, `.ppam`, `.xlsb` and `.iqy`).
 `activeKind` is true, with a fixed warning, when the entry's
 last extension is one of them (`untrusted_file::acts_when_shown`). The list, the marker

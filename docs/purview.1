@@ -1893,7 +1893,8 @@ List every
 .Pa Exchange/Items/<32 hex>.msg
 entry, and every document entry
 .Pa SharePoint/Items/<32 hex>.<extension> ,
-whose extension is 1 to 16 ASCII letters and digits, in one or more item
+whatever follows the digits (no extension, a dotted one, or any other
+text without a slash), in one or more item
 export items zips from their central directories
 alone, without decompressing any entry, writing JSON Lines (JSONL) to standard
 output and a summary to standard error.
@@ -2460,7 +2461,7 @@ into an existing directory that is not a symbolic link.
 An
 .Fl -entry
 that is not a document entry
-.Pq Pa SharePoint/Items/<32 hex>.<extension>
+.Pq Pa SharePoint/Items/ , No 32 hexadecimal digits and what follows them
 is refused before the zip is opened, and a part of a PST export with
 .Li PstPart ,
 as by
@@ -2474,9 +2475,40 @@ on Unix and with the permissions of
 .Fl -out
 on Windows, so choose a private directory there, and never replacing an
 existing file.
+When the extension is not 1 to 16 ASCII letters and digits (none, a dotted
+one such as
+.Li .old.zip ,
+or a longer one), the file is named
+.Pa <32 hex>
+alone and the result says so.
+The file is marked as downloaded from elsewhere, as a browser marks a
+download: on Windows a
+.Li Zone.Identifier
+alternate data stream holding
+.Li [ZoneTransfer]
+and
+.Li ZoneId=3 ,
+the Internet zone, which Office Protected View, macro blocking and
+SmartScreen read; on macOS the
+.Li com.apple.quarantine
+extended attribute
+.Pq Li 0081;<hex time>;purview;\& ,
+which Gatekeeper reads; on Linux nothing.
+A marker that cannot be set is a warning on standard error and in the
+result, and the file is kept.
+The caution names the kinds that act when a file browser merely shows them
+or when they are opened
+.Pq shortcuts such as Li .url , .lnk , .scf , .library-ms No and Li .searchConnector-ms ; scripts and HTML applications such as Li .hta No and Li .js ; programs and disk images; macro-enabled Office files ,
+and a further warning is given when the entry's last extension is one of
+them.
 The result gives
 .Li entry , size , sha256 , path ,
-.Li caution
+.Li extensionKept ,
+.Li originMark
+.Pq Li null No on Linux, else Li name , set No and on a failure Li error ,
+.Li activeKind ,
+.Li caution ,
+.Li warnings
 and, when the bytes start
 .Li %PDF- ,
 .Li activeContent

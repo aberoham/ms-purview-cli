@@ -463,11 +463,14 @@ run with `python3`.
   before any record is written; exit 4 when an entry or row is unjoined
   or a part is missing.
   `src/export/join.rs`'s `is_document_entry` is the one test of a
-  document entry (`SharePoint/Items/`, 32 hex digits, a dot and 1 to 16
-  ASCII letters and digits); `export index`, `export read`, `export
-  document`, `refuse_report_files` (which does not judge a document's
-  entry, so a user's `.zip` passes) and `refuse_pst_part`
-  (whose `.pst` name test skips documents) all use it. A document's
+  document entry (`SharePoint/Items/`, 32 hex digits, then anything with
+  no `/` that does not start with a hex digit); `export index`, `export
+  read`, `export document`, `refuse_report_files` (which does not judge a
+  document's entry, so a user's `.zip` passes) and `refuse_pst_part`
+  (whose `.msg` and `.pst` name tests skip documents) all use it.
+  `document_file_name` keeps the narrow rule for `export document`'s file
+  name: `<hex>.<extension>` for a dot and 1 to 16 ASCII letters and digits,
+  else `<hex>` alone. A document's
   record, in `export index` and `export read`, adds `document`
   (`export::index::document_fields`, from `report::items::DocumentFields`
   on `ItemRow`, whose columns are never reported missing); a mail item's
@@ -482,9 +485,17 @@ run with `python3`.
   runs before any entry is read; the entry, matched exactly and read under
   `--max-entry-bytes`, is written whatever its kind with
   `attachment::write_new` into `attachment::checked_out`'s `--out`, named
-  by the entry's own `<hex>.<extension>`, never the row's file name, and
-  the result gives `sha256`, `caution` and, for bytes starting `%PDF-`,
-  `activeContent`.
+  by `join::document_file_name` (`extensionKept`), never the row's file
+  name, then marked by `export::untrusted_file::mark_origin`, and the
+  result gives `sha256`, `originMark`, `activeKind`, `caution`, `warnings`
+  and, for bytes starting `%PDF-`, `activeContent`.
+  `src/export/untrusted_file.rs` is the one place for a file written out
+  of an export: `mark_origin` (Windows `Zone.Identifier` stream with
+  `ZoneId=3`, macOS `com.apple.quarantine` through `libc::setxattr`, Linux
+  nothing; a failure is reported, never fatal), `acts_when_shown` (the
+  extensions that act when shown or opened) and the fixed texts
+  `ACTIVE_KINDS_TEXT` and `ACTIVE_KIND_WARNING`. Only `export document`
+  uses it so far.
   `src/export/attachment.rs` is `export attachment`: local, one
   attachment of one `.msg` (`msg::attachment`, by its index in the order
   `parse_msg` lists them) written into an existing `--out` directory that

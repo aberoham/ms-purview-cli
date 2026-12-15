@@ -22,28 +22,60 @@ pub fn is_item_entry(name: &str) -> bool {
     stem.len() == 32 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// The longest extension `is_document_entry` takes. The observed
-/// extensions had at most seven characters (`onetoc2`); a longer one is
-/// not taken for a document's.
+/// The longest extension `document_file_name` keeps. The observed
+/// extensions had at most seven characters (`onetoc2`).
 pub const DOCUMENT_EXTENSION_MAX: usize = 16;
 
 /// The entry names an export's items zip holds for documents from
-/// OneDrive and SharePoint: `SharePoint/Items/`, 32 hexadecimal digits, a
-/// dot and the file's original extension, in its native format (Observed,
-/// PR 7.0). The extension, which the file's owner chose, is taken only when
-/// it is 1 to `DOCUMENT_EXTENSION_MAX` ASCII letters and digits, so that a
-/// local file name made from the entry can hold nothing else.
+/// OneDrive and SharePoint: `SharePoint/Items/`, 32 hexadecimal digits,
+/// then, as observed, a dot and the file's original extension, in its
+/// native format (Observed, PR 7.0). Whatever follows the digits is taken,
+/// up to the end of the name, so long as it holds no `/` and does not start
+/// with a 33rd hexadecimal digit: a file with no extension, a dotted one
+/// (`.old.zip`) or an odd one is still a document, and its report row
+/// joins it. The extension is the file owner's text; only
+/// `document_file_name` decides what of it reaches a local file name.
 pub fn is_document_entry(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("SharePoint/Items/") else {
-        return false;
-    };
-    let Some((stem, extension)) = rest.split_once('.') else {
-        return false;
-    };
-    stem.len() == 32
-        && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && (1..=DOCUMENT_EXTENSION_MAX).contains(&extension.len())
-        && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    document_parts(name).is_some()
+}
+
+/// A document entry's 32 hexadecimal digits and what follows them.
+fn document_parts(name: &str) -> Option<(&str, &str)> {
+    let rest = name.strip_prefix("SharePoint/Items/")?;
+    let stem = rest.get(..32)?;
+    let tail = &rest[32..];
+    let hex = stem.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let next_is_hex = tail
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_hexdigit());
+    (hex && !next_is_hex && !tail.contains('/')).then_some((stem, tail))
+}
+
+/// The local file name `export document` gives a document entry, and
+/// whether it kept the extension: `<32 hex>.<extension>` when what follows
+/// the digits is a dot and 1 to `DOCUMENT_EXTENSION_MAX` ASCII letters and
+/// digits, else `<32 hex>` alone, so that the name holds nothing the
+/// file's owner could shape beyond that. `None` for an entry that is not a
+/// document's.
+pub fn document_file_name(name: &str) -> Option<(String, bool)> {
+    let (stem, tail) = document_parts(name)?;
+    let kept = tail.strip_prefix('.').is_some_and(|extension| {
+        (1..=DOCUMENT_EXTENSION_MAX).contains(&extension.len())
+            && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    });
+    Some(match kept {
+        true => (format!("{stem}{tail}"), true),
+        false => (stem.to_owned(), false),
+    })
+}
+
+/// The extension a document entry gives, lower-cased: what follows the
+/// last dot after its digits, when there is one. For warnings only.
+pub fn document_extension(name: &str) -> Option<String> {
+    let (_, tail) = document_parts(name)?;
+    let (_, extension) = tail.rsplit_once('.')?;
+    (!extension.is_empty()).then(|| extension.to_ascii_lowercase())
 }
 
 /// Whether `part` is the name the service gives the part of a PST export
@@ -169,28 +201,30 @@ mod tests {
     }
 
     #[test]
-    fn document_entries_are_32_hex_digits_and_an_extension_under_sharepoint_items() {
+    fn document_entries_are_32_hex_digits_then_anything_without_a_slash() {
         let hex = "0123456789abcdefABCDEF0123456789";
-        for extension in ["pdf", "docx", "onetoc2", "ZIP", "msg", "pst", "a"] {
-            assert!(is_document_entry(&format!(
-                "SharePoint/Items/{hex}.{extension}"
-            )));
+        let long = "x".repeat(DOCUMENT_EXTENSION_MAX + 1);
+        for tail in [
+            ".pdf",
+            ".onetoc2",
+            ".ZIP",
+            ".msg",
+            ".pst",
+            "",
+            ".",
+            ".tar.gz",
+            ".old.zip",
+            ".p f",
+            ".library-ms",
+            "~1",
+            long.as_str(),
+        ] {
+            let name = format!("SharePoint/Items/{hex}{tail}");
+            assert!(is_document_entry(&name), "{name}");
         }
-        assert!(is_document_entry(&format!(
-            "SharePoint/Items/{hex}.{}",
-            "x".repeat(DOCUMENT_EXTENSION_MAX)
-        )));
-        assert!(!is_document_entry(&format!(
-            "SharePoint/Items/{hex}.{}",
-            "x".repeat(DOCUMENT_EXTENSION_MAX + 1)
-        )));
         for refused in [
-            format!("SharePoint/Items/{hex}"),
-            format!("SharePoint/Items/{hex}."),
-            format!("SharePoint/Items/{hex}.tar.gz"),
-            format!("SharePoint/Items/{hex}.p f"),
             format!("SharePoint/Items/{hex}.pdf/"),
-            format!("SharePoint/Items/{hex}.pdf\\x"),
+            format!("SharePoint/Items/{hex}/x.pdf"),
             format!("SharePoint/Items/{hex}0.pdf"),
             format!("SharePoint/Items/{}.pdf", &hex[1..]),
             format!("SharePoint/Items/{}g.pdf", &hex[1..]),
@@ -199,9 +233,40 @@ mod tests {
             format!("Exchange/Items/{hex}.msg"),
             "SharePoint/Items/".to_owned(),
             "SharePoint/Items/Items.1.001.export.zip".to_owned(),
+            "SharePoint/Items/é123456789abcdef0123456789abcdef".to_owned(),
         ] {
             assert!(!is_document_entry(&refused), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_document_file_name_keeps_only_a_plain_extension() {
+        let hex = "0123456789abcdef0123456789abcdef";
+        let name = |tail: &str| document_file_name(&format!("SharePoint/Items/{hex}{tail}"));
+        assert_eq!(name(".docx"), Some((format!("{hex}.docx"), true)));
+        assert_eq!(
+            name(&format!(".{}", "x".repeat(DOCUMENT_EXTENSION_MAX))),
+            Some((
+                format!("{hex}.{}", "x".repeat(DOCUMENT_EXTENSION_MAX)),
+                true
+            ))
+        );
+        for dropped in [
+            "".to_owned(),
+            ".".to_owned(),
+            ".old.zip".to_owned(),
+            ".library-ms".to_owned(),
+            "~1".to_owned(),
+            format!(".{}", "x".repeat(DOCUMENT_EXTENSION_MAX + 1)),
+        ] {
+            assert_eq!(name(&dropped), Some((hex.to_owned(), false)), "{dropped}");
+        }
+        assert_eq!(document_file_name("Exchange/Items/x.msg"), None);
+        assert_eq!(
+            document_extension(&format!("SharePoint/Items/{hex}.old.ZIP")),
+            Some("zip".to_owned())
+        );
+        assert_eq!(document_extension(&format!("SharePoint/Items/{hex}")), None);
     }
 
     #[test]

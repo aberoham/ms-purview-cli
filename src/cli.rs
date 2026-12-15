@@ -2381,20 +2381,25 @@ Examples:
 Write one document, a file from OneDrive or SharePoint that export index \
 and export read list by their report rows alone, out of an export's \
 Items.*.zip part into the directory --out names, with no sign-in. --entry is \
-the record's entry, SharePoint/Items/ then 32 hexadecimal digits, a dot and \
-an extension of letters and digits; any other entry is refused before the \
-zip is opened, and a part of a PST export with PstPart before any entry is \
-read.
+the record's entry, SharePoint/Items/ then 32 hexadecimal digits and what \
+follows them; any other entry is refused before the zip is opened, and a \
+part of a PST export with PstPart before any entry is read.
 
 The document's bytes are written as the export holds them, in a file named \
-from the entry (<32 hex digits>.<extension>), never from the document's own \
+from the entry (<32 hex digits>.<extension>, or the digits alone when the \
+extension is not 1 to 16 letters and digits), never from the document's own \
 name, and never replaces an existing file. On Unix it is created with mode \
 0600; on Windows it takes the permissions of --out, so choose a private \
-directory. \
+directory. The file is marked as downloaded from the internet: a \
+Zone.Identifier stream with ZoneId=3 on Windows, the com.apple.quarantine \
+attribute on macOS, nothing on Linux; a marker that cannot be set is a \
+warning, and the file is kept. \
 Nothing of the document is printed; the result gives its size and SHA-256. \
 A document is not safe to open as such: it can carry macros, scripts or a \
-program. Look at the file raw first ('file', 'xxd | head', 'strings'), and \
-open it only in a viewer you trust with macros and scripts off; for a PDF \
+program, and some kinds (.url, .lnk, .scf, .library-ms, .searchConnector-ms) \
+act when a file browser merely shows them. Look at the file raw first \
+('file', 'xxd | head', 'strings'), and open it only in a viewer you trust \
+with macros and scripts off; activeKind flags such a kind, and for a PDF \
 the result's activeContent names the markers found.",
         after_help = "\
 Examples:

@@ -562,3 +562,163 @@ async fn export_document_refuses_other_entries_a_pst_part_and_a_bad_out() {
     }
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
 }
+
+/// The entry of document `n` with whatever follows its digits.
+fn odd_document(n: u32, tail: &str) -> String {
+    format!("SharePoint/Items/{n:032x}{tail}")
+}
+
+/// A report row for an odd document's entry.
+fn odd_row(n: u32, tail: &str) -> String {
+    format!(
+        "<d{n}@contoso.example>,IMM{n},IPM.File,2026-07-0{n} 08:00:00Z,alex@contoso.example,\
+         Kept {n},,,,SharePoint,False,L2,{PART}\\SharePoint\\Items\\{n:032x}{tail},Successful,\
+         Kept {n},,,,,,,\n"
+    )
+}
+
+/// Documents whose entries `export document` cannot name with their
+/// extension: none, a dotted one holding what a report package and a PST
+/// export hold, and one longer than 16 characters.
+fn odd_tails() -> [(u32, String); 4] {
+    [
+        (2, String::new()),
+        (3, ".old.zip".to_owned()),
+        (4, ".bak.pst".to_owned()),
+        (5, format!(".{}", "x".repeat(17))),
+    ]
+}
+
+fn odd_part(harness: &Harness) -> (String, String) {
+    let mut entries = vec![(mail(1), note("Orders").build())];
+    let mut rows = vec![mail_row(1)];
+    for (n, tail) in odd_tails() {
+        let body = if tail == ".old.zip" {
+            users_zip()
+        } else {
+            b"!BDN".to_vec()
+        };
+        entries.push((odd_document(n, &tail), body));
+        rows.push(odd_row(n, &tail));
+    }
+    let zip = write(harness, PART, &entries);
+    let items = format!("{HEADER}\n{}", rows.concat());
+    let path = harness.root.path().join("Reports-odd.zip");
+    std::fs::write(
+        &path,
+        items_zip(&[("Items_0_2026-07-01.csv", items.into_bytes())]),
+    )
+    .unwrap();
+    (zip, path.to_string_lossy().into_owned())
+}
+
+#[tokio::test]
+async fn documents_with_no_dotted_or_long_extensions_are_listed_joined_and_written() {
+    let harness = Harness::new().await;
+    let (zip, report) = odd_part(&harness);
+    let run = harness
+        .run(&["export", "index", &zip, "--report", &report])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records.len(), 5);
+    for (record, (n, tail)) in records[1..].iter().zip(odd_tails()) {
+        assert_eq!(record["entry"], odd_document(n, &tail));
+        assert_eq!(record["joined"], true, "{record}");
+        assert!(record["document"].is_object(), "{record}");
+    }
+    assert_eq!(
+        run.stderr(),
+        "export index: 5 entries listed (4 documents), 5 joined, 0 unjoined\n"
+    );
+
+    let run = harness
+        .run(&["export", "read", &zip, "--report", &report])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records.len(), 5);
+    assert!(records[1..].iter().all(|record| record["joined"] == true));
+    assert!(run.stderr().contains("documents: 4"), "{}", run.stderr());
+
+    let out = harness.root.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    for (n, tail) in odd_tails() {
+        let run = document_run(&harness, &zip, &odd_document(n, &tail), &out).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+        let results = &run.json()["results"];
+        assert_eq!(results["extensionKept"], false, "{results}");
+        let written = out.join(format!("{n:032x}"));
+        assert_eq!(results["path"], written.to_string_lossy().as_ref());
+        assert!(written.exists());
+        assert!(
+            run.stderr()
+                .contains("named by its 32 hexadecimal digits alone"),
+            "{}",
+            run.stderr()
+        );
+    }
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 4);
+}
+
+#[tokio::test]
+async fn export_document_marks_the_file_and_warns_about_kinds_that_act() {
+    let harness = Harness::new().await;
+    let entries = vec![
+        (document(2, "LNK"), b"L\0\0\0".to_vec()),
+        (document(3, "docx"), b"PK".to_vec()),
+        (odd_document(4, ".old.url"), b"[InternetShortcut]".to_vec()),
+    ];
+    let zip = write(&harness, PART, &entries);
+    let out = harness.root.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+
+    let run = document_run(&harness, &zip, &document(2, "LNK"), &out).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let results = &run.json()["results"];
+    assert_eq!(results["activeKind"], true);
+    assert_eq!(results["extensionKept"], true);
+    assert!(run.stderr().contains("can act when shown or opened"));
+    assert!(results["caution"].as_str().unwrap().contains(".library-ms"));
+    let written = out.join(format!("{:032x}.LNK", 2));
+    if cfg!(any(windows, target_os = "macos")) {
+        assert_eq!(results["originMark"]["set"], true, "{results}");
+    } else {
+        assert_eq!(results["originMark"], Value::Null);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(results["originMark"]["name"], "com.apple.quarantine");
+        let shown = std::process::Command::new("/usr/bin/xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(&written)
+            .output()
+            .unwrap();
+        let value = String::from_utf8_lossy(&shown.stdout);
+        assert!(value.starts_with("0081;"), "{value}");
+        assert!(value.trim_end().ends_with(";purview;"), "{value}");
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(results["originMark"]["name"], "Zone.Identifier");
+        let mut stream = written.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let text = std::fs::read_to_string(stream).unwrap();
+        assert_eq!(text, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = &written;
+
+    // A plain kind has no such warning; the caution still names them.
+    let run = document_run(&harness, &zip, &document(3, "docx"), &out).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.json()["results"]["activeKind"], false);
+    assert!(!run.stderr().contains("can act when shown or opened"));
+    assert!(run.stderr().contains(".searchConnector-ms"));
+
+    // The last extension counts even when the file is named without it.
+    let run = document_run(&harness, &zip, &odd_document(4, ".old.url"), &out).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(run.json()["results"]["activeKind"], true);
+    assert_eq!(run.json()["results"]["extensionKept"], false);
+}

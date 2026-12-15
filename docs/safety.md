@@ -540,7 +540,30 @@ do, and also refuses any `--entry` whose name ends in `.pst`, in any zip,
 before it reads an entry. `export document` refuses the same parts before
 it reads an entry. None of them names a file in the error. A user's own
 `.pst` document (`SharePoint/Items/<32 hex>.pst`) does not make a part one
-of a PST export.
+of a PST export, and neither a `.pst` nor a report file does under any
+entry `SharePoint/Items/<32 hex>…`, whatever follows the digits.
+
+`export document` writes every kind of file, with no refusal by kind, and
+marks each file it writes as downloaded from elsewhere, as a browser marks
+a download, so that the operating system's own checks apply when the file
+is opened. On Windows it writes a `Zone.Identifier` alternate data stream
+holding `[ZoneTransfer]` and `ZoneId=3`, the Internet zone, which Office
+Protected View, macro blocking and SmartScreen read (Docs). On macOS it
+sets the `com.apple.quarantine` extended attribute to
+`0081;<hex time>;purview;`, which Gatekeeper and Launch Services read
+(Docs). Linux has no common marker, and nothing is set. A marker that
+cannot be set, as on a volume without alternate data streams, is a
+warning on standard error and in the result's `originMark`; the file is
+kept. The file is named `<32 hex>.<extension>` from the entry, or `<32 hex>`
+alone when the extension is not 1 to 16 ASCII letters and digits
+(`extensionKept: false`). The caution names the kinds that act when a file
+browser merely shows them or when they are opened (shortcuts such as
+`.url`, `.lnk`, `.scf`, `.library-ms` and `.searchConnector-ms`, scripts
+and HTML applications such as `.hta` and `.js`, programs and disk images,
+and macro-enabled Office files), and `activeKind` with a fixed warning
+flags an entry whose last extension is one of them. The list and the
+marker live in `src/export/untrusted_file.rs`, for `export attachment` to
+share later.
 
 `purview operation get <case> <op> --check` runs the same collection
 check on an existing operation, downloading its evidence file into the

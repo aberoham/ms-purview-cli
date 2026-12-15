@@ -1573,12 +1573,15 @@ Settled in PR 4.2:
   (Observed). That export's items zip held no directory entries.
 
 Settled in PR 7.2 (documents):
-- A document entry is `SharePoint/Items/`, 32 hexadecimal digits, a dot and an extension
-  of 1 to 16 ASCII letters and digits, as written (`export::join::is_document_entry`;
-  the layout Observed in PR 7.0, the extension's bounds chosen so that a local file name
-  made from the entry holds nothing else). A document with no extension, or one with a
-  dot inside it, is not taken for one and is skipped as another entry (Assumption: not
-  observed either way). A document's row is joined as a mail item's is, its `Target path`
+- A document entry is `SharePoint/Items/`, 32 hexadecimal digits and whatever follows them
+  up to the end of the name, so long as it holds no `/` and does not start with a 33rd
+  hexadecimal digit (`export::join::is_document_entry`; the layout Observed in PR 7.0,
+  each observed entry a dot and an extension). A document with no extension, a dotted one
+  (`.old.zip`) or a long one is still a document, listed and joined, so that its report
+  row never stays unjoined (Assumption: not observed either way). Neither the report-file
+  test nor the PST test judges such an entry. Only `export document`'s file name keeps
+  the narrow rule (`join::document_file_name`: a dot and 1 to 16 ASCII letters and digits,
+  else the digits alone). A document's row is joined as a mail item's is, its `Target path`
   assumed to be `<part>\SharePoint\Items\<id>.<extension>` (Assumption, by analogy
   with mail; PR 7.0 did not record it).
 - A document's record has every field above, and `document`: `fileName`,
@@ -3917,13 +3920,27 @@ then opened as `export attachment` opens it, a part of a PST export refused with
 with a hint to raise the flag. Its bytes are written as the export holds them: documents
 are Office files, PDFs, archives and whatever else a OneDrive holds, so no kind is
 refused, unlike `export attachment`. The file is the entry's own name, `<32 hex
-digits>.<extension>`, never the document's `File name`; it is created new with mode 0600
-on Unix and, on Windows, with the permissions `--out` gives it, as for `export
-attachment`, and an existing file is never replaced. The result gives `entry` (wrapped by
-`--wrap-untrusted`), `size`, `sha256`, `path`, `caution` and, when the bytes start
-`%PDF-`, `activeContent` as for `export attachment`; nothing of the content is printed.
+digits>.<extension>`, when the extension is 1 to 16 ASCII letters and digits, else `<32
+hex digits>` alone with `extensionKept: false` and a warning; never the document's `File
+name`. It is created new with mode 0600 on Unix and, on Windows, with the permissions
+`--out` gives it, as for `export attachment`, and an existing file is never replaced. It
+is then marked as downloaded from elsewhere (`export::untrusted_file::mark_origin`): on
+Windows a `Zone.Identifier` alternate data stream, `[ZoneTransfer]` and `ZoneId=3`, which
+Office Protected View, macro blocking and SmartScreen read (Docs); on macOS the
+`com.apple.quarantine` extended attribute, `0081;<hex seconds>;purview;`, which
+Gatekeeper and Launch Services read (Docs); on Linux nothing. A marker that cannot be
+set is a warning and `originMark.set: false` with the error's kind; the file is kept.
+The result gives `entry` (wrapped by `--wrap-untrusted`), `size`, `sha256`, `path`,
+`extensionKept`, `originMark` (`null` on Linux, else `name`, `set` and on a failure
+`error`), `activeKind`, `caution`, `warnings` and, when the bytes start `%PDF-`,
+`activeContent` as for `export attachment`; nothing of the content is printed.
 `caution`, also a `warning:` line on stderr, says to look at the file raw first and to
-open it only with macros and scripts off. Whether `sha256` equals the row's `Native SHA
+open it only with macros and scripts off, and names the kinds that act when a file
+browser merely shows them or when they are opened (`.url`, `.lnk`, `.scf`,
+`.library-ms`, `.searchConnector-ms`, `.hta`, `.js`, programs, disk images and
+macro-enabled Office files). `activeKind` is true, with a fixed warning, when the entry's
+last extension is one of them (`untrusted_file::acts_when_shown`). The list and the
+marker are in one module so that `export attachment` can use them later. open it only with macros and scripts off. Whether `sha256` equals the row's `Native SHA
 256` has not been observed. Messages never repeat `--entry`.
 
 **Documents.** An export holds documents from OneDrive and SharePoint in their own

@@ -3581,8 +3581,9 @@ second is designed (section 4.12, question 2, not built): a deflated `.pst` is
 decompressed into a temporary file under these limits, with the built-in cap on one `.pst`
 in place of the per-entry byte limit. Report
 zips are recognised by `Locations-*.csv`,
-`Statistics-*.csv`, `Summary-*.csv`, `Settings-*.csv` and `Items_(\d+)_.*\.csv`. Items files
-are read in numeric order of N. A large report was split into several items files of about
+`Statistics-*.csv`, `Summary-*.csv`, `Settings-*.csv` and `Items_(\d+)[_-].*\.csv` (the `-`
+form an add to a review set's report uses, Observed, PR 10.2). Items files are read in
+numeric order of N; two of one N are refused. A large report was split into several items files of about
 200 MB each (Observed). Zip64 and the compression methods used by real exports are recorded
 in PR 4.1 (one small export: items stored, report deflated, Zip64 end records, and 296
 bytes after the items part's end record; `docs/api-notes.md`); the `zip` crate's `deflate`

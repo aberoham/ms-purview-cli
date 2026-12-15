@@ -544,8 +544,9 @@ Examples:
     #[command(
         about = "List the unique items of an item report",
         long_about = "\
-Read the Items_N_*.csv files of an item report zip and write one JSON Lines \
-record per unique item, after the whole report is read. An item report has \
+Read the Items_N_*.csv files of an item report zip, or the Items_N-*.csv \
+files of an add to a review set's report, and write one JSON Lines record per \
+unique item, after the whole report is read. An item report has \
 one row per copy of an item in each mailbox; rows are counted as copies of \
 one item by Internet message ID, else Immutable ID, else a SHA-256 of Item \
 class, Date, Sender, Subject/Title and Conversation name (keyKind hash). \
@@ -566,8 +567,8 @@ Examples:
     #[command(
         about = "Count an item report's unique items by class, sender, conversation and date",
         long_about = "\
-Read the Items_N_*.csv files of an item report zip, count rows as copies of \
-unique items as parse items does, and count the unique items: by Item class \
+Read the Items_N_*.csv (or Items_N-*.csv) files of an item report zip, count \
+rows as copies of unique items as parse items does, and count the unique items: by Item class \
 and Workload; by sender, with the forms addr and Name <addr> read as addr, \
 lowercased, and Teams thread ids (19:...) counted apart, never as a person; \
 by sender domain; by Conversation name for Teams messages (Item class \

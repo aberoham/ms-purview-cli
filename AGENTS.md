@@ -423,7 +423,10 @@ run with `python3`.
   downloads its files without reading them, naming each on stderr by
   the position `fetch` gave it (`Done::position`, `Fetched::unverified`
   for a file left unverified, listed in its place), never by name; its human view shows `createdBy.user.id`.
-  `download` on an add puts each path under `localPath` in JSON. Every
+  `download` on an add, or on a review set's export
+  (`OperationDetail::ReviewSetExport`, which `evidence_files` never takes as
+  evidence, and whose action must be `contentExport`, else
+  `FileNotDownloadable`), puts each path under `localPath` in JSON. Every
   fetch of an add's files (`commands::download::fetch`, `size_is_length`
   false only for the add action with add detail) builds each
   `DownloadableFile` with `size` `None`, `length_from_server` true and

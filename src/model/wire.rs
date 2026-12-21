@@ -17,6 +17,10 @@ pub const EXPORT_OPERATION: &str = "#microsoft.graph.security.ediscoverySearchEx
 /// `ediscoveryAddToReviewSetOperation`).
 pub const ADD_TO_REVIEW_SET_OPERATION: &str =
     "#microsoft.graph.security.ediscoveryAddToReviewSetOperation";
+/// Graph's `@odata.type` for an export of a review set (Observed).
+pub const REVIEW_SET_EXPORT_OPERATION: &str = "#microsoft.graph.security.ediscoveryExportOperation";
+/// The `action` of an export of a review set (Observed).
+pub const REVIEW_SET_EXPORT_ACTION: &str = "contentExport";
 
 fn field<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     object.get(key).filter(|value| !value.is_null())
@@ -484,6 +488,9 @@ fn detail_of(odata_type: Option<&str>, object: &Map<String, Value>) -> Option<Op
         ADD_TO_REVIEW_SET_OPERATION => Some(OperationDetail::AddToReviewSet(
             AddDetail::from_object(object),
         )),
+        REVIEW_SET_EXPORT_OPERATION => Some(OperationDetail::ReviewSetExport(
+            ReviewSetExportDetail::from_object(object),
+        )),
         _ => None,
     }
 }
@@ -495,6 +502,9 @@ pub enum OperationDetail {
     SearchExport(ExportDetail),
     /// An add to a review set (`ediscoveryAddToReviewSetOperation`).
     AddToReviewSet(AddDetail),
+    /// An export of a review set (`ediscoveryExportOperation`), never made
+    /// by this tool and never evidence of a search's collection.
+    ReviewSetExport(ReviewSetExportDetail),
 }
 
 impl OperationDetail {
@@ -503,6 +513,7 @@ impl OperationDetail {
             Self::Estimate(detail) => &detail.report_file_metadata,
             Self::SearchExport(detail) => &detail.export_file_metadata,
             Self::AddToReviewSet(detail) => &detail.report_file_metadata,
+            Self::ReviewSetExport(detail) => &detail.export_file_metadata,
         }
     }
 
@@ -511,6 +522,7 @@ impl OperationDetail {
             Self::Estimate(detail) => detail.invalid_counts.clone(),
             Self::SearchExport(detail) => detail.invalid_counts.clone(),
             Self::AddToReviewSet(detail) => detail.invalid_counts.clone(),
+            Self::ReviewSetExport(detail) => detail.invalid_counts.clone(),
         }
     }
 }
@@ -586,6 +598,34 @@ impl ExportDetail {
             export_location: text(object, "exportLocation"),
             additional_options: text(object, "additionalOptions"),
             export_format: text(object, "exportFormat"),
+            export_file_metadata: files,
+            invalid_counts: invalid,
+        }
+    }
+}
+
+/// The name, options and files of an export of a review set (Observed, PR
+/// 10.0).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ReviewSetExportDetail {
+    /// Typed by whoever made the export.
+    pub output_name: Option<String>,
+    pub description: Option<String>,
+    pub export_options: Option<String>,
+    pub export_structure: Option<String>,
+    pub export_file_metadata: Vec<FileRecord>,
+    invalid_counts: Vec<String>,
+}
+
+impl ReviewSetExportDetail {
+    fn from_object(object: &Map<String, Value>) -> Self {
+        let mut invalid = Vec::new();
+        let files = files(object, "exportFileMetadata", &mut invalid);
+        Self {
+            output_name: text(object, "outputName"),
+            description: text(object, "description"),
+            export_options: text(object, "exportOptions"),
+            export_structure: text(object, "exportStructure"),
             export_file_metadata: files,
             invalid_counts: invalid,
         }

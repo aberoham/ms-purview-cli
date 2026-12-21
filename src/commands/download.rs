@@ -53,6 +53,12 @@ pub const DECLARED_SIZE_NOTE: &str =
      length, which was about 5% of it while declaredSize was about the search estimate's indexed \
      size (Observed, PR 10.2), so the download is checked against Content-Length instead";
 
+/// Why nothing of an operation is downloaded whose type is a review set's
+/// export and whose action is not.
+const MIXED_REVIEW_SET_EXPORT: &str =
+    "the operation's type is an export of a review set and its action is not, so its files could \
+     be taken as a search's report; nothing was downloaded";
+
 /// Why an operation whose action and type disagree about being an add to
 /// a review set is refused before anything is planned or downloaded.
 pub const MIXED_ADD: &str =
@@ -226,10 +232,12 @@ pub async fn run(
     } else {
         fetch(session, case, &record, request, context, &mut interrupted).await?
     };
-    // An add's local file names come from the tenant's, so its JSON paths go
-    // under `localPath`, which `--wrap-untrusted` wraps; other actions keep
-    // `path`.
-    let path_key = if super::review_set_write::is_add(&record) {
+    // The local file names of an add, and of a review set's export, come
+    // from the tenant's, so their JSON paths go under `localPath`, which
+    // `--wrap-untrusted` wraps; other actions keep `path`.
+    let path_key = if super::review_set_write::is_add(&record)
+        || matches!(record.detail(), Some(OperationDetail::ReviewSetExport(_)))
+    {
         "localPath"
     } else {
         "path"
@@ -280,6 +288,15 @@ pub async fn fetch(
     let add_detail = matches!(detail, Some(OperationDetail::AddToReviewSet(_)));
     if add_detail != super::review_set_write::is_add(record) {
         return Err(PurviewError::FileNotDownloadable(MIXED_ADD.to_owned()));
+    }
+    // The manifest records the action alone, so a review set's export under
+    // a search's action would be read later as that search's report.
+    if matches!(detail, Some(OperationDetail::ReviewSetExport(_)))
+        && record.action.as_deref() != Some(crate::model::wire::REVIEW_SET_EXPORT_ACTION)
+    {
+        return Err(PurviewError::FileNotDownloadable(
+            MIXED_REVIEW_SET_EXPORT.to_owned(),
+        ));
     }
     let files: Vec<FileRecord> = detail
         .as_ref()

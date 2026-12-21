@@ -1055,10 +1055,11 @@ not name their search, so an operation is put under a search only when its \
 report is already downloaded into the data directory and its Summary file \
 gives the operation's id as Job ID and the name and query of exactly one \
 listed search. Every other operation is listed as not matched, with the \
-reason; an operation with no usable download also gets the 'operation get \
---check' command that downloads its report. Coverage that cannot be shown, \
-such as a search's Teams coverage when its sources are not verified, is \
-shown as unknown. Nothing is downloaded and nothing is changed.
+reason; an estimate, item report or search export with no usable download \
+also gets the 'operation get --check' command that downloads its report. \
+Coverage that cannot be shown, such as a search's Teams coverage when its \
+sources are not verified, is shown as unknown. Nothing is downloaded and \
+nothing is changed.
 
 --markdown prints the record as a Markdown document. The command exits 4 \
 when a list could not be read to its last page or an operation could not be \

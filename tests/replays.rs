@@ -129,6 +129,109 @@ async fn a_finished_review_set_export_replays_with_its_name_and_files() {
     assert_eq!(result["action"], "contentExport");
     assert_eq!(result["outputName"], "orders set export");
     assert_eq!(result["exportFileMetadata"].as_array().unwrap().len(), 3);
+
+    let replay = Replay::new("operation-get-review-set-export").await;
+    let run = replay.run(&["operation", "get", CASE, operation]).await;
+    let text = run.stdout();
+    for shown in [
+        "orders set export",
+        "originalFiles, fileInfo",
+        "PSTs.001.orders_set_export.zip",
+    ] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+}
+
+/// The report part alone, with its path under a key `--wrap-untrusted`
+/// wraps, since the file is named after the case, review set and export.
+#[tokio::test]
+async fn the_report_of_a_review_set_export_is_downloaded_by_name() {
+    let replay = Replay::new("download-review-set-export-report").await;
+    let operation = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004";
+    let name = "Reports-Orders_review-Orders_set-StartReviewSetExport-orders_set_export-\
+                2026-01-05_11-00-00.zip";
+    let run = replay
+        .run(&[
+            "download",
+            CASE,
+            operation,
+            "--file",
+            name,
+            "--json",
+            "--wrap-untrusted",
+        ])
+        .await;
+    assert_eq!(
+        run.outcome.exit_code,
+        0,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    let document = run.json();
+    let files = document["results"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{document}");
+    assert!(files[0].get("path").is_none(), "{document}");
+    let path = files[0]["localPath"].as_str().unwrap();
+    assert!(path.starts_with("[UNTRUSTED:"), "{path}");
+    let saved = replay
+        .data_root()
+        .join("cases")
+        .join(CASE)
+        .join(operation)
+        .join(name);
+    assert!(saved.is_file(), "{}", saved.display());
+
+    // Found by its ids it is never a search's report, and the advice is to
+    // give the path.
+    let parse = replay
+        .run(&["parse", "summary", CASE, operation, "--json"])
+        .await;
+    let error = &parse.json()["error"];
+    assert_eq!(error["code"], "ReportNotDownloaded");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("give its path"), "{message}");
+    assert!(!message.contains("--check"), "{message}");
+}
+
+/// Graph's size of a review set export's file is its length (Observed), so a
+/// file of another length is refused and not kept.
+#[tokio::test]
+async fn a_review_set_export_file_of_another_length_is_refused() {
+    let flow = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/exchanges/download-review-set-export-report.json"),
+    )
+    .unwrap();
+    let replay = Replay::from_text(&flow.replacen("\"size\": 0", "\"size\": 100000", 1)).await;
+    let operation = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004";
+    let name = "Reports-Orders_review-Orders_set-StartReviewSetExport-orders_set_export-\
+                2026-01-05_11-00-00.zip";
+    let run = replay
+        .run(&["download", CASE, operation, "--file", name, "--json"])
+        .await;
+    assert_ne!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let message = run.json()["error"]["message"].to_string();
+    assert!(message.contains("100000"), "{message}");
+    let dir = replay.data_root().join("cases").join(CASE).join(operation);
+    assert!(!dir.join(name).exists());
+}
+
+/// Under a search export's action, its report would be recorded as a
+/// search's: nothing is requested or written.
+#[tokio::test]
+async fn a_review_set_export_under_a_search_export_s_action_is_refused() {
+    let flow = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/exchanges/operation-get-review-set-export.json"),
+    )
+    .unwrap();
+    let replay = Replay::from_text(&flow.replace("contentExport", "exportResult")).await;
+    let operation = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004";
+    let run = replay.run(&["download", CASE, operation, "--json"]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "FileNotDownloadable");
+    assert!(!replay.data_root().exists());
 }
 
 /// A flow of one case read, with the given request and body.

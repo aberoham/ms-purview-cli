@@ -1282,10 +1282,9 @@ In field use, one review set was exported twice through Graph, once with
   `originalFiles, fileInfo` (with a space after the comma), `exportStructure`,
   `description` `null`, `createdBy` with the user's object id and `application` `null`,
   and `exportFileMetadata`. It has no `reviewSet`.
-- The tool does not know that `@odata.type` (v0.10.0), so `download` finds no file on such
-  an operation, although `operation get --json` shows them. Read as an export operation, in a
-  private build, `download` fetched both report files, and each passed the length and zip
-  checks.
+- `download` in v0.10.0 did not know that `@odata.type` and found no file on such an
+  operation. A build that reads its `exportFileMetadata` fetched both report files, and each
+  passed the length and zip checks, so `size` is the file's length, as for an export.
 - The files: one `Reports-<case>-<review set>-StartReviewSetExport-<outputName>-<date>.zip`
   and `Items.1.001.<outputName>.zip` in both, and with `pst` also
   `PSTs.001.<outputName>.zip`. Their download URLs have no query, as an export's do.

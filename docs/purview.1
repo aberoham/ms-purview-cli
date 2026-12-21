@@ -438,7 +438,7 @@ and releases a hold only through
 one named policy per approved plan;
 it never changes a hold's query or description or removes a single hold
 source, never adds custodians or
-non-custodial data sources, never creates, adds to, or exports a review set,
+non-custodial data sources, never exports, updates or deletes a review set,
 never deletes or reopens a case, and never prints authentication tokens.
 .Pp
 Command operands use three key forms:
@@ -659,7 +659,7 @@ locations.
 The Summary must give a
 .Li Job ID .
 Every other operation is listed as not matched, with the reason and, when it
-has no usable download, the
+is an estimate, item report or search export with no usable download, the
 .Cm operation get Ar CASE OP Fl -check
 command that downloads it, with
 .Fl -wait
@@ -3139,6 +3139,11 @@ each such file also has
 .Li declaredSize ,
 that size, and its path is under
 .Li localPath .
+So is the path of each file of a review set's export, whose name comes from
+the case, the review set and the export.
+Without
+.Fl -file
+every part of such an export is downloaded, its content included.
 If the download service answers HTTP 400 on a file of an item report or item
 export at least two weeks old
 .Pq or of unknown age ,
@@ -4054,6 +4059,8 @@ as a report, the command fails with
 download the report with
 .Cm operation get Ar CASE OP Fl -check ,
 or pass its file path.
+A file of an add to a review set, or of a review set's export, is only read
+by its path.
 .Sh WRITE SAFETY
 Twelve commands modify Microsoft Purview:
 .Cm case create ,
@@ -5452,6 +5459,8 @@ or the original zip.
 found no valid downloaded report in the data directory; run
 .Cm operation get Ar CASE OP Fl -check
 or pass the report file path.
+The files of an add to a review set and of a review set's export are only
+read by path.
 .It Li ResolveRequired
 .Cm operation list
 received

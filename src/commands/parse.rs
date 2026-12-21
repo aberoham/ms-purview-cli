@@ -92,7 +92,8 @@ pub fn downloaded(root: &Path, case: &Path, op: &str, limits: ReportLimits) -> R
     let missing = |what: &str| {
         refused(&format!(
             "{what}; download it with 'purview operation get <case> <op> --check', or give \
-             the path of the zip"
+             the path of the zip, which is the only way to read a file of an add to a review \
+             set or of a review set's export"
         ))
     };
     let case = case.to_str().and_then(CaseId::parse).ok_or_else(|| {
@@ -140,6 +141,7 @@ pub fn downloaded(root: &Path, case: &Path, op: &str, limits: ReportLimits) -> R
     let mut found: Vec<(PathBuf, EvidenceOf)> = Vec::new();
     let mut changed = false;
     let mut uncompared = false;
+    let mut of_review_set = false;
     for entry in &manifest.files {
         if !entry.case_id.eq_ignore_ascii_case(&case)
             || !entry.operation_id.eq_ignore_ascii_case(&op)
@@ -152,6 +154,10 @@ pub fn downloaded(root: &Path, case: &Path, op: &str, limits: ReportLimits) -> R
             "export" => (super::download::Keep::Reports, EvidenceOf::Report),
             "report" => (super::download::Keep::NoItems, EvidenceOf::Report),
             "estimate" => (super::download::Keep::NoItems, EvidenceOf::Estimate),
+            super::review_set_write::ADD_ACTION | crate::model::wire::REVIEW_SET_EXPORT_ACTION => {
+                of_review_set = true;
+                continue;
+            }
             _ => continue,
         };
         if entry.server_file_name.is_empty() || !keep.allows(&entry.server_file_name) {
@@ -198,6 +204,12 @@ pub fn downloaded(root: &Path, case: &Path, op: &str, limits: ReportLimits) -> R
              the server; check it with 'purview operation get <case> <op> --check', which needs \
              the operation's download links to be live, or give the zip's path, which is read \
              as given",
+        )),
+        // No check downloads a file that this lookup would take.
+        0 if of_review_set => Err(refused(
+            "the files downloaded for this operation are of an add to a review set or of a \
+             review set's export, and are never taken as a search's report; to read one, give \
+             its path",
         )),
         0 => Err(missing("no report of this operation is downloaded")),
         1 => Ok(found.remove(0).0),

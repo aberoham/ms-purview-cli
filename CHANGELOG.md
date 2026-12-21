@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `download` fetches the files of a review set's export, whoever made it, and `operation get` lists them with the export's name, description, structure and options. Before, `download` found no files on such an operation. In `download`'s JSON each path is under `localPath`, which `--wrap-untrusted` wraps, since the file is named after the case, review set and export. Without `--file`, `download` fetches every part, content included; `--file` fetches one. The tool still makes no review set export and reads none as a search's report.
+- `parse <case> <op>` on an add to a review set or a review set's export says to give the file's path, instead of advising `operation get --check`, which cannot help.
+
 ## v0.10.0 - 2026-12-15
 
 - `parse items`, `parse profile`, `parse summary`, `parse locations` and `parse failures` read the report zip of an add to a review set, or a folder of its files, given by its path. Its items files are named `Items_N-<date>.csv` where an item report's are `Items_N_<date>.csv` (Observed in field use), and both are now read as items files, in order of `N`; `export index --report` and `export read --report` take them too. A report with two items files of one `N`, in either form, is refused with `NotAReportZip` and fixed text that names no file. `parse` on a case id and an add's operation id is still refused with `ReportNotDownloaded`: an add's file is never taken as a search's report. (#189)

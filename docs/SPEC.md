@@ -1419,7 +1419,8 @@ Shows the full typed operation: file names, sizes (an estimate's `size: 0` is sh
 `downloadUrl` in JSON only. Output includes `collection: unchecked` unless `--check` is
 given. `--check` downloads the evidence file into the data directory and applies the
 collection check for the operation's action, taken from the single GET: the estimate's
-report zip, the report zip, or the report part of an export. A later `download` reuses that
+report zip, the report zip, or the report part of a search's export (nothing for a review
+set's export). A later `download` reuses that
 verified file instead of fetching it again. The 30-second not-found grace in section 4.6 does
 not apply here: a wrong id fails at once.
 
@@ -1478,6 +1479,9 @@ again, unless `--overwrite` is given. A URL cannot be passed on the command line
   `FileNotDownloadable` before anything is planned, because the two decide whether Graph's
   `size` is the file's length. An add whose `@odata.type` is missing or not one the tool
   knows is refused the same way.
+- An operation whose type is a review set's export and whose action is not `contentExport` is
+  refused with `FileNotDownloadable` too, since the manifest records the action alone and
+  its report would be read later as a search's. (Not observed from Graph.)
 - A command holds an exclusive lock on the directory (`.purview-download.lock`) from
   reading the manifest to its last write, so two commands writing into one directory never
   lose each other's entries. A command waits up to 30 seconds for the lock, then fails.
@@ -1503,7 +1507,9 @@ again, unless `--overwrite` is given. A URL cannot be passed on the command line
   file removed, and the files already published are printed, with `"error": {"code":
   "Interrupted", …}` beside `results` under `--json`.
 - JSON `results` has one object per file: `fileName` (the server name), `path`, `size`,
-  `sha256` and `status` (`downloaded`, `alreadyDownloaded` or `recovered`). The table has
+  `sha256` and `status` (`downloaded`, `alreadyDownloaded` or `recovered`). For an add to
+  a review set and for a review set's export, `localPath` takes the place of `path`, and
+  `--wrap-untrusted` wraps it. The table has
   `STATUS`, `SIZE` and `PATH`.
 
 #### `purview parse <subcommand> <zip>` (local)
@@ -3009,7 +3015,7 @@ list that fails or stops early is a warning by code and status and is left out o
 JSON, replacing any list Graph sent inline, as `hold get` does with a source list. As
 built, `operations` is not added. An add's `reviewSet` and `search` could not be read in
 any way tried (Observed, PR 10.0), so an add cannot be tied to a review set (Derived);
-an export's `reviewSet` is not yet observed. If a later check shows that an operation's
+an export's record has no `reviewSet` (Observed, PR 10.0). If a later check shows that an operation's
 relationships can be read, this command adds the case's `addToReviewSet` and `contentExport` operations for this set as `operations`:
 an add with its search's id (`ediscoveryAddToReviewSetOperation` has a `search`
 relationship, Docs), an export with its `reviewSetQuery` when it has one
@@ -3887,7 +3893,8 @@ large, not a manifest or of another version is `ReportNotDownloaded`, whose mess
 repeats an id or names a path; a manifest that the system will not open is the I/O error
 it is. When the report is missing or changed, the message names `purview operation get
 <case> <op> --check`, which downloads the report alone; `download --overwrite` would
-fetch an export's items parts too. The other refusals say what is wrong with the
+fetch an export's items parts too. When the only files downloaded are of an add to a
+review set or of a review set's export, it says to give a file's path. The other refusals say what is wrong with the
 directory, or to give the path of the file to read. The manifest has no record of the operation's detail,
 so the lookup goes by the recorded action alone. The file's SHA-256 is not checked again;
 `operation get --check` does that. An entry marked `recovered: true` without
@@ -6392,7 +6399,10 @@ impl OperationRecord {
     pub fn detail(&self) -> Option<OperationDetail>;
 }
 
-pub enum OperationDetail { Estimate(EstimateDetail), SearchExport(ExportDetail) }
+pub enum OperationDetail {
+    Estimate(EstimateDetail), SearchExport(ExportDetail),
+    AddToReviewSet(AddDetail), ReviewSetExport(ReviewSetExportDetail),
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

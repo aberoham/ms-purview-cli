@@ -53,7 +53,8 @@ pub const NOTES: &[&str] = &[
     "Graph's operation records do not name their search. An operation is matched to a search \
      only through its report downloaded into the data directory; an operation listed as not \
      matched has no local evidence that ties it to one listed search, and 'purview operation \
-     get <case> <op> --check' downloads the report of one with none.",
+     get <case> <op> --check' downloads the report of an estimate, item report or search \
+     export with none.",
     "The record shows what Graph and the downloaded reports held when it was made. It does not \
      show who approved each action or why a search was made.",
 ];
@@ -230,7 +231,7 @@ impl Unmatched {
 
     pub fn text(self) -> &'static str {
         match self {
-            Self::NotAReport => "not an estimate, item report or export",
+            Self::NotAReport => "not an estimate, item report or search export",
             Self::NoLocalFiles => "no report downloaded",
             Self::LocalFilesUnusable => "the downloaded report cannot be read",
             Self::NoSearchName => "the report's Summary gives no search name",
@@ -884,7 +885,7 @@ fn operation_json(entry: &Entry, local: &Local, case: CaseId) -> Value {
             object.insert("displayName".into(), json!(export.display_name));
             object.insert("description".into(), json!(export.description));
         }
-        Some(OperationDetail::AddToReviewSet(_)) | None => {}
+        Some(OperationDetail::AddToReviewSet(_) | OperationDetail::ReviewSetExport(_)) | None => {}
     }
     if let Some((code, status)) = &entry.not_read {
         object.insert(

@@ -1,0 +1,57 @@
+{
+  "bodies": {},
+  "exchanges": [
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/operations/aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004",
+      "status": 200,
+      "body": {
+        "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/operations/$entity",
+        "@odata.type": "#microsoft.graph.security.ediscoveryExportOperation",
+        "action": "contentExport",
+        "completedDateTime": "2026-01-05T11:09:00.1234567Z",
+        "createdBy": {
+          "application": null,
+          "user": {
+            "displayName": "Alex Wilber",
+            "id": "00000000-0000-4000-8000-000000000011",
+            "userPrincipalName": "alex.wilber@contoso.example"
+          }
+        },
+        "createdDateTime": "2026-01-05T11:00:00.1234567Z",
+        "description": null,
+        "exportFileMetadata": [
+          {
+            "downloadUrl": "https://alpha.proxyservice.ediscovery.svc.cloud.microsoft/ediscovery/api/proxy/exportaedblobFileResult_reportpart",
+            "fileName": "Reports-Orders_review-Orders_set-StartReviewSetExport-orders_set_export-2026-01-05_11-00-00.zip",
+            "size": 0
+          },
+          {
+            "downloadUrl": "https://alpha.proxyservice.ediscovery.svc.cloud.microsoft/ediscovery/api/proxy/exportaedblobFileResult_itemspart",
+            "fileName": "Items.1.001.orders_set_export.zip",
+            "size": 0
+          },
+          {
+            "downloadUrl": "https://alpha.proxyservice.ediscovery.svc.cloud.microsoft/ediscovery/api/proxy/exportaedblobFileResult_pstspart",
+            "fileName": "PSTs.001.orders_set_export.zip",
+            "size": 0
+          }
+        ],
+        "exportOptions": "originalFiles, fileInfo",
+        "exportStructure": "pst",
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004",
+        "outputName": "orders set export",
+        "percentProgress": 100,
+        "status": "succeeded"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://alpha.proxyservice.ediscovery.svc.cloud.microsoft/ediscovery/api/proxy/exportaedblobFileResult_reportpart",
+      "status": 200,
+      "zip": {
+        "Summary-2026-01-05_11-00-00.csv": "Job ID,aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004,A unique identifier\r\nExport Name,orders set export,The name\r\n"
+      }
+    }
+  ]
+}

@@ -993,6 +993,18 @@ fn show(
                 fields.push(("Relationships", (*read).to_owned()));
             }
         }
+        Some(OperationDetail::ReviewSetExport(export)) => fields.extend([
+            ("Name", export.output_name.clone().unwrap_or_default()),
+            (
+                "Description",
+                export.description.clone().unwrap_or_default(),
+            ),
+            (
+                "Structure",
+                export.export_structure.clone().unwrap_or_default(),
+            ),
+            ("Options", export.export_options.clone().unwrap_or_default()),
+        ]),
         None => {}
     }
     if let Some(echo) = options_echo {

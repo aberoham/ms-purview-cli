@@ -1221,7 +1221,8 @@ a OneDrive and a team site.
   `ResultCode` is `PolicySyncTimeout`, last updated within minutes of the placement. The
   hold list gave the same policy `status` `null` and an empty `errors`. `hold get` reports
   such a hold as not effective. (Observed) Whether content is preserved in that state, and
-  whether the policy leaves it, are Not checked.
+  whether the policy leaves it, are Not checked. A
+  further `hold get` gave the same answer. (Observed)
 - Whether a query hold on a site is accepted, echoes its query and reaches `Success` is
   Not checked yet.
 
@@ -1298,12 +1299,31 @@ In field use, one review set was exported twice through Graph, once with
 - With `msg`, every row, attachments included, has a `Target path` of its own below
   `Exchange` or `SharePoint` in the items part, and the `Status` `Successful`.
 - With `pst`, the `Target path` of mail and conversations is in a `.pst` in the `PSTs.`
-  part, and that of files from SharePoint in the items part. An email's attachment has no `Target path`, the `Status`
-  `Skipped` and `Skipped email native attachment` in `Error detail`. The text suggests that
-  the attachment stays inside its email in the `.pst` (Assumption); until a `.pst` part has
-  been read, a count of failures must show these rows on their own.
-- Not checked: the content parts, which were not downloaded, and so whether each skipped
-  attachment is in its email.
+  part, and that of files from SharePoint in the items part. An email's attachment has no
+  `Target path`, the `Status` `Skipped` and `Skipped email native attachment` in `Error
+  detail`.
+- Every such attachment was found inside its own email in the `.pst`. About nine in ten had
+  the `Native SHA 256` of their row, members of attached zip files included. The rest are
+  attached emails, each found by its Internet message ID; their bytes were not compared.
+  So in this export the skip was no loss, and a count of failures leaves out rows with this
+  reason alone (Derived).
+- `download` in a build of `main` fetched the `PSTs.` part and the items part of the `pst`
+  export, and each passed the length and zip checks. The entries of both are stored, not
+  deflated.
+- The items part held only the files from SharePoint, as
+  `SharePoint/Items/<GUID>.<extension>`.
+- The `PSTs.` part held one entry, `Exchange.001.pst`, for one mailbox, with no address in
+  its name. Its header has `wVer` 23 and `bCryptMethod` 1, which are Unicode and the permute
+  method (Docs, MS-PST). Its messages lie in one folder, `Items`, and are as many as the
+  `Email` and `Conversation` rows. Every `Conversation` row had the `Item class`
+  `IPM.SkypeTeams.Message`, and as many messages in the `.pst` had that class.
+- Each message has `PidTagInternetMessageId`, written exactly as the row's `Internet
+  message ID`: in angle brackets for `Email` rows, without them for `Conversation` rows.
+  No id repeated among these messages. Every recipient row had `PidTagSmtpAddress`; a few
+  messages had no recipient table. The row's `Target path` holds `Items` and one more
+  segment after the `.pst` name; that segment is not always the subject.
+- Not checked: the content part of the `msg` export, and whether copies of one message share
+  an Immutable ID, since no id repeated.
 
 ### PR 10.1: review-set reads
 

@@ -1238,7 +1238,7 @@ made by the tool, and the rule that lifts report-only mode is still designed.
   `Keep::NoItems` refuse a `PSTs.` part too, and makes `case close`'s notice count one as
   message content. The download, manifest and collection check are unchanged.
 - **Item limit.** The report part's rows are still counted against the item limit before any
-  content part is fetched. In the one PST export observed, each mail item had a row whose
+  content part is fetched. In the PST export first observed, each mail item had a row whose
   `Target path` lay inside a `.pst`, so rows still predict items (Derived), though not files:
   a PST part holds a few `.pst` files, not one file per item. Until PR 9.0 observes a PST
   export made by the tool, `--format pst` downloads the report part only and exits 4 with
@@ -4525,14 +4525,16 @@ readers keep refusing PST parts with `PstPart`, as section 3.5 describes. No cra
 built or run for this design: every claim about a crate below comes from reading its
 published source (crate files read 13 December 2026, treated as untrusted and never
 compiled), so none is Observed; they are Derived, from that source. Facts about a crate's
-repository (releases, commits, open pull requests, licence) were read through the GitHub
-API on 13 December 2026 and are given with that source rather than an evidence label,
-since the labels of this document describe the service. Docs claims about the PST format
-come from MS-PST revision 11.2 (18 February 2025) on Microsoft Learn. Claims about Graph's
-PST export are Observed only where section 3.5 already records the one PST export seen,
-which this tool did not make. Upstream issue and pull request numbers below are those of
-the `microsoft/outlook-pst-rs` repository, written `outlook-pst-rs#N` so that they are not
-read as this repository's.
+repository (releases, commits, open pull requests, licence) were read through the GitHub API
+on 13 December 2026 and are given with that source rather than an evidence label, since the
+labels of this document describe the service. Docs claims about the PST format come from
+MS-PST revision 11.2 (18 February 2025) on Microsoft Learn. Claims about Graph's PST export
+are Observed only where section 3.5 records the PST export first seen, which this tool did
+not make, or where they name the PST export of a review set (`docs/api-notes.md`, "PR 10.0:
+two exports of a review set"). That one is not a search's export, so what it showed stays an
+Assumption for a search's until PR 9.0. Upstream issue and pull request numbers below are
+those of the `microsoft/outlook-pst-rs` repository, written `outlook-pst-rs#N` so that they
+are not read as this repository's.
 
 **Recommendation.**
 1. **Build it, in stages, behind PR 9.0's live check and a prototype (Derived).** The
@@ -4714,9 +4716,9 @@ bytes. So:
   next, so the disk used is one PST; a pass that needs a `.pst` again (the pre-scan of
   question 4, the second pass of `--thread-dedup`) decompresses it again. A write that
   fails, such as a full disk, ends the run with an error that names no path.
-- Which of the two Graph uses is Not checked: section 12.2 item 10 already lists the
-  compression methods of large exports as unobserved, and PR 9.0 records it for `.pst`
-  entries.
+- Which of the two Graph uses for a search's export is Not checked: section 12.2 item 10
+  already lists the compression methods of large exports as unobserved, and PR 9.0 records
+  it for `.pst` entries. A review set's export stored them (Observed).
 - A `.pst` extracted by hand is not accepted as an input, so the zip readers stay the only
   way in (section 12.5, question 14).
 
@@ -4764,8 +4766,10 @@ design:
 
 **Question 4: joining items to report rows, and `export index`.**
 - An item in a PST has no `Target path` of its own (Docs, MS-PST: items are nodes). In the
-  one PST export observed, each mail row's `Target path` named a `.pst` inside the `PSTs.`
-  part (Observed, section 3.5); the form of the path inside the `.pst` was not recorded.
+  PST export first observed, each mail row's `Target path` named a `.pst` inside the `PSTs.`
+  part (Observed, section 3.5); the form of the path inside the `.pst` was not recorded. In
+  a review set's export it was `Items` and one more segment, not always the subject
+  (Observed).
   Today's code reads only a row's first component, the part name, to recognise a PST
   export (`is_pst_part_name`); the folder-then-subject path in `tests/indexes.rs` is
   synthetic, not an observation.
@@ -4867,7 +4871,7 @@ design:
   digits, unique and stable within one `.pst` (Docs, MS-PST). `entry` plus `item` names an
   item as `entry` alone does in a `.msg` export, so `item` is kept wherever `entry` is:
   in the `redactionFailed` records of `export read` and `export index`. A `.pst` entry's
-  name holds the mailbox address (`Exchange/<mailbox>.001.pst`, Observed), so the stderr
+  name can hold the mailbox address (`Exchange/<mailbox>.001.pst`, Observed), so the stderr
   list of items with an error, which shows an entry only in the `.msg` export form,
   shows a PST item by the part's place among the parts given (as it shows every item
   today), the `.pst`'s position in that part, from 1, and its `item`, never the entry
@@ -4929,6 +4933,11 @@ differences:
 - Parts and names: Observed for one export not made by this tool (section 3.5): a
   `PSTs.001.<export name>.zip` part holding `Exchange/<mailbox>.001.pst` files. How many
   `.pst` files one mailbox fills, and how many `PSTs.` parts one export has: Not checked.
+- The next four points are Not checked for a search's export. In a review set's export
+  (`docs/api-notes.md`, "PR 10.0: two exports of a review set", Observed) the messages lay in
+  one folder, `Items`; the header was Unicode with the permute method; every message had
+  `PidTagInternetMessageId` and every recipient row `PidTagSmtpAddress`; and Teams messages
+  were in the `.pst` with the class `IPM.SkypeTeams.Message`.
 - Folder layout inside a `.pst`: Not checked.
 - Unicode or ANSI, and the encoding (`bCryptMethod`): Not checked. Unicode is an
   Assumption: ANSI PSTs are limited to 2 GB (Docs, MS-PST).
@@ -4976,7 +4985,7 @@ differences:
 the `.pst` and `--item` the item; `--item` is required for a `.pst` and refused for a
 `.msg`. The attachment's data is read under the item budget, and an embedded message is
 refused as today. Section 4.11's file name comes from the entry's stem and the index,
-which for a PST would hold the mailbox address and repeat for every item of one `.pst`,
+which for a PST could hold the mailbox address and would repeat for every item of one `.pst`,
 so a PST attachment's file is
 `pst-<part number>-<position of the .pst in the part>-<item>-attachment-<index>`, with the
 extension section 4.11 chooses when there is one, still created new. The part number is
@@ -7602,6 +7611,11 @@ not been done; sections 3.5 and 7.5 describe it as built.
     Teams items or Copilot conversations appear inside a `.pst`, and with which classes.
     These are read with a development-only tool, such as libpff's `pffinfo`, outside the
     published tree.
+- Covered so far by a review set's PST export made through Graph (`docs/api-notes.md`, "PR
+  10.0: two exports of a review set"): the compression method, the header version and crypt
+  method, the folder layout, that each message has an id written as the report's, the
+  `Target path` after the `.pst` name, recipient addresses, and where Teams messages go. A
+  search's export may differ, so these are checked again here.
 - Records each result in `docs/api-notes.md` as ratios or orders of magnitude, never the
   live counts, which stay in the maintainer's private notes (the rule on
   measurements at the top of this document; `AGENTS.md`).
@@ -7772,18 +7786,18 @@ only.
 - List the review set's queries, and read the export operation's `reviewSet` with and
   without `$expand`.
 - Covered so far by `docs/api-notes.md`, "PR 10.0 (partial)": the create (answer, id form,
-  `createdBy`); the adds (all accepted with `202`; the two-valued `itemsToInclude` succeeded, and
-  `linkedFiles,messageConversationExpansion` on an email-only search finished `failed`;
-  the `Location` header's form and host, the operation's fields and its report file's
-  host); and the add operation's `reviewSet` and
-  `search`, which read `null` while it runs, are absent once it finishes, and were refused
-  with `400` with `$expand`, `$select` and a type-cast path. The `search` body shape is not
-  recorded there. It also records an export's `202` and its `Location` (Graph's origin,
-  under `/v1.0/security/cases/`). "PR 10.0: two exports of a review set" there records the
-  export operations' completion, fields (no `reviewSet`), files and report layout, and
+  `createdBy`); the adds (all accepted with `202`; the two-valued `itemsToInclude`
+  succeeded, and `linkedFiles,messageConversationExpansion` on an email-only search finished
+  `failed`; the `Location` header's form and host, the operation's fields and its report
+  file's host); and the add operation's `reviewSet` and `search`, which read `null` while it
+  runs, are absent once it finishes, and were refused with `400` with `$expand`, `$select`
+  and a type-cast path. The `search` body shape is not recorded there. It also records an
+  export's `202` and its `Location` (Graph's origin, under `/v1.0/security/cases/`). "PR
+  10.0: two exports of a review set" there records the export operations' completion, fields
+  (no `reviewSet`), files and report layout, and the content parts of the `pst` export, and
   "PR 10.2" an add with `messageConversationExpansion` that succeeds. Not yet covered: the
-  layout of an export's content parts, and a list of queries that holds any. PR 10.0 is
-  not done.
+  layout of the `msg` export's content part, and a list of queries that holds any. PR 10.0
+  is not done.
 
 **PR 10.1: `review-set list` and `review-set get`.** Read-only. Built.
 - Scope: `ReadRoute::ReviewSets`, `ReviewSet` and `ReviewSetQueries`; `ReviewSetId`; the
@@ -7929,9 +7943,12 @@ never read as a search's report.
   content parts never fetched as evidence.
 - Ships only after PR 10.0 shows, for an export, a read of the operation by the
   canonical route to completion, `outputName` echoed byte for byte, `createdBy` with an
-  object id, and the files and layout the evidence rule needs. The `202` and a `Location`
-  that section 4.4's rule accepts were observed (`docs/api-notes.md`, "PR 10.0
-  (partial)"). An unreadable `reviewSet` no longer stops it (section 12.6, question 8).
+  object id, and the files and layout the evidence rule needs. All are now observed
+  (`docs/api-notes.md`, "PR 10.0 (partial)" for the `202` and a `Location` that section
+  4.4's rule accepts, and "PR 10.0: two exports of a review set" for the rest), apart from
+  the layout of a `msg` export's content part. A count of failures leaves out the rows
+  `Skipped` only because an attachment stays in its email. An unreadable `reviewSet` no
+  longer stops it (section 12.6, question 8).
 
 **PR 10.4: saved queries and tags (in v1.0).**
 - Scope: `WriteRoute::CreateReviewSetQuery` and `ApplyTags`, `review-set query create`
@@ -8028,12 +8045,13 @@ that does not depend on whether the claim is true. The table says which:
 19. A PST export made by the tool (phase 9, PR 9.0): whether Graph accepts the tool's body
     with `pst`, the parts it lists, how many `.pst` files a mailbox's mail fills with the
     tool's body (no `splitSource`), and whether report rows still count exported items.
-    One PST export not made by this tool is Observed (section 3.5, `export index`). For
+    One such export not made by this tool is Observed (section 3.5, `export index`). For
     reading PSTs (section 4.12): the compression method of `.pst` entries, the header
     version and crypt method, the folder layout, whether items carry
     `PidTagInternetMessageId` and recipient rows `PidTagSmtpAddress`, the shape of a row's
     `Target path` inside a `.pst`, and whether Teams items and Copilot conversations
-    appear inside a `.pst`.
+    appear inside a `.pst`. A review set's export showed all of these but Copilot
+    conversations (`docs/api-notes.md`, "PR 10.0: two exports of a review set").
 20. An export of partially indexed items made by the tool (PR 9.8, built): whether Graph
     accepts `exportCriteria: searchHits,partiallyIndexed`, with and without
     `advancedIndexing`; what the operation echoes for `exportCriteria` and
@@ -8238,7 +8256,7 @@ answers.
 17. ANSI PSTs are refused as `pstUnsupported`, on the Assumption that Graph writes Unicode
     PSTs. Accept that unless PR 9.0 finds an ANSI file?
     Settled (maintainer, 14 December 2026): accept, unless PR 9.0 finds an ANSI file.
-18. In the one PST export observed, a Teams transcript came as HTML in the `Items.` part,
+18. In the PST export first observed, a Teams transcript came as HTML in the `Items.` part,
     outside any `.pst`. Reading those transcripts is outside section 4.12. Should it be a
     separate issue?
     Settled (maintainer, 14 December 2026): a separate issue, raised only if PR 9.0 shows
@@ -8279,8 +8297,8 @@ open, and is settled before PR 10.3.
    `UnexpectedLocation`, which would end every run that waits with exit 1.
    Settled (maintainer, 15 December 2026): the weaker check, to be refined after field
    use. PR 10.0 found an add's `reviewSet` and `search` unreadable in every way tried
-   (Observed), and so unreadable through Graph v1.0 (Derived); an export's `reviewSet`
-   is not yet observed, and the same check applies to it. Section 3.5 describes the check: the
+   (Observed), and so unreadable through Graph v1.0 (Derived); an export's record has no `reviewSet` (Observed), and the same check applies to it.
+   Section 3.5 describes the check: the
    operation the tool's own `Location` names, of the action sent, created by the
    signed-in account no earlier than five minutes before the end of the recheck, with
    the options or `outputName` sent,

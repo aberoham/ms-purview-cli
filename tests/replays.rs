@@ -1,0 +1,187 @@
+//! Whole commands run against the exchange sequences of
+//! `tests/fixtures/exchanges/` (`docs/SPEC.md` section 8.2): every request
+//! in order, every body sent, and nothing else. The answers have the shapes
+//! of real traces, so these catch what a mock written for one behaviour
+//! leaves out.
+
+mod support;
+
+use serde_json::{json, Value};
+use support::replay::Replay;
+use support::Run;
+
+const CASE: &str = "00000000-0000-4000-8000-000000000031";
+const SEARCH: &str = "00000000-0000-4000-8000-000000000051";
+
+fn result(run: &Run) -> Value {
+    assert_eq!(
+        run.outcome.exit_code,
+        0,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    run.json()["results"]["result"].clone()
+}
+
+#[tokio::test]
+async fn an_estimate_replays() {
+    let replay = Replay::new("estimate").await;
+    let run = replay
+        .run(&["estimate", CASE, SEARCH, "--json", "--yes"])
+        .await;
+    let result = result(&run);
+    assert_eq!(result["operationStatus"], "succeeded");
+    assert_eq!(result["collection"], "complete");
+    assert_eq!(result["indexedItemCount"], 15);
+    assert_eq!(result["locationsWithHits"], 2);
+}
+
+#[tokio::test]
+async fn an_item_report_replays() {
+    let replay = Replay::new("report").await;
+    let run = replay
+        .run(&[
+            "report",
+            CASE,
+            SEARCH,
+            "--name",
+            "orders report",
+            "--teams-context",
+            "--json",
+            "--yes",
+        ])
+        .await;
+    let result = result(&run);
+    assert_eq!(result["operationStatus"], "succeeded");
+    assert_eq!(result["collection"], "complete");
+}
+
+#[tokio::test]
+async fn an_export_replays_its_report_part_before_its_items_part() {
+    let replay = Replay::new("export").await;
+    let run = replay
+        .run(&[
+            "export",
+            "create",
+            CASE,
+            SEARCH,
+            "--name",
+            "orders export",
+            "--teams-context",
+            "--json",
+            "--yes",
+        ])
+        .await;
+    let result = result(&run);
+    assert_eq!(result["operationStatus"], "succeeded");
+    assert_eq!(result["files"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_case_close_replays() {
+    let replay = Replay::new("case-close").await;
+    let run = replay
+        .run(&["case", "close", CASE, "--json", "--yes"])
+        .await;
+    assert_eq!(result(&run)["status"], "closed");
+}
+
+/// On a later read of a hold in field use, every source read `applied` while
+/// the policy still read `error` with a sync timeout (Observed). The hold is
+/// not reported as effective.
+#[tokio::test]
+async fn a_hold_whose_sync_timed_out_replays_as_not_effective() {
+    let replay = Replay::new("hold-get-sync-timeout").await;
+    let hold = "00000000-0000-4000-8000-000000000061";
+    let run = replay
+        .run(&["hold", "get", CASE, "--hold-id", hold, "--json"])
+        .await;
+    assert_eq!(
+        run.outcome.exit_code,
+        0,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    let result = &run.json()["results"];
+    assert_eq!(result["status"], "error");
+    assert_eq!(result["userSources"][0]["holdStatus"], "applied");
+    assert_eq!(result["siteSources"][0]["holdStatus"], "applied");
+    assert_eq!(result["effective"], false);
+}
+
+#[tokio::test]
+async fn a_finished_review_set_export_replays_with_its_name_and_files() {
+    let replay = Replay::new("operation-get-review-set-export").await;
+    let operation = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004";
+    let run = replay
+        .run(&["operation", "get", CASE, operation, "--json"])
+        .await;
+    assert_eq!(
+        run.outcome.exit_code,
+        0,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    let result = &run.json()["results"];
+    assert_eq!(result["action"], "contentExport");
+    assert_eq!(result["outputName"], "orders set export");
+    assert_eq!(result["exportFileMetadata"].as_array().unwrap().len(), 3);
+}
+
+/// A flow of one case read, with the given request and body.
+fn one_exchange(request: Value) -> String {
+    let mut entry = json!({
+        "method": "GET",
+        "url": format!("https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/{CASE}"),
+        "status": 200,
+        "body": {"id": CASE, "displayName": "Orders review", "status": "active"},
+    });
+    if !request.is_null() {
+        entry["request"] = request;
+    }
+    json!({"bodies": {}, "exchanges": [entry]}).to_string()
+}
+
+#[tokio::test]
+async fn the_replay_reports_a_request_that_is_not_the_next_one() {
+    let replay = Replay::from_text(&one_exchange(Value::Null)).await;
+    let run = replay
+        .run_unfinished(&["search", "list", CASE, "--json"])
+        .await;
+    assert_ne!(run.outcome.exit_code, 0);
+    let problems = replay.problems();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].starts_with("request 1: expected GET graph "),
+        "{problems:?}"
+    );
+    assert!(problems[0].contains("/searches"), "{problems:?}");
+    assert!(
+        problems[1].starts_with("never requested: GET graph "),
+        "{problems:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_replay_reports_a_body_that_differs_and_a_request_too_many() {
+    let replay = Replay::from_text(&one_exchange(json!({"expected": true}))).await;
+    replay
+        .run_unfinished(&["case", "get", CASE, "--json"])
+        .await;
+    let problems = replay.problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("expected the body"), "{problems:?}");
+
+    replay
+        .run_unfinished(&["case", "get", CASE, "--json"])
+        .await;
+    let problems = replay.problems();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[1].contains("expected no more requests"),
+        "{problems:?}"
+    );
+}

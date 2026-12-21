@@ -6106,8 +6106,9 @@ overrides. `report` reads only `volume.max_export_size` and
 `hold create` and `hold source add`, with or without a query, are built (PR 8.2), and so is
 `hold release` (PR 8.3). The rules for sites, OneDrives and teams are built ahead of the
 live checks PR 8.0b and 8.0c. Placement in the forms sent is Observed in field use
-(`docs/api-notes.md`, "PR 8.0b and 8.0c"); what Graph does after it (each source reaching
-`applied`, and a query hold on a site) stays Not checked until those checks finish, and
+(`docs/api-notes.md`, "PR 8.0b and 8.0c"), and so is each source reaching `applied` later,
+with the policy itself still reading `error`; whether the policy leaves that state, and a
+query hold on a site, stay Not checked until those checks finish, and
 the maintainer decided on 15 December 2026 to release them ahead of that (section 11,
 PR 8.2).
 This section replaces section 6.5's rule that no write route
@@ -6568,7 +6569,7 @@ pub fn parse_msg(bytes: &[u8]) -> Result<MsgItem, MsgError>; // pure, no I/O
   - operation ids such as `aaaaaaaa…0001`.
 - No real credential store (tests use an in-memory `CredentialStore`) and no live Graph.
 - Real traces are never copied into fixtures. Fixtures are written by hand from the
-  documented shapes.
+  documented shapes, or from the key names and types of a trace, with synthetic values.
 - **Public-data lint.** `tests/fixture_lint.rs` scans every tracked file under `tests/`,
   `docs/`, `contrib/`, `README.md`, `SKILL.md`, `AGENTS.md` and `CHANGELOG.md`. It fails on:
   - a GUID that is not synthetic and not one of the allowed Microsoft constants (Graph app
@@ -6616,8 +6617,16 @@ pub fn parse_msg(bytes: &[u8]) -> Result<MsgItem, MsgError>; // pure, no I/O
     listener.
   - **Changed-port case.** The same hostname on a second listener's port; the test asserts
     zero requests there.
-- **Replay.** `support/replay.rs` mounts an `exchanges/*.json` sequence. Successive polls
-  return successive states (`up_to_n_times(1)` with priorities).
+- **Replay.** `support/replay.rs` answers from an `exchanges/*.json` sequence, one script
+  shared by the mock Graph and the mock download origin. Requests must come in the
+  script's order with the script's bodies: another request, a body that differs, and an
+  exchange never requested each fail the test. Successive polls are successive exchanges
+  (`repeat`). `tests/replays.rs` runs whole commands this way.
+- **Comparison with traces.** `tests/scripts/trace-shape.py <trace-dir>…` compares each
+  flow with real traces on the maintainer's computer: the keys and JSON types of each
+  request and answer, by route, status and kind of record. It prints types and the key names
+  that a public fixture has, never a value, and lists an exchange that no trace covers as
+  `untraced`. CI runs only its tests, since traces are never published.
 - **Generators.**
   - `support/zipgen.rs` builds zips from CSV text.
   - `support/msggen.rs` builds `.msg` files with `cfb`'s writer.
@@ -6666,7 +6675,7 @@ tests/fixtures/zips/hostile/       manifest for generated zips: "../evil.csv", 1
 tests/fixtures/export/             report Items_0.csv with Target path rows (one missing part, one duplicate, one unjoined), entries list for the items zip
 tests/fixtures/msg/                generator specs: HTML-only with VML text, text-only, UTF-16 HTML, cp1252 binary HTML, quoted history,
                                    Teams message, Teams system message, RTF-only, broken sector chain, recipients and attachments, headers
-tests/fixtures/exchanges/          estimate-flow, report-flow, export-flow, token-expiry-mid-poll, post-timeout-reconcile
+tests/fixtures/exchanges/          estimate, report, export, case-close, hold-get-sync-timeout, operation-get-review-set-export
 ```
 
 ### 8.4 Unit tests
@@ -7760,10 +7769,11 @@ only.
   `search`, which read `null` while it runs, are absent once it finishes, and were refused
   with `400` with `$expand`, `$select` and a type-cast path. The `search` body shape is not
   recorded there. It also records an export's `202` and its `Location` (Graph's origin,
-  under `/v1.0/security/cases/`). Not yet covered: an add with
-  `messageConversationExpansion` that succeeds, the export operations' completion,
-  fields and files and the content's layout, the list of queries, and the export
-  operation's `reviewSet`. PR 10.0 is not done.
+  under `/v1.0/security/cases/`). "PR 10.0: two exports of a review set" there records the
+  export operations' completion, fields (no `reviewSet`), files and report layout, and
+  "PR 10.2" an add with `messageConversationExpansion` that succeeds. Not yet covered: the
+  layout of an export's content parts, and a list of queries that holds any. PR 10.0 is
+  not done.
 
 **PR 10.1: `review-set list` and `review-set get`.** Read-only. Built.
 - Scope: `ReadRoute::ReviewSets`, `ReviewSet` and `ReviewSetQueries`; `ReviewSetId`; the

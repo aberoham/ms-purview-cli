@@ -75,6 +75,11 @@ const ALLOWED_GUIDS: &[&str] = &[
 /// no person or organisation.
 const THREAD_DOMAINS: &[&str] = &["thread.v2", "thread.skype", "thread.tacv2"];
 
+/// What follows the `@` in an annotation of a property, such as
+/// `additionalSources@odata.context`, which Graph sends on a search
+/// (Observed). It is no domain: neither is a top-level domain.
+const ODATA_ANNOTATIONS: &[&str] = &["odata.context", "odata.count"];
+
 /// URL schemes the lint recognises.
 const SCHEMES: &[&str] = &["https://", "http://", "wss://", "ws://"];
 
@@ -572,6 +577,7 @@ fn email_allowed(address: &str) -> bool {
     domain == "example"
         || (domain.ends_with(".example") && domain.is_ascii())
         || THREAD_DOMAINS.contains(&domain.as_str())
+        || ODATA_ANNOTATIONS.contains(&domain.as_str())
 }
 
 // URLs.
@@ -877,6 +883,9 @@ fn addresses_are_extracted_exactly_and_only_example_passes() {
     );
     assert!(!email_allowed(&outside));
     assert!(email_allowed("sam@fabrikam.example"));
+    assert!(email_allowed("additionalSources@odata.context"));
+    let nested = join(&["alex", "@", "mail.odata.context"]);
+    assert!(!email_allowed(&nested));
     assert!(email_allowed("SAM@FABRIKAM.EXAMPLE"));
     let lookalike = join(&["alex", "@", "contoso.example.net"]);
     assert!(!email_allowed(&lookalike));

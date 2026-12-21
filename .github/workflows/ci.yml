@@ -63,6 +63,8 @@ jobs:
       # The release depends on these scripts, but nothing else runs them.
       - run: shellcheck contrib/*.sh tests/scripts/*.sh tests/scripts/fake-bin/sleep .github/scripts/*.sh
       - run: python3 .github/scripts/test_macos_signing.py
+      # The comparison of replayed flows with private traces, on synthetic ones.
+      - run: python3 tests/scripts/test_trace_shape.py
       # The app registration script, run against a fake az.
       - run: tests/scripts/create-purview-app-test.sh
 

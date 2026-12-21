@@ -1,0 +1,285 @@
+{
+  "bodies": {
+    "search": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/searches/$entity",
+      "additionalSources": [],
+      "additionalSources@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/searches('00000000-0000-4000-8000-000000000051')/additionalSources",
+      "contentQuery": "participants:alex@contoso.example AND \"orders-api\"",
+      "createdBy": {
+        "application": {
+          "displayName": "purview",
+          "id": "00000000-0000-4000-8000-000000000001"
+        },
+        "user": {
+          "displayName": "Alex Wilber",
+          "id": "00000000-0000-4000-8000-000000000011",
+          "userPrincipalName": "alex.wilber@contoso.example"
+        }
+      },
+      "createdDateTime": "2026-01-02T10:20:00.1234567Z",
+      "dataSourceScopes": "allTenantMailboxes",
+      "description": "participants:alex@contoso.example orders-api [created-by:purview-cli]",
+      "displayName": "Orders API mentions",
+      "id": "00000000-0000-4000-8000-000000000051",
+      "lastModifiedBy": null,
+      "lastModifiedDateTime": "2026-01-02T10:20:00.1234567Z"
+    },
+    "custodianSources": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/searches('00000000-0000-4000-8000-000000000051')/custodianSources",
+      "value": []
+    },
+    "noncustodialSources": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/searches('00000000-0000-4000-8000-000000000051')/noncustodialSources",
+      "value": []
+    },
+    "additionalSources": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/searches('00000000-0000-4000-8000-000000000051')/additionalSources",
+      "value": []
+    },
+    "operations": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/operations",
+      "value": [
+        {
+          "action": "estimateStatistics",
+          "completedDateTime": "2026-01-05T09:04:00.1234567Z",
+          "createdBy": {
+            "application": null,
+            "user": {
+              "displayName": "Alex Wilber",
+              "id": "00000000-0000-4000-8000-000000000011",
+              "userPrincipalName": "alex.wilber@contoso.example"
+            }
+          },
+          "createdDateTime": "2026-01-05T09:00:00.1234567Z",
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+          "percentProgress": 100,
+          "status": "succeeded"
+        }
+      ]
+    },
+    "lastEstimate": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/searches('00000000-0000-4000-8000-000000000051')/lastEstimateStatisticsOperation/$entity",
+      "action": "estimateStatistics",
+      "completedDateTime": "2026-01-05T09:04:00.1234567Z",
+      "createdBy": {
+        "application": null,
+        "user": {
+          "displayName": "Alex Wilber",
+          "id": "00000000-0000-4000-8000-000000000011",
+          "userPrincipalName": "alex.wilber@contoso.example"
+        }
+      },
+      "createdDateTime": "2026-01-05T09:00:00.1234567Z",
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+      "indexedItemCount": 15,
+      "indexedItemsSize": 2148,
+      "mailboxCount": 2,
+      "percentProgress": 100,
+      "reportFileMetadata": [
+        {
+          "downloadUrl": "https://alpha.proxyservice.ediscovery.svc.cloud.microsoft/ediscovery/api/proxy/exportaedblobFileResult?downloadType=Report",
+          "fileName": "Reports-Orders_review-Orders_API_mentions-GenerateStatistics-2026-01-05_09-00-00.zip",
+          "size": 0
+        }
+      ],
+      "siteCount": 0,
+      "statisticsOptions": "includeQueryStats",
+      "status": "succeeded",
+      "unindexedItemCount": 0,
+      "unindexedItemsSize": 0
+    },
+    "running": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/operations/$entity",
+      "@odata.type": "#microsoft.graph.security.ediscoverySearchExportOperation",
+      "action": "exportResult",
+      "additionalOptions": "teamsAndYammerConversations,includeReport",
+      "cloudAttachmentVersion": "latest",
+      "completedDateTime": "0001-01-01T00:00:00Z",
+      "createdBy": {
+        "application": null,
+        "user": {
+          "displayName": "Alex Wilber",
+          "id": "00000000-0000-4000-8000-000000000011",
+          "userPrincipalName": "alex.wilber@contoso.example"
+        }
+      },
+      "createdDateTime": "2026-01-05T10:00:00.1234567Z",
+      "description": null,
+      "displayName": "orders export",
+      "documentVersion": "latest",
+      "exportCriteria": "searchHits",
+      "exportFileMetadata": [],
+      "exportFormat": "msg",
+      "exportLocation": "responsiveLocations",
+      "exportSingleItems": false,
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003",
+      "percentProgress": 0,
+      "status": "running"
+    },
+    "succeeded": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/operations/$entity",
+      "@odata.type": "#microsoft.graph.security.ediscoverySearchExportOperation",
+      "action": "exportResult",
+      "additionalOptions": "teamsAndYammerConversations,includeReport",
+      "cloudAttachmentVersion": "latest",
+      "completedDateTime": "2026-01-05T10:04:00.1234567Z",
+      "createdBy": {
+        "application": null,
+        "user": {
+          "displayName": "Alex Wilber",
+          "id": "00000000-0000-4000-8000-000000000011",
+          "userPrincipalName": "alex.wilber@contoso.example"
+        }
+      },
+      "createdDateTime": "2026-01-05T10:00:00.1234567Z",
+      "description": null,
+      "displayName": "orders export",
+      "documentVersion": "latest",
+      "exportCriteria": "searchHits",
+      "exportFileMetadata": [
+        {
+          "downloadUrl": "https://alpha.proxyservice.ediscovery.svc.cloud.microsoft/ediscovery/api/proxy/exportaedblobFileResult_reportpart",
+          "fileName": "Reports-orders_export.zip",
+          "size": 0
+        },
+        {
+          "downloadUrl": "https://alpha.proxyservice.ediscovery.svc.cloud.microsoft/ediscovery/api/proxy/exportaedblobFileResult_itemspart",
+          "fileName": "Items.1.001.orders_export.zip",
+          "size": 0
+        }
+      ],
+      "exportFormat": "msg",
+      "exportLocation": "responsiveLocations",
+      "exportSingleItems": false,
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003",
+      "percentProgress": 100,
+      "status": "succeeded"
+    }
+  },
+  "exchanges": [
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/searches/00000000-0000-4000-8000-000000000051",
+      "status": 200,
+      "body": "search"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/searches/00000000-0000-4000-8000-000000000051/custodianSources",
+      "status": 200,
+      "body": "custodianSources"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/searches/00000000-0000-4000-8000-000000000051/noncustodialSources",
+      "status": 200,
+      "body": "noncustodialSources"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/searches/00000000-0000-4000-8000-000000000051/additionalSources",
+      "status": 200,
+      "body": "additionalSources"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/operations",
+      "status": 200,
+      "body": "operations"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/searches/00000000-0000-4000-8000-000000000051/lastEstimateStatisticsOperation",
+      "status": 200,
+      "body": "lastEstimate"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/searches/00000000-0000-4000-8000-000000000051",
+      "status": 200,
+      "body": "search"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/searches/00000000-0000-4000-8000-000000000051/custodianSources",
+      "status": 200,
+      "body": "custodianSources"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/searches/00000000-0000-4000-8000-000000000051/noncustodialSources",
+      "status": 200,
+      "body": "noncustodialSources"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/searches/00000000-0000-4000-8000-000000000051/additionalSources",
+      "status": 200,
+      "body": "additionalSources"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/searches/00000000-0000-4000-8000-000000000051/lastEstimateStatisticsOperation",
+      "status": 200,
+      "body": "lastEstimate"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/operations",
+      "status": 200,
+      "body": "operations"
+    },
+    {
+      "method": "POST",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/searches/00000000-0000-4000-8000-000000000051/exportResult",
+      "request": {
+        "displayName": "orders export",
+        "exportCriteria": "searchHits",
+        "exportLocation": "responsiveLocations",
+        "additionalOptions": "teamsAndYammerConversations,includeReport",
+        "exportFormat": "msg"
+      },
+      "status": 202,
+      "headers": {
+        "location": "https://graph.microsoft.com/v1.0/security/cases/ediscoverycases('00000000-0000-4000-8000-000000000031')/operations('aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003')"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/operations/aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003",
+      "status": 200,
+      "body": "running",
+      "repeat": 2
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/operations/aaaaaaaaaaaaaaaaaaaaaaaaaaaa0003",
+      "status": 200,
+      "body": "succeeded"
+    },
+    {
+      "method": "GET",
+      "url": "https://alpha.proxyservice.ediscovery.svc.cloud.microsoft/ediscovery/api/proxy/exportaedblobFileResult_reportpart",
+      "status": 200,
+      "headers": {
+        "content-type": "application/octet-stream"
+      },
+      "zip": {
+        "Items_0_2026-01-05_09-00-00.csv": "Subject,Sender,Location\r\nhello,alex@contoso.example,alex@contoso.example\r\n",
+        "Locations-2026-01-05_09-00-00.csv": "DataSourceName,DataSourceType,Location,LocationId,LocationType,LocationSubType,Count,Size,Status,ErrorWarning,Query\r\nExchange,Mailbox,alex@contoso.example,id-1,Mailbox,PrimaryMailBox,12,2048,Succeeded,,q\r\nExchange,Mailbox,sam@contoso.example,id-2,Mailbox,PrimaryMailBox,3,100,Succeeded,,q\r\n",
+        "Summary-2026-01-05_09-00-00.csv": "Job ID,j,x\r\nLocationCount,2,Locations\r\n"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://alpha.proxyservice.ediscovery.svc.cloud.microsoft/ediscovery/api/proxy/exportaedblobFileResult_itemspart",
+      "status": 200,
+      "headers": {
+        "content-type": "application/octet-stream"
+      },
+      "zip": {
+        "Exchange/alex/hello.msg": "synthetic"
+      }
+    }
+  ]
+}

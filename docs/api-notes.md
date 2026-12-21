@@ -1216,8 +1216,14 @@ a OneDrive and a team site.
   (Observed)
 - The read back at once showed each source present, with `holdStatus` `notApplied`.
   (Observed)
-- Whether each source reaches `applied`, and whether a query hold on a site is accepted,
-  echoes its query and reaches `Success`, are Not checked yet.
+- Some days later all four sources read `holdStatus` `applied`, while the policy itself
+  read `status` `error`, with one entry in `errors`: a string holding JSON, whose
+  `ResultCode` is `PolicySyncTimeout`, last updated within minutes of the placement. The
+  hold list gave the same policy `status` `null` and an empty `errors`. `hold get` reports
+  such a hold as not effective. (Observed) Whether content is preserved in that state, and
+  whether the policy leaves it, are Not checked.
+- Whether a query hold on a site is accepted, echoes its query and reaches `Success` is
+  Not checked yet.
 
 ### PR 10.0 (partial): a review set, adds and their operations
 
@@ -1260,9 +1266,45 @@ otherwise):
   `Location` on Graph's origin with the path
   `/v1.0/security/cases/ediscoverycases('<case>')/operations('<op>')`, not under the
   `/v1.0/compliance/ediscovery/` path of Microsoft's documented example.
-- Not yet observed: the export operation's completion and fields (`outputName`,
-  `exportFileMetadata`, `reviewSet`), the files and their layout, and a list of the review
-  set's saved queries.
+- The export operation's completion, fields and files are in "PR 10.0: two exports of a
+  review set" below. A list of a review set's saved queries that holds any is not yet
+  observed.
+
+### PR 10.0: two exports of a review set
+
+In field use, one review set was exported twice through Graph, once with
+`exportStructure` `msg` and once with `pst`, both with `exportOptions`
+`originalFiles,fileInfo` (each point Observed unless labelled otherwise):
+
+- Both operations reached `succeeded` at 100%, read through the canonical operation route.
+- The record's `@odata.type` is `#microsoft.graph.security.ediscoveryExportOperation`,
+  with `action` `contentExport`. It has `outputName` as sent, `exportOptions` as
+  `originalFiles, fileInfo` (with a space after the comma), `exportStructure`,
+  `description` `null`, `createdBy` with the user's object id and `application` `null`,
+  and `exportFileMetadata`. It has no `reviewSet`.
+- The tool does not know that `@odata.type` (v0.10.0), so `download` finds no file on such
+  an operation, although `operation get --json` shows them. Read as an export operation, in a
+  private build, `download` fetched both report files, and each passed the length and zip
+  checks.
+- The files: one `Reports-<case>-<review set>-StartReviewSetExport-<outputName>-<date>.zip`
+  and `Items.1.001.<outputName>.zip` in both, and with `pst` also
+  `PSTs.001.<outputName>.zip`. Their download URLs have no query, as an export's do.
+- Each report zip holds one `Items_0_<date>.csv`, a Locations, a Settings and a Summary
+  file, each with a byte-order mark. The Summary has `Job ID`, `Case Name`,
+  `Review Set Name`, `Export Name` and an empty `Query`; it has no `Search Name`.
+- The items file has one row per file of the review set, attachments as rows of their
+  own: `File class` is `Email`, `Attachment` or `Conversation`, and `File ID`, `Parent ID`,
+  `Family ID` and `Target path` are filled where they apply. The two exports list the same
+  `File ID`s and differ only in `Location ID`, `Target path`, `Status` and `Error detail`.
+- With `msg`, every row, attachments included, has a `Target path` of its own below
+  `Exchange` or `SharePoint` in the items part, and the `Status` `Successful`.
+- With `pst`, the `Target path` of mail and conversations is in a `.pst` in the `PSTs.`
+  part, and that of files from SharePoint in the items part. An email's attachment has no `Target path`, the `Status`
+  `Skipped` and `Skipped email native attachment` in `Error detail`. The text suggests that
+  the attachment stays inside its email in the `.pst` (Assumption); until a `.pst` part has
+  been read, a count of failures must show these rows on their own.
+- Not checked: the content parts, which were not downloaded, and so whether each skipped
+  attachment is in its email.
 
 ### PR 10.1: review-set reads
 

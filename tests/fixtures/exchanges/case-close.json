@@ -1,0 +1,142 @@
+{
+  "bodies": {
+    "active": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases/$entity",
+      "closedBy": {
+        "application": {
+          "displayName": null,
+          "id": null
+        },
+        "user": {
+          "displayName": "",
+          "id": null
+        }
+      },
+      "closedDateTime": null,
+      "createdDateTime": "2026-01-05T09:00:00Z",
+      "description": "Requested by alex.wilber@contoso.example. Tenant-wide mailbox search with no custodians or holds. [created-by:purview-cli]",
+      "displayName": "Records research - Orders review 2026-01",
+      "externalId": "",
+      "id": "00000000-0000-4000-8000-000000000031",
+      "lastModifiedBy": {
+        "application": {
+          "displayName": null,
+          "id": null
+        },
+        "user": {
+          "displayName": "Alex Wilber",
+          "id": null
+        }
+      },
+      "lastModifiedDateTime": "2026-01-05T09:00:00Z",
+      "status": "active"
+    },
+    "closed": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases/$entity",
+      "closedBy": {
+        "application": {
+          "displayName": null,
+          "id": null
+        },
+        "user": {
+          "displayName": "Alex Wilber",
+          "id": null
+        }
+      },
+      "closedDateTime": "2026-01-06T09:00:00Z",
+      "createdDateTime": "2026-01-05T09:00:00Z",
+      "description": "Requested by alex.wilber@contoso.example. Tenant-wide mailbox search with no custodians or holds. [created-by:purview-cli]",
+      "displayName": "Records research - Orders review 2026-01",
+      "externalId": "",
+      "id": "00000000-0000-4000-8000-000000000031",
+      "lastModifiedBy": {
+        "application": {
+          "displayName": null,
+          "id": null
+        },
+        "user": {
+          "displayName": "Alex Wilber",
+          "id": null
+        }
+      },
+      "lastModifiedDateTime": "2026-01-05T09:00:00Z",
+      "status": "closed"
+    },
+    "custodians": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/custodians",
+      "@odata.count": 0,
+      "value": []
+    },
+    "noncustodialDataSources": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/noncustodialDataSources",
+      "@odata.count": 0,
+      "value": []
+    },
+    "legalHolds": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/legalHolds",
+      "@odata.count": 0,
+      "value": []
+    }
+  },
+  "exchanges": [
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031",
+      "status": 200,
+      "body": "active"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/custodians",
+      "status": 200,
+      "body": "custodians"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/noncustodialDataSources",
+      "status": 200,
+      "body": "noncustodialDataSources"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/legalHolds",
+      "status": 200,
+      "body": "legalHolds"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031",
+      "status": 200,
+      "body": "active"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/custodians",
+      "status": 200,
+      "body": "custodians"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/noncustodialDataSources",
+      "status": 200,
+      "body": "noncustodialDataSources"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/legalHolds",
+      "status": 200,
+      "body": "legalHolds"
+    },
+    {
+      "method": "POST",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/close",
+      "status": 204
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031",
+      "status": 200,
+      "body": "closed"
+    }
+  ]
+}

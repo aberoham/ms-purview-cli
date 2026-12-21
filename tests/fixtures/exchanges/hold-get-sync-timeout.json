@@ -1,0 +1,129 @@
+{
+  "bodies": {},
+  "exchanges": [
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/legalHolds",
+      "status": 200,
+      "body": {
+        "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/legalHolds",
+        "@odata.count": 1,
+        "value": [
+          {
+            "contentQuery": "",
+            "createdBy": {
+              "application": null,
+              "user": {
+                "displayName": null,
+                "id": "00000000-0000-4000-8000-000000000011"
+              }
+            },
+            "createdDateTime": "2026-01-05T09:00:00Z",
+            "description": "Orders review hold [created-by:purview-cli]",
+            "displayName": "Hold orders 2026-01-05 0900Z",
+            "errors": [],
+            "id": "00000000-0000-4000-8000-000000000061",
+            "isEnabled": true,
+            "lastModifiedBy": {
+              "application": null,
+              "user": {
+                "displayName": null,
+                "id": "00000000-0000-4000-8000-000000000011"
+              }
+            },
+            "lastModifiedDateTime": "2026-01-05T09:01:00Z",
+            "status": null
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/legalHolds/00000000-0000-4000-8000-000000000061",
+      "status": 200,
+      "body": {
+        "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/legalHolds/$entity",
+        "contentQuery": "",
+        "createdBy": {
+          "application": null,
+          "user": {
+            "displayName": null,
+            "id": "00000000-0000-4000-8000-000000000011"
+          }
+        },
+        "createdDateTime": "2026-01-05T09:00:00Z",
+        "description": "Orders review hold [created-by:purview-cli]",
+        "displayName": "Hold orders 2026-01-05 0900Z",
+        "errors": [
+          "{\"Endpoint\": \"Policy\", \"ResultCode\": \"PolicySyncTimeout\", \"ResultMessage\": \"It's taking longer than expected to deploy the policy.\"}"
+        ],
+        "id": "00000000-0000-4000-8000-000000000061",
+        "isEnabled": true,
+        "lastModifiedBy": {
+          "application": null,
+          "user": {
+            "displayName": null,
+            "id": "00000000-0000-4000-8000-000000000011"
+          }
+        },
+        "lastModifiedDateTime": "2026-01-05T09:01:00Z",
+        "status": "error"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/legalHolds/00000000-0000-4000-8000-000000000061/userSources",
+      "status": 200,
+      "body": {
+        "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/legalHolds('00000000-0000-4000-8000-000000000061')/userSources",
+        "value": [
+          {
+            "createdBy": {
+              "application": null,
+              "user": {
+                "displayName": "Alex Wilber",
+                "id": null
+              }
+            },
+            "createdDateTime": "2026-01-05T09:00:00Z",
+            "displayName": "Alex Wilber",
+            "email": "alex@contoso.example",
+            "holdStatus": "applied",
+            "id": "00000000-0000-4000-8000-000000000062",
+            "includedSources": "mailbox",
+            "siteWebUrl": null
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/legalHolds/00000000-0000-4000-8000-000000000061/siteSources",
+      "status": 200,
+      "body": {
+        "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/legalHolds('00000000-0000-4000-8000-000000000061')/siteSources",
+        "value": [
+          {
+            "createdBy": {
+              "application": null,
+              "user": {
+                "displayName": "Alex Wilber",
+                "id": null
+              }
+            },
+            "createdDateTime": "2026-01-05T09:00:00Z",
+            "displayName": "Orders",
+            "holdStatus": "applied",
+            "id": "00000000-0000-4000-8000-000000000063",
+            "site": {
+              "createdDateTime": "0001-01-01T00:00:00Z",
+              "displayName": null,
+              "id": "00000000-0000-4000-8000-000000000063",
+              "webUrl": "https://contoso.example/teams/orders"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -85,8 +85,9 @@ comments or pull request descriptions.
   addresses, globally unique identifiers (GUIDs) of the form
   `00000000-0000-4000-8000-0000000000NN`, and operation ids such as
   `aaaaaaaa…0001`.
-- Fixtures are written by hand from documented shapes. Recorded traces are
-  never copied into fixtures, even redacted.
+- Fixtures are written by hand from documented shapes, or from the key names
+  and types of a trace. Recorded traces are never copied into fixtures, even
+  redacted.
 - Review history, private API notes and prototypes live outside the
   published tree. `docs/reviews/` must not exist in the working tree.
 
@@ -1053,6 +1054,10 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `tests/items.rs` runs `parse items` the same way on zips it writes, with
   the 200,000-row timing test ignored by default; `tests/profiles.rs` runs
   `parse profile` the same way;
+  `tests/replays.rs` runs whole commands against the exchange sequences of
+  `tests/fixtures/exchanges/` through `tests/support/replay.rs`, which fails
+  on a request out of order, a body that differs or an exchange never
+  requested;
   `tests/graph.rs` drives `GraphClient`, and `Poller` over it, against
   wiremock with a fake token provider; `tests/writes.rs` runs a write
   command that exists only in the test through `execute_write_with`,
@@ -1439,6 +1444,12 @@ cases as arguments to run only those. `TEST_SCRIPT=<path>` runs the cases
 against a copy of the script, which is how to check that a test fails when
 the behaviour it covers is removed without editing the tracked file. For changes to the signing
 helper, run `python3 .github/scripts/test_macos_signing.py`.
+For changes to `tests/fixtures/exchanges/`, run
+`python3 tests/scripts/trace-shape.py <trace-dir>` against private traces,
+which prints types and the key names a public fixture has, never a value,
+and exits 1 when a flow's shape differs. Keep the output of `--show-keys`,
+which also names the keys no public fixture has, out of anything published. For changes to that script, run
+`python3 tests/scripts/test_trace_shape.py`.
 For changes to `src/msg/` or `export read`, run the cross-check against
 `extract-msg` on an export you may read, with `export read
 --include-copilot`, because the script expects a record for every `.msg`: `uv run

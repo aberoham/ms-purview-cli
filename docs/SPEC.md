@@ -8297,9 +8297,9 @@ open, and is settled before PR 10.3.
    `UnexpectedLocation`, which would end every run that waits with exit 1.
    Settled (maintainer, 15 December 2026): the weaker check, to be refined after field
    use. PR 10.0 found an add's `reviewSet` and `search` unreadable in every way tried
-   (Observed), and so unreadable through Graph v1.0 (Derived); an export's record has no `reviewSet` (Observed), and the same check applies to it.
-   Section 3.5 describes the check: the
-   operation the tool's own `Location` names, of the action sent, created by the
+   (Observed), and so unreadable through Graph v1.0 (Derived); an export's
+   record has no `reviewSet` (Observed), and the same check applies to it. Section 3.5
+   describes the check: the operation the tool's own `Location` names, of the action sent, created by the
    signed-in account no earlier than five minutes before the end of the recheck, with
    the options or `outputName` sent,
    and any relationship Graph does give equal to the one sent. An add's report file is

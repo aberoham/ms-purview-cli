@@ -1,6 +1,6 @@
 # purview
 
-**Drive Microsoft Purview eDiscovery (Premium) through Microsoft Graph v1.0 from a terminal. It creates and closes cases, creates tenant-wide searches (behind a guard against generic queries) and searches over named people, teams, OneDrives and SharePoint sites, runs estimates, item reports and exports after a plan you approve, downloads their files, and reads the zips on your computer: hit counts, failed locations, unique items and message bodies.**
+**Drive Microsoft Purview eDiscovery (Premium) through Microsoft Graph v1.0 from a terminal. It creates and closes cases, creates tenant-wide searches (behind a guard against generic queries) and searches over named people, teams, OneDrives and SharePoint sites, runs estimates, item reports and exports, places and releases holds on named sources, and creates, fills and exports review sets, each write sent only after a plan you approve. It downloads the resulting files and reads the zips on your computer: hit counts, failed locations, unique items and message bodies.**
 
 [![Latest release](https://img.shields.io/github/v/release/aberoham/ms-purview-cli)](https://github.com/aberoham/ms-purview-cli/releases)
 [![Continuous integration (CI)](https://img.shields.io/github/actions/workflow/status/aberoham/ms-purview-cli/ci.yml?branch=main&label=CI)](https://github.com/aberoham/ms-purview-cli/actions/workflows/ci.yml)

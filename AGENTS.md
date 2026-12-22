@@ -4,7 +4,8 @@
 
 This repository builds `purview`, a Rust command-line interface (CLI) that
 drives Microsoft Purview eDiscovery (Premium) through Microsoft Graph v1.0:
-cases, tenant-wide mailbox searches, estimates, item reports and exports,
+cases, tenant-wide mailbox searches and searches over named sources,
+estimates, item reports and exports, holds on named sources, review sets,
 downloads, and offline parsing of the resulting zips.
 
 `docs/SPEC.md` is the design and the phased plan. Each pull request

@@ -2,8 +2,8 @@
 //! (`docs/SPEC.md` section 4.3). Requests are built only from `ReadRoute`
 //! and `WriteRoute`; no other code names a Graph path.
 //!
-//! Every read route is a `GET`. `WriteRoute` lists the thirteen writes the
-//! tool can send, in `WriteRoute::all()`: twelve `POST`s and the release of a
+//! Every read route is a `GET`. `WriteRoute` lists the fourteen writes the
+//! tool can send, in `WriteRoute::all()`: thirteen `POST`s and the release of a
 //! hold policy, whose method `WriteMethod::Delete` names. No other method exists
 //! in the crate, and `tests/write_allow_list.rs` scans the source tree to
 //! keep it so. Adding a write needs a reviewed design, a change to that test
@@ -13,8 +13,8 @@
 //! `AddHoldSiteSource` places a hold on mailboxes and sites, and `ReleaseHold` deletes one hold policy (`docs/SPEC.md`
 //! section 6.10). No route changes a hold's query or description, or
 //! removes a single source. `CreateReviewSet` makes a review set and
-//! `AddToReviewSet` copies a search's results into one; no route updates,
-//! exports or deletes a review set.
+//! `AddToReviewSet` copies a search's results into one and
+//! `ExportReviewSet` exports one; no route updates or deletes a review set.
 
 use std::fmt;
 
@@ -432,6 +432,11 @@ pub enum WriteRoute {
     /// operation in `Location`). Built only by
     /// `WritePlan::add_to_review_set`.
     AddToReviewSet(CaseId, ReviewSetId),
+    /// `POST …/{case}/reviewSets/{set}/export`: the review set's items
+    /// collected into export packages (Observed, PR 10.0: HTTP 202, the
+    /// operation in `Location`). Built only by
+    /// `WritePlan::export_review_set`.
+    ExportReviewSet(CaseId, ReviewSetId),
 }
 
 impl WriteRoute {
@@ -451,6 +456,7 @@ impl WriteRoute {
             Self::ReleaseHold(CaseId::NIL, HoldId::nil()),
             Self::CreateReviewSet(CaseId::NIL),
             Self::AddToReviewSet(CaseId::NIL, ReviewSetId::nil()),
+            Self::ExportReviewSet(CaseId::NIL, ReviewSetId::nil()),
         ]
     }
 
@@ -484,7 +490,10 @@ impl WriteRoute {
     /// Whether the route writes to a review set, which only the typed
     /// constructors of `WritePlan` may build a plan for.
     pub fn is_review_set(&self) -> bool {
-        matches!(self, Self::CreateReviewSet(_) | Self::AddToReviewSet(..))
+        matches!(
+            self,
+            Self::CreateReviewSet(_) | Self::AddToReviewSet(..) | Self::ExportReviewSet(..)
+        )
     }
 
     /// Whether the request carries a body. Closing a case takes none
@@ -508,7 +517,8 @@ impl WriteRoute {
             | Self::AddHoldUserSource(..)
             | Self::AddHoldSiteSource(..)
             | Self::CreateReviewSet(_)
-            | Self::AddToReviewSet(..) => WriteMethod::Post,
+            | Self::AddToReviewSet(..)
+            | Self::ExportReviewSet(..) => WriteMethod::Post,
             Self::ReleaseHold(..) => WriteMethod::Delete,
         }
     }
@@ -544,6 +554,9 @@ impl WriteRoute {
             Self::AddToReviewSet(..) => {
                 "/security/cases/ediscoveryCases/{case}/reviewSets/{set}/addToReviewSet"
             }
+            Self::ExportReviewSet(..) => {
+                "/security/cases/ediscoveryCases/{case}/reviewSets/{set}/export"
+            }
         }
     }
 
@@ -563,7 +576,9 @@ impl WriteRoute {
             Self::AddHoldUserSource(case, hold)
             | Self::AddHoldSiteSource(case, hold)
             | Self::ReleaseHold(case, hold) => (Some(case), None, Some(hold.as_str())),
-            Self::AddToReviewSet(case, set) => (Some(case), None, Some(set.as_str())),
+            Self::AddToReviewSet(case, set) | Self::ExportReviewSet(case, set) => {
+                (Some(case), None, Some(set.as_str()))
+            }
         };
         self.template()
             .trim_start_matches('/')
@@ -762,7 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn the_write_routes_are_exactly_the_twelve_posts_and_the_release() {
+    fn the_write_routes_are_exactly_the_thirteen_posts_and_the_release() {
         // The release's method, built from pieces: the word may appear in
         // this file's production code only (`tests/write_allow_list.rs`).
         let release = ["DEL", "ETE"].concat();
@@ -810,6 +825,10 @@ mod tests {
                     "POST",
                     "/security/cases/ediscoveryCases/{case}/reviewSets/{set}/addToReviewSet"
                 ),
+                (
+                    "POST",
+                    "/security/cases/ediscoveryCases/{case}/reviewSets/{set}/export"
+                ),
             ]
         );
         let holds: Vec<bool> = WriteRoute::all().iter().map(WriteRoute::is_hold).collect();
@@ -817,7 +836,7 @@ mod tests {
             holds,
             [
                 false, false, false, false, false, false, false, true, true, true, true, false,
-                false
+                false, false
             ]
         );
         let review_sets: Vec<bool> = WriteRoute::all()
@@ -828,7 +847,7 @@ mod tests {
             review_sets,
             [
                 false, false, false, false, false, false, false, false, false, false, false, true,
-                true
+                true, true
             ]
         );
         let objects: Vec<bool> = WriteRoute::all()
@@ -837,7 +856,10 @@ mod tests {
             .collect();
         assert_eq!(
             objects,
-            [true, false, true, false, false, false, true, true, true, true, false, true, false]
+            [
+                true, false, true, false, false, false, true, true, true, true, false, true, false,
+                false
+            ]
         );
         let bodies: Vec<bool> = WriteRoute::all()
             .iter()
@@ -845,7 +867,10 @@ mod tests {
             .collect();
         assert_eq!(
             bodies,
-            [true, false, true, true, true, true, true, true, true, true, false, true, true]
+            [
+                true, false, true, true, true, true, true, true, true, true, false, true, true,
+                true
+            ]
         );
     }
 
@@ -884,6 +909,7 @@ mod tests {
                 WriteRoute::ReleaseHold(..) => 10,
                 WriteRoute::CreateReviewSet(_) => 11,
                 WriteRoute::AddToReviewSet(..) => 12,
+                WriteRoute::ExportReviewSet(..) => 13,
             }
         }
         let all = WriteRoute::all();
@@ -952,7 +978,7 @@ mod tests {
         let set = ReviewSetId::parse("00000000-0000-4000-8000-000000000061").unwrap();
         let url = build_url(
             &base(),
-            &WriteRoute::AddToReviewSet(case, set).segments(),
+            &WriteRoute::AddToReviewSet(case, set.clone()).segments(),
             &Query::new(),
         )
         .unwrap();
@@ -961,6 +987,19 @@ mod tests {
             format!(
                 "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/{CASE}/reviewSets/\
                  00000000-0000-4000-8000-000000000061/addToReviewSet"
+            )
+        );
+        let url = build_url(
+            &base(),
+            &WriteRoute::ExportReviewSet(case, set).segments(),
+            &Query::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            format!(
+                "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/{CASE}/reviewSets/\
+                 00000000-0000-4000-8000-000000000061/export"
             )
         );
         let url = build_url(

@@ -52,9 +52,9 @@ pub const ADD_ACTIONS: [&str; 1] = [ADD_ACTION];
 pub const NAME_MAX: usize = 64;
 /// How far before the end of the recheck an add's operation may have been
 /// created, for clock differences: the window `started_since` uses.
-const CLOCK_SKEW: chrono::Duration = chrono::Duration::minutes(5);
+pub(crate) const CLOCK_SKEW: chrono::Duration = chrono::Duration::minutes(5);
 /// Candidates reconciliation reads one by one for their options.
-const RESOLVE_AT_MOST: usize = 10;
+pub(crate) const RESOLVE_AT_MOST: usize = 10;
 
 /// The fixed note on an add's candidates and verified result.
 const UNREAD_NOTE: &str = "Graph does not show which review set and search an add used: its \
@@ -73,7 +73,7 @@ fn typed_name(set: &ReviewSetId, name: Option<&str>) -> String {
 /// A missing key or a value of another type cannot be pinned for the check
 /// after approval, so it refuses with `ReviewSetPrecheckFailed`, as
 /// `hold release` refuses an unreadable policy name.
-fn readable_name(set: &ReviewSetId, record: &ReviewSetRecord) -> Result<Option<String>> {
+pub(crate) fn readable_name(set: &ReviewSetId, record: &ReviewSetRecord) -> Result<Option<String>> {
     match record.raw.get("displayName") {
         Some(Value::Null) => Ok(None),
         Some(Value::String(name)) => Ok(Some(name.clone())),
@@ -468,7 +468,7 @@ pub(crate) fn related(raw: &Value, key: &str, parse: fn(&str) -> Option<String>)
     }
 }
 
-fn set_id(text: &str) -> Option<String> {
+pub(crate) fn set_id(text: &str) -> Option<String> {
     ReviewSetId::parse(text).map(|id| id.to_string())
 }
 
@@ -478,7 +478,7 @@ fn search_id(text: &str) -> Option<String> {
 
 /// Whether `found` names `sent`: a GUID compared ignoring case, as a case
 /// id is, any other id exactly.
-fn same_id(found: &str, sent: &str) -> bool {
+pub(crate) fn same_id(found: &str, sent: &str) -> bool {
     match (uuid::Uuid::parse_str(found), uuid::Uuid::parse_str(sent)) {
         (Ok(found), Ok(sent)) => found == sent,
         _ => found == sent,
@@ -671,11 +671,11 @@ struct First {
 /// refuses one without an object id, and the account file must match it;
 /// this keeps the add safe if that ever changes. The message names no
 /// value.
-fn require_object_id(account: &AccountRecord) -> Result<()> {
+pub(crate) fn require_object_id(account: &AccountRecord) -> Result<()> {
     if account.oid.trim().is_empty() {
         return Err(PurviewError::message(
-            "the signed-in account records no object id, which the check of an add's operation \
-             needs; nothing was sent. Sign in again with 'purview auth login'",
+            "the signed-in account records no object id, which the check of the operation after \
+             the request needs; nothing was sent. Sign in again with 'purview auth login'",
         ));
     }
     Ok(())
@@ -1314,6 +1314,7 @@ impl WriteCommand for ReviewSetAdd {
             action: ADD_ACTION,
             evidence_of: None,
             add: Some(check.clone()),
+            set_export: None,
             export_echo: None,
             list_hint: "",
             no_wait: self.flags.no_wait,

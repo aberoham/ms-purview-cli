@@ -1598,6 +1598,7 @@ impl WriteCommand for Report {
             },
             evidence_of: Some(EvidenceOf::Report),
             add: None,
+            set_export: None,
             export_echo: self.unindexed().then(|| {
                 let options = self.export_options();
                 ExportEcho {

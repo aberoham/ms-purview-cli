@@ -219,12 +219,12 @@ Examples:
     Hold(HoldArgs),
     #[command(
         name = "review-set",
-        about = "List, show, create and add to the review sets in a case",
+        about = "List, show, create, add to and export the review sets in a case",
         long_about = "\
 List and show the review sets in a case and their saved queries, create an \
-empty review set, and copy a search's results into one. 'list' and 'get' only \
-read; 'create' and 'add' change Purview after an approved plan. Nothing here \
-exports a review set, removes items from one or deletes one.",
+empty review set, copy a search's results into one, and export one. 'list' \
+and 'get' only read; 'create', 'add' and 'export' change Purview after an \
+approved plan. Nothing here removes items from a review set or deletes one.",
         after_help = "\
 Examples:
   purview review-set list <case>
@@ -1817,6 +1817,123 @@ Examples:
   purview review-set add <case> --review-set-id <id> <search> --teams-context --yes --json"
     )]
     Add(ReviewSetAddArgs),
+    #[command(
+        about = "Export what a review set holds, downloading its report files only",
+        long_about = "\
+Export a review set, named by --review-set-id only, under the output name \
+--name. The case must be active. naming.marker in config.json is added to \
+the description. The export collects the original files (exportOptions \
+originalFiles) in the structure --format gives: msg (the default) or pst. \
+An add to a review set in the case that is not yet finished refuses the \
+plan (ReviewSetFilling), since what the set holds may still be changing; \
+Graph does not show which review set an unfinished add uses, so any one \
+counts, and --allow-concurrent does not override it. Another export of a \
+review set that is not yet finished refuses the plan (ConcurrentOperation) \
+unless --allow-concurrent. --after-running waits for both. Graph gives no \
+count of a review set's items, so the plan lists the case's finished adds \
+for you to judge by. This command changes Purview: it shows a plan and \
+sends it only when approved, by --yes or by answering y at a terminal; \
+--dry-run shows the plan and sends nothing. After approval the case, the \
+review set and the case's operations are read again, and a change refuses \
+(ReviewSetChanged, ReviewSetFilling, ConcurrentOperation). The export is \
+then polled to its end. The tool checks the operation its own request's \
+Location header names: its action, its output name, its creator (the \
+signed-in account), its creation time and the review set when Graph gives \
+one; anything else exits 1 (UnexpectedLocation) with nothing downloaded. \
+Graph's own message about the request is not shown, since it can quote the \
+output name or description sent. The result says relationships: unread when \
+Graph gave no review set to compare. Only the export's report files \
+(Reports-*) are downloaded, into the data directory (or --out), and not \
+read: collection stays unchecked. When the export has content parts \
+(Items.* and PSTs.*), they are not downloaded and the command exits 4 with \
+ItemsNotDownloaded and the 'purview download' command that fetches them. A \
+stopped export resumes with 'operation get --wait --check'.",
+        after_help = "\
+Examples:
+  purview review-set export <case> --review-set-id <id> --name \"orders set export\" --dry-run
+  purview review-set export <case> --review-set-id <id> --name \"orders set export\" --yes --json"
+    )]
+    Export(ReviewSetExportArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+struct ReviewSetExportArgs {
+    #[arg(value_name = "CASE", help = CASE_HELP)]
+    case: String,
+    #[arg(
+        long = "review-set-id",
+        value_name = "ID",
+        help = "The review set's id; matches ids only, never a name"
+    )]
+    review_set_id: String,
+    #[arg(
+        long,
+        value_name = "OUTPUT",
+        help = "The export's output name, which names its files"
+    )]
+    name: String,
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help = "The export's description; naming.marker is added to it"
+    )]
+    description: Option<String>,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "FORMAT",
+        default_value_t = FormatArg::Msg,
+        help = "msg (the default) for one file per item, or pst for mail and Teams messages in \
+.pst files"
+    )]
+    format: FormatArg,
+    #[arg(
+        long,
+        help = "Run even though another export of a review set in the case is not yet finished \
+and may be a duplicate; an unfinished add still refuses"
+    )]
+    allow_concurrent: bool,
+    #[arg(
+        long,
+        conflicts_with_all = ["allow_concurrent", "no_wait"],
+        help = "Wait for the case's unfinished exports of and adds to review sets to finish, then \
+plan and ask as usual"
+    )]
+    after_running: bool,
+    #[arg(
+        long,
+        help = "Submit the export and stop, printing the commands that carry on"
+    )]
+    no_wait: bool,
+    #[arg(
+        long,
+        help = "Wait for the export, but do not download its report files"
+    )]
+    no_download: bool,
+    #[arg(
+        long,
+        value_name = "DUR",
+        conflicts_with = "no_wait",
+        help = "How long to wait for the export, such as 30m or 2h (default 2h, at most 24h)"
+    )]
+    wait_timeout: Option<String>,
+    #[arg(
+        long,
+        value_name = "DUR",
+        conflicts_with = "no_wait",
+        help = "A fixed interval between reads, at least 5s (default: 10s, then 30s after 2 \
+minutes, then 60s after 10)"
+    )]
+    poll_interval: Option<String>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        conflicts_with_all = ["no_download", "no_wait"],
+        help = "Write the export's report files here instead of the data directory"
+    )]
+    out: Option<String>,
+    #[command(flatten)]
+    digest: DigestArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -3854,6 +3971,42 @@ async fn run(
             );
             write_command(env, output, globals, &mut command).await
         }
+        Command::ReviewSet(ReviewSetArgs {
+            command: ReviewSetCommand::Export(args),
+        }) => {
+            let ReviewSetKey::Id(set) = ReviewSetKey::id(&args.review_set_id)? else {
+                return Err(PurviewError::message("--review-set-id takes an id"));
+            };
+            let name = commands::sent_text("--name", &args.name)?;
+            let description = args
+                .description
+                .map(|text| commands::sent_text("--description", &text))
+                .transpose()?;
+            let mut command = commands::review_set_export::ReviewSetExport::new(
+                commands::review_set_export::ExportFlags {
+                    case: CaseKey::parse(&args.case)?,
+                    set,
+                    name,
+                    description,
+                    format: args.format.into(),
+                    expect_digest: args.digest.checked()?,
+                    allow_concurrent: args.allow_concurrent,
+                    after_running: args.after_running,
+                    no_wait: args.no_wait,
+                    no_download: args.no_download,
+                    timing: poll::timing(
+                        args.wait_timeout.as_deref(),
+                        args.poll_interval.as_deref(),
+                        poll::DEFAULT_WAIT_TIMEOUT,
+                    )?,
+                    out: args
+                        .out
+                        .map(|out| not_blank("--out", out).map(PathBuf::from))
+                        .transpose()?,
+                },
+            );
+            write_command(env, output, globals, &mut command).await
+        }
         Command::ReviewSet(set) => {
             read_command(env, output, globals, ReadCommand::review_set(set.command)?).await
         }
@@ -4796,9 +4949,11 @@ impl ReadCommand {
                 };
                 Self::ReviewSetGet(case, key)
             }
-            ReviewSetCommand::Create(_) | ReviewSetCommand::Add(_) => {
+            ReviewSetCommand::Create(_)
+            | ReviewSetCommand::Add(_)
+            | ReviewSetCommand::Export(_) => {
                 return Err(PurviewError::message(
-                    "review-set create and review-set add are writes",
+                    "review-set create, review-set add and review-set export are writes",
                 ))
             }
         })
@@ -5358,11 +5513,13 @@ async fn run_write(
             // that repeated a hold's name did (Observed, PR 8.0d).
             let release = matches!(write.route(), crate::routes::WriteRoute::ReleaseHold(..));
             // Graph's text about a review set's create can quote the name or
-            // description sent, and about an add the review set's or the
-            // search's name (`docs/SPEC.md` section 3.5).
+            // description sent, about an add the review set's or the
+            // search's name, and about an export its output name or
+            // description (`docs/SPEC.md` section 3.5).
             let review_set = match write.route() {
                 crate::routes::WriteRoute::CreateReviewSet(_) => Some(Withheld::ReviewSet),
                 crate::routes::WriteRoute::AddToReviewSet(..) => Some(Withheld::ReviewSetAdd),
+                crate::routes::WriteRoute::ExportReviewSet(..) => Some(Withheld::ReviewSetExport),
                 _ => None,
             };
             let (first, mut pending) = write.split_series();
@@ -5528,6 +5685,8 @@ enum Withheld {
     ReviewSet,
     /// An add to a review set: the review set's or the search's name.
     ReviewSetAdd,
+    /// An export of a review set: its output name or description.
+    ReviewSetExport,
 }
 
 impl Withheld {
@@ -5540,6 +5699,20 @@ impl Withheld {
                 "an add to a review set",
                 "the review set's or the search's name",
             ),
+            Self::ReviewSetExport => (
+                "an export of a review set",
+                "the output name or description sent",
+            ),
+        }
+    }
+
+    /// What an unclear outcome leaves unknown.
+    fn unknown(self) -> &'static str {
+        match self {
+            Self::ReviewSetExport => {
+                "the export request was sent, but whether Graph started the export is not known"
+            }
+            _ => "the request was sent, but whether Graph applied it is not known",
         }
     }
 }
@@ -5561,8 +5734,8 @@ fn without_graph_text(error: PurviewError, withheld: Withheld) -> PurviewError {
             candidates, notes, ..
         } => PurviewError::WriteOutcomeUnknown {
             reason: format!(
-                "the request was sent, but whether Graph applied it is not known (Graph's \
-                 message is not shown, because it can quote {quoted})"
+                "{} (Graph's message is not shown, because it can quote {quoted})",
+                withheld.unknown()
             ),
             candidates,
             notes,

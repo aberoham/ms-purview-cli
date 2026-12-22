@@ -132,6 +132,20 @@
 .Op Fl -out Ar DIR
 .Ar CASE Ar SEARCH
 .Nm
+.Cm review-set export
+.Fl -review-set-id Ar ID
+.Fl -name Ar OUTPUT
+.Op Fl -description Ar TEXT
+.Op Fl -format Cm msg | pst
+.Op Fl -allow-concurrent | Fl -after-running
+.Op Fl -no-wait
+.Op Fl -no-download
+.Op Fl -wait-timeout Ar DUR
+.Op Fl -poll-interval Ar DUR
+.Op Fl -out Ar DIR
+.Op Fl -expect-digest Ar SHA256
+.Ar CASE
+.Nm
 .Cm search create
 .Fl -name Ar NAME
 .Op Fl -term Ar TEXT
@@ -424,7 +438,7 @@ one HTTP POST to Microsoft Graph
 or, for
 .Cm hold release ,
 one request that deletes one hold policy
-.Pq Cm case create , case close , search create , search source add , hold create , hold source add , hold release , review-set create , review-set add , estimate , report , export create .
+.Pq Cm case create , case close , search create , search source add , hold create , hold source add , hold release , review-set create , review-set add , review-set export , estimate , report , export create .
 .El
 .Pp
 .Nm
@@ -1609,6 +1623,108 @@ Start despite an unfinished add, or wait for it first.
 .It Fl -no-wait , Fl -no-download , Fl -wait-timeout Ar DUR , Fl -poll-interval Ar DUR , Fl -out Ar DIR
 As for
 .Cm report .
+.It Fl -expect-digest Ar SHA256
+Send only if the plan's digest is this one.
+.El
+.It Cm review-set export Fl -review-set-id Ar ID Fl -name Ar OUTPUT Ar CASE
+Export what a review set of an active case holds when the export runs,
+with the original files
+.Pq Li exportOptions: originalFiles ,
+under the output name
+.Ar OUTPUT .
+.Li naming.marker
+is added to the description.
+An add to a review set in the case that has not finished blocks the plan
+.Pq Li ReviewSetFilling ,
+because what the review set holds may still be changing; Graph does not say
+which review set an unfinished add uses, so any one counts, and
+.Fl -allow-concurrent
+does not override it.
+Another export of a review set that has not finished blocks the plan
+.Pq Li ConcurrentOperation
+unless
+.Fl -allow-concurrent .
+Graph gives no count of a review set's items, so the plan lists the case's
+finished adds by id, status and date.
+Approval is
+.Fl -yes
+or
+.Li y
+at a terminal.
+After approval the case, the review set
+.Pq Li ReviewSetChanged
+and the case's operations are read again.
+.Pp
+The operation named by the request's
+.Li Location
+header is checked before anything is downloaded: its action and detail, its
+output name, its creator (the signed-in account's object id), a creation time
+no earlier than five minutes before the checks after approval ended, and the
+review set when Graph gives one.
+Any other operation fails with
+.Li UnexpectedLocation .
+Graph's message about the request is never shown, because it can quote the
+output name or description sent.
+The result gives
+.Li verified ,
+.Li relationships
+.Po
+.Li unread
+when Graph gave no review set to compare
+.Pc ,
+.Li sent
+(the review set id, the output name and the options), and
+.Li collection: unchecked :
+the export's report files
+.Pq Li Reports-*
+are downloaded and not read.
+Its content parts
+.Pq Li Items.*
+and
+.Li PSTs.*
+are never downloaded: when the export lists one, it is shown as
+.Li notDownloaded
+and the command exits 4 with
+.Li ItemsNotDownloaded
+and the
+.Cm download
+command that fetches it.
+A run stopped by
+.Fl -no-wait ,
+the deadline or Ctrl-C adds
+.Li sent
+and
+.Li earliestCreatedDateTime
+and resumes with
+.Cm operation get .
+.Bl -tag -width Ds
+.It Fl -review-set-id Ar ID
+The review set's id; never a name.
+.It Fl -name Ar OUTPUT
+The export's output name, sent as
+.Li outputName ;
+its files are named after it.
+.It Fl -description Ar TEXT
+The export's description;
+.Li naming.marker
+is added to it.
+.It Fl -format Cm msg | pst
+Sent as
+.Li exportStructure :
+.Cm msg
+.Pq the default
+for one file per item, or
+.Cm pst
+for mail and Teams messages in
+.Li .pst
+files.
+.It Fl -allow-concurrent , Fl -after-running
+Start despite another unfinished export of a review set, or wait first for
+the case's unfinished exports of and adds to review sets.
+.It Fl -no-wait , Fl -no-download , Fl -wait-timeout Ar DUR , Fl -poll-interval Ar DUR , Fl -out Ar DIR
+As for
+.Cm report ;
+only the report files are downloaded.
 .It Fl -expect-digest Ar SHA256
 Send only if the plan's digest is this one.
 .El
@@ -3882,7 +3998,7 @@ and
 .Cm export create
 share the concurrency, wait, and download options below.
 Every write command
-.Pq Cm case create , case close , search create , search source add , hold create , hold source add , hold release , review-set create , review-set add , estimate , report , No and Cm export create
+.Pq Cm case create , case close , search create , search source add , hold create , hold source add , hold release , review-set create , review-set add , review-set export , estimate , report , No and Cm export create
 takes
 .Fl -expect-digest .
 .Bl -tag -width Ds
@@ -4072,6 +4188,7 @@ Twelve commands modify Microsoft Purview:
 .Cm hold release ,
 .Cm review-set create ,
 .Cm review-set add ,
+.Cm review-set export ,
 .Cm estimate ,
 .Cm report ,
 and
@@ -4165,7 +4282,8 @@ prints the plan with a warning and exits 0.
 .It
 For
 .Cm case close , search source add , hold create , hold source add ,
-.Cm hold release , review-set create , review-set add , estimate , report ,
+.Cm hold release , review-set create , review-set add , review-set export ,
+.Cm estimate , report ,
 and
 .Cm export create ,
 key preflight checks run again after approval and before sending; changes
@@ -4873,6 +4991,12 @@ with
 .Fl -format Cm pst
 when the run downloads and the export lists any part beyond the report.
 .It
+.Cm review-set export :
+the operation did not succeed, a report file was not downloadable, or
+.Li ItemsNotDownloaded
+when the run downloads and the export lists any part beyond its report
+files.
+.It
 .Cm export index :
 with
 .Fl -report ,
@@ -5472,9 +5596,22 @@ without
 add
 .Fl -resolve .
 .It Li ReviewSetChanged
-.Cm review-set add :
+.Cm review-set add
+or
+.Cm review-set export :
 the review set was renamed or is no longer listed after the plan was shown.
 Nothing was sent; rerun the command to inspect a fresh plan.
+.It Li ReviewSetFilling
+.Cm review-set export :
+an add to the review set, or to one Graph does not name, has not finished, so
+what the review set holds may still be changing.
+Nothing was sent.
+Wait for the add with
+.Cm operation get Fl -wait ,
+or pass
+.Fl -after-running ;
+.Fl -allow-concurrent
+does not override it.
 .It Li ReviewSetNameInUse
 .Cm review-set create :
 a review set in the case already has the name.
@@ -5490,9 +5627,10 @@ Check
 .Cm review-set list .
 .It Li ReviewSetPrecheckFailed
 .Cm review-set get ,
-.Cm review-set create
-or
+.Cm review-set create ,
 .Cm review-set add
+or
+.Cm review-set export
 could not find the review set with certainty: the case's review-set list
 stopped before its last page, or holds an entry that is not an object, has no
 usable id, or
@@ -5795,10 +5933,11 @@ place holds on named sources only
 .Pq people's mailboxes and OneDrives, teams' group mailboxes, sites ,
 .Cm hold release
 releases one named hold policy,
-.Cm review-set create
-and
+.Cm review-set create ,
 .Cm review-set add
-create a review set and add a search's results to one, and
+and
+.Cm review-set export
+create a review set, add a search's results to one and export one, and
 .Cm hold list ,
 .Cm hold get ,
 .Cm review-set list

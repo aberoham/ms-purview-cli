@@ -35,7 +35,9 @@ use crate::env::Input;
 use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, WriteResponse};
 use crate::kql::GuardConfig;
-use crate::model::requests::{AddToReviewSet, CreateHold, CreateReviewSet, HoldSource};
+use crate::model::requests::{
+    AddToReviewSet, CreateHold, CreateReviewSet, ExportReviewSet, HoldSource,
+};
 use crate::naming::Naming;
 use crate::output::{sanitize, sanitize_multiline};
 use crate::redact::Redactor;
@@ -140,6 +142,9 @@ pub enum Blocked {
     /// `volume.max_export_size`, without `--allow-large`
     /// (`VolumeUnchecked`).
     VolumeUnchecked(String),
+    /// An add to the review set, or one whose review set cannot be read,
+    /// is not yet finished (`ReviewSetFilling`); no flag overrides it.
+    Filling(String),
 }
 
 impl Blocked {
@@ -148,6 +153,7 @@ impl Blocked {
             Self::Concurrent(message) => PurviewError::ConcurrentOperation(message.clone()),
             Self::TooLarge(message) => PurviewError::TooLarge(message.clone()),
             Self::VolumeUnchecked(message) => PurviewError::VolumeUnchecked(message.clone()),
+            Self::Filling(message) => PurviewError::ReviewSetFilling(message.clone()),
         }
     }
 }
@@ -205,7 +211,8 @@ impl WritePlan {
     /// (`WriteRoute::takes_body`) is given `null` and sends no bytes. A
     /// hold route is refused: only `create_hold` and `add_hold_source`
     /// build one, from a typed request; so is a review-set route, which
-    /// only `create_review_set` and `add_to_review_set` build.
+    /// only `create_review_set`, `add_to_review_set` and `export_review_set`
+    /// build.
     pub fn new(input: PlanInput) -> Result<Self> {
         if input.route.is_hold() {
             return Err(PurviewError::message(
@@ -373,6 +380,25 @@ impl WritePlan {
     ) -> Result<Self> {
         let mut input = text.input(
             WriteRoute::AddToReviewSet(case, set),
+            serde_json::to_value(request)?,
+        );
+        input.blocked = blocked;
+        Self::build(input)
+    }
+
+    /// The plan of exporting a review set (`review-set export`,
+    /// `docs/SPEC.md` section 3.5): one `POST …/reviewSets/{set}/export`.
+    /// `blocked` is the refusal of the unfinished-add check or the
+    /// duplicate check, which a dry run shows.
+    pub fn export_review_set(
+        text: PlanText,
+        case: CaseId,
+        set: ReviewSetId,
+        request: &ExportReviewSet<'_>,
+        blocked: Option<Blocked>,
+    ) -> Result<Self> {
+        let mut input = text.input(
+            WriteRoute::ExportReviewSet(case, set),
             serde_json::to_value(request)?,
         );
         input.blocked = blocked;
@@ -1600,6 +1626,7 @@ mod tests {
         for route in [
             WriteRoute::CreateReviewSet(case),
             WriteRoute::AddToReviewSet(case, ReviewSetId::nil()),
+            WriteRoute::ExportReviewSet(case, ReviewSetId::nil()),
         ] {
             let refused = WritePlan::new(PlanInput {
                 command: "review-set create",
@@ -1666,6 +1693,40 @@ mod tests {
             })
         );
         assert!(added.blocked().is_some());
+        let exported = WritePlan::export_review_set(
+            text(),
+            case,
+            ReviewSetId::parse("00000000-0000-4000-8000-000000000061").unwrap(),
+            &crate::model::requests::ExportReviewSet {
+                output_name: "orders",
+                description: "d",
+                export_options: crate::model::requests::OriginalFiles,
+                export_structure: crate::model::requests::ExportFormat::Pst,
+            },
+            Some(Blocked::Filling("f".into())),
+        )
+        .unwrap();
+        let value = exported.to_value();
+        assert_eq!(
+            value["path"],
+            format!(
+                "/security/cases/ediscoveryCases/{HOLD_CASE}/reviewSets/\
+                 00000000-0000-4000-8000-000000000061/export"
+            )
+        );
+        assert_eq!(
+            value["body"],
+            json!({
+                "outputName": "orders",
+                "description": "d",
+                "exportOptions": "originalFiles",
+                "exportStructure": "pst",
+            })
+        );
+        assert!(matches!(
+            exported.blocked().map(Blocked::error),
+            Some(PurviewError::ReviewSetFilling(_))
+        ));
     }
 
     #[test]

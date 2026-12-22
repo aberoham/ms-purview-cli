@@ -546,7 +546,8 @@ async fn check_collection(
     let collects = matches!(
         record.action(Source::Single),
         Action::Estimate | Action::ExportReport | Action::ExportResult
-    ) || super::review_set_write::is_add(record);
+    ) || super::review_set_write::is_add(record)
+        || super::review_set_export::is_set_export(record);
     if !collects {
         return Ok(Some(Checked::UNCHECKED));
     }
@@ -667,7 +668,11 @@ async fn check_collection(
         let _ = writeln!(
             session.env.stderr,
             "warning: collection unchecked: {}",
-            super::action::ADD_FILES_UNREAD
+            if super::review_set_export::is_set_export(record) {
+                super::action::SET_EXPORT_FILES_UNREAD
+            } else {
+                super::action::ADD_FILES_UNREAD
+            }
         );
         return Ok(Some(Checked::UNCHECKED));
     };
@@ -842,10 +847,16 @@ fn show(
     let action = record.action(Source::Single);
     let add = super::review_set_write::is_add(record)
         && matches!(record.detail(), Some(OperationDetail::AddToReviewSet(_)));
+    let set_export = super::review_set_export::is_set_export(record)
+        && matches!(record.detail(), Some(OperationDetail::ReviewSetExport(_)));
     let collects = matches!(
         action,
         Action::Estimate | Action::ExportReport | Action::ExportResult
-    ) || add;
+    ) || add
+        || set_export;
+    // A review set's export: its review set's id when Graph gives one, else
+    // `null` with `relationships: unread`, as for an add.
+    let exported = set_export.then(|| super::review_set_export::shown_review_set(&record.raw));
     // An add's review set and search, when Graph gives them (`docs/SPEC.md`
     // section 3.5): each id, else `null` with `relationships: unread`.
     let related = add.then(|| super::review_set_write::shown_relationships(&record.raw));
@@ -872,6 +883,10 @@ fn show(
         if let (Some((set, search, read)), Value::Object(object)) = (&related, &mut raw) {
             object.insert("reviewSetId".into(), set.clone());
             object.insert("searchId".into(), search.clone());
+            object.insert("relationships".into(), json!(read));
+        }
+        if let (Some((set, read)), Value::Object(object)) = (&exported, &mut raw) {
+            object.insert("reviewSetId".into(), set.clone());
             object.insert("relationships".into(), json!(read));
         }
         // On an estimate `settings` is the tool's key: one of Graph's own
@@ -994,6 +1009,31 @@ fn show(
             }
         }
         Some(OperationDetail::ReviewSetExport(export)) => fields.extend([
+            // What the manual check of an unverified export compares with
+            // the signed-in account and the name sent.
+            (
+                "Created by (user id)",
+                record
+                    .created_by
+                    .as_ref()
+                    .and_then(crate::model::wire::identity::user_id)
+                    .map_or_else(|| "(not given)".to_owned(), str::to_owned),
+            ),
+            (
+                "Review set",
+                exported
+                    .as_ref()
+                    .and_then(|(set, _)| set.as_str())
+                    .unwrap_or("(not given)")
+                    .to_owned(),
+            ),
+            (
+                "Relationships",
+                exported
+                    .as_ref()
+                    .map_or("unread", |(_, read)| read)
+                    .to_owned(),
+            ),
             ("Name", export.output_name.clone().unwrap_or_default()),
             (
                 "Description",

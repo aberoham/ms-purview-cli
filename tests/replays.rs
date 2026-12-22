@@ -334,6 +334,62 @@ async fn a_review_set_export_under_a_search_export_s_action_is_refused() {
     assert!(!replay.data_root().exists());
 }
 
+/// A whole export of a review set: the plan's four reads, the same four
+/// after approval, the one request, the wait, and the report part alone.
+/// The content part is never requested, which the replay checks by having
+/// no exchange for it, and the run exits 4 for it.
+#[tokio::test]
+async fn a_review_set_export_replays_and_downloads_its_report_part_only() {
+    let replay = Replay::new("review-set-export").await;
+    let set = "00000000-0000-4000-8000-000000000081";
+    let operation = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
+    let run = replay
+        .run(&[
+            "review-set",
+            "export",
+            CASE,
+            "--review-set-id",
+            set,
+            "--name",
+            "orders set export",
+            "--json",
+            "--yes",
+        ])
+        .await;
+    assert_eq!(
+        run.outcome.exit_code,
+        4,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    let document = run.json();
+    let result = &document["results"]["result"];
+    assert_eq!(result["operationId"], operation);
+    assert_eq!(result["operationStatus"], "succeeded");
+    assert_eq!(result["verified"], true);
+    assert_eq!(result["relationships"], "unread");
+    assert_eq!(result["collection"], "unchecked");
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{result}");
+    assert_eq!(files[0]["status"], "downloaded");
+    assert_eq!(files[1]["status"], "notDownloaded");
+    assert_eq!(files[1]["fileName"], "Items.1.001.orders_set_export.zip");
+    let reasons = document["outcome"]["reasons"].as_array().unwrap();
+    assert_eq!(reasons.len(), 1, "{document}");
+    assert_eq!(reasons[0]["code"], "ItemsNotDownloaded");
+    let saved = replay
+        .data_root()
+        .join("cases")
+        .join(CASE)
+        .join(operation)
+        .join(
+            "Reports-Orders_review-Orders_set-StartReviewSetExport-orders_set_export-\
+             2026-01-05_09-00-00.zip",
+        );
+    assert!(saved.is_file(), "{}", saved.display());
+}
+
 /// A flow of one case read, with the given request and body.
 fn one_exchange(request: Value) -> String {
     let mut entry = json!({

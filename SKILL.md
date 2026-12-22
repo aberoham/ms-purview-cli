@@ -272,12 +272,11 @@ read the hold again before you rely on it. Pass
 `--wrap-untrusted`: hold errors, source addresses and URLs, and identity
 sets are wrapped.
 
-## Review sets: read freely, create and add only when asked
+## Review sets: read freely, create, add and export only when asked
 
 A review set cannot be deleted from its case and items cannot be removed
-from it (Docs). Create one or add to one only when the requester asks for a
-review set, and show the dry-run plan first. The tool has no command to
-export a review set; do not try another way.
+from it (Docs). Create one, add to one or export one only when the requester
+asks for it, and show the dry-run plan first.
 
 - `purview review-set create <case> --name <name> --dry-run`, then `--yes`.
   A name a review set of the case already has is refused
@@ -303,6 +302,21 @@ export a review set; do not try another way.
   An add stopped after it was submitted (`--no-wait`, the deadline, or
   Ctrl-C while it ran or downloaded) resumes with the `operation get`
   command it prints, never by running the add again.
+- `purview review-set export <case> --review-set-id <id> --name <output>
+  --dry-run`, then `--yes`. `--format pst` puts mail and Teams messages in
+  `.pst` files; the default, `msg`, writes one file per item. An unfinished
+  add in the case refuses the plan (`ReviewSetFilling`), and
+  `--allow-concurrent` does not override it: wait with `--after-running`.
+  The plan cannot say how many items the review set holds; it lists the
+  case's finished adds for the requester to judge by.
+- The export downloads its report files only. When it lists content parts
+  the command exits 4 with `ItemsNotDownloaded`, which is expected: show the
+  requester the result, and run the `purview download` command it prints
+  only when they agree to fetch the content. `relationships: "unread"`
+  means Graph did not say which review set the export used; the tool
+  checked the operation its own request named by output name, creator and
+  time. A stopped export resumes with the `operation get` command it
+  prints, never by running the export again.
 
 You may read review sets: `purview review-set list <case>` lists a case's
 review sets, and `purview review-set get <case> --review-set-id <id>` shows

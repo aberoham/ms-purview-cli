@@ -15,8 +15,8 @@ use super::action::{active_unless, started_since, ActionRun, Active, Sent, Waite
 use super::hold_write::active_case;
 use super::review_set::resolve_review_set;
 use super::review_set_write::{
-    readable_name, related, require_object_id, same_id, set_id, Related, ADD_ACTION, CLOCK_SKEW,
-    RESOLVE_AT_MOST,
+    compare_id, creator_and_time, not_verified, readable_name, related, require_object_id, set_id,
+    NotVerified, Related, SameId, ADD_ACTION, CLOCK_SKEW, RESOLVE_AT_MOST,
 };
 use super::{active_case_line, check_sent_text, with_marker, Produced, Session};
 use crate::config::AccountRecord;
@@ -25,8 +25,7 @@ use crate::graph::WriteResponse;
 use crate::model::requests::{ExportFormat, ExportReviewSet, OriginalFiles};
 use crate::model::valid::{CaseKey, CaseRef, ReviewSetKey};
 use crate::model::wire::{
-    identity, OperationDetail, OperationRecord, OperationStatus, ReviewSetRecord,
-    REVIEW_SET_EXPORT_ACTION,
+    OperationDetail, OperationRecord, OperationStatus, ReviewSetRecord, REVIEW_SET_EXPORT_ACTION,
 };
 use crate::output::{sanitize, OutputFormat};
 use crate::poll::Timing;
@@ -144,40 +143,37 @@ impl ExportCheck {
         &self,
         record: &OperationRecord,
         account: &AccountRecord,
-    ) -> std::result::Result<&'static str, String> {
+    ) -> std::result::Result<&'static str, NotVerified> {
         let Some(OperationDetail::ReviewSetExport(detail)) = record.detail() else {
-            return Err("it has no export detail".into());
+            return Err(NotVerified::Differs("it has no export detail".into()));
         };
-        if detail.output_name.as_deref() != Some(self.name.as_str()) {
-            return Err("its outputName is not the one sent".into());
-        }
-        let creator = record
-            .created_by
-            .as_ref()
-            .and_then(identity::user_id)
-            .is_some_and(|id| !account.oid.is_empty() && id.eq_ignore_ascii_case(&account.oid));
-        if !creator {
-            return Err(
-                "its createdBy is not the signed-in account's object id, or carries none".into(),
-            );
-        }
-        match record.created_date_time {
-            Some(created) if created >= self.since => {}
-            _ => {
-                return Err(format!(
-                    "its createdDateTime is missing or earlier than {}, five minutes before the \
-                     checks after approval ended",
-                    self.since_text()
-                ))
+        let (mut differs, mut missing) =
+            creator_and_time(record, account, self.since, &self.since_text());
+        match detail.output_name.as_deref() {
+            None => missing.push("it gives no outputName".to_owned()),
+            Some(name) if name != self.name => {
+                differs.push("its outputName is not the one sent".to_owned());
             }
+            Some(_) => {}
         }
-        match related(&record.raw, "reviewSet", set_id) {
-            Related::Id(id) if same_id(&id, self.set.as_str()) => Ok("read"),
-            Related::Unread => Ok("unread"),
-            Related::Id(_) | Related::Unusable => {
-                Err("it names another review set than the one sent".into())
+        let relationships = match related(&record.raw, "reviewSet", set_id) {
+            Related::Unread => "unread",
+            Related::Id(id) => match compare_id(&id, self.set.as_str()) {
+                SameId::Same => "read",
+                // Not a mismatch, and not a set the tool can say it read.
+                SameId::Maybe => "unread",
+                SameId::Different => {
+                    differs.push("it names another review set than the one sent".to_owned());
+                    "unread"
+                }
+            },
+            Related::Unusable => {
+                differs.push("it names another review set than the one sent".to_owned());
+                "unread"
             }
-        }
+        };
+        not_verified(differs, missing)?;
+        Ok(relationships)
     }
 
     /// How a candidate of an unclear export compares with what was sent,
@@ -194,8 +190,12 @@ impl ExportCheck {
             None => "outputName not read",
         };
         let set = match record.map(|record| related(&record.raw, "reviewSet", set_id)) {
-            Some(Related::Id(id)) if same_id(&id, self.set.as_str()) => ", this review set",
-            Some(Related::Id(_) | Related::Unusable) => ", another review set",
+            Some(Related::Id(id)) => match compare_id(&id, self.set.as_str()) {
+                SameId::Same => ", this review set",
+                SameId::Maybe => ", a review set that may be this one",
+                SameId::Different => ", another review set",
+            },
+            Some(Related::Unusable) => ", another review set",
             _ => ", review set not given",
         };
         format!("{name}{set}")
@@ -341,9 +341,11 @@ fn sorted(items: Vec<Value>, set: &ReviewSetId) -> Busy {
         match (action, &record) {
             (Some(REVIEW_SET_EXPORT_ACTION), _) => busy.exports.push((active, name)),
             (Some(ADD_ACTION), Some(record)) => {
+                // Only an id known to be another set's: one that may be
+                // this set's in another form blocks, as an unread one does.
                 let other_set = matches!(
                     related(&record.raw, "reviewSet", set_id),
-                    Related::Id(id) if !same_id(&id, set.as_str())
+                    Related::Id(id) if compare_id(&id, set.as_str()) == SameId::Different
                 );
                 if other_set {
                     busy.other_adds.push(active);
@@ -894,13 +896,15 @@ impl WriteCommand for ReviewSetExport {
         let mut result = json!({
             "operationId": finished.operation.to_string(),
             "operationStatus": finished.record.status.as_str(),
-            "verified": true,
+            "verified": finished.unverified.is_none(),
             "relationships": relationships,
             "sent": check.sent(),
             "collection": finished.collection.as_str(),
             "files": finished.files,
         });
-        if relationships == "unread" {
+        if let Some(note) = finished.unverified {
+            result["notes"] = json!([note]);
+        } else if relationships == "unread" {
             result["notes"] = json!([UNREAD_NOTE]);
         }
         Ok(Applied::Result {
@@ -1030,6 +1034,32 @@ mod tests {
             ),
             Ok("read")
         );
+        // The same GUID in another form may be the set sent: no mismatch,
+        // and nothing read.
+        assert_eq!(
+            check().verify(
+                &operation(|raw| raw["reviewSet"] = json!({"id": SET.replace('-', "")})),
+                &account
+            ),
+            Ok("unread")
+        );
+        // A value that is missing is told apart from one that differs, and
+        // a difference comes first.
+        for key in ["outputName", "createdBy", "createdDateTime"] {
+            let missing = check().verify(&operation(|raw| raw[key] = Value::Null), &account);
+            assert!(
+                matches!(missing, Err(NotVerified::Missing(_))),
+                "{key}: {missing:?}"
+            );
+        }
+        let both = check().verify(
+            &operation(|raw| {
+                raw["createdBy"] = Value::Null;
+                raw["outputName"] = json!("another");
+            }),
+            &account,
+        );
+        assert!(matches!(both, Err(NotVerified::Differs(_))), "{both:?}");
         type Change = Box<dyn Fn(&mut Value)>;
         let refused: [(&str, Change); 5] = [
             (
@@ -1057,6 +1087,9 @@ mod tests {
         ];
         for (why, change) in refused {
             let error = check().verify(&operation(change), &account).unwrap_err();
+            // Present and not the one sent: never taken for a missing value.
+            assert!(matches!(error, NotVerified::Differs(_)), "{why}: {error:?}");
+            let error = error.why();
             assert!(error.contains(why), "{why}: {error}");
             assert!(!error.contains("orders set export"), "{error}");
         }

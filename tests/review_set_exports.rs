@@ -70,6 +70,21 @@ fn running_add() -> Value {
     })
 }
 
+/// An unfinished add whose review set is the same GUID as `SET` without
+/// its hyphens: not the id sent, and not an id known to be another set's.
+fn maybe_this_set() -> Value {
+    let mut add = running_add();
+    add["reviewSet"] = json!({"id": SET.replace('-', "")});
+    add
+}
+
+/// An unfinished add whose review set is `SET` in upper case: the same id.
+fn upper_case_set() -> Value {
+    let mut add = running_add();
+    add["reviewSet"] = json!({"id": SET.to_uppercase()});
+    add
+}
+
 fn running_export(name: &str) -> Value {
     json!({
         "id": OTHER_OP,
@@ -484,7 +499,7 @@ async fn an_unfinished_add_blocks_the_plan_whatever_allow_concurrent_says() {
     // add that names this review set.
     let mut named = running_add();
     named["reviewSet"] = json!({"id": SET});
-    for add in [running_add(), named] {
+    for add in [running_add(), named, maybe_this_set(), upper_case_set()] {
         let setup = Setup::new().await;
         setup.preflight(json!({"value": [add]})).await;
         setup.accept().await;
@@ -549,6 +564,11 @@ async fn an_add_started_after_the_plan_blocks_the_recheck() {
         (vec!["--json", "--yes", "--allow-concurrent"], running_add()),
         (vec!["--json", "--yes"], named.clone()),
         (vec!["--json", "--yes", "--allow-concurrent"], named),
+        (vec!["--json", "--yes"], maybe_this_set()),
+        (
+            vec!["--json", "--yes", "--allow-concurrent"],
+            maybe_this_set(),
+        ),
     ] {
         let setup = Setup::new().await;
         setup
@@ -590,7 +610,7 @@ async fn after_running_waits_out_an_unfinished_add_then_exports() {
     // action Graph does not document, or of none.
     let unknown = json!({"id": OTHER_OP, "action": "unknownFutureValue", "status": "running"});
     let no_action = json!({"id": OTHER_OP, "status": "notStarted"});
-    for add in [running_add(), named, unknown, no_action] {
+    for add in [running_add(), named, maybe_this_set(), unknown, no_action] {
         let setup = Setup::new().await;
         setup
             .get_first(&case_path("/operations"), 2, json!({"value": [add]}))
@@ -1107,11 +1127,17 @@ async fn an_operation_that_is_not_this_export_exits_1_with_nothing_downloaded() 
             }),
         ),
         (
-            // A review set id is opaque: the same GUID without its hyphens
-            // is another id.
-            "the review set's digits without hyphens",
+            "no output name on an export that succeeded",
             Box::new(|op: &mut Value| {
-                op["reviewSet"] = json!({"id": SET.replace('-', "")});
+                op["outputName"] = Value::Null;
+            }),
+        ),
+        (
+            "failed, with another output name",
+            Box::new(|op: &mut Value| {
+                op["status"] = json!("failed");
+                op["createdBy"] = Value::Null;
+                op["outputName"] = json!("Canary other 4d7e");
             }),
         ),
     ];
@@ -1133,6 +1159,10 @@ async fn an_operation_that_is_not_this_export_exits_1_with_nothing_downloaded() 
 async fn the_review_set_is_compared_only_when_graph_gives_one() {
     for (set, expected) in [
         (Some(json!({"id": SET})), "read"),
+        (Some(json!({"id": SET.to_uppercase()})), "read"),
+        // A review set id is opaque: the same GUID without its hyphens may
+        // be the set sent, which is no mismatch and nothing the tool read.
+        (Some(json!({"id": SET.replace('-', "")})), "unread"),
         (Some(Value::Null), "unread"),
         (None, "unread"),
     ] {
@@ -1295,6 +1325,58 @@ async fn graphs_message_about_an_export_is_never_shown() {
         assert!(!run.stdout().contains("7c1d"), "{}", run.stdout());
         assert!(!run.stderr().contains("7c1d"), "{}", run.stderr());
         assert_eq!(setup.posts().await.len(), 1);
+    }
+}
+
+/// An export that failed may carry no name, creator or time to compare: it
+/// is reported as the failed operation, not verified and nothing
+/// downloaded, never as another operation that "may be running".
+#[tokio::test]
+async fn a_failed_export_without_the_values_to_compare_is_reported_as_failed() {
+    for status in ["failed", "submissionFailed"] {
+        let setup = Setup::new().await;
+        let mut operation = setup.succeeded();
+        operation["status"] = json!(status);
+        operation["outputName"] = Value::Null;
+        operation["createdBy"] = Value::Null;
+        operation.as_object_mut().unwrap().remove("createdDateTime");
+        setup.ready_with(operation).await;
+        let run = setup.export(&["--json", "--yes"]).await;
+        assert_eq!(run.outcome.exit_code, 4, "{status}: {}", run.stdout());
+        let document = run.json();
+        let result = &document["results"]["result"];
+        assert_eq!(result["operationId"], OP);
+        assert_eq!(result["operationStatus"], status);
+        assert_eq!(result["verified"], false, "{result}");
+        assert_eq!(result["relationships"], "unread");
+        assert_eq!(result["collection"], "unchecked");
+        assert!(result["files"].as_array().unwrap().is_empty(), "{result}");
+        let notes = result["notes"].to_string();
+        assert!(
+            notes.contains("is not verified as the operation of this request"),
+            "{notes}"
+        );
+        assert!(!notes.contains("Observed, PR 10.0"), "{notes}");
+        let reasons = document["outcome"]["reasons"].as_array().unwrap();
+        assert!(!reasons.is_empty(), "{document}");
+        assert!(
+            !reasons
+                .iter()
+                .any(|reason| reason["code"] == "ItemsNotDownloaded"),
+            "{document}"
+        );
+        assert!(setup.downloads().await.is_empty());
+
+        // In the human view the failure and the note both reach stderr.
+        let human = setup.export(&["--yes"]).await;
+        assert_eq!(human.outcome.exit_code, 4, "{}", human.stderr());
+        assert!(
+            human
+                .stderr()
+                .contains("is not verified as the operation of this request"),
+            "{}",
+            human.stderr()
+        );
     }
 }
 

@@ -476,12 +476,94 @@ fn search_id(text: &str) -> Option<String> {
     SearchId::parse(text).map(|id| id.to_string())
 }
 
-/// Whether `found` names `sent`, by the rule paging links follow
-/// (`routes::same_opaque_id`): equal exactly, or two GUIDs in hyphenated
-/// form equal ignoring ASCII case. A review set id is opaque, so 32 bare
-/// digits never equal the hyphenated form of the same GUID.
-pub(crate) fn same_id(found: &str, sent: &str) -> bool {
-    crate::routes::same_opaque_text(found, sent)
+/// How an id Graph gives compares with the one sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SameId {
+    /// The same id, by the rule paging links follow
+    /// (`routes::same_opaque_text`): equal exactly, or two GUIDs in
+    /// hyphenated form equal ignoring ASCII case.
+    Same,
+    /// Not the same text, but the same GUID once both are parsed as one:
+    /// 32 bare digits or braces against the hyphenated form. A review set
+    /// id is opaque, so the tool cannot say it is the same set, and
+    /// cannot rule it out: each use fails closed.
+    Maybe,
+    Different,
+}
+
+/// Compares `found`, an id Graph gave, with `sent`.
+pub(crate) fn compare_id(found: &str, sent: &str) -> SameId {
+    if crate::routes::same_opaque_text(found, sent) {
+        return SameId::Same;
+    }
+    match (uuid::Uuid::parse_str(found), uuid::Uuid::parse_str(sent)) {
+        (Ok(found), Ok(sent)) if found == sent => SameId::Maybe,
+        _ => SameId::Different,
+    }
+}
+
+/// Why an operation is not verified as the one sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotVerified {
+    /// A value the check compares is present and is not the one sent.
+    Differs(String),
+    /// Nothing differs, but the record does not carry a value the check
+    /// compares (absent or `null`).
+    Missing(String),
+}
+
+impl NotVerified {
+    /// The reason, in fixed text.
+    pub fn why(&self) -> &str {
+        match self {
+            Self::Differs(why) | Self::Missing(why) => why,
+        }
+    }
+}
+
+/// The note on an operation that finished without succeeding and whose
+/// record did not carry the values the operation check compares.
+pub const FAILED_UNVERIFIED: &str = "the operation finished without succeeding, and its record \
+     did not carry every value the tool compares with what it sent, so it is not verified as \
+     the operation of this request; nothing was downloaded";
+
+/// The creator and creation-time checks an add and an export share: what
+/// differs, and what is missing, each in fixed text.
+pub(crate) fn creator_and_time(
+    record: &OperationRecord,
+    account: &AccountRecord,
+    since: DateTime<Utc>,
+    since_text: &str,
+) -> (Vec<String>, Vec<String>) {
+    let (mut differs, mut missing) = (Vec::new(), Vec::new());
+    match record.created_by.as_ref().and_then(identity::user_id) {
+        None => missing.push("its createdBy carries no user id".to_owned()),
+        Some(id) if account.oid.is_empty() || !id.eq_ignore_ascii_case(&account.oid) => {
+            differs.push("its createdBy is not the signed-in account's object id".to_owned())
+        }
+        Some(_) => {}
+    }
+    match record.created_date_time {
+        None => missing.push("its createdDateTime is missing".to_owned()),
+        Some(created) if created < since => differs.push(format!(
+            "its createdDateTime is earlier than {since_text}, five minutes before the checks \
+             after approval ended"
+        )),
+        Some(_) => {}
+    }
+    (differs, missing)
+}
+
+/// The first difference, else the first missing value, else nothing.
+pub(crate) fn not_verified(
+    differs: Vec<String>,
+    missing: Vec<String>,
+) -> std::result::Result<(), NotVerified> {
+    match (differs.into_iter().next(), missing.into_iter().next()) {
+        (Some(why), _) => Err(NotVerified::Differs(why)),
+        (None, Some(why)) => Err(NotVerified::Missing(why)),
+        (None, None) => Ok(()),
+    }
 }
 
 /// An add operation's `reviewSet` and `search` as `operation get` shows
@@ -543,35 +625,25 @@ impl AddCheck {
         &self,
         record: &OperationRecord,
         account: &AccountRecord,
-    ) -> std::result::Result<&'static str, String> {
-        let creator = record
-            .created_by
-            .as_ref()
-            .and_then(identity::user_id)
-            .is_some_and(|id| !account.oid.is_empty() && id.eq_ignore_ascii_case(&account.oid));
-        if !creator {
-            return Err(
-                "its createdBy is not the signed-in account's object id, or carries none".into(),
-            );
-        }
-        match record.created_date_time {
-            Some(created) if created >= self.since => {}
-            _ => {
-                return Err(format!(
-                    "its createdDateTime is missing or earlier than {}, five minutes before the \
-                     checks after approval ended",
-                    self.since_text()
-                ))
-            }
-        }
+    ) -> std::result::Result<&'static str, NotVerified> {
         let Some(OperationDetail::AddToReviewSet(detail)) = record.detail() else {
-            return Err("it has no add detail".into());
+            return Err(NotVerified::Differs("it has no add detail".into()));
         };
-        if !self.options.echoed(
+        let (mut differs, mut missing) =
+            creator_and_time(record, account, self.since, &self.since_text());
+        let (items, additional) = (
             detail.items_to_include.as_ref(),
             detail.additional_data_options.as_ref(),
-        ) {
-            return Err("its itemsToInclude or additionalDataOptions are not the ones sent".into());
+        );
+        if !self.options.echoed(items, additional) {
+            let absent = |value: Option<&Value>| value.is_none_or(Value::is_null);
+            if absent(items) && absent(additional) {
+                missing.push("it gives no itemsToInclude or additionalDataOptions".to_owned());
+            } else {
+                differs.push(
+                    "its itemsToInclude or additionalDataOptions are not the ones sent".to_owned(),
+                );
+            }
         }
         let mut unread = false;
         for (related, sent, what) in [
@@ -586,14 +658,22 @@ impl AddCheck {
                 "search",
             ),
         ] {
-            match related {
-                Related::Id(id) if same_id(&id, &sent) => {}
-                Related::Unread => unread = true,
-                Related::Id(_) | Related::Unusable => {
-                    return Err(format!("it names another {what} than the one sent"))
+            let same = match &related {
+                Related::Id(id) => Some(compare_id(id, &sent)),
+                Related::Unread => None,
+                Related::Unusable => Some(SameId::Different),
+            };
+            match same {
+                Some(SameId::Same) => {}
+                // An id that may be the one sent is not a mismatch, and
+                // not one the tool can say it read.
+                Some(SameId::Maybe) | None => unread = true,
+                Some(SameId::Different) => {
+                    differs.push(format!("it names another {what} than the one sent"));
                 }
             }
         }
+        not_verified(differs, missing)?;
         Ok(if unread { "unread" } else { "read" })
     }
 
@@ -1344,14 +1424,16 @@ impl WriteCommand for ReviewSetAdd {
         let mut result = json!({
             "operationId": finished.operation.to_string(),
             "operationStatus": finished.record.status.as_str(),
-            "verified": true,
+            "verified": finished.unverified.is_none(),
             "relationships": relationships,
             "sent": check.sent(),
             "collection": finished.collection.as_str(),
             "files": finished.files,
         });
         let mut notes = Vec::new();
-        if relationships == "unread" {
+        if let Some(note) = finished.unverified {
+            notes.push(note);
+        } else if relationships == "unread" {
             notes.push(UNREAD_NOTE);
         }
         if result["files"]
@@ -1552,11 +1634,20 @@ mod tests {
             ),
             Related::Unusable
         );
+        let same_id = |found: &str, sent: &str| compare_id(found, sent) == SameId::Same;
         assert!(same_id(
             "00000000-0000-4000-8000-0000000000AB",
             "00000000-0000-4000-8000-0000000000ab"
         ));
         assert!(!same_id("Set-A", "set-a"));
+        assert_eq!(compare_id("Set-A", "set-a"), SameId::Different);
+        assert_eq!(
+            compare_id(
+                "00000000-0000-4000-8000-0000000000ac",
+                "00000000-0000-4000-8000-0000000000ab"
+            ),
+            SameId::Different
+        );
         // Opaque ids: 32 bare digits, braces or a prefix never equal the
         // hyphenated form of the same GUID.
         for other in [
@@ -1564,8 +1655,10 @@ mod tests {
             "{00000000-0000-4000-8000-0000000000ab}",
             "urn:uuid:00000000-0000-4000-8000-0000000000ab",
         ] {
-            assert!(
-                !same_id(other, "00000000-0000-4000-8000-0000000000ab"),
+            // Never the same, and never ruled out.
+            assert_eq!(
+                compare_id(other, "00000000-0000-4000-8000-0000000000ab"),
+                SameId::Maybe,
                 "{other}"
             );
             assert!(same_id(other, other));

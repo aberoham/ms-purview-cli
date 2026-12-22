@@ -1807,6 +1807,10 @@ pub struct Finished {
     /// in part, how its operation echoed the options sent: never
     /// `Refused`, which ends the run.
     pub options_echo: Option<Echo>,
+    /// For an add to or an export of a review set that finished without
+    /// succeeding and whose record lacked a value the operation check
+    /// compares: the fixed note. Nothing was downloaded.
+    pub unverified: Option<&'static str>,
 }
 
 impl ActionRun {
@@ -2007,29 +2011,60 @@ impl ActionRun {
         // 10.0), so the check is the weaker one the maintainer chose: the
         // account, the time, the options sent, and any relationship Graph
         // does give.
-        let relationships = match &self.add {
-            Some(add) => Some(add.verify(&record, &after.session.account).map_err(|why| {
-                PurviewError::UnexpectedLocation(format!(
-                    "operation {operation} of case {case}, which the {label}'s Location \
-                             header named, is not the add that was sent: {why}; nothing was \
-                             downloaded. {hint}"
-                ))
-            })?),
-            None => None,
-        };
         // A review set's export echoes the output name sent and carries no
         // reviewSet (Observed, PR 10.0): the same weaker check.
-        let relationships = match &self.set_export {
-            Some(export) => Some(export.verify(&record, &after.session.account).map_err(
-                |why| {
-                    PurviewError::UnexpectedLocation(format!(
-                        "operation {operation} of case {case}, which the {label}'s Location \
-                         header named, is not the export that was sent: {why}; nothing was \
-                         downloaded. {hint}"
-                    ))
-                },
-            )?),
-            None => relationships,
+        let checked = match (&self.add, &self.set_export) {
+            (Some(add), _) => Some((add.verify(&record, &after.session.account), "add")),
+            (None, Some(export)) => {
+                Some((export.verify(&record, &after.session.account), "export"))
+            }
+            (None, None) => None,
+        };
+        let failed = matches!(
+            record.status,
+            OperationStatus::Failed | OperationStatus::SubmissionFailed
+        );
+        let relationships = match checked {
+            None => None,
+            Some((Ok(relationships), _)) => Some(relationships),
+            // An operation that failed may carry no name, creator or time
+            // to compare: the operator is told that it failed, not that it
+            // is another operation. A value that is there and differs is
+            // still another operation.
+            Some((Err(super::review_set_write::NotVerified::Missing(_)), _)) if failed => {
+                let note = super::review_set_write::FAILED_UNVERIFIED;
+                let reasons = incomplete_reason(
+                    &record,
+                    MessageAt::OperationGet {
+                        case,
+                        operation: &operation,
+                    },
+                )
+                .into_iter()
+                .collect();
+                return Ok(Sent::Finished(Finished {
+                    operation,
+                    record,
+                    evidence: None,
+                    evidence_path: None,
+                    evidence_digest: None,
+                    evidence_note: Some(note.to_owned()),
+                    files: Vec::new(),
+                    reasons,
+                    collection: Collection::Unchecked,
+                    items: None,
+                    relationships: None,
+                    options_echo: None,
+                    unverified: Some(note),
+                }));
+            }
+            Some((Err(not), what)) => {
+                return Err(PurviewError::UnexpectedLocation(format!(
+                    "operation {operation} of case {case}, which the {label}'s Location header \
+                     named, is not the {what} that was sent: {}; nothing was downloaded. {hint}",
+                    not.why()
+                )))
+            }
         };
         super::operation::warn_invalid_counts(
             &after.session.env.redactor.clone(),
@@ -2364,6 +2399,7 @@ impl ActionRun {
             items,
             relationships,
             options_echo,
+            unverified: None,
         }))
     }
 }

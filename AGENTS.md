@@ -461,7 +461,16 @@ run with `python3`.
   both (`action::active_unless`), and an add is finished only by
   `OperationStatus::is_known_finished`, the rule `active_among` shares.
   An id Graph gives for a review set is compared by
-  `routes::same_opaque_text` (`same_id`, shared with `review-set add`).
+  `review_set_write::compare_id`, shared with `review-set add`: `Same`
+  (`routes::same_opaque_text`), `Maybe` (the same GUID in another form,
+  such as 32 bare digits) or `Different`. Each use fails closed on
+  `Maybe`: an unfinished add blocks, and the operation check verifies
+  with `relationships` `unread`. Both commands' `verify` return
+  `NotVerified::Differs` or `Missing`; for an operation that ended
+  `failed` or `submissionFailed`, `Missing` alone makes `after_send`
+  return the failed operation with `Finished::unverified`
+  (`FAILED_UNVERIFIED`, `verified: false`, exit 4, nothing downloaded),
+  and `Differs` is always `UnexpectedLocation`.
   Graph's message is dropped from the operation-list read and from a read
   that ends the wait. `--after-running` waits for every entry the plan
   would block on (`action::wait_for_active_unless` with the same rule), and

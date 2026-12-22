@@ -3312,8 +3312,21 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   flag starts the export despite a possible duplicate only when no unfinished add blocks
   it. `operation get`'s human view shows an operation's creation time with its fraction of
   a second, when it has one, so that it can be compared with `earliestCreatedDateTime`. An id Graph gives for a review set is compared as an opaque id
-  (`routes::same_opaque_text`): equal exactly, or two hyphenated GUIDs equal ignoring ASCII
-  case. `earliestCreatedDateTime` is the limit the check applies, with its fraction of a
+  (`review_set_write::compare_id`, shared with `review-set add`), with three outcomes:
+  the same (`routes::same_opaque_text`: equal exactly, or two hyphenated GUIDs equal
+  ignoring ASCII case); maybe the same (not that, but the same GUID once both are parsed as
+  one, such as 32 bare digits against the hyphenated form); or different. Each use fails
+  closed on "maybe the same": an unfinished add that names such an id blocks the plan, the
+  recheck and is waited for, as one whose review set cannot be read; the operation check
+  takes it for no mismatch and reports `relationships: "unread"`, since the tool cannot say
+  it is the set. The operation check tells a value that is present and differs
+  (`NotVerified::Differs`, always `UnexpectedLocation`) from one the record does not carry
+  (`Missing`). For an operation that ended `failed` or `submissionFailed`, missing values
+  alone do not make it another operation: the command reports the failed operation (exit
+  4, its status, `verified: false`, the fixed note `FAILED_UNVERIFIED`, no file
+  downloaded), so that the operator sees that it failed. On an operation of any other
+  status a missing value is still `UnexpectedLocation`. `review-set add` follows the same
+  rule for its creator, creation time and options. `earliestCreatedDateTime` is the limit the check applies, with its fraction of a
   second. Graph's message is dropped from a failed read of the operation list and from a
   read that ends the wait for the operation; a transient failure during that wait still
   prints Graph's error as a warning, as for every command that waits (`src/poll.rs`). A stopped document is not a success envelope, so the command wraps the

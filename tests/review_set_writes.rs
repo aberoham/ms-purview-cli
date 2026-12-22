@@ -1172,6 +1172,19 @@ async fn relationships_are_read_when_graph_gives_the_ones_sent() {
         (json!({"id": SET}), json!({"id": SEARCH}), "read"),
         (Value::Null, Value::Null, "unread"),
         (json!({"id": SET}), Value::Null, "unread"),
+        // The same GUID in another letter case is the same id.
+        (
+            json!({"id": SET.to_uppercase()}),
+            json!({"id": SEARCH}),
+            "read",
+        ),
+        // A review set id is opaque: the same GUID without its hyphens may
+        // be the set sent, which is no mismatch and nothing the tool read.
+        (
+            json!({"id": SET.replace('-', "")}),
+            json!({"id": SEARCH}),
+            "unread",
+        ),
     ] {
         let setup = Setup::new().await;
         let mut operation = setup.succeeded();
@@ -1180,8 +1193,79 @@ async fn relationships_are_read_when_graph_gives_the_ones_sent() {
         setup.ready_with(operation).await;
         let run = setup.add(&["--json", "--yes"]).await;
         assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
-        assert_eq!(run.json()["results"]["result"]["relationships"], expected);
+        let result = &run.json()["results"]["result"];
+        assert_eq!(result["relationships"], expected);
+        assert_eq!(result["verified"], true);
     }
+}
+
+/// An add that failed may carry no creator, time or options to compare: it
+/// is reported as the failed operation, not verified and nothing
+/// downloaded. A value that is there and differs is still another
+/// operation, and an add that succeeded without one is too.
+#[tokio::test]
+async fn a_failed_add_without_the_values_to_compare_is_reported_as_failed() {
+    let blank = |operation: &mut Value| {
+        operation["createdBy"] = Value::Null;
+        operation["createdDateTime"] = Value::Null;
+        operation["itemsToInclude"] = Value::Null;
+        operation["additionalDataOptions"] = Value::Null;
+    };
+    for status in ["failed", "submissionFailed"] {
+        let setup = Setup::new().await;
+        let mut operation = setup.succeeded();
+        operation["status"] = json!(status);
+        blank(&mut operation);
+        setup.ready_with(operation).await;
+        let run = setup.add(&["--json", "--yes"]).await;
+        assert_eq!(run.outcome.exit_code, 4, "{status}: {}", run.stdout());
+        let document = run.json();
+        let result = &document["results"]["result"];
+        assert_eq!(result["operationStatus"], status);
+        assert_eq!(result["verified"], false, "{result}");
+        assert_eq!(result["relationships"], "unread");
+        assert!(result["files"].as_array().unwrap().is_empty(), "{result}");
+        assert!(
+            result["notes"]
+                .to_string()
+                .contains("is not verified as the operation of this request"),
+            "{result}"
+        );
+        assert!(!document["outcome"]["reasons"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(setup.downloads().await.is_empty());
+    }
+
+    // Failed, with a creator that is there and is another account's.
+    let setup = Setup::new().await;
+    let mut operation = setup.succeeded();
+    operation["status"] = json!("failed");
+    blank(&mut operation);
+    operation["createdBy"] = json!({"user": {"id": "00000000-0000-4000-8000-000000000012"}});
+    setup.ready_with(operation).await;
+    let run = setup.add(&["--json", "--yes"]).await;
+    assert_eq!(
+        run.json()["error"]["code"],
+        "UnexpectedLocation",
+        "{}",
+        run.stdout()
+    );
+
+    // Succeeded, with nothing to compare.
+    let setup = Setup::new().await;
+    let mut operation = setup.succeeded();
+    blank(&mut operation);
+    setup.ready_with(operation).await;
+    let run = setup.add(&["--json", "--yes"]).await;
+    assert_eq!(
+        run.json()["error"]["code"],
+        "UnexpectedLocation",
+        "{}",
+        run.stdout()
+    );
+    assert!(setup.downloads().await.is_empty());
 }
 
 #[tokio::test]

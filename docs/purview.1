@@ -1573,6 +1573,15 @@ five minutes before the checks after approval ended, the options sent, and
 any review set or search Graph gives.
 Any other operation fails with
 .Li UnexpectedLocation .
+An operation that finished as
+.Li failed
+or
+.Li submissionFailed
+and whose record lacks a value the check compares is reported as that failed
+operation, exit 4, with
+.Li verified: false
+and nothing downloaded; a value that is present and differs is still
+.Li UnexpectedLocation .
 Graph's message about the request is never shown, because it can quote the
 review set's or the search's name.
 The plan warns about Teams channel coverage and about Microsoft 365 Copilot
@@ -1665,6 +1674,15 @@ output name, its creator (the signed-in account's object id), a creation time
 no earlier than five minutes before the checks after approval ended, and the
 review set when Graph gives one.
 Any other operation fails with
+.Li UnexpectedLocation .
+An operation that finished as
+.Li failed
+or
+.Li submissionFailed
+and whose record lacks a value the check compares is reported as that failed
+operation, exit 4, with
+.Li verified: false
+and nothing downloaded; a value that is present and differs is still
 .Li UnexpectedLocation .
 Graph's message about the request is never shown, because it can quote the
 output name or description sent.

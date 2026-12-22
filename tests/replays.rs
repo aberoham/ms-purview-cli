@@ -155,11 +155,15 @@ async fn a_dry_run_of_a_release_replays_its_five_reads_and_sends_nothing() {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
         "{digest}"
     );
+    // The two warnings every release carries, and no other.
+    assert_eq!(plan["warnings"].as_array().unwrap().len(), 2, "{plan}");
     let effects = plan["effects"].to_string();
     assert!(effects.contains("with its 4 sources"), "{effects}");
 
     let preflight = plan["preflight"].as_array().unwrap();
     let state = preflight.iter().find(|line| line.is_object()).unwrap();
+    assert_eq!(state["hold"], hold);
+    assert_eq!(state["displayName"], "Hold orders 2026-01-05 0900Z");
     assert_eq!(state["status"], "error");
     assert_eq!(state["isEnabled"], true);
     assert_eq!(state["keeps"], "all content");

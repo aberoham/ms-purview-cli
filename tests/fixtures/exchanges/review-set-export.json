@@ -1,0 +1,225 @@
+{
+  "bodies": {
+    "case": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases/$entity",
+      "closedBy": {
+        "application": {
+          "displayName": null,
+          "id": null
+        },
+        "user": {
+          "displayName": "",
+          "id": null
+        }
+      },
+      "closedDateTime": null,
+      "createdDateTime": "2026-01-05T09:00:00Z",
+      "description": "Requested by alex.wilber@contoso.example. Tenant-wide mailbox search with no custodians or holds. [created-by:purview-cli]",
+      "displayName": "Records research - Orders review 2026-01",
+      "externalId": "",
+      "id": "00000000-0000-4000-8000-000000000031",
+      "lastModifiedBy": {
+        "application": {
+          "displayName": null,
+          "id": null
+        },
+        "user": {
+          "displayName": "Alex Wilber",
+          "id": null
+        }
+      },
+      "lastModifiedDateTime": "2026-01-05T09:00:00Z",
+      "status": "active"
+    },
+    "reviewSets": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/reviewSets",
+      "value": [
+        {
+          "createdBy": {
+            "application": {
+              "displayName": "purview",
+              "id": "00000000-0000-4000-8000-000000000001"
+            },
+            "user": {
+              "displayName": "Alex Wilber",
+              "id": "00000000-0000-4000-8000-000000000011",
+              "userPrincipalName": "alex.wilber@contoso.example"
+            }
+          },
+          "createdDateTime": "2026-01-04T09:00:00.1234567Z",
+          "description": "Orders. [created-by:purview-cli]",
+          "displayName": "Orders set",
+          "id": "00000000-0000-4000-8000-000000000081"
+        }
+      ]
+    },
+    "reviewSet": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/reviewSets/$entity",
+      "createdBy": {
+        "application": {
+          "displayName": "purview",
+          "id": "00000000-0000-4000-8000-000000000001"
+        },
+        "user": {
+          "displayName": "Alex Wilber",
+          "id": "00000000-0000-4000-8000-000000000011",
+          "userPrincipalName": "alex.wilber@contoso.example"
+        }
+      },
+      "createdDateTime": "2026-01-04T09:00:00.1234567Z",
+      "description": "Orders. [created-by:purview-cli]",
+      "displayName": "Orders set",
+      "id": "00000000-0000-4000-8000-000000000081"
+    },
+    "operations": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/operations",
+      "value": []
+    },
+    "running": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/operations/$entity",
+      "@odata.type": "#microsoft.graph.security.ediscoveryExportOperation",
+      "action": "contentExport",
+      "completedDateTime": "0001-01-01T00:00:00Z",
+      "createdBy": {
+        "application": null,
+        "user": {
+          "displayName": "Alex Wilber",
+          "id": "00000000-0000-4000-8000-000000000011",
+          "userPrincipalName": "alex.wilber@contoso.example"
+        }
+      },
+      "createdDateTime": "2026-01-05T09:00:00.1234567Z",
+      "description": null,
+      "exportFileMetadata": [],
+      "exportOptions": "originalFiles",
+      "exportStructure": "msg",
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+      "outputName": "orders set export",
+      "percentProgress": 0,
+      "status": "running"
+    },
+    "succeeded": {
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#security/cases/ediscoveryCases('00000000-0000-4000-8000-000000000031')/operations/$entity",
+      "@odata.type": "#microsoft.graph.security.ediscoveryExportOperation",
+      "action": "contentExport",
+      "completedDateTime": "2026-01-05T09:09:00.1234567Z",
+      "createdBy": {
+        "application": null,
+        "user": {
+          "displayName": "Alex Wilber",
+          "id": "00000000-0000-4000-8000-000000000011",
+          "userPrincipalName": "alex.wilber@contoso.example"
+        }
+      },
+      "createdDateTime": "2026-01-05T09:00:00.1234567Z",
+      "description": null,
+      "exportFileMetadata": [
+        {
+          "downloadUrl": "https://alpha.proxyservice.ediscovery.svc.cloud.microsoft/ediscovery/api/proxy/exportaedblobFileResult_reportpart",
+          "fileName": "Reports-Orders_review-Orders_set-StartReviewSetExport-orders_set_export-2026-01-05_09-00-00.zip",
+          "size": 0
+        },
+        {
+          "downloadUrl": "https://alpha.proxyservice.ediscovery.svc.cloud.microsoft/ediscovery/api/proxy/exportaedblobFileResult_itemspart",
+          "fileName": "Items.1.001.orders_set_export.zip",
+          "size": 0
+        }
+      ],
+      "exportOptions": "originalFiles",
+      "exportStructure": "msg",
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+      "outputName": "orders set export",
+      "percentProgress": 100,
+      "status": "succeeded"
+    }
+  },
+  "exchanges": [
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031",
+      "status": 200,
+      "body": "case"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/reviewSets",
+      "status": 200,
+      "body": "reviewSets"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/reviewSets/00000000-0000-4000-8000-000000000081",
+      "status": 200,
+      "body": "reviewSet"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/operations",
+      "status": 200,
+      "body": "operations"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031",
+      "status": 200,
+      "body": "case"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/reviewSets",
+      "status": 200,
+      "body": "reviewSets"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/reviewSets/00000000-0000-4000-8000-000000000081",
+      "status": 200,
+      "body": "reviewSet"
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/operations",
+      "status": 200,
+      "body": "operations"
+    },
+    {
+      "method": "POST",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/reviewSets/00000000-0000-4000-8000-000000000081/export",
+      "request": {
+        "outputName": "orders set export",
+        "description": "[created-by:purview-cli]",
+        "exportOptions": "originalFiles",
+        "exportStructure": "msg"
+      },
+      "status": 202,
+      "headers": {
+        "location": "https://graph.microsoft.com/v1.0/security/cases/ediscoverycases('00000000-0000-4000-8000-000000000031')/operations('aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001')"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/operations/aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+      "status": 200,
+      "body": "running",
+      "repeat": 2
+    },
+    {
+      "method": "GET",
+      "url": "https://graph.microsoft.com/v1.0/security/cases/ediscoveryCases/00000000-0000-4000-8000-000000000031/operations/aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+      "status": 200,
+      "body": "succeeded"
+    },
+    {
+      "method": "GET",
+      "url": "https://alpha.proxyservice.ediscovery.svc.cloud.microsoft/ediscovery/api/proxy/exportaedblobFileResult_reportpart",
+      "status": 200,
+      "headers": {
+        "content-type": "application/octet-stream"
+      },
+      "zip": {
+        "Items_0_2026-01-05_09-00-00.csv": "File ID,File class,Target path,Status\r\nf1,Email,Exchange/alex/hello.msg,Successful\r\n",
+        "Summary-2026-01-05_09-00-00.csv": "Job ID,aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001,A unique identifier\r\nReview Set Name,Orders set,The review set\r\nExport Name,orders set export,The name\r\n"
+      }
+    }
+  ]
+}

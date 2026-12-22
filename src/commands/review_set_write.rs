@@ -11,9 +11,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use super::action::{
-    active_operations, check_search, started_since, ActionRun, Active, Checked, Sent,
-};
+use super::action::{check_search, started_since, ActionRun, Active, Checked, Sent};
 use super::hold_write::active_case;
 use super::report::{latest_estimate, size_check, Basis, SizeFactor};
 use super::review_set::{list_error, resolve_review_set};
@@ -52,9 +50,9 @@ pub const ADD_ACTIONS: [&str; 1] = [ADD_ACTION];
 pub const NAME_MAX: usize = 64;
 /// How far before the end of the recheck an add's operation may have been
 /// created, for clock differences: the window `started_since` uses.
-const CLOCK_SKEW: chrono::Duration = chrono::Duration::minutes(5);
+pub(crate) const CLOCK_SKEW: chrono::Duration = chrono::Duration::minutes(5);
 /// Candidates reconciliation reads one by one for their options.
-const RESOLVE_AT_MOST: usize = 10;
+pub(crate) const RESOLVE_AT_MOST: usize = 10;
 
 /// The fixed note on an add's candidates and verified result.
 const UNREAD_NOTE: &str = "Graph does not show which review set and search an add used: its \
@@ -73,7 +71,7 @@ fn typed_name(set: &ReviewSetId, name: Option<&str>) -> String {
 /// A missing key or a value of another type cannot be pinned for the check
 /// after approval, so it refuses with `ReviewSetPrecheckFailed`, as
 /// `hold release` refuses an unreadable policy name.
-fn readable_name(set: &ReviewSetId, record: &ReviewSetRecord) -> Result<Option<String>> {
+pub(crate) fn readable_name(set: &ReviewSetId, record: &ReviewSetRecord) -> Result<Option<String>> {
     match record.raw.get("displayName") {
         Some(Value::Null) => Ok(None),
         Some(Value::String(name)) => Ok(Some(name.clone())),
@@ -462,13 +460,21 @@ pub(crate) enum Related {
 
 /// The `key` relationship (`reviewSet` or `search`) of an operation.
 pub(crate) fn related(raw: &Value, key: &str, parse: fn(&str) -> Option<String>) -> Related {
-    match raw.get(key).and_then(|value| value.get("id")) {
-        Some(Value::String(id)) => parse(id).map_or(Related::Unusable, Related::Id),
-        _ => Related::Unread,
+    // Only an absent or null relationship, or one with an absent or null
+    // id, is not given. Anything else that is not an id the tool accepts
+    // is there and is not the one sent.
+    match raw.get(key) {
+        None | Some(Value::Null) => Related::Unread,
+        Some(Value::Object(related)) => match related.get("id") {
+            None | Some(Value::Null) => Related::Unread,
+            Some(Value::String(id)) => parse(id).map_or(Related::Unusable, Related::Id),
+            Some(_) => Related::Unusable,
+        },
+        Some(_) => Related::Unusable,
     }
 }
 
-fn set_id(text: &str) -> Option<String> {
+pub(crate) fn set_id(text: &str) -> Option<String> {
     ReviewSetId::parse(text).map(|id| id.to_string())
 }
 
@@ -476,12 +482,113 @@ fn search_id(text: &str) -> Option<String> {
     SearchId::parse(text).map(|id| id.to_string())
 }
 
-/// Whether `found` names `sent`: a GUID compared ignoring case, as a case
-/// id is, any other id exactly.
-fn same_id(found: &str, sent: &str) -> bool {
+/// How an id Graph gives compares with the one sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SameId {
+    /// The same id, by the rule paging links follow
+    /// (`routes::same_opaque_text`): equal exactly, or two GUIDs in
+    /// hyphenated form equal ignoring ASCII case.
+    Same,
+    /// Not the same text, but the same GUID once both are parsed as one:
+    /// 32 bare digits or braces against the hyphenated form. A review set
+    /// id is opaque, so the tool cannot say it is the same set, and
+    /// cannot rule it out: each use fails closed.
+    Maybe,
+    Different,
+}
+
+/// Compares `found`, an id Graph gave, with `sent`.
+pub(crate) fn compare_id(found: &str, sent: &str) -> SameId {
+    if crate::routes::same_opaque_text(found, sent) {
+        return SameId::Same;
+    }
     match (uuid::Uuid::parse_str(found), uuid::Uuid::parse_str(sent)) {
-        (Ok(found), Ok(sent)) => found == sent,
-        _ => found == sent,
+        (Ok(found), Ok(sent)) if found == sent => SameId::Maybe,
+        _ => SameId::Different,
+    }
+}
+
+/// Why an operation is not verified as the one sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotVerified {
+    /// A value the check compares is present and is not the one sent.
+    Differs(String),
+    /// Nothing differs, but the record does not carry a value the check
+    /// compares (absent or `null`).
+    Missing(String),
+}
+
+impl NotVerified {
+    /// The reason, in fixed text.
+    pub fn why(&self) -> &str {
+        match self {
+            Self::Differs(why) | Self::Missing(why) => why,
+        }
+    }
+}
+
+/// The note on an operation that finished without succeeding and whose
+/// record did not carry the values the operation check compares.
+pub fn failed_unverified(case: CaseId) -> String {
+    format!(
+        "the operation the request's Location header named finished without succeeding, and \
+         its record did not carry every value the tool compares with what it sent, so the tool \
+         could not confirm that it is the operation this request started; the request sent may \
+         still be running. Nothing was downloaded. Check 'purview operation list {case}' \
+         before sending again"
+    )
+}
+
+/// The creator and creation-time checks an add and an export share: what
+/// differs, and what is missing, each in fixed text.
+pub(crate) fn creator_and_time(
+    record: &OperationRecord,
+    account: &AccountRecord,
+    since: DateTime<Utc>,
+    since_text: &str,
+) -> (Vec<String>, Vec<String>) {
+    let (mut differs, mut missing) = (Vec::new(), Vec::new());
+    // Only a value that is absent or null is missing: one that is there in
+    // a form the tool does not read is not the value expected.
+    let given = |value: Option<&Value>| value.is_some_and(|value| !value.is_null());
+    let creator = record.raw.get("createdBy");
+    let user = creator.and_then(|creator| creator.get("user"));
+    let unreadable_creator = given(creator) && !creator.is_some_and(Value::is_object)
+        || given(user) && !user.is_some_and(Value::is_object)
+        || given(user.and_then(|user| user.get("id")));
+    match record.created_by.as_ref().and_then(identity::user_id) {
+        None if unreadable_creator => {
+            differs.push("its createdBy gives no user id the tool can read".to_owned());
+        }
+        None => missing.push("its createdBy carries no user id".to_owned()),
+        Some(id) if account.oid.is_empty() || !id.eq_ignore_ascii_case(&account.oid) => {
+            differs.push("its createdBy is not the signed-in account's object id".to_owned())
+        }
+        Some(_) => {}
+    }
+    match record.created_date_time {
+        None if given(record.raw.get("createdDateTime")) => {
+            differs.push("its createdDateTime is not a time the tool can read".to_owned());
+        }
+        None => missing.push("its createdDateTime is missing".to_owned()),
+        Some(created) if created < since => differs.push(format!(
+            "its createdDateTime is earlier than {since_text}, five minutes before the checks \
+             after approval ended"
+        )),
+        Some(_) => {}
+    }
+    (differs, missing)
+}
+
+/// The first difference, else the first missing value, else nothing.
+pub(crate) fn not_verified(
+    differs: Vec<String>,
+    missing: Vec<String>,
+) -> std::result::Result<(), NotVerified> {
+    match (differs.into_iter().next(), missing.into_iter().next()) {
+        (Some(why), _) => Err(NotVerified::Differs(why)),
+        (None, Some(why)) => Err(NotVerified::Missing(why)),
+        (None, None) => Ok(()),
     }
 }
 
@@ -533,8 +640,9 @@ impl AddCheck {
     }
 
     fn since_text(&self) -> String {
+        // With its fraction, when it has one: the limit the check applies.
         self.since
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
     }
 
     /// Checks `record`, already shown to be an add with add detail, against
@@ -544,35 +652,37 @@ impl AddCheck {
         &self,
         record: &OperationRecord,
         account: &AccountRecord,
-    ) -> std::result::Result<&'static str, String> {
-        let creator = record
-            .created_by
-            .as_ref()
-            .and_then(identity::user_id)
-            .is_some_and(|id| !account.oid.is_empty() && id.eq_ignore_ascii_case(&account.oid));
-        if !creator {
-            return Err(
-                "its createdBy is not the signed-in account's object id, or carries none".into(),
-            );
-        }
-        match record.created_date_time {
-            Some(created) if created >= self.since => {}
-            _ => {
-                return Err(format!(
-                    "its createdDateTime is missing or earlier than {}, five minutes before the \
-                     checks after approval ended",
-                    self.since_text()
-                ))
-            }
-        }
+    ) -> std::result::Result<&'static str, NotVerified> {
         let Some(OperationDetail::AddToReviewSet(detail)) = record.detail() else {
-            return Err("it has no add detail".into());
+            return Err(NotVerified::Differs("it has no add detail".into()));
         };
-        if !self.options.echoed(
+        let (mut differs, mut missing) =
+            creator_and_time(record, account, self.since, &self.since_text());
+        let (items, additional) = (
             detail.items_to_include.as_ref(),
             detail.additional_data_options.as_ref(),
-        ) {
-            return Err("its itemsToInclude or additionalDataOptions are not the ones sent".into());
+        );
+        // Each option on its own: one that is absent is missing, not a
+        // difference, whatever the other says.
+        for (sent, got, name) in [
+            (json!(self.options.items.as_str()), items, "itemsToInclude"),
+            (
+                self.options.additional(),
+                additional,
+                "additionalDataOptions",
+            ),
+        ] {
+            let sent = option_set(Some(&sent));
+            if sent.is_some() && option_set(got) == sent {
+                continue;
+            }
+            if got.is_none_or(Value::is_null) {
+                missing.push(format!("it gives no {name}"));
+            } else {
+                differs.push(
+                    "its itemsToInclude or additionalDataOptions are not the ones sent".to_owned(),
+                );
+            }
         }
         let mut unread = false;
         for (related, sent, what) in [
@@ -587,14 +697,22 @@ impl AddCheck {
                 "search",
             ),
         ] {
-            match related {
-                Related::Id(id) if same_id(&id, &sent) => {}
-                Related::Unread => unread = true,
-                Related::Id(_) | Related::Unusable => {
-                    return Err(format!("it names another {what} than the one sent"))
+            let same = match &related {
+                Related::Id(id) => Some(compare_id(id, &sent)),
+                Related::Unread => None,
+                Related::Unusable => Some(SameId::Different),
+            };
+            match same {
+                Some(SameId::Same) => {}
+                // An id that may be the one sent is not a mismatch, and
+                // not one the tool can say it read.
+                Some(SameId::Maybe) | None => unread = true,
+                Some(SameId::Different) => {
+                    differs.push(format!("it names another {what} than the one sent"));
                 }
             }
         }
+        not_verified(differs, missing)?;
         Ok(if unread { "unread" } else { "read" })
     }
 
@@ -653,6 +771,10 @@ pub struct ReviewSetAdd {
     /// Whether an `--after-running` wait ran, so that later reads listen
     /// for Ctrl-C.
     waited: bool,
+    /// The ids of the case's operations as listed after approval, or,
+    /// when those checks do not list (`--allow-concurrent`), as the plan
+    /// listed them.
+    existed: Vec<String>,
 }
 
 /// What the plan has read when the search check (and any wait) ends.
@@ -671,11 +793,11 @@ struct First {
 /// refuses one without an object id, and the account file must match it;
 /// this keeps the add safe if that ever changes. The message names no
 /// value.
-fn require_object_id(account: &AccountRecord) -> Result<()> {
+pub(crate) fn require_object_id(account: &AccountRecord) -> Result<()> {
     if account.oid.trim().is_empty() {
         return Err(PurviewError::message(
-            "the signed-in account records no object id, which the check of an add's operation \
-             needs; nothing was sent. Sign in again with 'purview auth login'",
+            "the signed-in account records no object id, which the check of the operation after \
+             the request needs; nothing was sent. Sign in again with 'purview auth login'",
         ));
     }
     Ok(())
@@ -723,6 +845,7 @@ impl ReviewSetAdd {
             planned: None,
             since: None,
             waited: false,
+            existed: Vec::new(),
         }
     }
 
@@ -787,7 +910,24 @@ impl ReviewSetAdd {
         let active = match listed {
             Some(active) => active,
             None => {
-                active_operations(preflight.graph, case.id, &ADD_ACTIONS, preflight.log).await?
+                let items = preflight
+                    .graph
+                    .list(
+                        &ReadRoute::Operations(case.id),
+                        &Query::new(),
+                        preflight.log,
+                    )
+                    .await?
+                    .complete()
+                    .map_err(|error| error.context("listing the case's operations"))?;
+                // Kept for the operation check when the checks after
+                // approval do not list (--allow-concurrent): an operation
+                // listed here existed before the request.
+                self.existed = super::action::listed_ids(&items);
+                super::action::active_among(items, &ADD_ACTIONS)
+                    .into_iter()
+                    .map(|(active, _)| active)
+                    .collect()
             }
         };
         let search = checked.search.id;
@@ -1268,14 +1408,25 @@ impl WriteCommand for ReviewSetAdd {
             return Err(changed("its latest estimate is not the one shown"));
         }
         if !self.flags.allow_concurrent {
-            let active = active_operations(preflight.graph, case, &ADD_ACTIONS, preflight.log)
+            let listing_failed = |error: PurviewError| {
+                error.context(format!(
+                    "listing the operations of case {case} again after approval; nothing was sent"
+                ))
+            };
+            let items = preflight
+                .graph
+                .list(&ReadRoute::Operations(case), &Query::new(), preflight.log)
                 .await
-                .map_err(|error| {
-                    error.context(format!(
-                        "listing the operations of case {case} again after approval; nothing \
-                         was sent"
-                    ))
-                })?;
+                .map_err(listing_failed)?
+                .complete()
+                .map_err(|error| listing_failed(error.context("listing the case's operations")))?;
+            // Kept for the operation check: one listed here existed before
+            // the request, so it is never the add the request started.
+            self.existed = super::action::listed_ids(&items);
+            let active: Vec<Active> = super::action::active_among(items, &ADD_ACTIONS)
+                .into_iter()
+                .map(|(active, _)| active)
+                .collect();
             if !active.is_empty() {
                 return Err(PurviewError::ConcurrentOperation(format!(
                     "an add to a review set in case {case} was started after the plan was shown \
@@ -1314,6 +1465,8 @@ impl WriteCommand for ReviewSetAdd {
             action: ADD_ACTION,
             evidence_of: None,
             add: Some(check.clone()),
+            set_export: None,
+            existed: self.existed.clone(),
             export_echo: None,
             list_hint: "",
             no_wait: self.flags.no_wait,
@@ -1344,14 +1497,16 @@ impl WriteCommand for ReviewSetAdd {
         let mut result = json!({
             "operationId": finished.operation.to_string(),
             "operationStatus": finished.record.status.as_str(),
-            "verified": true,
+            "verified": finished.unverified.is_none(),
             "relationships": relationships,
             "sent": check.sent(),
             "collection": finished.collection.as_str(),
             "files": finished.files,
         });
         let mut notes = Vec::new();
-        if relationships == "unread" {
+        if let Some(note) = finished.unverified.as_deref() {
+            notes.push(note);
+        } else if relationships == "unread" {
             notes.push(UNREAD_NOTE);
         }
         if result["files"]
@@ -1545,6 +1700,28 @@ mod tests {
         assert_eq!(related(&raw, "search", search_id), Related::Unread);
         assert_eq!(related(&json!({}), "search", search_id), Related::Unread);
         assert_eq!(
+            related(&json!({"search": {}}), "search", search_id),
+            Related::Unread
+        );
+        assert_eq!(
+            related(&json!({"search": {"id": null}}), "search", search_id),
+            Related::Unread
+        );
+        // There, and not an id: never taken for "not given".
+        for present in [
+            json!({"id": 7}),
+            json!({"id": ["x"]}),
+            json!(7),
+            json!("x"),
+            json!([]),
+        ] {
+            assert_eq!(
+                related(&json!({"search": present}), "search", search_id),
+                Related::Unusable,
+                "{present}"
+            );
+        }
+        assert_eq!(
             related(
                 &json!({"search": {"id": "not a guid"}}),
                 "search",
@@ -1552,10 +1729,34 @@ mod tests {
             ),
             Related::Unusable
         );
+        let same_id = |found: &str, sent: &str| compare_id(found, sent) == SameId::Same;
         assert!(same_id(
             "00000000-0000-4000-8000-0000000000AB",
             "00000000-0000-4000-8000-0000000000ab"
         ));
         assert!(!same_id("Set-A", "set-a"));
+        assert_eq!(compare_id("Set-A", "set-a"), SameId::Different);
+        assert_eq!(
+            compare_id(
+                "00000000-0000-4000-8000-0000000000ac",
+                "00000000-0000-4000-8000-0000000000ab"
+            ),
+            SameId::Different
+        );
+        // Opaque ids: 32 bare digits, braces or a prefix never equal the
+        // hyphenated form of the same GUID.
+        for other in [
+            "000000000000400080000000000000ab",
+            "{00000000-0000-4000-8000-0000000000ab}",
+            "urn:uuid:00000000-0000-4000-8000-0000000000ab",
+        ] {
+            // Never the same, and never ruled out.
+            assert_eq!(
+                compare_id(other, "00000000-0000-4000-8000-0000000000ab"),
+                SameId::Maybe,
+                "{other}"
+            );
+            assert!(same_id(other, other));
+        }
     }
 }

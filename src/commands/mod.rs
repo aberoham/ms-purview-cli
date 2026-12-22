@@ -16,6 +16,7 @@ pub mod parse;
 pub mod record;
 pub mod report;
 pub mod review_set;
+pub mod review_set_export;
 pub mod review_set_write;
 pub mod search;
 
@@ -70,6 +71,14 @@ pub fn date_text(time: Option<DateTime<Utc>>) -> String {
 /// A timestamp as a record view shows it: UTC to the second.
 pub fn time_text(time: Option<DateTime<Utc>>) -> String {
     time.map(|time| time.to_rfc3339_opts(SecondsFormat::Secs, true))
+        .unwrap_or_default()
+}
+
+/// A timestamp with its fraction of a second, when it has one: for a time
+/// an operator compares with a limit given to the same precision, such as
+/// an operation's creation time with `earliestCreatedDateTime`.
+pub fn precise_time_text(time: Option<DateTime<Utc>>) -> String {
+    time.map(|time| time.to_rfc3339_opts(SecondsFormat::AutoSi, true))
         .unwrap_or_default()
 }
 

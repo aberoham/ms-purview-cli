@@ -86,7 +86,7 @@ Every write runs the same steps, in this order:
    and nothing more is sent.
 
 The code makes the order hard to break. The write allow list (`WriteRoute::all()`
-in `src/routes.rs`) has exactly thirteen Microsoft Graph routes, twelve `POST`s and
+in `src/routes.rs`) has exactly fourteen Microsoft Graph routes, thirteen `POST`s and
 one `DELETE`: creating a
 case (`POST /security/cases/ediscoveryCases`), closing a case
 (`POST …/{case}/close`), creating a search (`POST …/{case}/searches`), adding
@@ -98,8 +98,9 @@ a hold policy (`POST …/{case}/legalHolds`), adding a mailbox to it
 (`POST …/{case}/legalHolds/{hold}/userSources`), adding a site or OneDrive to it
 (`POST …/{case}/legalHolds/{hold}/siteSources`), releasing one hold policy
 (`DELETE …/{case}/legalHolds/{hold}`, no body), creating a review set
-(`POST …/{case}/reviewSets`) and adding a search's results to one
-(`POST …/{case}/reviewSets/{set}/addToReviewSet`). No `PATCH` or `PUT` exists
+(`POST …/{case}/reviewSets`), adding a search's results to one
+(`POST …/{case}/reviewSets/{set}/addToReviewSet`) and exporting one
+(`POST …/{case}/reviewSets/{set}/export`). No `PATCH` or `PUT` exists
 anywhere in the crate, and the one `DELETE` is the release of a hold policy. No
 route touches custodians or non-custodial data sources, and no route changes a
 hold's query or description or removes a single hold source. The only Graph
@@ -135,6 +136,9 @@ and the reason on standard error.
 | `hold release` | Deletes one hold policy, which releases every mailbox and site in it. Other holds and retention policies on those locations are not changed. Content they no longer keep may then be permanently deleted, and the tool cannot undo the release. |
 | `estimate` | Runs a search over every tenant mailbox, or over its named sources, adding an estimate operation and its report file to the case. Reads no item content and places no hold. |
 | `report` | Runs a search over every tenant mailbox, or over its named sources, adding an item report operation and its zip to the case: one row of metadata (sender, recipients, subject, dates, location) per copy of each item found. Collects no message bodies or attachments and places no hold. |
+| `review-set create` | A new, empty review set in an active case, which cannot be deleted from it (Docs). |
+| `review-set add` | Copies a search's results into a review set of an active case, adding an operation and its report files to the case. Items cannot be removed from a review set (Docs). Changes no mailbox and places no hold. |
+| `review-set export` | Adds an export operation to the case that collects a copy of what a review set holds, with its content, into export packages. The command downloads the export's report files only. Changes no mailbox, places no hold and changes nothing in the review set. |
 | `export create` | Runs a search over every tenant mailbox, or over its named sources, adding an export operation to the case that collects a copy of every item found, with its body and attachments, as `.msg` files, and the item report beside them. The command downloads the report part into the data directory, then the items parts if the export is within the item limit its plan states. Changes no mailbox and places no hold. |
 
 ### `case create`
@@ -676,14 +680,15 @@ operation at once.
 
 `hold list`, `hold get`, `review-set list` and `review-set get` (read-only),
 `hold create` and `hold source add`, with or without a query, `hold release`, and
-`review-set create` and `review-set add` are built (PR 8.2, PR 8.3, PR 10.1 and PR 10.2).
+`review-set create`, `review-set add` and `review-set export` are built (PR 8.2, PR 8.3,
+PR 10.1, PR 10.2 and PR 10.3).
 The rules below that name `--site`, `--with-onedrive`, `--onedrive` or `--team` are built
 ahead of the live checks PR 8.0b and 8.0c, which run from that build: until they pass,
 whether Graph accepts a site or OneDrive as a hold's site source in the form sent, reads it
 back with its URL, and accepts a team's group mailbox as a hold's user source is an
 Assumption, each such plan says so, and the result exits 4 when a source does not read
-present. `review-set export` is not built. The tool changes no hold's query or
-description, removes no single hold source, and exports no review set. Whether Graph needs `Content-Length: 0` on the release, as it did on the close of a
+present. The tool changes no hold's query or
+description and removes no single hold source. Whether Graph needs `Content-Length: 0` on the release, as it did on the close of a
 case, has not been checked live; the release sends it. Phase 9's `export create --format` is built in report-only mode and
 described above; the live check that would let it download a PST export's other parts
 (PR 9.0) has not been done. `export create --include-partially-indexed` and
@@ -836,7 +841,7 @@ The hold is then read by its id, and an answer with another id is refused.
 **The allow list.** The write allow list gains four routes: three more `POST`s (create
 a hold, add a user source to it, add a site source to it) and one `DELETE` (release a
 hold), whatever phase 10 has added by then. All four are built (eleven routes from phases
-1 to 8, the `DELETE` among them, and thirteen with phase 10's two); the site source is
+1 to 8, the `DELETE` among them, and fourteen with phase 10's three); the site source is
 built ahead of PR 8.0b's live check. `tests/write_allow_list.rs`
 allows the word `DELETE` only in the production code of `src/routes.rs`, at most twice,
 and one `.delete(` HTTP call only in `GraphClient::send_write`. `PATCH` and `PUT` stay
@@ -852,8 +857,8 @@ hold list`.
 
 Designed in `docs/SPEC.md` section 3.5 ("Review-set commands") and phase 10. The
 read-only `review-set list` and `review-set get` (PR 10.1) and the writes `review-set
-create` and `review-set add` (PR 10.2) are built; `review-set export` is not, and the
-paragraph below describes it as designed. `review-set create` refuses a case that is not
+create` and `review-set add` (PR 10.2) and `review-set export` (PR 10.3) are built.
+`review-set create` refuses a case that is not
 active and a name a review set of the case already has (`ReviewSetNameInUse`, which
 names ids and dates only), adds `naming.marker` to the description, and is approved with
 `y` or `--yes`, as `case create` is. `review-set create` adds an empty
@@ -872,8 +877,8 @@ set, or one whose review set cannot be read, has not finished, since the set's c
 still changing; `--after-running` waits for it, and `--allow-concurrent` does not override
 it. It reads the review set again after approval, makes both checks again, and
 downloads nothing unless the operation Graph names is a review-set export with the
-planned name; it then downloads the summary and load files only, until a live check
-shows the layout. Graph does not let an add's review set and search be read back from
+planned name; it then downloads the summary and load files only (the files named
+`Reports-…`), until a count is known to compare the content with. Graph does not let an add's review set and search be read back from
 its operation (Derived: every way tried failed, Observed), so both commands rely on the operation that
 the `Location` header of their own request names. A `Location` header the tool does not
 accept, or an operation that is not the one sent, stops either command with exit 1,
@@ -900,8 +905,8 @@ operation was verified, that some files may already be downloaded, and gives
 `operation get --check`, which downloads into the default data directory, not into an
 `--out` directory the first run was given. `review-set add` reads the search's latest estimate again
 after approval and repeats the size check. Review-set names and export names are tenant
-text, wrapped by `--wrap-untrusted`. The allow list grows by three `POST`s, and two more when saved queries and tags are
-built; no route updates or deletes a review set or a query, and the tool never sends
+text, wrapped by `--wrap-untrusted`. The allow list grew by three `POST`s, and grows by
+two more when saved queries and tags are built; no route updates or deletes a review set or a query, and the tool never sends
 `purgeData`.
 
 As built, `review-set add` downloads the add's report files (every file Graph lists that
@@ -917,6 +922,26 @@ add's action. Its plan lists the review set, the search and each named source in
 objects under `output::UNTRUSTED_KEYS`, never in a plain line, and the plan is never
 marked as the operator's own text. Graph's message about an add's request is dropped,
 as for `review-set create`, since it can quote the review set's or the search's name.
+
+As built, `review-set export` sends `outputName`, a description that holds
+`naming.marker`, `exportOptions: originalFiles` and `exportStructure` `msg` or `pst`, and
+is approved with `y` or `--yes`. That Graph accepts `originalFiles` alone is an Assumption:
+the two exports observed sent `originalFiles,fileInfo` (`docs/api-notes.md`). An unfinished
+add blocks the plan with `ReviewSetFilling` unless Graph names another review set for it,
+which it does not while an add runs (Observed), so in practice any unfinished add in the
+case blocks. An unfinished operation whose action is none that Graph documents counts as
+an add and as an export, since neither can be ruled out, and an add with a missing or
+unknown status counts as unfinished. The plan lists the case's finished adds by id, status and date, says in fixed
+text that neither the total nor the searches added are known, and gives the review set's
+name and any other unfinished export's `outputName` in objects under
+`output::UNTRUSTED_KEYS`. It downloads only the files named `Reports-…` into the data
+directory, or `--out`, and reads none of them: each is listed with its path under
+`localPath`, each content part (`Items.*` or `PSTs.*`) by name and size as
+`notDownloaded`, and when the export lists a content part the command exits 4 with
+`ItemsNotDownloaded` and the `purview download` command that fetches it. `parse` and `case
+record` never take an export's report for a search's, because the manifest records it
+under the export's action. A stopped run's document gives what was sent under `sent`, the
+`outputName` wrapped by `--wrap-untrusted`; the human line names the flag, never the name.
 
 ## The guard against generic tenant-wide searches
 

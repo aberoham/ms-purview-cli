@@ -224,6 +224,36 @@ pub struct AddToReviewSet {
     pub additional_data_options: Option<ConversationExpansion>,
 }
 
+/// `exportOptions` of a review set's export: the original files, with the
+/// summary and load files Graph always includes (Docs). It serialises only
+/// as `originalFiles`. That Graph accepts it alone is an Assumption: the
+/// two exports observed in PR 10.0 sent `originalFiles,fileInfo`
+/// (`docs/api-notes.md`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OriginalFiles;
+
+impl OriginalFiles {
+    pub const VALUE: &'static str = "originalFiles";
+}
+
+impl Serialize for OriginalFiles {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(Self::VALUE)
+    }
+}
+
+/// `POST …/reviewSets/{set}/export` (`docs/SPEC.md` section 3.5): the
+/// export's name and description, the original files, and the structure,
+/// `msg` or `pst` (`none` and the deprecated `directory` are never sent).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportReviewSet<'a> {
+    pub output_name: &'a str,
+    pub description: &'a str,
+    pub export_options: OriginalFiles,
+    pub export_structure: ExportFormat,
+}
+
 /// `POST …/searches/{search}/estimateStatistics`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

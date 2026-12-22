@@ -146,6 +146,12 @@ pub enum PurviewError {
     #[error("{0}")]
     ReviewSetChanged(String),
 
+    /// `review-set export` found an add to the review set, or one whose
+    /// review set cannot be read, not yet finished: the set's content is
+    /// still changing. Nothing was sent.
+    #[error("{0}")]
+    ReviewSetFilling(String),
+
     /// A filter that needs each operation read on its own (`--resolve`),
     /// because the operation list cannot tell the actions apart.
     #[error("{0}")]
@@ -614,6 +620,7 @@ impl PurviewError {
             Self::ReviewSetPrecheckFailed(_) => ("ReviewSetPrecheckFailed", 0),
             Self::ReviewSetNameInUse(_) => ("ReviewSetNameInUse", 0),
             Self::ReviewSetChanged(_) => ("ReviewSetChanged", 0),
+            Self::ReviewSetFilling(_) => ("ReviewSetFilling", 0),
             Self::ResolveRequired(_) => ("ResolveRequired", 0),
             Self::DownloadRefused { status } => ("DownloadRefused", *status),
             Self::DownloadBadRequest { rerun: Some(_) } => ("DownloadLinkExpired", 400),

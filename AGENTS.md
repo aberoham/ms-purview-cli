@@ -4,7 +4,8 @@
 
 This repository builds `purview`, a Rust command-line interface (CLI) that
 drives Microsoft Purview eDiscovery (Premium) through Microsoft Graph v1.0:
-cases, tenant-wide mailbox searches, estimates, item reports and exports,
+cases, tenant-wide mailbox searches and searches over named sources,
+estimates, item reports and exports, holds on named sources, review sets,
 downloads, and offline parsing of the resulting zips.
 
 `docs/SPEC.md` is the design and the phased plan. Each pull request
@@ -19,7 +20,8 @@ the binary has `purview version`, `purview auth login` (device code, or
 `--hold-id`, `--wait` and `--expect-digest`),
 `review-set list`, `review-set get` (with `--review-set-id`),
 `review-set create` (with `--name`), `review-set add` (with
-`--review-set-id` and the Teams context choice),
+`--review-set-id` and the Teams context choice), `review-set export` (with
+`--review-set-id`, `--name` and `--format msg|pst`),
 `case close`, `search create` (with `--person`, `--team`, `--with-onedrive` and
 `--site`), `search source add`, `estimate`, `report`, `export create` (with
 `--format msg|pst`, `--include-partially-indexed` and `--advanced-indexing`), `export index`, `export read`,
@@ -30,7 +32,7 @@ the binary has `purview version`, `purview auth login` (device code, or
 `parse summary`, `parse items`, `parse profile`, `kql`, and the global options `--verbose`, `--timeout`,
 `--trace` and `--wrap-untrusted`. `case create`, `case close`, `search create`,
 `search source add`, `hold create`, `hold source add`, `hold release`,
-`review-set create`, `review-set add`,
+`review-set create`, `review-set add`, `review-set export`,
 `estimate`, `report` and `export create` are the write commands so far; they
 run through the safety
 framework (`src/safety.rs`) with `--yes`, `--dry-run` and `--no-write`. Do not add
@@ -44,7 +46,8 @@ never changes a hold's query or description or removes a single source
 (`hold list` and `hold get` only read). It
 creates a review set only through `review-set create` and adds to one only
 through `review-set add` (a search that passes the action preflight and the
-size check, with the review set's name typed or `--yes`), never exports,
+size check, with the review set's name typed or `--yes`), exports one only
+through `review-set export` (downloading its report files only), never
 updates or deletes a review set or removes an item from one
 (`review-set list` and `review-set get` only read), never deletes or reopens a case, and sends a Purview write only after a plan has been approved
 (`docs/SPEC.md` section 6). Keep it that way unless a change introduces a
@@ -61,12 +64,12 @@ placement stays Not checked until they finish; released ahead of them by
 the maintainer's decision of 15 December 2026), PR 8.3 (`hold release`), PR 9.1 (`export create --format`, in
 report-only mode), PR 9.8 (`export create --include-partially-indexed`
 and `--advanced-indexing`, pending its live check), PR 10.1 (`review-set list` and `review-set get`,
-read-only) and PR 10.2 (`review-set create` and `review-set add`, with
-its live acceptance check) are
+read-only), PR 10.2 (`review-set create` and `review-set add`, with
+its live acceptance check) and PR 10.3 (`review-set export`, not yet run
+against a tenant) are
 built; the live checks PR 8.0b and 8.0c, PR 9.0 (the
 live check of a PST export made by the tool, which would lift the
-report-only rule), PR 10.3
-(`review-set export`) and PR 10.4 are not. Until a pull request
+report-only rule) and PR 10.4 are not. Until a pull request
 implements one, the rules in this file describe the tool. When the live
 checks PR 8.0b and 8.0c pass or change a rule, change this paragraph, the
 write allow list below and `SKILL.md`'s "Holds".
@@ -424,9 +427,9 @@ run with `python3`.
   the position `fetch` gave it (`Done::position`, `Fetched::unverified`
   for a file left unverified, listed in its place), never by name; its human view shows `createdBy.user.id`.
   `download` on an add, or on a review set's export
-  (`OperationDetail::ReviewSetExport`, which `evidence_files` never takes as
-  evidence, and whose action must be `contentExport`, else
-  `FileNotDownloadable`), puts each path under `localPath` in JSON. Every
+  (`OperationDetail::ReviewSetExport`, of which `evidence_files` takes only
+  the `Reports-` files, never read, and whose action must be
+  `contentExport`, else `FileNotDownloadable`), puts each path under `localPath` in JSON. Every
   fetch of an add's files (`commands::download::fetch`, `size_is_length`
   false only for the add action with add detail) builds each
   `DownloadableFile` with `size` `None`, `length_from_server` true and
@@ -442,6 +445,71 @@ run with `python3`.
   `--after-running` wait, the rest of the plan and the check after
   approval (`WriteCommand::recheck_or_stop`) listen for Ctrl-C, since
   tokio's handler stays installed, and stop with exit 130, nothing sent.
+- `src/commands/review_set_export.rs` is `review-set export`
+  (`docs/SPEC.md` section 3.5, PR 10.3), `ReviewSetExport`
+  (`--review-set-id` only). `cli` checks `--name` and `--description` with
+  `sent_text` before sign-in; `plan` checks the description with
+  `naming.marker` added, needs the account's object id and an active case,
+  reads the review set by id (`resolve_review_set`, `readable_name`), and
+  reads the case's operations once (`busy`, over `action::active_unless`):
+  an
+  unfinished add blocks with `safety::Blocked::Filling`
+  (`ReviewSetFilling`) unless Graph names another review set for it, and
+  `--allow-concurrent` does not override it; another unfinished
+  `contentExport` blocks with `Blocked::Concurrent` unless
+  `--allow-concurrent`; an entry whose action cannot be read, or is none
+  of `OTHER_ACTIONS` (the other actions Graph documents), counts as
+  both (`action::active_unless`), and an add is finished only by
+  `OperationStatus::is_known_finished`, the rule `active_among` shares.
+  An id Graph gives for a review set is compared by
+  `review_set_write::compare_id`, shared with `review-set add`: `Same`
+  (`routes::same_opaque_text`), `Maybe` (the same GUID in another form,
+  such as 32 bare digits) or `Different`. Each use fails closed on
+  `Maybe`: an unfinished add blocks, and the operation check verifies
+  with `relationships` `unread`. Both commands' `verify` return
+  `NotVerified::Differs` or `Missing`; for an operation that ended
+  `failed` or `submissionFailed`, `Missing` alone makes `after_send`
+  return the failed operation with `Finished::unverified`
+  (`failed_unverified`, also appended to the exit-4 reason; `verified:
+  false`, nothing downloaded), and `Differs` is always
+  `UnexpectedLocation`, as is an operation whose id was in the operation
+  list read at the recheck (`ActionRun::existed`, which `review-set add`
+  fills too, from its plan's list under `--allow-concurrent`).
+  Graph's message is dropped from the operation-list read and from a read
+  that ends the wait. `--after-running` waits for every entry the plan
+  would block on (`action::wait_for_active_unless` with the same rule), and
+  a refusal advises the flag only when every entry that blocks, which
+  are the ones the wait examines (`does_not_block`), is
+  `Active::waitable` (`Busy::waitable`, `wait_advice`); the `--allow-concurrent` warning is
+  given only when no add blocks. It then reads the case and the review set
+  again under Ctrl-C. The plan (`WritePlan::export_review_set`, the body
+  `model::requests::ExportReviewSet`: `outputName`, `description`,
+  `exportOptions` always `originalFiles`, `exportStructure` from
+  `--format`) puts the review set's name and each other export's
+  `outputName` in objects under untrusted keys, lists the finished adds
+  (at most `FINISHED_SHOWN`) since Graph gives no count of a review set's
+  items, is never marked `with_own_text`, and is approved with `y` or
+  `--yes`. `recheck` reads the case, the review set (`ReviewSetChanged`)
+  and the operations again, then sets the window's start five minutes
+  before its end. `applied` runs `ActionRun` with `set_export`
+  (`ExportCheck`), whose `verify` checks the action and export detail, the
+  `outputName` sent, `createdBy.user.id`, `createdDateTime` in the window
+  and the `reviewSet` when Graph gives one (`relationships` `read`, else
+  `unread`), anything else `UnexpectedLocation`; the download keeps
+  `download::Keep::Reports`, each file's path under `localPath`, and a
+  content part the export lists is `notDownloaded` with the exit-4 reason
+  `ItemsNotDownloaded` and the `download` command (not under
+  `--no-download`). The result has `verified`, `relationships`, `sent` and
+  `collection: "unchecked"`; a stopped run (`ExportCheck::stopped`) adds
+  `verified`, `sent` and `earliestCreatedDateTime`, wraps the `outputName`
+  itself under `--wrap-untrusted`, and names the flag, never the name, on
+  stderr. `reconcile` lists exports since the window's start
+  (`action::started_since`), reads up to ten and marks each by whether its
+  output name, and its review set when given, are the ones sent, never
+  showing the name. `cli` drops Graph's message (`Withheld::ReviewSetExport`).
+  `operation get` on a review set's export adds `reviewSetId`,
+  `relationships` and `collection`, and `--check` downloads its `Reports-`
+  files without reading them.
 - `src/holds.rs` is a hold's intended list and state: `HoldList` and
   `find` (`[[purview-hold-sources v1: …]]`, the entry format of
   `sources::Intended`, sites alone allowed but each a site's root
@@ -1089,7 +1157,12 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   shorter than its `size`, cut off, or with no Content-Length,
   reconciliation, the wrapping, `parse` and `case record` leaving an
   add's file alone when found by ids, and `parse items` reading it by its
-  path); `tests/records.rs` runs `case record` with a data directory holding
+  path); `tests/review_set_exports.rs` runs `review-set export` (approval,
+  the body, the two blocking checks and `--after-running`, the recheck,
+  the `Location` forms, the operation check, the report-only download and
+  its exit 4, the stopped runs, reconciliation, the withheld message, the
+  wrapping, `operation get --check` on an export, and `parse` leaving its
+  report alone when found by ids); `tests/records.rs` runs `case record` with a data directory holding
   a hand-written `manifest.json` and an estimate zip built in the test; `tests/actions.rs` runs `estimate` and `operation get
   --check` against the mock Graph and a mock download origin (flows 3, 4
   and 5); `tests/reports.rs` runs `report` the same way, and
@@ -1241,7 +1314,9 @@ check whether the other repository needs the same fix.
   each hold's record as its read by id returned it; an entry it could not
   read is the list's, without `status`, `contentQuery` and `isEnabled`
   (the list answer leaves the first two `null` and empty, Observed), with `readError`
-  (`{"code", "status"}`). `operation get` on an
+  (`{"code", "status"}`). `operation get` on a
+  review set's export adds `reviewSetId` (the id Graph gives, else `null`),
+  `relationships` and `collection`. `operation get` on an
   add to a review set adds `reviewSetId`, `searchId` (each id Graph gives,
   else `null`) and `relationships` (`read` or `unread`). `hold get`
   adds `userSources` and `siteSources` by the same rule, and `scope` (with
@@ -1295,10 +1370,10 @@ These rules apply to Graph and to downloads. Do not weaken them.
 ## Write allow list
 
 Every Purview write is a `WriteRoute` variant, and `WriteRoute::all()` is the
-thirteen writes in `docs/SPEC.md` section 4.3: twelve POSTs (create case, close
+fourteen writes in `docs/SPEC.md` section 4.3: thirteen POSTs (create case, close
 case, create search, estimate statistics, export report, export result, add
 source, create hold, add a user source to a hold, add a site source to a
-hold, create review set and add to review set) and one `DELETE` (release
+hold, create review set, add to review set and export review set) and one `DELETE` (release
 hold). Each route's `WriteMethod` comes from the exhaustive match in
 `WriteRoute::method()`. They are sent
 only by `GraphClient::send_write`, which takes an `ApprovedWrite`;
@@ -1309,7 +1384,8 @@ and `search source add` send add source, `hold create` sends create hold
 and then add a user source per mailbox (a person's or a team's) and add a
 site source per OneDrive or site, `hold source add` sends one of those two,
 `hold release` sends release hold, `review-set create` sends
-create review set and `review-set add` sends add to review set. No `PATCH` or `PUT`;
+create review set, `review-set add` sends add to review set and
+`review-set export` sends export review set. No `PATCH` or `PUT`;
 one `DELETE`, the release of a hold policy. `PATCH` and `PUT` may not exist
 in the crate, in code, strings or comments; the word `DELETE` may appear
 only in the production code of `src/routes.rs`, at most twice (elsewhere in
@@ -1318,9 +1394,8 @@ one `.delete(` call only in `GraphClient::send_write`.
 `tests/write_allow_list.rs` scans the source tree for them and for calls
 that would choose a method at run time. Adding a write needs a
 reviewed design, a change to that test and an update to `docs/safety.md`.
-Designed, not built (`docs/SPEC.md` sections 4.3 and 3.5): phase 10 adds one more
-`POST` (export review set, PR 10.3), and two later (create a saved query,
-apply tags). Each write pull request adds its routes to the count it finds
+Designed, not built (`docs/SPEC.md` sections 4.3 and 3.5): phase 10 adds two more
+`POST`s later (create a saved query, apply tags). Each write pull request adds its routes to the count it finds
 and updates this paragraph. Until then the rule above stands.
 No route may add custodians or non-custodial data sources;
 `AddSource` adds a search's additional sources (a mailbox or a site) only,
@@ -1328,8 +1403,8 @@ and only `CreateHold`, `AddHoldUserSource`, `AddHoldSiteSource` and
 `ReleaseHold` touch holds. Their plans are built only by `WritePlan::create_hold`,
 `WritePlan::add_hold_source` and `WritePlan::release_hold`;
 `WritePlan::new` refuses a hold route and a review-set route; the review-set
-plans are built only by `WritePlan::create_review_set` and
-`WritePlan::add_to_review_set`. `release_hold`'s plan has no body,
+plans are built only by `WritePlan::create_review_set`,
+`WritePlan::add_to_review_set` and `WritePlan::export_review_set`. `release_hold`'s plan has no body,
 a digest from `safety::subject_digest` (the request and the hold as read,
 field by field) and `requires_digest`, so `decide` approves it under
 `--yes` only with a matching `--expect-digest` (`ApprovalSettings::

@@ -672,33 +672,84 @@ pub async fn active_operations(
         .await?
         .complete()
         .map_err(|error| error.context("listing the case's operations"))?;
+    Ok(active_among(items, actions)
+        .into_iter()
+        .map(|(active, _)| active)
+        .collect())
+}
+
+/// The ids of an operation list's entries, as Graph gave them.
+pub fn listed_ids(items: &[Value]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| item.get("id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// As `active_operations`, by the rule `active_unless` takes.
+async fn active_operations_unless(
+    graph: &GraphClient,
+    case: CaseId,
+    other: &(dyn Fn(&OperationRecord) -> bool + Sync),
+    log: &mut (dyn Write + Send),
+) -> Result<Vec<Active>> {
+    let items = graph
+        .list(&ReadRoute::Operations(case), &Query::new(), log)
+        .await?
+        .complete()
+        .map_err(|error| error.context("listing the case's operations"))?;
+    Ok(active_unless(items, other)
+        .into_iter()
+        .map(|(active, _)| active)
+        .collect())
+}
+
+/// The entries of a case's whole operation list that `active_operations`
+/// keeps, each with the list's record of it: `None` for an entry that
+/// cannot be read, which no action is ruled out for. A caller that looks
+/// at more than one action tells them apart by the record.
+pub fn active_among(items: Vec<Value>, actions: &[&str]) -> Vec<(Active, Option<OperationRecord>)> {
+    active_unless(items, |record| {
+        action_is(record, |found| !actions.contains(&found))
+    })
+}
+
+/// Whether `record` gives an action, trimmed and not empty, that `rule`
+/// holds for: an entry with no readable action is of no known action.
+pub fn action_is(record: &OperationRecord, rule: impl Fn(&str) -> bool) -> bool {
+    record
+        .action
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|found| !found.is_empty() && rule(found))
+}
+
+/// As `active_among`, with the caller's own rule for which entry is ruled
+/// out: `other` is asked about each entry that can be read, and says
+/// whether it is known to be one the caller does not look for.
+pub fn active_unless(
+    items: Vec<Value>,
+    other: impl Fn(&OperationRecord) -> bool,
+) -> Vec<(Active, Option<OperationRecord>)> {
     let mut active = Vec::new();
     for item in items {
         // An entry that cannot be read could be an unfinished estimate,
         // so it counts as one that may be a duplicate.
         let Some(record) = OperationRecord::from_value(item) else {
-            active.push(Active {
-                id: "?".into(),
-                status: "unreadable".into(),
-                created: None,
-            });
+            active.push((
+                Active {
+                    id: "?".into(),
+                    status: "unreadable".into(),
+                    created: None,
+                },
+                None,
+            ));
             continue;
         };
-        // Only an entry known to be of another action, or known to be
-        // finished, is ruled out.
-        let other_action = record
-            .action
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|found| !found.is_empty() && !actions.contains(&found));
-        let finished = matches!(
-            record.status,
-            OperationStatus::Succeeded
-                | OperationStatus::PartiallySucceeded
-                | OperationStatus::Failed
-                | OperationStatus::SubmissionFailed
-        );
-        if other_action || finished {
+        // Only an entry known to be another kind, or known to be finished,
+        // is ruled out.
+        if other(&record) || record.status.is_known_finished() {
             continue;
         }
         // Ids are checked: anything else is Graph's text.
@@ -714,13 +765,16 @@ pub async fn active_operations(
             }
             _ => "unknown status".to_owned(),
         };
-        active.push(Active {
-            id,
-            status,
-            created: record.created_date_time,
-        });
+        active.push((
+            Active {
+                id,
+                status,
+                created: record.created_date_time,
+            },
+            Some(record),
+        ));
     }
-    Ok(active)
+    active
 }
 
 impl Active {
@@ -848,6 +902,51 @@ pub async fn wait_for_active(
     timing: crate::poll::Timing,
     started: std::time::Duration,
 ) -> Result<Waited> {
+    let other =
+        |record: &OperationRecord| action_is(record, |found: &str| !actions.contains(&found));
+    wait_for_active_unless(
+        preflight,
+        case,
+        &other,
+        WaitText {
+            none_left: &format!("no {noun} of case {case} is unfinished"),
+            next: "reading the search again",
+            noun,
+        },
+        timing,
+        started,
+    )
+    .await
+}
+
+/// The words of an `--after-running` wait: the kind of operation, in the
+/// singular, and the two parts of the progress line that ends the wait.
+#[derive(Clone, Copy)]
+pub struct WaitText<'a> {
+    pub none_left: &'a str,
+    pub next: &'a str,
+    pub noun: &'a str,
+}
+
+/// As `wait_for_active`, with the caller's own rule for which entry is
+/// ruled out (`active_unless`), so that a command waits for exactly the
+/// entries its plan would block on, and, for the progress line that ends
+/// the wait, `none_left` (what is no longer unfinished, which is not every
+/// operation of the noun's kind when the rule leaves some out) and `next`
+/// (what the command does then).
+pub async fn wait_for_active_unless(
+    preflight: &mut crate::safety::Preflight<'_>,
+    case: CaseId,
+    other: &(dyn Fn(&OperationRecord) -> bool + Sync),
+    text: WaitText<'_>,
+    timing: crate::poll::Timing,
+    started: std::time::Duration,
+) -> Result<Waited> {
+    let WaitText {
+        none_left,
+        next,
+        noun,
+    } = text;
     let deadline = started + timing.timeout;
     let show_progress = preflight.stderr_is_terminal && !preflight.verbose;
     let (interrupt, clock) = (preflight.interrupt, preflight.clock);
@@ -870,7 +969,7 @@ pub async fn wait_for_active(
             interrupt,
             clock,
             deadline,
-            active_operations(preflight.graph, case, actions, preflight.log),
+            active_operations_unless(preflight.graph, case, other, preflight.log),
         )
         .await;
         let active = match read {
@@ -893,7 +992,7 @@ pub async fn wait_for_active(
             if show_progress {
                 let _ = writeln!(
                     preflight.log,
-                    "no {noun} of case {case} is unfinished after {}; reading the search again",
+                    "{none_left} after {}; {next}",
                     crate::poll::elapsed_text(waited)
                 );
             }
@@ -1035,6 +1134,14 @@ pub struct ActionRun {
     /// The weaker operation check of an add to a review set, and what it
     /// sent (`docs/SPEC.md` section 3.5, "Sending and after").
     pub add: Option<super::review_set_write::AddCheck>,
+    /// The operation check of a review set's export, and what it sent
+    /// (`docs/SPEC.md` section 3.5, "The operation"). Its report files are
+    /// downloaded and listed, never read, and no content part is fetched.
+    pub set_export: Option<super::review_set_export::ExportCheck>,
+    /// The ids of the case's operations as listed in the checks after
+    /// approval, when the command listed them: an operation that existed
+    /// before the request was sent is never the one the request started.
+    pub existed: Vec<String>,
     /// The options an export of partially indexed items sent, which its
     /// operation must echo; `None` for every other run.
     pub export_echo: Option<ExportEcho>,
@@ -1751,6 +1858,10 @@ pub struct Finished {
     /// in part, how its operation echoed the options sent: never
     /// `Refused`, which ends the run.
     pub options_echo: Option<Echo>,
+    /// For an add to or an export of a review set that finished without
+    /// succeeding and whose record lacked a value the operation check
+    /// compares: the fixed note. Nothing was downloaded.
+    pub unverified: Option<String>,
 }
 
 impl ActionRun {
@@ -1782,12 +1893,15 @@ impl ActionRun {
         session: &mut crate::commands::Session<'_>,
         produced: Produced,
         verified: bool,
-    ) -> Produced {
-        match (&self.add, &self.export_echo) {
+    ) -> Result<Produced> {
+        if let Some(export) = &self.set_export {
+            return export.stopped(session, produced, verified);
+        }
+        Ok(match (&self.add, &self.export_echo) {
             (Some(add), _) => add.stopped(session, produced, verified),
             (None, Some(echo)) => echo.stopped(session, produced),
             (None, None) => produced,
-        }
+        })
     }
 
     /// The run after the one `POST`. Before returning a finished run, it
@@ -1820,6 +1934,20 @@ impl ActionRun {
                     response.status
                 ))
             })?;
+        // An operation listed before the request was sent cannot be the
+        // one it started, whatever its record says.
+        let named = operation.to_string();
+        if self
+            .existed
+            .iter()
+            .any(|id| id.trim().eq_ignore_ascii_case(&named))
+        {
+            return Err(PurviewError::UnexpectedLocation(format!(
+                "operation {operation} of case {case}, which the {label}'s Location header \
+                 named, was already listed before the request was sent, so it is not the \
+                 operation of this request; nothing was downloaded. {hint}"
+            )));
+        }
         if self.no_wait {
             return Ok(Sent::Submitted(operation));
         }
@@ -1849,9 +1977,16 @@ impl ActionRun {
                 }
             };
         let route = ReadRoute::Operation(case, operation.clone());
+        // Graph's message about a review set's export could quote its
+        // output name, so a read that ends the wait keeps code and status
+        // only.
         let end = poller
             .wait(&route, &mut session.env.stderr, &mut progress)
-            .await?;
+            .await
+            .map_err(|error| match self.set_export {
+                Some(_) => super::without_graph_message(error),
+                None => error,
+            })?;
         let waited = clock.elapsed().saturating_sub(started);
         let record = match end {
             PollEnd::Finished(record) => record,
@@ -1865,7 +2000,9 @@ impl ActionRun {
                     false,
                     self.resume_kind(true),
                 )?;
-                return Ok(Sent::Produced(self.stopped_after(session, produced, false)));
+                return Ok(Sent::Produced(
+                    self.stopped_after(session, produced, false)?,
+                ));
             }
             PollEnd::Interrupted { last } => {
                 let produced = stopped(
@@ -1877,21 +2014,20 @@ impl ActionRun {
                     true,
                     self.resume_kind(true),
                 )?;
-                return Ok(Sent::Produced(self.stopped_after(session, produced, false)));
+                return Ok(Sent::Produced(
+                    self.stopped_after(session, produced, false)?,
+                ));
             }
         };
         // The operation the header named must be of the action sent: its
         // files are then a report, never item content.
-        let detail_matches = matches!(
-            (self.evidence_of, record.detail()),
-            (
-                Some(EvidenceOf::Estimate),
-                Some(OperationDetail::Estimate(_))
-            ) | (
-                Some(EvidenceOf::Report),
-                Some(OperationDetail::SearchExport(_))
-            ) | (None, Some(OperationDetail::AddToReviewSet(_)))
-        );
+        let detail_matches = match (self.evidence_of, record.detail()) {
+            (Some(EvidenceOf::Estimate), Some(OperationDetail::Estimate(_)))
+            | (Some(EvidenceOf::Report), Some(OperationDetail::SearchExport(_))) => true,
+            (None, Some(OperationDetail::AddToReviewSet(_))) => self.add.is_some(),
+            (None, Some(OperationDetail::ReviewSetExport(_))) => self.set_export.is_some(),
+            _ => false,
+        };
         if record.action.as_deref() != Some(self.action) || !detail_matches {
             return Err(PurviewError::UnexpectedLocation(format!(
                 "operation {operation} of case {case}, which the {label}'s Location header named, \
@@ -1940,15 +2076,70 @@ impl ActionRun {
         // 10.0), so the check is the weaker one the maintainer chose: the
         // account, the time, the options sent, and any relationship Graph
         // does give.
-        let relationships = match &self.add {
-            Some(add) => Some(add.verify(&record, &after.session.account).map_err(|why| {
-                PurviewError::UnexpectedLocation(format!(
-                    "operation {operation} of case {case}, which the {label}'s Location \
-                             header named, is not the add that was sent: {why}; nothing was \
-                             downloaded. {hint}"
-                ))
-            })?),
+        // A review set's export echoes the output name sent and carries no
+        // reviewSet (Observed, PR 10.0): the same weaker check.
+        let checked = match (&self.add, &self.set_export) {
+            (Some(add), _) => Some((add.verify(&record, &after.session.account), "add")),
+            (None, Some(export)) => {
+                Some((export.verify(&record, &after.session.account), "export"))
+            }
+            (None, None) => None,
+        };
+        let failed = matches!(
+            record.status,
+            OperationStatus::Failed | OperationStatus::SubmissionFailed
+        );
+        let relationships = match checked {
             None => None,
+            Some((Ok(relationships), _)) => Some(relationships),
+            // An operation that failed may carry no name, creator or time
+            // to compare: the operator is told that it failed, not that it
+            // is another operation. A value that is there and differs is
+            // still another operation.
+            Some((Err(super::review_set_write::NotVerified::Missing(_)), _)) if failed => {
+                let note = super::review_set_write::failed_unverified(case);
+                // The reason carries the note, so that it reaches stderr in
+                // the human view whatever the download flags say.
+                let mut reasons: Vec<Value> = incomplete_reason(
+                    &record,
+                    MessageAt::OperationGet {
+                        case,
+                        operation: &operation,
+                    },
+                )
+                .into_iter()
+                .collect();
+                for reason in &mut reasons {
+                    let message = reason["message"].as_str().unwrap_or_default();
+                    reason["message"] = json!(if message.is_empty() {
+                        note.clone()
+                    } else {
+                        format!("{}. Also: {note}", message.trim_end_matches('.'))
+                    });
+                }
+                return Ok(Sent::Finished(Finished {
+                    operation,
+                    record,
+                    evidence: None,
+                    evidence_path: None,
+                    evidence_digest: None,
+                    evidence_note: None,
+                    files: Vec::new(),
+                    reasons,
+                    collection: Collection::Unchecked,
+                    items: None,
+                    relationships: None,
+                    options_echo: None,
+                    unverified: Some(note),
+                }));
+            }
+            Some((Err(not), what)) => {
+                return Err(PurviewError::UnexpectedLocation(format!(
+                    "operation {operation} of case {case}, which the {label}'s Location header \
+                     named, is not the {what} that was sent: {}; nothing was downloaded. {hint}",
+                    not.why()
+                )))
+            }
         };
         super::operation::warn_invalid_counts(
             &after.session.env.redactor.clone(),
@@ -2008,6 +2199,9 @@ impl ActionRun {
                 // a gate checks it; an estimate or item report fetches only
                 // what can be its evidence, never an items part.
                 keep: match (self.action, &gate) {
+                    // A review set's export is report-only: its Reports-
+                    // files, never a content part.
+                    _ if self.set_export.is_some() => super::download::Keep::Reports,
                     ("exportResult", Some(_)) => super::download::Keep::Reports,
                     ("exportResult", None) => super::download::Keep::Every,
                     _ => super::download::Keep::NoItems,
@@ -2099,9 +2293,35 @@ impl ActionRun {
                     &mut after.session,
                     produced,
                     true,
-                )));
+                )?));
             }
             reasons.extend(fetched.reasons);
+            // A review set's export downloads its report files only: no
+            // count is known to compare its content with (`docs/SPEC.md`
+            // section 3.5, "Evidence and download").
+            if self.set_export.is_some() {
+                let parts = record.detail().map_or(0, |detail| {
+                    detail
+                        .files()
+                        .iter()
+                        .filter(|file| file.file_name.as_deref().is_some_and(beyond_report))
+                        .count()
+                });
+                if parts > 0 {
+                    let command = download_command(after, case, &operation, &self.out);
+                    let message = format!(
+                        "the {parts} content part{} of export {operation} {} not downloaded: a \
+                         review set's export downloads its report files only, until a count is \
+                         known to compare its content with. To download {} after the requester \
+                         agrees: '{command}'",
+                        if parts == 1 { "" } else { "s" },
+                        if parts == 1 { "was" } else { "were" },
+                        if parts == 1 { "it" } else { "them" },
+                    );
+                    let _ = writeln!(after.session.env.stderr, "warning: {message}");
+                    reasons.push(json!({"code": "ItemsNotDownloaded", "message": message}));
+                }
+            }
             // The detail matches the action, checked above.
             let evidence_names = evidence_files(&record)
                 .map(|(_, names)| names)
@@ -2110,7 +2330,7 @@ impl ActionRun {
                 // An add's local path ends in a name made from the tenant's
                 // file name, so it goes under `localPath`, a key that
                 // `--wrap-untrusted` wraps. The other actions keep `path`.
-                let path_key = if self.add.is_some() {
+                let path_key = if self.add.is_some() || self.set_export.is_some() {
                     "localPath"
                 } else {
                     "path"
@@ -2155,7 +2375,14 @@ impl ActionRun {
                 }
             }
             if self.evidence_of.is_none() {
-                evidence_note = Some(ADD_FILES_UNREAD.into());
+                evidence_note = Some(
+                    if self.set_export.is_some() {
+                        SET_EXPORT_FILES_UNREAD
+                    } else {
+                        ADD_FILES_UNREAD
+                    }
+                    .into(),
+                );
             }
             // An add lists every file Graph names, so one on a refused host
             // or with an unusable name does not disappear from its result:
@@ -2181,6 +2408,28 @@ impl ActionRun {
                     files.push(json!({
                         "fileName": name,
                         "declaredSize": file.size,
+                        "status": "notDownloaded",
+                    }));
+                }
+            }
+            // A review set's export lists the files it did not fetch too, by
+            // name and size only. Its `size` is the file's length (Observed,
+            // PR 10.0).
+            if self.set_export.is_some() {
+                for file in record
+                    .detail()
+                    .map(|detail| detail.files().to_vec())
+                    .unwrap_or_default()
+                {
+                    let name = file.file_name.as_deref();
+                    if name.is_some_and(|name| {
+                        fetched.done.iter().any(|done| done.server_name == name)
+                    }) {
+                        continue;
+                    }
+                    files.push(json!({
+                        "fileName": name,
+                        "size": file.size,
                         "status": "notDownloaded",
                     }));
                 }
@@ -2225,6 +2474,7 @@ impl ActionRun {
             items,
             relationships,
             options_echo,
+            unverified: None,
         }))
     }
 }
@@ -2267,6 +2517,12 @@ pub const ADD_FILES_UNREAD: &str =
     "no report parser is applied to the files of an add to a review set until a live check shows \
      which file and layout give the collection";
 
+/// Why a review set's export has an unchecked collection: its report files
+/// are downloaded and listed, never read.
+pub const SET_EXPORT_FILES_UNREAD: &str =
+    "no report parser is applied to the report files of a review set's export, which name no \
+     search; 'purview parse' reads one given its path";
+
 /// Why the collection is unchecked when an operation lists no file that
 /// can hold its evidence.
 pub const NO_EVIDENCE_FILE: &str =
@@ -2286,10 +2542,12 @@ pub fn is_content_part(name: &str) -> bool {
 /// collection evidence of its own action, used by every action and by
 /// `operation get --check` (`docs/SPEC.md` section 3.5). `None` unless the
 /// operation is an estimate with estimate detail, an item report or
-/// export with export detail, or an add to a review set with add detail.
-/// Otherwise the action's evidence kind (`None` for an add, whose files are
-/// downloaded and never read) and the server names to try, in Graph's
-/// order: for an export, the files named `Reports-…` (Observed); for an
+/// export with export detail, an add to a review set with add detail, or a
+/// review set's export (`contentExport`) with its detail. Otherwise the
+/// action's evidence kind (`None` for an add and for a review set's export,
+/// whose files are downloaded and never read) and the server names to try,
+/// in Graph's order: for an export, of a search or of a review set, the
+/// files named `Reports-…` (Observed; PR 10.0 for a review set's); for an
 /// estimate, item report or add, every file that is not a content part. No
 /// content part is ever a candidate.
 pub fn evidence_files(record: &OperationRecord) -> Option<(Option<EvidenceOf>, Vec<String>)> {
@@ -2302,6 +2560,11 @@ pub fn evidence_files(record: &OperationRecord) -> Option<(Option<EvidenceOf>, V
         }
         (Action::Other(other), OperationDetail::AddToReviewSet(_))
             if other == super::review_set_write::ADD_ACTION =>
+        {
+            None
+        }
+        (Action::Other(other), OperationDetail::ReviewSetExport(_))
+            if other == crate::model::wire::REVIEW_SET_EXPORT_ACTION =>
         {
             None
         }
@@ -2324,7 +2587,11 @@ pub fn evidence_files(record: &OperationRecord) -> Option<(Option<EvidenceOf>, V
 /// The files an action's evidence may come from: an export's `Reports-`
 /// files, else every file but an items part.
 pub fn evidence_keep(action: &Action) -> super::download::Keep {
-    if *action == Action::ExportResult {
+    let set_export = matches!(
+        action,
+        Action::Other(other) if other == crate::model::wire::REVIEW_SET_EXPORT_ACTION
+    );
+    if *action == Action::ExportResult || set_export {
         super::download::Keep::Reports
     } else {
         super::download::Keep::NoItems

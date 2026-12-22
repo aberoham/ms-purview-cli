@@ -300,6 +300,16 @@ impl OperationStatus {
     pub fn is_terminal(&self) -> bool {
         !matches!(self, Self::NotStarted | Self::Running)
     }
+
+    /// Whether the status is one Graph documents for a finished operation.
+    /// A missing or unknown status is not: the duplicate checks keep such
+    /// an entry as one that may still run.
+    pub fn is_known_finished(&self) -> bool {
+        matches!(
+            self,
+            Self::Succeeded | Self::PartiallySucceeded | Self::Failed | Self::SubmissionFailed
+        )
+    }
 }
 
 /// Where an operation record came from. The list and a single GET
@@ -502,8 +512,9 @@ pub enum OperationDetail {
     SearchExport(ExportDetail),
     /// An add to a review set (`ediscoveryAddToReviewSetOperation`).
     AddToReviewSet(AddDetail),
-    /// An export of a review set (`ediscoveryExportOperation`), never made
-    /// by this tool and never evidence of a search's collection.
+    /// An export of a review set (`ediscoveryExportOperation`), made by
+    /// `review-set export` or in the portal, and never evidence of a
+    /// search's collection.
     ReviewSetExport(ReviewSetExportDetail),
 }
 

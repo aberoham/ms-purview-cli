@@ -8333,7 +8333,7 @@ settled for PR 10.3, which is built report-only.
 5. `review-set export` downloads only its summary and load files until PR 10.0 shows the
    layout and a count to compare the content with. Is a report-only export useful until
    then?
-   Settled (maintainer, for PR 10.3): yes. The export is built report-only: content parts
+   Settled (maintainer, 22 December 2026): yes, for now. The export is built report-only: content parts
    are never downloaded by it, and the run exits 4 with `ItemsNotDownloaded` and the
    `download` command.
 6. Any review set in an active case may be added to or exported, whoever made it, as for

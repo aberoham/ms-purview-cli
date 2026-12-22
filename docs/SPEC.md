@@ -2855,17 +2855,19 @@ Deletes one hold policy, which releases every mailbox and site in it (Docs).
 - **One hold per run.** The command takes exactly one `--hold-id`. There is no pattern, list
   or `--all`.
 - **The request.** `DELETE …/{case}/legalHolds/{hold}` with no body (`WriteRoute::ReleaseHold`,
-  section 4.3). Graph answers 204 (Docs). Whether Graph needs `Content-Length: 0` on a
-  body-less `DELETE`, as it did on the close `POST` (Observed, PR 2.6), is Not checked;
-  `send_write` sends it today for every body-less write, so if PR 8.0a shows a `DELETE`
-  refused with it, `send_write` branches on `WriteMethod`.
+  section 4.3). Graph answers 204 with no body (Observed, `docs/api-notes.md`, "PR 8.3:
+  releasing a hold"). Whether Graph needs `Content-Length: 0` on a body-less `DELETE`, as
+  it did on the close `POST` (Observed, PR 2.6), is Not checked; `send_write` sends it for
+  every body-less write, and each release sent with it was accepted (Observed).
 - **`--wait`.** Reads the policy by id until Graph answers 404, through a path of its own in
   `poll.rs` (`Poller::until_gone`), since the existing wait treats 404 as a grace or an
   error and a 200 as progress. A 404 means only that the
   policy can no longer be read by that id; it does not show that each workload has removed
   the hold, which the delay hold and the workloads' own processing follow (Docs). The wait
   reports `policyGone`, never "released". A 200 continues the wait: Graph's `status` has no
-  deletion value, though the portal shows "Pending deletion" (Docs). A read with no answer,
+  deletion value, though the portal shows "Pending deletion" (Docs); one released policy
+  read `pending` until its 404 (Observed, `docs/api-notes.md`, "PR 8.3: releasing a
+  hold"). A read with no answer,
   429 or a 5xx continues to the deadline, as the poller treats them (section 4.6); a 401
   after one refresh, 403 or any other 4xx ends the wait with exit 1 and says the state is
   unknown, since a failed read proves nothing. At the deadline (default 15 minutes) or on
@@ -6123,8 +6125,9 @@ overrides. `report` reads only `volume.max_export_size` and
 `hold release` (PR 8.3). The rules for sites, OneDrives and teams are built ahead of the
 live checks PR 8.0b and 8.0c. Placement in the forms sent is Observed in field use
 (`docs/api-notes.md`, "PR 8.0b and 8.0c"), and so is each source reaching `applied` later,
-with the policy itself still reading `error`; whether the policy leaves that state, and a
-query hold on a site, stay Not checked until those checks finish, and
+with the policy itself still reading `error`; that policy was released while it still read
+`error` ("PR 8.3: releasing a hold"), so whether such a policy leaves that state by itself,
+and a query hold on a site, stay Not checked until those checks finish, and
 the maintainer decided on 15 December 2026 to release them ahead of that (section 11,
 PR 8.2).
 This section replaces section 6.5's rule that no write route
@@ -7545,8 +7548,11 @@ two holds PR 8.0a's check left in place, a query hold and then the hold with no 
 release was accepted, each policy read 404 within about three to five minutes, the close
 notice named `case close` after the second, and `case close --wait` then closed the check's
 case, which read `closed` within a minute (Observed, `docs/api-notes.md`, "PR 8.3:
-releasing a hold"). The acceptance is complete. Whether Graph needs `Content-Length: 0` on the release remains Not
-checked: the tool sends it, and a release without it was not sent.
+releasing a hold"). The acceptance is complete. A later release, of the four-source hold
+that PR 8.0b and 8.0c placed, was accepted while the policy read `error`, and the policy
+read `pending` before its 404 (Observed, the same section). Whether Graph needs
+`Content-Length: 0` on the release remains Not checked: the tool sends it, and a release
+without it was not sent.
 - Scope: `WriteRoute::ReleaseHold` and `WriteMethod`; the one `.delete(` in `send_write`;
   the allow-list test change of section 4.3, with `DELETE` counted in `routes.rs`'s
   production code only; `WritePlan::release_hold`; `--hold-id`; the marker shown for
@@ -8042,7 +8048,9 @@ that does not depend on whether the claim is true. The table says which:
     description with a hold list echoed byte for byte; a source's `holdStatus` read
     `applied` within ten minutes with no retry; a search source over a held mailbox reading
     `0`; and a name used by a hold in another case refused with 409 `Conflict`
-    (`docs/api-notes.md`, "PR 8.0a and 8.0d").
+    (`docs/api-notes.md`, "PR 8.0a and 8.0d"); and the `DELETE`'s answer and the time until
+    the policy reads 404 ("PR 8.3: releasing a hold"), its need for `Content-Length` still
+    Not checked.
 19. A PST export made by the tool (phase 9, PR 9.0): whether Graph accepts the tool's body
     with `pst`, the parts it lists, how many `.pst` files a mailbox's mail fills with the
     tool's body (no `splitSource`), and whether report rows still count exported items.

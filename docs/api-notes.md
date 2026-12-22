@@ -1204,6 +1204,29 @@ hold with no query, one mailbox each):
   records no query, so a hold with one cannot be shown to match it (`docs/SPEC.md` section
   3.5, "Query check"). (Derived)
 
+In field use of a build of `main` after v0.10.0, on the hold with four sources that the
+check of PR 8.0b and 8.0c placed (a person's mailbox, a team's group mailbox, a OneDrive
+and a team site), which read `status` `error` at every read from some days after its
+placement:
+
+- The dry run sent five `GET`s and nothing else, and its plan gave `query: matches` and
+  `scopeEqualsList: true`. (Observed)
+- `hold release --yes --expect-digest <digest> --wait`, given the dry run's digest in a
+  later run, was approved: the fields the digest covers had not changed. Both reads of
+  the policy in that run, before and after approval, still gave `status` `error` with the
+  one `PolicySyncTimeout` entry, and every source `applied`. (Observed)
+- The `DELETE` answered `204` with no body and no `Content-Type` header. (Observed) So
+  Graph accepts the release of a policy that reads `error` with a `PolicySyncTimeout`
+  entry. (Derived)
+- The reads by id that followed answered `200` with `status` `pending`, an empty `errors`
+  and `isEnabled` `true`, then `404` with code `NotFound` within about two minutes of the
+  request, sooner than the three to five minutes of the one-mailbox holds. (Observed) So a
+  released policy can read `pending`, as a new one does, before it is gone, and a `200`
+  after an accepted release does not show that the release failed. (Derived)
+- The case then held no hold, custodian or data source, and the close notice named
+  `case close`. (Observed) Whether each mailbox and site has left the hold in its workload
+  is Not checked: the tool has no read of it once the policy is gone.
+
 ### PR 8.0b and 8.0c: placing a hold on a site, OneDrive and team
 
 In field use of a build of PR 8.2's sites, OneDrives and teams, before its release, one
@@ -1220,9 +1243,10 @@ a OneDrive and a team site.
   read `status` `error`, with one entry in `errors`: a string holding JSON, whose
   `ResultCode` is `PolicySyncTimeout`, last updated within minutes of the placement. The
   hold list gave the same policy `status` `null` and an empty `errors`. `hold get` reports
-  such a hold as not effective. (Observed) Whether content is preserved in that state, and
-  whether the policy leaves it, are Not checked. A
-  further `hold get` gave the same answer. (Observed)
+  such a hold as not effective. (Observed) Whether content is preserved in that state is
+  Not checked. A further `hold get` gave the same answer, and the policy still read
+  `error` when it was released ("PR 8.3: releasing a hold"), so it was not seen to leave
+  that state by itself. (Observed)
 - Whether a query hold on a site is accepted, echoes its query and reaches `Success` is
   Not checked yet.
 

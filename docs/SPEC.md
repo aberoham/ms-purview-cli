@@ -3301,10 +3301,17 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   counts as both an export and an add, since neither can be ruled out. An add is listed as
   finished only with a status Graph documents as finished
   (`OperationStatus::is_known_finished`); one with a missing or unknown status is
-  unfinished, and never listed as both. `--after-running` waits for every unfinished
+  unfinished, and never listed as both. `--after-running` waits for every entry the plan
+  would block on (`wait_for_active_unless` with the same rule): every unfinished
   `contentExport` and `addToReviewSet` in the case, an add that names another review set
-  included; it does not wait for an entry of an unreadable or undocumented action, which
-  then blocks the plan. An id Graph gives for a review set is compared as an opaque id
+  included, and every entry of a missing or undocumented action. As for every command, it
+  waits only for an entry with a usable id and a status read as not started or running
+  (`Active::waitable`); any other entry blocks the plan at once, with the flag or without,
+  and the refusal then advises `--after-running` only when every entry it names can be
+  waited for, else `operation list`. Under `--allow-concurrent` the plan warns that the
+  flag starts the export despite a possible duplicate only when no unfinished add blocks
+  it. `operation get`'s human view shows an operation's creation time with its fraction of
+  a second, when it has one, so that it can be compared with `earliestCreatedDateTime`. An id Graph gives for a review set is compared as an opaque id
   (`routes::same_opaque_text`): equal exactly, or two hyphenated GUIDs equal ignoring ASCII
   case. `earliestCreatedDateTime` is the limit the check applies, with its fraction of a
   second. Graph's message is dropped from a failed read of the operation list and from a

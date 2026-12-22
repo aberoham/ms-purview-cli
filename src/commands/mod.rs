@@ -74,6 +74,14 @@ pub fn time_text(time: Option<DateTime<Utc>>) -> String {
         .unwrap_or_default()
 }
 
+/// A timestamp with its fraction of a second, when it has one: for a time
+/// an operator compares with a limit given to the same precision, such as
+/// an operation's creation time with `earliestCreatedDateTime`.
+pub fn precise_time_text(time: Option<DateTime<Utc>>) -> String {
+    time.map(|time| time.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+        .unwrap_or_default()
+}
+
 /// Writes a warning when a list stopped before its last page. The list is
 /// shown all the same.
 pub fn warn_incomplete(log: &mut dyn Write, what: &str, listing: &Listing) {

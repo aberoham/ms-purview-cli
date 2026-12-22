@@ -586,12 +586,18 @@ async fn after_running_waits_out_an_unfinished_add_then_exports() {
     // An add whose review set reads null, and one that names this set.
     let mut named = running_add();
     named["reviewSet"] = json!({"id": SET});
-    for add in [running_add(), named] {
+    // And every other entry the plan would block on: an operation of an
+    // action Graph does not document, or of none.
+    let unknown = json!({"id": OTHER_OP, "action": "unknownFutureValue", "status": "running"});
+    let no_action = json!({"id": OTHER_OP, "status": "notStarted"});
+    for add in [running_add(), named, unknown, no_action] {
         let setup = Setup::new().await;
         setup
             .get_first(&case_path("/operations"), 2, json!({"value": [add]}))
             .await;
         setup.ready_with(setup.succeeded()).await;
+        // Sign-in has already slept on this clock.
+        let slept = setup.harness.clock.sleeps().len();
         let run = setup
             .export(&["--json", "--yes", "--after-running", "--no-download"])
             .await;
@@ -612,7 +618,98 @@ async fn after_running_waits_out_an_unfinished_add_then_exports() {
             .filter(|request| request.url.path() == case_path("/operations"))
             .count();
         assert!(lists >= 4, "{lists}");
-        assert!(!setup.harness.clock.sleeps().is_empty());
+        assert!(setup.harness.clock.sleeps().len() > slept);
+    }
+}
+
+/// The refusal advises `--after-running` only when the flag would wait for
+/// every entry named: an entry with no usable id, or of a status that
+/// cannot be read, is never waited for, with the flag or without.
+#[tokio::test]
+async fn the_refusal_advises_after_running_only_for_entries_it_waits_for() {
+    let advice = "run the command with --after-running";
+    let cases = [
+        (running_add(), true),
+        (
+            json!({"id": OTHER_OP, "action": "unknownFutureValue", "status": "running"}),
+            true,
+        ),
+        (
+            json!({"action": "addToReviewSet", "status": "running"}),
+            false,
+        ),
+        (
+            json!({"id": OTHER_OP, "action": "addToReviewSet", "status": "somethingNew"}),
+            false,
+        ),
+        (json!("not an object"), false),
+    ];
+    for (entry, waitable) in cases {
+        let setup = Setup::new().await;
+        setup.preflight(json!({"value": [entry.clone()]})).await;
+        setup.accept().await;
+        let run = setup.export(&["--json", "--yes"]).await;
+        assert_eq!(
+            run.json()["error"]["code"],
+            "ReviewSetFilling",
+            "{entry}: {}",
+            run.stdout()
+        );
+        let text = message(&run);
+        assert_eq!(text.contains(advice), waitable, "{entry}: {text}");
+        assert_eq!(
+            text.contains("cannot be waited for"),
+            !waitable,
+            "{entry}: {text}"
+        );
+        if !waitable {
+            // With the flag, the same refusal at once, nothing waited for.
+            let slept = setup.harness.clock.sleeps().len();
+            let run = setup.export(&["--json", "--yes", "--after-running"]).await;
+            assert_eq!(run.outcome.exit_code, 1, "{entry}: {}", run.stdout());
+            assert_eq!(run.json()["error"]["code"], "ReviewSetFilling", "{entry}");
+            assert!(!message(&run).contains(advice), "{}", message(&run));
+            assert_eq!(setup.harness.clock.sleeps().len(), slept, "{entry}");
+        }
+        assert!(setup.posts().await.is_empty());
+    }
+}
+
+/// `--allow-concurrent` promises to start the export only when it does: not
+/// when an entry that may be a duplicate also counts as an unfinished add.
+#[tokio::test]
+async fn allow_concurrent_makes_no_promise_when_an_add_blocks_the_plan() {
+    let promise = "--allow-concurrent starts this one all the same";
+    for (entry, promised) in [
+        (running_export("Another export"), true),
+        (
+            json!({"id": OTHER_OP, "action": "unknownFutureValue", "status": "running"}),
+            false,
+        ),
+    ] {
+        let setup = Setup::new().await;
+        setup.preflight(json!({"value": [entry]})).await;
+        let dry = setup
+            .export(&["--json", "--dry-run", "--allow-concurrent"])
+            .await;
+        assert_eq!(dry.outcome.exit_code, 0, "{}", dry.stdout());
+        let warnings = dry.json()["results"]["plan"]["warnings"].to_string();
+        assert_eq!(warnings.contains(promise), promised, "{warnings}");
+        // The warning is given exactly when the real run is not refused.
+        setup.accept().await;
+        let run = setup
+            .export(&["--json", "--yes", "--allow-concurrent", "--no-wait"])
+            .await;
+        assert_eq!(
+            run.outcome.exit_code,
+            i32::from(!promised),
+            "{}",
+            run.stdout()
+        );
+        assert_eq!(setup.posts().await.len(), usize::from(promised));
+        if !promised {
+            assert_eq!(run.json()["error"]["code"], "ReviewSetFilling");
+        }
     }
 }
 
@@ -1594,6 +1691,9 @@ async fn operation_get_shows_a_review_set_only_for_an_export_by_its_action() {
         let setup = Setup::new().await;
         let mut operation = setup.succeeded();
         operation["action"] = json!(action);
+        // The creation time is shown with its fraction, to compare with
+        // the `earliestCreatedDateTime` of a stopped export.
+        operation["createdDateTime"] = json!("2026-01-05T09:00:00.250Z");
         setup.get(&operation_path(), operation).await;
         let human = setup
             .harness
@@ -1606,6 +1706,7 @@ async fn operation_get_shows_a_review_set_only_for_an_export_by_its_action() {
         assert_eq!(text.contains("Review set"), shown, "{action}: {text}");
         assert_eq!(text.contains("Relationships"), shown, "{action}: {text}");
         assert!(text.contains("Created by (user id)"), "{text}");
+        assert!(text.contains("2026-01-05T09:00:00.250Z"), "{text}");
         let json = setup
             .harness
             .run_with(&["--json", "operation", "get", CASE, OP], |env, _| {

@@ -315,8 +315,16 @@ asks for it, and show the dry-run plan first.
   only when they agree to fetch the content. `relationships: "unread"`
   means Graph did not say which review set the export used; the tool
   checked the operation its own request named by output name, creator and
-  time. A stopped export resumes with the `operation get` command it
-  prints, never by running the export again.
+  time.
+- An export stopped while `--after-running` waited (exit 5 or 130, "nothing
+  was sent") sent nothing: run the same command again when you are ready.
+  One stopped after it was submitted (`--no-wait`, the deadline, or Ctrl-C
+  while it ran) is not verified: resume with the `operation get <case> <op>
+  --wait --check` command it prints, and compare the operation's creator,
+  creation time and output name with `sent` and `earliestCreatedDateTime`.
+  One stopped during the download is verified: resume with the `operation
+  get <case> <op> --check` command it prints. After submission, never run
+  the export again.
 
 You may read review sets: `purview review-set list <case>` lists a case's
 review sets, and `purview review-set get <case> --review-set-id <id>` shows

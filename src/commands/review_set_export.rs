@@ -40,9 +40,6 @@ use crate::safety::{
 
 /// The actions the duplicate check and reconciliation look at.
 const EXPORT_ACTIONS: [&str; 1] = [REVIEW_SET_EXPORT_ACTION];
-/// The actions that can block an export, which `--after-running` waits
-/// out: another export of a review set, and an add to one.
-const BLOCKING_ACTIONS: [&str; 2] = [REVIEW_SET_EXPORT_ACTION, ADD_ACTION];
 /// The actions Graph documents that are neither an export of nor an add to
 /// a review set (`caseAction`, Docs). An unfinished operation with any
 /// other action, `unknownFutureValue` among them, cannot be ruled out as
@@ -379,17 +376,37 @@ fn plural(count: usize) -> &'static str {
     }
 }
 
+/// How to get past the entries that block: `--after-running` waits only
+/// for an entry with a usable id and a status read as not started or
+/// running (`Active::waitable`), so it is advised only when every entry is
+/// one.
+fn wait_advice(case: CaseId, blocking: &[Active]) -> String {
+    if blocking.iter().all(Active::waitable) {
+        format!(
+            "Wait with 'purview operation get {case} <op> --wait', or run the command with \
+             --after-running"
+        )
+    } else {
+        format!(
+            "An entry with no usable id, or whose status cannot be read, cannot be waited for, \
+             and --after-running does not wait for it: check 'purview operation list {case}' \
+             and run the command again once it is finished or no longer listed"
+        )
+    }
+}
+
 fn filling_message(case: CaseId, set: &ReviewSetId, adds: &[Active], when: &str) -> String {
     format!(
         "case {case} has {} add{} to a review set not yet finished{when} ({}), so what review \
          set {} holds may still be changing; nothing was sent. An add's review set reads null \
-         while it runs (Observed, PR 10.0), so an add to another review set counts too, and \
-         --allow-concurrent does not override this. Wait with 'purview operation get {case} \
-         <op> --wait', or run the command with --after-running",
+         while it runs (Observed, PR 10.0), so an add to another review set counts too, as \
+         does an operation whose action is none Graph documents, and --allow-concurrent does \
+         not override this. {}",
         adds.len(),
         plural(adds.len()),
         described(adds),
         sanitize(set.as_str()),
+        wait_advice(case, adds),
     )
 }
 
@@ -397,12 +414,12 @@ fn concurrent_message(case: CaseId, exports: &[(Active, Value)], when: &str) -> 
     let exports: Vec<Active> = exports.iter().map(|(active, _)| active.clone()).collect();
     format!(
         "case {case} has {} export{} of a review set not yet finished{when} that may be a \
-         duplicate ({}); nothing was sent. Wait with 'purview operation get {case} <op> --wait' \
-         or run the command with --after-running, or, when you know every one listed is another \
+         duplicate ({}); nothing was sent. {}; or, when you know every one listed is another \
          export, pass --allow-concurrent to start this one",
         exports.len(),
         plural(exports.len()),
         described(&exports),
+        wait_advice(case, &exports),
     )
 }
 
@@ -510,7 +527,9 @@ impl ReviewSetExport {
         let set_name = readable_name(&set, &record)?;
         let busy = busy(preflight, case.id, &set).await?;
         let mut warnings = Vec::new();
-        if self.flags.allow_concurrent {
+        // Only when the flag does start the export: an unfinished add
+        // blocks the plan whatever the flag says.
+        if self.flags.allow_concurrent && busy.adds.is_empty() {
             for (export, _) in &busy.exports {
                 warnings.push(format!(
                     "export of a review set {} in the case may be a duplicate; \
@@ -710,10 +729,14 @@ impl WriteCommand for ReviewSetExport {
                 .await;
         }
         let started = preflight.clock.elapsed();
-        if let Waited::Stopped(stopped) = super::action::wait_for_active(
+        // Every entry the plan would block on, an operation of an
+        // undocumented action among them, and an add that names another
+        // review set too.
+        let other = |action: &str| OTHER_ACTIONS.contains(&action);
+        if let Waited::Stopped(stopped) = super::action::wait_for_active_unless(
             preflight,
             case.id,
-            &BLOCKING_ACTIONS,
+            &other,
             "review-set operation",
             self.flags.timing,
             started,

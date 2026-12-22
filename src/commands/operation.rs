@@ -934,7 +934,10 @@ fn show(
                 .map(|percent| format!("{percent}%"))
                 .unwrap_or_default(),
         ),
-        ("Created", time_text(record.created_date_time)),
+        (
+            "Created",
+            super::precise_time_text(record.created_date_time),
+        ),
         ("Created by", identity::shown(record.created_by.as_ref())),
         ("Completed", time_text(record.completed_date_time)),
         (

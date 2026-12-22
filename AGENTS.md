@@ -450,8 +450,8 @@ run with `python3`.
   `sent_text` before sign-in; `plan` checks the description with
   `naming.marker` added, needs the account's object id and an active case,
   reads the review set by id (`resolve_review_set`, `readable_name`), and
-  reads the case's operations once (`busy`, over `action::active_among`
-  with `BLOCKING_ACTIONS`, exports of and adds to review sets): an
+  reads the case's operations once (`busy`, over `action::active_unless`):
+  an
   unfinished add blocks with `safety::Blocked::Filling`
   (`ReviewSetFilling`) unless Graph names another review set for it, and
   `--allow-concurrent` does not override it; another unfinished
@@ -463,8 +463,11 @@ run with `python3`.
   An id Graph gives for a review set is compared by
   `routes::same_opaque_text` (`same_id`, shared with `review-set add`).
   Graph's message is dropped from the operation-list read and from a read
-  that ends the wait. `--after-running` waits for every unfinished export and add
-  (`action::wait_for_active`), then reads the case and the review set
+  that ends the wait. `--after-running` waits for every entry the plan
+  would block on (`action::wait_for_active_unless` with the same rule), and
+  a refusal advises the flag only when every entry it names is
+  `Active::waitable` (`wait_advice`); the `--allow-concurrent` warning is
+  given only when no add blocks. It then reads the case and the review set
   again under Ctrl-C. The plan (`WritePlan::export_review_set`, the body
   `model::requests::ExportReviewSet`: `outputName`, `description`,
   `exportOptions` always `originalFiles`, `exportStructure` from

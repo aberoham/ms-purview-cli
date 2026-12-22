@@ -678,6 +678,24 @@ pub async fn active_operations(
         .collect())
 }
 
+/// As `active_operations`, by the rule `active_unless` takes.
+async fn active_operations_unless(
+    graph: &GraphClient,
+    case: CaseId,
+    other: &(dyn Fn(&str) -> bool + Sync),
+    log: &mut (dyn Write + Send),
+) -> Result<Vec<Active>> {
+    let items = graph
+        .list(&ReadRoute::Operations(case), &Query::new(), log)
+        .await?
+        .complete()
+        .map_err(|error| error.context("listing the case's operations"))?;
+    Ok(active_unless(items, other)
+        .into_iter()
+        .map(|(active, _)| active)
+        .collect())
+}
+
 /// The entries of a case's whole operation list that `active_operations`
 /// keeps, each with the list's record of it: `None` for an entry that
 /// cannot be read, which no action is ruled out for. A caller that looks
@@ -867,6 +885,21 @@ pub async fn wait_for_active(
     timing: crate::poll::Timing,
     started: std::time::Duration,
 ) -> Result<Waited> {
+    let other = |found: &str| !actions.contains(&found);
+    wait_for_active_unless(preflight, case, &other, noun, timing, started).await
+}
+
+/// As `wait_for_active`, with the caller's own rule for which action rules
+/// an entry out (`active_unless`), so that a command waits for every entry
+/// its plan would block on.
+pub async fn wait_for_active_unless(
+    preflight: &mut crate::safety::Preflight<'_>,
+    case: CaseId,
+    other: &(dyn Fn(&str) -> bool + Sync),
+    noun: &str,
+    timing: crate::poll::Timing,
+    started: std::time::Duration,
+) -> Result<Waited> {
     let deadline = started + timing.timeout;
     let show_progress = preflight.stderr_is_terminal && !preflight.verbose;
     let (interrupt, clock) = (preflight.interrupt, preflight.clock);
@@ -889,7 +922,7 @@ pub async fn wait_for_active(
             interrupt,
             clock,
             deadline,
-            active_operations(preflight.graph, case, actions, preflight.log),
+            active_operations_unless(preflight.graph, case, other, preflight.log),
         )
         .await;
         let active = match read {

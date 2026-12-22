@@ -1692,14 +1692,34 @@ and the command exits 4 with
 and the
 .Cm download
 command that fetches it.
-A run stopped by
+A run can stop early at three stages.
+While
+.Fl -after-running
+waits
+.Pq the deadline, exit 5, or Ctrl-C, exit 130 ,
+nothing was sent: run the command again.
+After the request and before the operation finished
+.Po
 .Fl -no-wait ,
-the deadline or Ctrl-C adds
+the deadline or Ctrl-C
+.Pc
+the export is submitted and not verified: the document adds
+.Li verified: false ,
 .Li sent
 and
-.Li earliestCreatedDateTime
-and resumes with
-.Cm operation get .
+.Li earliestCreatedDateTime ,
+and the run resumes with
+.Cm operation get Fl -wait Fl -check ,
+never by running the export again.
+During the download
+.Pq Ctrl-C
+the operation is verified and some files may already be downloaded: resume
+with
+.Cm operation get Fl -check .
+.Cm operation get
+shows the operation's creation time with its fraction of a second, to compare
+with
+.Li earliestCreatedDateTime .
 .Bl -tag -width Ds
 .It Fl -review-set-id Ar ID
 The review set's id; never a name.
@@ -1723,7 +1743,9 @@ for mail and Teams messages in
 files.
 .It Fl -allow-concurrent , Fl -after-running
 Start despite another unfinished export of a review set, or wait first for
-the case's unfinished exports of and adds to review sets.
+the case's unfinished exports of and adds to review sets, and for any
+unfinished operation whose action Graph does not document.
+An entry with no usable id or status is not waited for and blocks the plan.
 .It Fl -no-wait , Fl -no-download , Fl -wait-timeout Ar DUR , Fl -poll-interval Ar DUR , Fl -out Ar DIR
 As for
 .Cm report ;

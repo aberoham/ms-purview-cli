@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use super::action::{active_among, started_since, ActionRun, Active, Sent, Waited};
+use super::action::{active_unless, started_since, ActionRun, Active, Sent, Waited};
 use super::hold_write::active_case;
 use super::review_set::resolve_review_set;
 use super::review_set_write::{
@@ -43,6 +43,21 @@ const EXPORT_ACTIONS: [&str; 1] = [REVIEW_SET_EXPORT_ACTION];
 /// The actions that can block an export, which `--after-running` waits
 /// out: another export of a review set, and an add to one.
 const BLOCKING_ACTIONS: [&str; 2] = [REVIEW_SET_EXPORT_ACTION, ADD_ACTION];
+/// The actions Graph documents that are neither an export of nor an add to
+/// a review set (`caseAction`, Docs). An unfinished operation with any
+/// other action, `unknownFutureValue` among them, cannot be ruled out as
+/// either, and counts as both.
+const OTHER_ACTIONS: [&str; 9] = [
+    "applyTags",
+    "convertToPdf",
+    "index",
+    "estimateStatistics",
+    "holdUpdate",
+    "purgeData",
+    "exportReport",
+    "exportResult",
+    "holdPolicySync",
+];
 /// The finished adds a plan lists; the rest are counted.
 const FINISHED_SHOWN: usize = 20;
 
@@ -53,8 +68,9 @@ const UNREAD_NOTE: &str = "Graph does not show which review set an export used: 
 
 /// What the plan says of the set's content, in fixed text.
 const CONTENT_UNKNOWN: &str = "what the review set holds: Graph gives no count of a review set's \
-     items and does not show which review set or search an add used (Observed, PR 10.0), so \
-     neither the total nor the searches added are known; judge from the finished adds listed";
+     items (Derived: none of the reads tried in PR 10.0 gave one) and does not show which review \
+     set or search an add used (Derived, PR 10.0), so neither the total nor the searches added \
+     are known; judge from the finished adds listed";
 
 /// Whether `record` is a review set's export by its action.
 pub(crate) fn is_set_export(record: &OperationRecord) -> bool {
@@ -116,8 +132,11 @@ impl ExportCheck {
     }
 
     fn since_text(&self) -> String {
+        // With its fraction, when it has one: the check compares the whole
+        // timestamp, so a time cut to the second would name an earlier
+        // limit than the one applied.
         self.since
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
     }
 
     /// Checks `record`, already shown to be a review set's export with its
@@ -172,10 +191,10 @@ impl ExportCheck {
         else {
             return "outputName not read".to_owned();
         };
-        let name = if detail.output_name.as_deref() == Some(self.name.as_str()) {
-            "outputName matches the one sent"
-        } else {
-            "another outputName"
+        let name = match detail.output_name.as_deref() {
+            Some(name) if name == self.name => "outputName matches the one sent",
+            Some(_) => "another outputName",
+            None => "outputName not read",
         };
         let set = match record.map(|record| related(&record.raw, "reviewSet", set_id)) {
             Some(Related::Id(id)) if same_id(&id, self.set.as_str()) => ", this review set",
@@ -200,7 +219,9 @@ impl ExportCheck {
         if session.output.format == OutputFormat::Json {
             let mut produced = produced;
             if let Some(Value::Object(document)) = produced.document.as_mut() {
-                let mut sent = self.sent();
+                // A web address in the name is shown as every document
+                // shows one, before the name is wrapped.
+                let mut sent = crate::trace::redact_urls(&self.sent(), &session.env.redactor);
                 if session.output.wrap_untrusted {
                     let id = crate::output::untrusted_id()?;
                     crate::output::wrap_untrusted(&mut sent, &id);
@@ -243,6 +264,8 @@ struct Busy {
     /// Unfinished adds to this review set, or to one that cannot be read,
     /// and entries that cannot be ruled out as one.
     adds: Vec<Active>,
+    /// Unfinished adds that name another review set, which do not block.
+    other_adds: Vec<Active>,
     /// Finished adds to a review set in the case, whichever set.
     finished_adds: Vec<Active>,
 }
@@ -269,27 +292,45 @@ fn listed(record: &OperationRecord) -> Active {
 /// an export of `set` and what the plan lists. An add blocks when its
 /// `reviewSet` is `set` or cannot be read; it reads `null` while an add
 /// runs (Observed, PR 10.0), so in practice every unfinished add does
-/// (Derived). An entry whose action cannot be read counts as both an
-/// export and an add, since neither can be ruled out.
+/// (Derived). An entry whose action cannot be read, or is none that Graph
+/// documents (`OTHER_ACTIONS`), counts as both an export and an add, since
+/// neither can be ruled out. An add is finished only with a status Graph
+/// documents as finished, the rule the unfinished ones are kept by, so no
+/// add is listed as both. Graph's message about a failed read is dropped:
+/// it could quote an export's name.
 async fn busy(preflight: &mut Preflight<'_>, case: CaseId, set: &ReviewSetId) -> Result<Busy> {
-    let items = preflight
+    let items = operations(preflight, case).await?;
+    Ok(sorted(items, set))
+}
+
+/// The case's operation list, read to its last page.
+async fn operations(preflight: &mut Preflight<'_>, case: CaseId) -> Result<Vec<Value>> {
+    let listed = preflight
         .graph
         .list(&ReadRoute::Operations(case), &Query::new(), preflight.log)
-        .await?
-        .complete()
-        .map_err(|error| error.context("listing the case's operations"))?;
+        .await
+        .map_err(super::without_graph_message)?;
+    listed.complete().map_err(|error| {
+        super::without_graph_message(error).context("listing the case's operations")
+    })
+}
+
+fn sorted(items: Vec<Value>, set: &ReviewSetId) -> Busy {
     let finished_adds = items
         .iter()
         .filter_map(|item| OperationRecord::from_value(item.clone()))
-        .filter(|record| super::review_set_write::is_add(record) && record.status.is_terminal())
+        .filter(|record| {
+            super::review_set_write::is_add(record) && record.status.is_known_finished()
+        })
         .map(|record| listed(&record))
         .collect();
     let mut busy = Busy {
         exports: Vec::new(),
         adds: Vec::new(),
+        other_adds: Vec::new(),
         finished_adds,
     };
-    for (active, record) in active_among(items, &BLOCKING_ACTIONS) {
+    for (active, record) in active_unless(items, |action| OTHER_ACTIONS.contains(&action)) {
         let action = record
             .as_ref()
             .and_then(|record| record.action.as_deref())
@@ -307,7 +348,9 @@ async fn busy(preflight: &mut Preflight<'_>, case: CaseId, set: &ReviewSetId) ->
                     related(&record.raw, "reviewSet", set_id),
                     Related::Id(id) if !same_id(&id, set.as_str())
                 );
-                if !other_set {
+                if other_set {
+                    busy.other_adds.push(active);
+                } else {
                     busy.adds.push(active);
                 }
             }
@@ -317,7 +360,7 @@ async fn busy(preflight: &mut Preflight<'_>, case: CaseId, set: &ReviewSetId) ->
             }
         }
     }
-    Ok(busy)
+    busy
 }
 
 fn described(active: &[Active]) -> String {
@@ -527,14 +570,22 @@ impl ReviewSetExport {
                 .map(|add| Value::String(format!("finished add {}", add.describe()))),
         );
         lines.push(Value::String(if busy.adds.is_empty() {
-            "adds to a review set not yet finished in the case: none".to_owned()
+            "adds not yet finished to this review set, or to one Graph does not name: none"
+                .to_owned()
         } else {
             format!(
-                "adds to a review set not yet finished in the case: {} ({})",
+                "adds not yet finished to this review set, or to one Graph does not name: {} ({})",
                 busy.adds.len(),
                 described(&busy.adds)
             )
         }));
+        if !busy.other_adds.is_empty() {
+            lines.push(Value::String(format!(
+                "adds not yet finished that name another review set, which do not block: {} ({})",
+                busy.other_adds.len(),
+                described(&busy.other_adds)
+            )));
+        }
         lines.push(Value::String(format!(
             "exports of a review set not yet finished in the case: {}",
             if busy.exports.is_empty() {
@@ -667,7 +718,8 @@ impl WriteCommand for ReviewSetExport {
             self.flags.timing,
             started,
         )
-        .await?
+        .await
+        .map_err(super::without_graph_message)?
         {
             return Ok(*stopped);
         }

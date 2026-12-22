@@ -456,8 +456,14 @@ run with `python3`.
   (`ReviewSetFilling`) unless Graph names another review set for it, and
   `--allow-concurrent` does not override it; another unfinished
   `contentExport` blocks with `Blocked::Concurrent` unless
-  `--allow-concurrent`; an entry whose action cannot be read counts as
-  both. `--after-running` waits for every unfinished export and add
+  `--allow-concurrent`; an entry whose action cannot be read, or is none
+  of `OTHER_ACTIONS` (the other actions Graph documents), counts as
+  both (`action::active_unless`), and an add is finished only by
+  `OperationStatus::is_known_finished`, the rule `active_among` shares.
+  An id Graph gives for a review set is compared by
+  `routes::same_opaque_text` (`same_id`, shared with `review-set add`).
+  Graph's message is dropped from the operation-list read and from a read
+  that ends the wait. `--after-running` waits for every unfinished export and add
   (`action::wait_for_active`), then reads the case and the review set
   again under Ctrl-C. The plan (`WritePlan::export_review_set`, the body
   `model::requests::ExportReviewSet`: `outputName`, `description`,

@@ -678,6 +678,15 @@ fn percent_decode(text: &str) -> Option<String> {
 /// GUIDs (Observed, PR 8.0a and PR 10.0); whether Graph's paging links keep
 /// a GUID's letter case is not known (Assumption).
 fn same_opaque_id(mine: &str, theirs: &str) -> bool {
+    match (percent_decode(mine), percent_decode(theirs)) {
+        (Some(mine), Some(theirs)) => same_opaque_text(&mine, &theirs),
+        _ => false,
+    }
+}
+
+/// Whether two opaque ids, as plain text, name the same thing: equal
+/// exactly, or two GUIDs in hyphenated form equal ignoring ASCII case.
+pub(crate) fn same_opaque_text(mine: &str, theirs: &str) -> bool {
     /// A GUID in its hyphenated 8-4-4-4-12 form only: `Uuid::parse_str`
     /// also accepts 32 bare hexadecimal digits, braces and a `urn:uuid:`
     /// prefix, and an id of 32 hexadecimal digits (the form of an operation
@@ -690,15 +699,10 @@ fn same_opaque_id(mine: &str, theirs: &str) -> bool {
             })
     }
 
-    match (percent_decode(mine), percent_decode(theirs)) {
-        (Some(mine), Some(theirs)) => {
-            mine == theirs
-                || (is_hyphenated_guid(&mine)
-                    && is_hyphenated_guid(&theirs)
-                    && mine.eq_ignore_ascii_case(&theirs))
-        }
-        _ => false,
-    }
+    mine == theirs
+        || (is_hyphenated_guid(mine)
+            && is_hyphenated_guid(theirs)
+            && mine.eq_ignore_ascii_case(theirs))
 }
 
 /// Whether `next`, a paging link, has the path of `own`, the URL `route`

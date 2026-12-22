@@ -86,7 +86,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each release and what is un
 
 - **Holds:** the live checks of holds on sites, OneDrives and teams (PR 8.0b and 8.0c), and `date>=` and `date<=` in the query of a hold with a site or OneDrive, which stay refused until a comparison over known documents passes them (phase 8; placing, adding to and releasing holds are built).
 - **Review sets:** saved queries and tags (designed, phase 10; create, add and export are built).
-- **Review-set export content:** `review-set export` downloads its report files only; `download` fetches the content parts.
+- **Review-set export content:** reading what a review set's export holds. `review-set export` downloads its report files only and reads none; `download` fetches the content parts (built).
 - **PST exports:** download and read the mail of an export made with `--format pst`, once a live check has shown its layout (phase 9).
 
 ## Safety

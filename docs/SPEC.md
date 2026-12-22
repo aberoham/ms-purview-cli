@@ -1419,8 +1419,8 @@ Shows the full typed operation: file names, sizes (an estimate's `size: 0` is sh
 `downloadUrl` in JSON only. Output includes `collection: unchecked` unless `--check` is
 given. `--check` downloads the evidence file into the data directory and applies the
 collection check for the operation's action, taken from the single GET: the estimate's
-report zip, the report zip, or the report part of a search's export (nothing for a review
-set's export). A later `download` reuses that
+report zip, the report zip, or the report part of a search's export. For a review set's
+export it downloads the `Reports-` files and reads none (`collection: unchecked`). A later `download` reuses that
 verified file instead of fetching it again. The 30-second not-found grace in section 4.6 does
 not apply here: a wrong id fails at once.
 
@@ -3255,7 +3255,9 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   candidates are `contentExport` operations created since five minutes before the end of
   the recheck after approval (`started_since`, as `report` and `estimate` set the window),
   each read and marked as matching or not by the `outputName` sent, and by its `reviewSet`
-  id when Graph gives one.
+  id when Graph gives one. As built, at most the first ten candidates are read
+  (`RESOLVE_AT_MOST`); a later one, one whose read fails, and one whose record gives no
+  `outputName` are marked "outputName not read", never as having another name.
   Each candidate is listed by operation id, status and creation date only; the error
   repeats neither `outputName` nor any other tenant text. Then exit 1. Candidates are
   only shown, never used; the operator checks one with `operation get`.
@@ -3294,10 +3296,20 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   `notDownloaded`. No report parser is applied to the report files (`collection:
   "unchecked"`): their Summary names an export and no search (Observed, PR 10.0). The
   duplicate check, the unfinished-add check and `--after-running` read the case's operation
-  list; an entry whose action cannot be read counts as both an export and an add, since
-  neither can be ruled out, and `--after-running` waits for every unfinished
+  list; an entry whose action cannot be read, or is none of the values Graph documents
+  for another action (`OTHER_ACTIONS`, Docs; `unknownFutureValue` is not one of them),
+  counts as both an export and an add, since neither can be ruled out. An add is listed as
+  finished only with a status Graph documents as finished
+  (`OperationStatus::is_known_finished`); one with a missing or unknown status is
+  unfinished, and never listed as both. `--after-running` waits for every unfinished
   `contentExport` and `addToReviewSet` in the case, an add that names another review set
-  included. A stopped document is not a success envelope, so the command wraps the
+  included; it does not wait for an entry of an unreadable or undocumented action, which
+  then blocks the plan. An id Graph gives for a review set is compared as an opaque id
+  (`routes::same_opaque_text`): equal exactly, or two hyphenated GUIDs equal ignoring ASCII
+  case. `earliestCreatedDateTime` is the limit the check applies, with its fraction of a
+  second. Graph's message is dropped from a failed read of the operation list and from a
+  read that ends the wait for the operation; a transient failure during that wait still
+  prints Graph's error as a warning, as for every command that waits (`src/poll.rs`). A stopped document is not a success envelope, so the command wraps the
   `outputName` under `sent` itself and adds `untrustedNotice`. `operation get` on a review
   set's export adds `reviewSetId`, `relationships` and `collection`, and `--check`
   downloads its `Reports-` files without reading them. Whether `export index` and `export

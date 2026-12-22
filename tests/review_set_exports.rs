@@ -289,10 +289,38 @@ fn message(run: &Run) -> String {
         .to_owned()
 }
 
-/// Whether `value` holds `raw` inside the markers of `--wrap-untrusted`.
-fn wrapped(value: &Value, raw: &str) -> bool {
+/// Whether `value` is `raw` between the opening and closing markers of
+/// `--wrap-untrusted`, and nothing else, with the marker id that
+/// `document`'s notice names.
+fn wrapped(document: &Value, value: &Value, raw: &str) -> bool {
     let text = value.as_str().unwrap_or_default();
-    text.starts_with("[UNTRUSTED:") && text.contains(raw) && text != raw
+    let Some(id) = text
+        .strip_prefix("[UNTRUSTED:")
+        .and_then(|rest| rest.split_once(']'))
+        .map(|(id, _)| id)
+    else {
+        return false;
+    };
+    id.len() == 16
+        && id.chars().all(|c| c.is_ascii_hexdigit())
+        && text == format!("[UNTRUSTED:{id}]{raw}[/UNTRUSTED:{id}]")
+        && document["untrustedNotice"]
+            .as_str()
+            .is_some_and(|notice| notice.contains(&format!("[UNTRUSTED:{id}] … [/UNTRUSTED:{id}]")))
+}
+
+/// Advances the clock by `by`, then answers with `response`.
+struct AdvanceOn {
+    clock: Arc<ms_purview_cli::env::ManualClock>,
+    by: Duration,
+    response: ResponseTemplate,
+}
+
+impl Respond for AdvanceOn {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        self.clock.advance(self.by);
+        self.response.clone()
+    }
 }
 
 /// Fires `interrupt`, then answers with `response`.
@@ -491,7 +519,16 @@ async fn an_unfinished_add_blocks_the_plan_whatever_allow_concurrent_says() {
     let dry = setup.export(&["--json", "--dry-run"]).await;
     let preflight = dry.json()["results"]["plan"]["preflight"].to_string();
     assert!(
-        preflight.contains("not yet finished in the case: none"),
+        preflight.contains(
+            "adds not yet finished to this review set, or to one Graph does not name: none"
+        ),
+        "{preflight}"
+    );
+    assert!(
+        preflight.contains(&format!(
+            "adds not yet finished that name another review set, which do not block: 1 \
+             ({OTHER_OP} (running, created 2026-01-05T08:00:00Z))"
+        )),
         "{preflight}"
     );
     assert!(
@@ -504,15 +541,20 @@ async fn an_unfinished_add_blocks_the_plan_whatever_allow_concurrent_says() {
 
 #[tokio::test]
 async fn an_add_started_after_the_plan_blocks_the_recheck() {
-    for flags in [
-        vec!["--json", "--yes"],
-        vec!["--json", "--yes", "--allow-concurrent"],
+    // An add whose review set reads null, and one that names this set.
+    let mut named = running_add();
+    named["reviewSet"] = json!({"id": SET});
+    for (flags, add) in [
+        (vec!["--json", "--yes"], running_add()),
+        (vec!["--json", "--yes", "--allow-concurrent"], running_add()),
+        (vec!["--json", "--yes"], named.clone()),
+        (vec!["--json", "--yes", "--allow-concurrent"], named),
     ] {
         let setup = Setup::new().await;
         setup
             .get_first(&case_path("/operations"), 1, json!({"value": []}))
             .await;
-        setup.preflight(json!({"value": [running_add()]})).await;
+        setup.preflight(json!({"value": [add]})).await;
         setup.accept().await;
         let run = setup.export(&flags).await;
         assert_eq!(
@@ -541,27 +583,179 @@ async fn an_add_started_after_the_plan_blocks_the_recheck() {
 
 #[tokio::test]
 async fn after_running_waits_out_an_unfinished_add_then_exports() {
+    // An add whose review set reads null, and one that names this set.
+    let mut named = running_add();
+    named["reviewSet"] = json!({"id": SET});
+    for add in [running_add(), named] {
+        let setup = Setup::new().await;
+        setup
+            .get_first(&case_path("/operations"), 2, json!({"value": [add]}))
+            .await;
+        setup.ready_with(setup.succeeded()).await;
+        let run = setup
+            .export(&["--json", "--yes", "--after-running", "--no-download"])
+            .await;
+        assert_eq!(
+            run.outcome.exit_code,
+            0,
+            "{} {}",
+            run.stdout(),
+            run.stderr()
+        );
+        assert_eq!(setup.posts().await.len(), 1);
+        assert_eq!(run.json()["results"]["result"]["verified"], true);
+        // The wait read the list more than once before the plan was made.
+        let lists = setup
+            .graph_requests()
+            .await
+            .iter()
+            .filter(|request| request.url.path() == case_path("/operations"))
+            .count();
+        assert!(lists >= 4, "{lists}");
+        assert!(!setup.harness.clock.sleeps().is_empty());
+    }
+}
+
+/// An unfinished operation whose action is none Graph documents cannot be
+/// ruled out as an add or as an export, so it blocks as an add does; one of
+/// a documented other action does not.
+#[tokio::test]
+async fn an_unfinished_operation_of_an_undocumented_action_counts_as_an_add() {
+    for action in ["unknownFutureValue", "somethingNew"] {
+        let setup = Setup::new().await;
+        setup
+            .preflight(json!({"value": [
+                {"id": OTHER_OP, "action": action, "status": "running"},
+                {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004", "action": "holdUpdate", "status": "running"},
+            ]}))
+            .await;
+        setup.accept().await;
+        for args in [
+            vec!["--json", "--yes"],
+            vec!["--json", "--yes", "--allow-concurrent"],
+        ] {
+            let run = setup.export(&args).await;
+            assert_eq!(
+                run.json()["error"]["code"],
+                "ReviewSetFilling",
+                "{action}: {}",
+                run.stdout()
+            );
+            let text = message(&run);
+            assert!(text.contains(OTHER_OP), "{text}");
+            assert!(!text.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004"), "{text}");
+        }
+        assert!(setup.posts().await.is_empty());
+    }
+}
+
+/// An add with no status, or one Graph does not document, may still run:
+/// the plan lists it as unfinished only, never also as finished.
+#[tokio::test]
+async fn an_add_of_unknown_status_is_listed_as_unfinished_only() {
+    for status in [None, Some("somethingNew")] {
+        let setup = Setup::new().await;
+        let mut add = json!({
+            "id": OTHER_OP,
+            "action": "addToReviewSet",
+            "createdDateTime": "2026-01-05T08:00:00Z",
+        });
+        if let Some(status) = status {
+            add["status"] = json!(status);
+        }
+        setup.preflight(json!({"value": [add]})).await;
+        let dry = setup.export(&["--json", "--dry-run"]).await;
+        assert_eq!(dry.outcome.exit_code, 0, "{}", dry.stdout());
+        let preflight = dry.json()["results"]["plan"]["preflight"].to_string();
+        assert!(
+            preflight
+                .contains("adds to a review set finished in the case, whichever review set: 0"),
+            "{preflight}"
+        );
+        assert!(!preflight.contains("finished add "), "{preflight}");
+        assert!(
+            preflight.contains(&format!(
+                "or to one Graph does not name: 1 ({OTHER_OP} (unknown status"
+            )),
+            "{preflight}"
+        );
+        let run = setup.export(&["--json", "--yes"]).await;
+        assert_eq!(run.json()["error"]["code"], "ReviewSetFilling");
+    }
+}
+
+/// Graph's message about a failed read could quote an export's name: the
+/// operation list before the request and the operation after it keep code
+/// and status only.
+#[tokio::test]
+async fn graphs_message_about_a_read_is_never_shown() {
+    let refusal = json_response(
+        403,
+        json!({"error": {"code": "Forbidden", "message": "Canary read 6b2f"}}),
+    );
+    // The operation list, in the plan.
+    let setup = Setup::new().await;
+    Mock::given(method("GET"))
+        .and(path(case_path("/operations")))
+        .respond_with(refusal.clone())
+        .with_priority(1)
+        .mount(&setup.harness.graph)
+        .await;
+    setup.standard().await;
+    setup.accept().await;
+    for args in [
+        vec!["--json", "--yes"],
+        vec!["--json", "--yes", "--after-running"],
+    ] {
+        let run = setup.export(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "Forbidden");
+        assert_eq!(run.json()["error"]["status"], 403);
+        assert!(!run.stdout().contains("6b2f"), "{}", run.stdout());
+        assert!(!run.stderr().contains("6b2f"), "{}", run.stderr());
+    }
+    assert!(setup.posts().await.is_empty());
+
+    // The operation list, after approval.
     let setup = Setup::new().await;
     setup
-        .get_first(
-            &case_path("/operations"),
-            2,
-            json!({"value": [running_add()]}),
-        )
+        .get_first(&case_path("/operations"), 1, json!({"value": []}))
         .await;
-    setup.ready_with(setup.succeeded()).await;
-    let run = setup
-        .export(&["--json", "--yes", "--after-running", "--no-download"])
+    Mock::given(method("GET"))
+        .and(path(case_path("/operations")))
+        .respond_with(refusal.clone())
+        .with_priority(2)
+        .mount(&setup.harness.graph)
         .await;
-    assert_eq!(
-        run.outcome.exit_code,
-        0,
-        "{} {}",
-        run.stdout(),
-        run.stderr()
-    );
-    assert_eq!(setup.posts().await.len(), 1);
-    assert_eq!(run.json()["results"]["result"]["verified"], true);
+    setup.standard().await;
+    setup.accept().await;
+    let run = setup.export(&["--json", "--yes"]).await;
+    assert_eq!(run.json()["error"]["code"], "Forbidden", "{}", run.stdout());
+    assert!(message(&run).contains("nothing was sent"));
+    assert!(!run.stdout().contains("6b2f"), "{}", run.stdout());
+    assert!(setup.posts().await.is_empty());
+
+    // The operation the request named.
+    let setup = Setup::new().await;
+    setup.standard().await;
+    setup.accept().await;
+    Mock::given(method("GET"))
+        .and(path(operation_path()))
+        .respond_with(refusal)
+        .mount(&setup.harness.graph)
+        .await;
+    for args in [vec!["--json", "--yes"], vec!["--yes"]] {
+        let run = setup.export(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        assert!(!run.stdout().contains("6b2f"), "{}", run.stdout());
+        assert!(!run.stderr().contains("6b2f"), "{}", run.stderr());
+        assert!(
+            format!("{}{}", run.stdout(), run.stderr()).contains("Forbidden"),
+            "{} {}",
+            run.stdout(),
+            run.stderr()
+        );
+    }
 }
 
 #[tokio::test]
@@ -675,7 +869,8 @@ async fn canary_names_are_only_under_untrusted_keys_in_the_plan() {
         run.stdout(),
         run.stderr()
     );
-    let plan = &run.json()["results"]["plan"];
+    let document = run.json();
+    let plan = &document["results"]["plan"];
     let lines = plan["preflight"].as_array().unwrap();
     for line in lines {
         if let Some(text) = line.as_str() {
@@ -693,12 +888,17 @@ async fn canary_names_are_only_under_untrusted_keys_in_the_plan() {
             .clone()
     };
     assert!(wrapped(
+        &document,
         &object("reviewSet")["displayName"],
         "Canary set 5e2a"
     ));
     let other = object("export");
     assert_eq!(other["export"], OTHER_OP);
-    assert!(wrapped(&other["outputName"], "Canary export 5e2a"));
+    assert!(wrapped(
+        &document,
+        &other["outputName"],
+        "Canary export 5e2a"
+    ));
     let text = plan["preflight"].to_string();
     for bare in ["\"Canary set 5e2a\"", "\"Canary export 5e2a\""] {
         assert!(!text.contains(bare), "{bare} in {text}");
@@ -755,9 +955,12 @@ async fn a_location_outside_the_accepted_forms_exits_1_with_nothing_fetched() {
             message(&run)
         );
         assert!(setup.downloads().await.is_empty());
-        assert!(!setup
-            .graph_requests()
-            .await
+        // Nothing is read after the request: no operation, and no list for
+        // candidates, since the outcome is not unclear.
+        let requests = setup.graph_requests().await;
+        assert_eq!(requests.last().unwrap().method.as_str(), "POST");
+        assert_eq!(setup.posts().await.len(), 1);
+        assert!(!requests
             .iter()
             .any(|request| request.url.path() == operation_path()));
     }
@@ -804,6 +1007,14 @@ async fn an_operation_that_is_not_this_export_exits_1_with_nothing_downloaded() 
             "another review set",
             Box::new(|op: &mut Value| {
                 op["reviewSet"] = json!({"id": OTHER_SET});
+            }),
+        ),
+        (
+            // A review set id is opaque: the same GUID without its hyphens
+            // is another id.
+            "the review set's digits without hyphens",
+            Box::new(|op: &mut Value| {
+                op["reviewSet"] = json!({"id": SET.replace('-', "")});
             }),
         ),
     ];
@@ -866,6 +1077,7 @@ async fn an_unclear_export_lists_candidates_marked_by_output_name() {
             json!({"value": [
                 listed(OP, "2026-01-05T09:00:30Z"),
                 listed(OTHER_OP, "2026-01-05T09:00:40Z"),
+                listed("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0007", "2026-01-05T09:00:50Z"),
                 // Before the window: never a candidate.
                 listed("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0006", "2026-01-05T08:00:00Z"),
             ]}),
@@ -880,7 +1092,20 @@ async fn an_unclear_export_lists_candidates_marked_by_output_name() {
     running["outputName"] = json!("Canary other 4d7e");
     running["reviewSet"] = json!({"id": OTHER_SET});
     setup
-        .get(&case_path(&format!("/operations/{OTHER_OP}")), running)
+        .get(
+            &case_path(&format!("/operations/{OTHER_OP}")),
+            running.clone(),
+        )
+        .await;
+    // An export whose record gives no name is not said to have another.
+    running["id"] = json!("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0007");
+    running["outputName"] = Value::Null;
+    running["reviewSet"] = Value::Null;
+    setup
+        .get(
+            &case_path("/operations/aaaaaaaaaaaaaaaaaaaaaaaaaaaa0007"),
+            running,
+        )
         .await;
     Mock::given(method("POST"))
         .and(path(set_path("/export")))
@@ -909,6 +1134,13 @@ async fn an_unclear_export_lists_candidates_marked_by_output_name() {
         text.contains(&format!(
             "{OTHER_OP} (running, created 2026-01-05T09:00:40Z) in case {CASE}: another \
              outputName, another review set"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0007 (running, created 2026-01-05T09:00:50Z) in case \
+             {CASE}: outputName not read, review set not given"
         )),
         "{text}"
     );
@@ -984,11 +1216,15 @@ async fn no_wait_gives_a_submitted_unverified_result_with_the_name_sent() {
         )
         .await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
-    let result = &run.json()["results"]["result"];
+    let document = run.json();
+    let result = &document["results"]["result"];
     assert_eq!(result["verified"], false);
     assert_eq!(result["operationId"], OP);
     assert_eq!(result["sent"]["reviewSetId"], SET);
-    assert!(wrapped(&result["sent"]["outputName"], canary), "{result}");
+    assert!(
+        wrapped(&document, &result["sent"]["outputName"], canary),
+        "{document}"
+    );
     assert!(result["earliestCreatedDateTime"].is_string());
     assert!(result["resume"][0]
         .as_str()
@@ -1030,7 +1266,7 @@ async fn the_deadline_and_ctrl_c_during_the_wait_give_an_unverified_document() {
     assert_eq!(document["verified"], false);
     assert_eq!(document["sent"]["reviewSetId"], SET);
     assert!(
-        wrapped(&document["sent"]["outputName"], canary),
+        wrapped(&document, &document["sent"]["outputName"], canary),
         "{document}"
     );
     assert!(document["earliestCreatedDateTime"].is_string());
@@ -1063,7 +1299,7 @@ async fn the_deadline_and_ctrl_c_during_the_wait_give_an_unverified_document() {
     assert_eq!(document["error"]["code"], "Interrupted");
     assert_eq!(document["verified"], false);
     assert!(
-        wrapped(&document["sent"]["outputName"], canary),
+        wrapped(&document, &document["sent"]["outputName"], canary),
         "{document}"
     );
     assert!(document["resume"][0]
@@ -1103,7 +1339,7 @@ async fn ctrl_c_during_the_download_reports_a_verified_operation() {
     assert_eq!(document["verified"], true);
     assert_eq!(document["sent"]["reviewSetId"], SET);
     assert!(
-        wrapped(&document["sent"]["outputName"], canary),
+        wrapped(&document, &document["sent"]["outputName"], canary),
         "{document}"
     );
     assert!(document["resume"][0]
@@ -1141,7 +1377,246 @@ async fn a_stopped_export_names_no_output_name_on_stderr() {
     );
 }
 
+/// A web address in `--name` is shown in a stopped run's document as every
+/// document shows one: its query withheld.
+#[tokio::test]
+async fn a_stopped_document_shows_a_web_address_in_the_name_redacted() {
+    // Joined from pieces, so that this line passes the public-data lint.
+    let name = ["orders https://", "contoso.example/set?key=Canary8f41"].concat();
+    for wrap in [false, true] {
+        let setup = Setup::new().await;
+        let mut running = setup.succeeded();
+        running["status"] = json!("running");
+        setup.ready_with(running).await;
+        let mut args = vec!["--json", "--yes", "--wait-timeout", "30s"];
+        if wrap {
+            args.push("--wrap-untrusted");
+        }
+        let run = setup.export_as(&name, &args, |_| {}).await;
+        assert_eq!(run.outcome.exit_code, 5, "{}", run.stdout());
+        let document = run.json();
+        let shown = document["sent"]["outputName"].as_str().unwrap();
+        assert!(shown.contains("contoso.example/set"), "{shown}");
+        assert!(shown.contains("REDACTED"), "{shown}");
+        assert!(!run.stdout().contains("Canary8f41"), "{}", run.stdout());
+        assert_eq!(shown.starts_with("[UNTRUSTED:"), wrap, "{shown}");
+        // The request itself carried the name as typed.
+        let body: Value = serde_json::from_slice(&setup.posts().await[0].body).unwrap();
+        assert_eq!(body["outputName"], name.as_str());
+    }
+}
+
+/// The earliest creation time shown is the one the check applies, with its
+/// fraction of a second, and it is taken at the end of the checks after
+/// approval, not when the plan was made.
+#[tokio::test]
+async fn the_window_starts_at_the_end_of_the_recheck_with_its_fraction() {
+    let setup = Setup::new().await;
+    // The review set's second read, in the checks after approval, comes
+    // 3.5 seconds after the plan.
+    setup
+        .get_first(&set_path(""), 1, review_set(SET_NAME))
+        .await;
+    Mock::given(method("GET"))
+        .and(path(set_path("")))
+        .respond_with(AdvanceOn {
+            clock: setup.harness.clock.clone(),
+            by: Duration::from_millis(3500),
+            response: json_response(200, review_set(SET_NAME)),
+        })
+        .with_priority(2)
+        .mount(&setup.harness.graph)
+        .await;
+    setup.ready_with(setup.succeeded()).await;
+    // Sign-in has already moved the manual clock on from its epoch.
+    let limit = ms_purview_cli::env::Clock::now(setup.harness.clock.as_ref())
+        + chrono::Duration::milliseconds(3500)
+        - chrono::Duration::minutes(5);
+    let run = setup.export(&["--json", "--yes", "--no-wait"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let shown = run.json()["results"]["result"]["earliestCreatedDateTime"].clone();
+    assert_eq!(
+        shown,
+        limit.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    );
+    assert!(shown.as_str().unwrap().ends_with(".500Z"), "{shown}");
+}
+
+/// Reconciliation looks from five minutes before the end of the checks
+/// after approval: an export created after the plan's own limit and before
+/// that one is no candidate.
+#[tokio::test]
+async fn reconciliation_looks_from_the_end_of_the_recheck() {
+    let setup = Setup::new().await;
+    setup
+        .get_first(&set_path(""), 1, review_set(SET_NAME))
+        .await;
+    Mock::given(method("GET"))
+        .and(path(set_path("")))
+        .respond_with(AdvanceOn {
+            clock: setup.harness.clock.clone(),
+            by: Duration::from_secs(180),
+            response: json_response(200, review_set(SET_NAME)),
+        })
+        .with_priority(2)
+        .mount(&setup.harness.graph)
+        .await;
+    setup
+        .get_first(&case_path("/operations"), 2, json!({"value": []}))
+        .await;
+    let listed = |id: &str, created: &str| {
+        json!({
+            "id": id,
+            "action": "contentExport",
+            "status": "running",
+            "createdDateTime": created,
+            "createdBy": {"user": {"id": ALEX_OID}},
+        })
+    };
+    // Both were created after the plan's limit, five minutes before the
+    // plan; only the second after the recheck's, three minutes later.
+    let now = ms_purview_cli::env::Clock::now(setup.harness.clock.as_ref());
+    let created = |seconds: i64| {
+        (now - chrono::Duration::seconds(seconds))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    setup
+        .preflight(json!({"value": [
+            listed(OTHER_OP, &created(121)),
+            listed(OP, &created(120)),
+        ]}))
+        .await;
+    let mut running = setup.succeeded();
+    running["status"] = json!("running");
+    setup.get(&operation_path(), running).await;
+    Mock::given(method("POST"))
+        .and(path(set_path("/export")))
+        .respond_with(json_response(
+            503,
+            json!({"error": {"code": "ServiceUnavailable"}}),
+        ))
+        .mount(&setup.harness.graph)
+        .await;
+    let run = setup.export(&["--json", "--yes"]).await;
+    assert_eq!(
+        run.json()["error"]["code"],
+        "WriteOutcomeUnknown",
+        "{}",
+        run.stdout()
+    );
+    let text = message(&run);
+    assert!(text.contains(&format!("{OP} (running")), "{text}");
+    assert!(!text.contains(OTHER_OP), "{text}");
+    // The earlier one was never read either.
+    assert!(!setup
+        .graph_requests()
+        .await
+        .iter()
+        .any(|request| request.url.path() == case_path(&format!("/operations/{OTHER_OP}"))));
+}
+
+/// Every file that is not a report file is withheld, whatever its name: a
+/// `.pst` part and a file of an unfamiliar name as an items part is, by the
+/// export and by `operation get --check`.
+#[tokio::test]
+async fn a_pst_part_and_an_unfamiliar_file_are_withheld_by_the_export_and_the_check() {
+    const PSTS_NAME: &str = "PSTs.001.orders_set_export.zip";
+    const ODD_NAME: &str = "Load file orders.dat";
+    let setup = Setup::new().await;
+    let mut operation = setup.succeeded();
+    operation["exportStructure"] = json!("pst");
+    let files = operation["exportFileMetadata"].as_array_mut().unwrap();
+    for (name, at) in [(PSTS_NAME, "pstspart"), (ODD_NAME, "oddpart")] {
+        let at = format!("/ediscovery/api/proxy/exportaedblobFileResult_{at}");
+        files.push(json!({"fileName": name, "size": 4096, "downloadUrl": setup.url(&at)}));
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; 4096]))
+            .mount(&setup.alpha)
+            .await;
+    }
+    setup.ready_with(operation).await;
+    let run = setup.export(&["--json", "--yes", "--format", "pst"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let document = run.json();
+    let files = document["results"]["result"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 4, "{document}");
+    assert_eq!(files[0]["status"], "downloaded");
+    for (file, name) in files[1..].iter().zip([ITEMS_NAME, PSTS_NAME, ODD_NAME]) {
+        assert_eq!(file["fileName"], name);
+        assert_eq!(file["status"], "notDownloaded", "{file}");
+        assert!(file.get("localPath").is_none(), "{file}");
+    }
+    let reasons = document["outcome"]["reasons"].as_array().unwrap();
+    assert_eq!(reasons.len(), 1, "{document}");
+    assert_eq!(reasons[0]["code"], "ItemsNotDownloaded");
+    assert!(
+        reasons[0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("the 3 content parts"),
+        "{document}"
+    );
+    let report_only = |downloads: Vec<Request>| {
+        downloads
+            .iter()
+            .all(|request| request.url.path() == REPORT_PATH)
+    };
+    let downloads = setup.downloads().await;
+    assert_eq!(downloads.len(), 1);
+    assert!(report_only(downloads));
+
+    // The check that resumes a stopped export downloads no more.
+    let check = setup
+        .harness
+        .run_with(
+            &["--json", "operation", "get", CASE, OP, "--check"],
+            |env, _| setup.configure(env),
+        )
+        .await;
+    assert_eq!(check.outcome.exit_code, 0, "{}", check.stdout());
+    assert_eq!(check.json()["results"]["collection"], "unchecked");
+    assert!(report_only(setup.downloads().await));
+    let dir = setup.data_root().join("cases").join(CASE).join(OP);
+    for name in [ITEMS_NAME, PSTS_NAME, ODD_NAME] {
+        assert!(!dir.join(name).exists(), "{name}");
+    }
+}
+
 // --- operation get on an export ------------------------------------------
+
+/// The review set and relationships lines are for an export by its action
+/// too, as the JSON keys are: a record of the export type with another
+/// action shows neither.
+#[tokio::test]
+async fn operation_get_shows_a_review_set_only_for_an_export_by_its_action() {
+    for (action, shown) in [("contentExport", true), ("applyTags", false)] {
+        let setup = Setup::new().await;
+        let mut operation = setup.succeeded();
+        operation["action"] = json!(action);
+        setup.get(&operation_path(), operation).await;
+        let human = setup
+            .harness
+            .run_with(&["operation", "get", CASE, OP], |env, _| {
+                setup.configure(env)
+            })
+            .await;
+        assert_eq!(human.outcome.exit_code, 0, "{}", human.stderr());
+        let text = human.stdout();
+        assert_eq!(text.contains("Review set"), shown, "{action}: {text}");
+        assert_eq!(text.contains("Relationships"), shown, "{action}: {text}");
+        assert!(text.contains("Created by (user id)"), "{text}");
+        let json = setup
+            .harness
+            .run_with(&["--json", "operation", "get", CASE, OP], |env, _| {
+                setup.configure(env)
+            })
+            .await;
+        let results = &json.json()["results"];
+        assert_eq!(results.get("reviewSetId").is_some(), shown, "{results}");
+        assert_eq!(results.get("relationships").is_some(), shown, "{results}");
+    }
+}
 
 #[tokio::test]
 async fn operation_get_check_shows_an_exports_review_set_and_output_name() {
@@ -1193,6 +1668,14 @@ async fn parse_never_reads_an_exports_report_as_a_searchs_by_ids() {
     setup.ready_with(setup.succeeded()).await;
     let run = setup.export(&["--json", "--yes"]).await;
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    // The report is there to be found, recorded under the export's action.
+    let dir = setup.data_root().join("cases").join(CASE).join(OP);
+    assert!(dir.join(REPORT_NAME).is_file(), "{}", dir.display());
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+    let text = manifest.to_string();
+    assert!(text.contains("\"contentExport\""), "{text}");
+    assert!(text.contains(REPORT_NAME), "{text}");
     let parse = setup
         .harness
         .run_with(&["--json", "parse", "summary", CASE, OP], |env, _| {

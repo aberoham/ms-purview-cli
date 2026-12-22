@@ -476,13 +476,12 @@ fn search_id(text: &str) -> Option<String> {
     SearchId::parse(text).map(|id| id.to_string())
 }
 
-/// Whether `found` names `sent`: a GUID compared ignoring case, as a case
-/// id is, any other id exactly.
+/// Whether `found` names `sent`, by the rule paging links follow
+/// (`routes::same_opaque_id`): equal exactly, or two GUIDs in hyphenated
+/// form equal ignoring ASCII case. A review set id is opaque, so 32 bare
+/// digits never equal the hyphenated form of the same GUID.
 pub(crate) fn same_id(found: &str, sent: &str) -> bool {
-    match (uuid::Uuid::parse_str(found), uuid::Uuid::parse_str(sent)) {
-        (Ok(found), Ok(sent)) => found == sent,
-        _ => found == sent,
-    }
+    crate::routes::same_opaque_text(found, sent)
 }
 
 /// An add operation's `reviewSet` and `search` as `operation get` shows
@@ -1558,5 +1557,18 @@ mod tests {
             "00000000-0000-4000-8000-0000000000ab"
         ));
         assert!(!same_id("Set-A", "set-a"));
+        // Opaque ids: 32 bare digits, braces or a prefix never equal the
+        // hyphenated form of the same GUID.
+        for other in [
+            "000000000000400080000000000000ab",
+            "{00000000-0000-4000-8000-0000000000ab}",
+            "urn:uuid:00000000-0000-4000-8000-0000000000ab",
+        ] {
+            assert!(
+                !same_id(other, "00000000-0000-4000-8000-0000000000ab"),
+                "{other}"
+            );
+            assert!(same_id(other, other));
+        }
     }
 }

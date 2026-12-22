@@ -98,8 +98,9 @@ a hold policy (`POST …/{case}/legalHolds`), adding a mailbox to it
 (`POST …/{case}/legalHolds/{hold}/userSources`), adding a site or OneDrive to it
 (`POST …/{case}/legalHolds/{hold}/siteSources`), releasing one hold policy
 (`DELETE …/{case}/legalHolds/{hold}`, no body), creating a review set
-(`POST …/{case}/reviewSets`) and adding a search's results to one
-(`POST …/{case}/reviewSets/{set}/addToReviewSet`). No `PATCH` or `PUT` exists
+(`POST …/{case}/reviewSets`), adding a search's results to one
+(`POST …/{case}/reviewSets/{set}/addToReviewSet`) and exporting one
+(`POST …/{case}/reviewSets/{set}/export`). No `PATCH` or `PUT` exists
 anywhere in the crate, and the one `DELETE` is the release of a hold policy. No
 route touches custodians or non-custodial data sources, and no route changes a
 hold's query or description or removes a single hold source. The only Graph
@@ -135,6 +136,9 @@ and the reason on standard error.
 | `hold release` | Deletes one hold policy, which releases every mailbox and site in it. Other holds and retention policies on those locations are not changed. Content they no longer keep may then be permanently deleted, and the tool cannot undo the release. |
 | `estimate` | Runs a search over every tenant mailbox, or over its named sources, adding an estimate operation and its report file to the case. Reads no item content and places no hold. |
 | `report` | Runs a search over every tenant mailbox, or over its named sources, adding an item report operation and its zip to the case: one row of metadata (sender, recipients, subject, dates, location) per copy of each item found. Collects no message bodies or attachments and places no hold. |
+| `review-set create` | A new, empty review set in an active case, which cannot be deleted from it (Docs). |
+| `review-set add` | Copies a search's results into a review set of an active case, adding an operation and its report files to the case. Items cannot be removed from a review set (Docs). Changes no mailbox and places no hold. |
+| `review-set export` | Adds an export operation to the case that collects a copy of what a review set holds, with its content, into export packages. The command downloads the export's report files only. Changes no mailbox, places no hold and changes nothing in the review set. |
 | `export create` | Runs a search over every tenant mailbox, or over its named sources, adding an export operation to the case that collects a copy of every item found, with its body and attachments, as `.msg` files, and the item report beside them. The command downloads the report part into the data directory, then the items parts if the export is within the item limit its plan states. Changes no mailbox and places no hold. |
 
 ### `case create`
@@ -925,7 +929,9 @@ is approved with `y` or `--yes`. That Graph accepts `originalFiles` alone is an 
 the two exports observed sent `originalFiles,fileInfo` (`docs/api-notes.md`). An unfinished
 add blocks the plan with `ReviewSetFilling` unless Graph names another review set for it,
 which it does not while an add runs (Observed), so in practice any unfinished add in the
-case blocks. The plan lists the case's finished adds by id, status and date, says in fixed
+case blocks. An unfinished operation whose action is none that Graph documents counts as
+an add and as an export, since neither can be ruled out, and an add with a missing or
+unknown status counts as unfinished. The plan lists the case's finished adds by id, status and date, says in fixed
 text that neither the total nor the searches added are known, and gives the review set's
 name and any other unfinished export's `outputName` in objects under
 `output::UNTRUSTED_KEYS`. It downloads only the files named `Reports-…` into the data

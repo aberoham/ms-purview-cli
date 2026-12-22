@@ -452,7 +452,9 @@ and releases a hold only through
 one named policy per approved plan;
 it never changes a hold's query or description or removes a single hold
 source, never adds custodians or
-non-custodial data sources, never exports, updates or deletes a review set,
+non-custodial data sources, exports a review set only through
+.Cm review-set export ,
+never updates or deletes a review set,
 never deletes or reopens a case, and never prints authentication tokens.
 .Pp
 Command operands use three key forms:
@@ -1468,7 +1470,6 @@ A list that stops before its last page exits 4 with the entries read
 .Pq Li ListIncomplete .
 A case that does not support review sets, such as a content search case, fails
 with Graph's code and status and a fixed message saying so.
-No command exports a review set.
 .It Cm review-set get Ar CASE Ar REVIEW_SET | Fl -review-set-id Ar ID
 Show one review set with its saved queries, read to the last page.
 .Fl -review-set-id
@@ -1640,6 +1641,8 @@ because what the review set holds may still be changing; Graph does not say
 which review set an unfinished add uses, so any one counts, and
 .Fl -allow-concurrent
 does not override it.
+An unfinished operation whose action is none that Graph documents counts as
+an add and as an export, since neither can be ruled out.
 Another export of a review set that has not finished blocks the plan
 .Pq Li ConcurrentOperation
 unless
@@ -4178,7 +4181,7 @@ or pass its file path.
 A file of an add to a review set, or of a review set's export, is only read
 by its path.
 .Sh WRITE SAFETY
-Twelve commands modify Microsoft Purview:
+Thirteen commands modify Microsoft Purview:
 .Cm case create ,
 .Cm case close ,
 .Cm search create ,
@@ -5922,7 +5925,10 @@ including ordinary words in other languages.
 .It
 National clouds, the tenant-wide SharePoint and OneDrive scope
 .Pq Li allTenantSites ; No individual OneDrives and SharePoint sites are supported via named searches ,
-exporting review sets, removing items from or deleting a review set, holds
+downloading a review set export's content parts with
+.Cm review-set export
+.Pq Cm download No fetches them ,
+removing items from or deleting a review set, holds
 on sites, OneDrives or teams, changing a hold's query or description,
 removing a single hold source, releasing more than one hold per run, and
 deleting or reopening cases are not supported;

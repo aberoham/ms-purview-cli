@@ -373,7 +373,8 @@ which on stderr and in `outcome`, and is not complete.
 
 Every write (`case create`, `case close`, `search create`,
 `search source add`, `hold create`, `hold source add`, `hold release`,
-`estimate`, `report`, `export create`) runs the same way:
+`review-set create`, `review-set add`, `review-set export`, `estimate`,
+`report`, `export create`) runs the same way:
 
 1. Run it with `--dry-run`. It runs the read-only checks, prints the plan
    and sends nothing.
@@ -591,6 +592,9 @@ how many items its report lists and the items parts' size. `purview
 download <case> <operation-id>` then fetches the items with no limit, so compare the
 count and size with the limit in the original plan's preflight (`items
 download: …`), and show them to the requester before you run `download`.
+For a review set's export, the same command fetches only its report files
+and counts nothing; `purview download` fetches the content parts, so show
+the requester the files and sizes `operation get` lists first.
 Do not leave an item report's or export's files for long: older ones have
 been refused with HTTP 400 after about two weeks (`DownloadLinkExpired`,
 Observed; cut-off Derived), and the fix is to run the report or export

@@ -683,6 +683,15 @@ pub async fn active_operations(
 /// cannot be read, which no action is ruled out for. A caller that looks
 /// at more than one action tells them apart by the record.
 pub fn active_among(items: Vec<Value>, actions: &[&str]) -> Vec<(Active, Option<OperationRecord>)> {
+    active_unless(items, |found| !actions.contains(&found))
+}
+
+/// As `active_among`, with the caller's own rule for which action rules an
+/// entry out: `other` is asked about each trimmed, non-empty action.
+pub fn active_unless(
+    items: Vec<Value>,
+    other: impl Fn(&str) -> bool,
+) -> Vec<(Active, Option<OperationRecord>)> {
     let mut active = Vec::new();
     for item in items {
         // An entry that cannot be read could be an unfinished estimate,
@@ -704,15 +713,8 @@ pub fn active_among(items: Vec<Value>, actions: &[&str]) -> Vec<(Active, Option<
             .action
             .as_deref()
             .map(str::trim)
-            .is_some_and(|found| !found.is_empty() && !actions.contains(&found));
-        let finished = matches!(
-            record.status,
-            OperationStatus::Succeeded
-                | OperationStatus::PartiallySucceeded
-                | OperationStatus::Failed
-                | OperationStatus::SubmissionFailed
-        );
-        if other_action || finished {
+            .is_some_and(|found| !found.is_empty() && other(found));
+        if other_action || record.status.is_known_finished() {
             continue;
         }
         // Ids are checked: anything else is Graph's text.
@@ -1873,9 +1875,16 @@ impl ActionRun {
                 }
             };
         let route = ReadRoute::Operation(case, operation.clone());
+        // Graph's message about a review set's export could quote its
+        // output name, so a read that ends the wait keeps code and status
+        // only.
         let end = poller
             .wait(&route, &mut session.env.stderr, &mut progress)
-            .await?;
+            .await
+            .map_err(|error| match self.set_export {
+                Some(_) => super::without_graph_message(error),
+                None => error,
+            })?;
         let waited = clock.elapsed().saturating_sub(started);
         let record = match end {
             PollEnd::Finished(record) => record,

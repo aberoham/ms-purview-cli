@@ -1008,43 +1008,38 @@ fn show(
                 fields.push(("Relationships", (*read).to_owned()));
             }
         }
-        Some(OperationDetail::ReviewSetExport(export)) => fields.extend([
+        Some(OperationDetail::ReviewSetExport(export)) => {
             // What the manual check of an unverified export compares with
             // the signed-in account and the name sent.
-            (
+            fields.push((
                 "Created by (user id)",
                 record
                     .created_by
                     .as_ref()
                     .and_then(crate::model::wire::identity::user_id)
                     .map_or_else(|| "(not given)".to_owned(), str::to_owned),
-            ),
-            (
-                "Review set",
-                exported
-                    .as_ref()
-                    .and_then(|(set, _)| set.as_str())
-                    .unwrap_or("(not given)")
-                    .to_owned(),
-            ),
-            (
-                "Relationships",
-                exported
-                    .as_ref()
-                    .map_or("unread", |(_, read)| read)
-                    .to_owned(),
-            ),
-            ("Name", export.output_name.clone().unwrap_or_default()),
-            (
-                "Description",
-                export.description.clone().unwrap_or_default(),
-            ),
-            (
-                "Structure",
-                export.export_structure.clone().unwrap_or_default(),
-            ),
-            ("Options", export.export_options.clone().unwrap_or_default()),
-        ]),
+            ));
+            // Only for an export by its action too, as the JSON keys are.
+            if let Some((set, read)) = &exported {
+                fields.push((
+                    "Review set",
+                    set.as_str().unwrap_or("(not given)").to_owned(),
+                ));
+                fields.push(("Relationships", (*read).to_owned()));
+            }
+            fields.extend([
+                ("Name", export.output_name.clone().unwrap_or_default()),
+                (
+                    "Description",
+                    export.description.clone().unwrap_or_default(),
+                ),
+                (
+                    "Structure",
+                    export.export_structure.clone().unwrap_or_default(),
+                ),
+                ("Options", export.export_options.clone().unwrap_or_default()),
+            ]);
+        }
         None => {}
     }
     if let Some(echo) = options_echo {

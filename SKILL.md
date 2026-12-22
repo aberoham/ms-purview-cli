@@ -310,7 +310,8 @@ asks for it, and show the dry-run plan first.
 - `purview review-set export <case> --review-set-id <id> --name <output>
   --dry-run`, then `--yes`. `--format pst` puts mail and Teams messages in
   `.pst` files; the default, `msg`, writes one file per item. An unfinished
-  add in the case refuses the plan (`ReviewSetFilling`), and
+  add to this review set, or to one Graph does not name, refuses the plan
+  (`ReviewSetFilling`), and
   `--allow-concurrent` does not override it: wait with `--after-running`.
   The plan cannot say how many items the review set holds; it lists the
   case's finished adds for the requester to judge by.

@@ -1834,10 +1834,11 @@ the description. The export collects the original files (exportOptions \
 originalFiles) in the structure --format gives: msg (the default) or pst. \
 An add to a review set in the case that is not yet finished refuses the \
 plan (ReviewSetFilling), since what the set holds may still be changing; \
-Graph does not show which review set an unfinished add uses, so any one \
-counts, and --allow-concurrent does not override it. Another export of a \
+an unfinished add whose review set Graph does not show counts too, one \
+that Graph shows to be to another review set does not, and \
+--allow-concurrent does not override it. Another export of a \
 review set that is not yet finished refuses the plan (ConcurrentOperation) \
-unless --allow-concurrent. --after-running waits for both. Graph gives no \
+unless --allow-concurrent. --after-running waits for those that block. Graph gives no \
 count of a review set's items, so the plan lists the case's finished adds \
 for you to judge by. This command changes Purview: it shows a plan and \
 sends it only when approved, by --yes or by answering y at a terminal; \
@@ -1859,8 +1860,9 @@ id that may be the one sent in another form (the same GUID without hyphens, \
 say), which the tool cannot confirm. Only the export's report files \
 (Reports-*) are downloaded, into the data directory (or --out), and not \
 read: collection stays unchecked. When the export has content parts \
-(Items.* and PSTs.*), they are not downloaded and the command exits 4 with \
-ItemsNotDownloaded and the 'purview download' command that fetches them. A run stopped while \
+(Items.* and PSTs.*), they are not downloaded and, unless --no-download \
+is given, the command exits 4 with ItemsNotDownloaded and the 'purview \
+download' command that fetches them. A run stopped while \
 --after-running waited sent nothing: run the command again. One stopped \
 after the request was sent resumes with 'operation get --wait --check', and \
 one stopped during the download with 'operation get --check'.",
@@ -1912,8 +1914,8 @@ and may be a duplicate; an unfinished add still refuses"
     #[arg(
         long,
         conflicts_with_all = ["allow_concurrent", "no_wait"],
-        help = "Wait for the case's unfinished exports of and adds to review sets to finish, then \
-plan and ask as usual"
+        help = "Wait for the unfinished exports and adds that would block the plan to finish, \
+then plan and ask as usual"
     )]
     after_running: bool,
     #[arg(

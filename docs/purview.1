@@ -1563,7 +1563,9 @@ the search, its latest estimate
 a size check that now fails first, then
 .Li SearchChanged
 .Pc
-and the unfinished adds are read again.
+and, unless
+.Fl -allow-concurrent
+is given, the unfinished adds are read again.
 .Pp
 The operation named by the request's
 .Li Location
@@ -1616,6 +1618,9 @@ and
 .Li earliestCreatedDateTime
 and resumes with
 .Cm operation get .
+A run stopped while
+.Fl -after-running
+waited sent nothing and is run again.
 .Bl -tag -width Ds
 .It Fl -review-set-id Ar ID
 The review set's id; never a name.
@@ -1722,7 +1727,9 @@ and
 .Li PSTs.*
 are never downloaded: when the export lists one, it is shown as
 .Li notDownloaded
-and the command exits 4 with
+and, unless
+.Fl -no-download
+is given, the command exits 4 with
 .Li ItemsNotDownloaded
 and the
 .Cm download

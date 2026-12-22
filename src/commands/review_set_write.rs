@@ -11,9 +11,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use super::action::{
-    active_operations, check_search, started_since, ActionRun, Active, Checked, Sent,
-};
+use super::action::{check_search, started_since, ActionRun, Active, Checked, Sent};
 use super::hold_write::active_case;
 use super::report::{latest_estimate, size_check, Basis, SizeFactor};
 use super::review_set::{list_error, resolve_review_set};
@@ -462,9 +460,17 @@ pub(crate) enum Related {
 
 /// The `key` relationship (`reviewSet` or `search`) of an operation.
 pub(crate) fn related(raw: &Value, key: &str, parse: fn(&str) -> Option<String>) -> Related {
-    match raw.get(key).and_then(|value| value.get("id")) {
-        Some(Value::String(id)) => parse(id).map_or(Related::Unusable, Related::Id),
-        _ => Related::Unread,
+    // Only an absent or null relationship, or one with an absent or null
+    // id, is not given. Anything else that is not an id the tool accepts
+    // is there and is not the one sent.
+    match raw.get(key) {
+        None | Some(Value::Null) => Related::Unread,
+        Some(Value::Object(related)) => match related.get("id") {
+            None | Some(Value::Null) => Related::Unread,
+            Some(Value::String(id)) => parse(id).map_or(Related::Unusable, Related::Id),
+            Some(_) => Related::Unusable,
+        },
+        Some(_) => Related::Unusable,
     }
 }
 
@@ -765,8 +771,9 @@ pub struct ReviewSetAdd {
     /// Whether an `--after-running` wait ran, so that later reads listen
     /// for Ctrl-C.
     waited: bool,
-    /// The ids of the case's operations as listed after approval, when
-    /// they were listed (not under `--allow-concurrent`).
+    /// The ids of the case's operations as listed after approval, or,
+    /// when those checks do not list (`--allow-concurrent`), as the plan
+    /// listed them.
     existed: Vec<String>,
 }
 
@@ -903,7 +910,24 @@ impl ReviewSetAdd {
         let active = match listed {
             Some(active) => active,
             None => {
-                active_operations(preflight.graph, case.id, &ADD_ACTIONS, preflight.log).await?
+                let items = preflight
+                    .graph
+                    .list(
+                        &ReadRoute::Operations(case.id),
+                        &Query::new(),
+                        preflight.log,
+                    )
+                    .await?
+                    .complete()
+                    .map_err(|error| error.context("listing the case's operations"))?;
+                // Kept for the operation check when the checks after
+                // approval do not list (--allow-concurrent): an operation
+                // listed here existed before the request.
+                self.existed = super::action::listed_ids(&items);
+                super::action::active_among(items, &ADD_ACTIONS)
+                    .into_iter()
+                    .map(|(active, _)| active)
+                    .collect()
             }
         };
         let search = checked.search.id;
@@ -1675,6 +1699,28 @@ mod tests {
         );
         assert_eq!(related(&raw, "search", search_id), Related::Unread);
         assert_eq!(related(&json!({}), "search", search_id), Related::Unread);
+        assert_eq!(
+            related(&json!({"search": {}}), "search", search_id),
+            Related::Unread
+        );
+        assert_eq!(
+            related(&json!({"search": {"id": null}}), "search", search_id),
+            Related::Unread
+        );
+        // There, and not an id: never taken for "not given".
+        for present in [
+            json!({"id": 7}),
+            json!({"id": ["x"]}),
+            json!(7),
+            json!("x"),
+            json!([]),
+        ] {
+            assert_eq!(
+                related(&json!({"search": present}), "search", search_id),
+                Related::Unusable,
+                "{present}"
+            );
+        }
         assert_eq!(
             related(
                 &json!({"search": {"id": "not a guid"}}),

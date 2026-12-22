@@ -473,7 +473,7 @@ run with `python3`.
   false`, nothing downloaded), and `Differs` is always
   `UnexpectedLocation`, as is an operation whose id was in the operation
   list read at the recheck (`ActionRun::existed`, which `review-set add`
-  fills too unless `--allow-concurrent`).
+  fills too, from its plan's list under `--allow-concurrent`).
   Graph's message is dropped from the operation-list read and from a read
   that ends the wait. `--after-running` waits for every entry the plan
   would block on (`action::wait_for_active_unless` with the same rule), and

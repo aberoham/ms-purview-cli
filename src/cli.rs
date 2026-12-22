@@ -1807,16 +1807,18 @@ request's Location header names: its action, its creator (the signed-in \
 account), its creation time, its options and any review set or search Graph \
 does give; anything else exits 1 (UnexpectedLocation) with nothing \
 downloaded. Graph's own message about the request is not shown, since it can \
-quote the review set's or the search's name. An operation listed before the request was sent is never taken for it \
-(UnexpectedLocation). One that ended failed or submissionFailed and lacks \
+quote the review set's or the search's name. An operation that was in the case's operation list when the tool last read \
+it before sending is never taken for the request's (UnexpectedLocation). One that ended failed or submissionFailed and lacks \
 a value the check compares is reported as that failed operation (exit 4, \
 verified: false, nothing downloaded): the tool could not confirm it is the \
 one this request started, so check 'operation list' before sending again. The result says \
 relationships: unread when Graph gave no review set or search to compare, or \
 gave an id that may be the one sent in another form (the same GUID without \
 hyphens, say), which the tool cannot confirm. The add's report files are downloaded into the \
-data directory (or --out) and not read: collection stays unchecked. A \
-stopped add resumes with 'operation get --wait --check'.",
+data directory (or --out) and not read: collection stays unchecked. A run stopped while \
+--after-running waited sent nothing: run the command again. One stopped \
+after the request was sent resumes with 'operation get --wait --check', and \
+one stopped during the download with 'operation get --check'.",
         after_help = "\
 Examples:
   purview review-set add <case> --review-set-id <id> <search> --no-teams-context --dry-run
@@ -1847,8 +1849,8 @@ Location header names: its action, its output name, its creator (the \
 signed-in account), its creation time and the review set when Graph gives \
 one; anything else exits 1 (UnexpectedLocation) with nothing downloaded. \
 Graph's own message about the request is not shown, since it can quote the \
-output name or description sent. An operation listed before the request was sent is never taken for it \
-(UnexpectedLocation). One that ended failed or submissionFailed and lacks \
+output name or description sent. An operation that was in the case's operation list when the tool last read \
+it before sending is never taken for the request's (UnexpectedLocation). One that ended failed or submissionFailed and lacks \
 a value the check compares is reported as that failed operation (exit 4, \
 verified: false, nothing downloaded): the tool could not confirm it is the \
 one this request started, so check 'operation list' before sending again. The result says \
@@ -1858,8 +1860,10 @@ say), which the tool cannot confirm. Only the export's report files \
 (Reports-*) are downloaded, into the data directory (or --out), and not \
 read: collection stays unchecked. When the export has content parts \
 (Items.* and PSTs.*), they are not downloaded and the command exits 4 with \
-ItemsNotDownloaded and the 'purview download' command that fetches them. A \
-stopped export resumes with 'operation get --wait --check'.",
+ItemsNotDownloaded and the 'purview download' command that fetches them. A run stopped while \
+--after-running waited sent nothing: run the command again. One stopped \
+after the request was sent resumes with 'operation get --wait --check', and \
+one stopped during the download with 'operation get --check'.",
         after_help = "\
 Examples:
   purview review-set export <case> --review-set-id <id> --name \"orders set export\" --dry-run

@@ -800,8 +800,14 @@ impl WriteCommand for ReviewSetExport {
             preflight,
             case.id,
             &other,
-            "reading the case again",
-            "review-set operation",
+            super::action::WaitText {
+                none_left: &format!(
+                    "no operation of case {} that the export waits for is unfinished",
+                    case.id
+                ),
+                next: "reading the case again",
+                noun: "review-set operation",
+            },
             self.flags.timing,
             started,
         )

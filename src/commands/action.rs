@@ -908,27 +908,45 @@ pub async fn wait_for_active(
         preflight,
         case,
         &other,
-        "reading the search again",
-        noun,
+        WaitText {
+            none_left: &format!("no {noun} of case {case} is unfinished"),
+            next: "reading the search again",
+            noun,
+        },
         timing,
         started,
     )
     .await
 }
 
+/// The words of an `--after-running` wait: the kind of operation, in the
+/// singular, and the two parts of the progress line that ends the wait.
+#[derive(Clone, Copy)]
+pub struct WaitText<'a> {
+    pub none_left: &'a str,
+    pub next: &'a str,
+    pub noun: &'a str,
+}
+
 /// As `wait_for_active`, with the caller's own rule for which entry is
 /// ruled out (`active_unless`), so that a command waits for exactly the
-/// entries its plan would block on, and `next`, what the command does when
-/// the wait ends, for the progress line.
+/// entries its plan would block on, and, for the progress line that ends
+/// the wait, `none_left` (what is no longer unfinished, which is not every
+/// operation of the noun's kind when the rule leaves some out) and `next`
+/// (what the command does then).
 pub async fn wait_for_active_unless(
     preflight: &mut crate::safety::Preflight<'_>,
     case: CaseId,
     other: &(dyn Fn(&OperationRecord) -> bool + Sync),
-    next: &str,
-    noun: &str,
+    text: WaitText<'_>,
     timing: crate::poll::Timing,
     started: std::time::Duration,
 ) -> Result<Waited> {
+    let WaitText {
+        none_left,
+        next,
+        noun,
+    } = text;
     let deadline = started + timing.timeout;
     let show_progress = preflight.stderr_is_terminal && !preflight.verbose;
     let (interrupt, clock) = (preflight.interrupt, preflight.clock);
@@ -974,7 +992,7 @@ pub async fn wait_for_active_unless(
             if show_progress {
                 let _ = writeln!(
                     preflight.log,
-                    "no {noun} of case {case} is unfinished after {}; {next}",
+                    "{none_left} after {}; {next}",
                     crate::poll::elapsed_text(waited)
                 );
             }

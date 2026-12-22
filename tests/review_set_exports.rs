@@ -775,10 +775,12 @@ async fn an_add_to_another_review_set_neither_ends_the_wait_nor_is_waited_for() 
     assert!(setup.harness.clock.sleeps().len() > slept);
     assert!(setup.posts().await.is_empty());
 
-    // Alone, it is not waited for: the export is planned and sent at once,
-    // and the progress line of a wait that ended names no search.
+    // Alone, and with an id and a status the wait could wait for, it is
+    // still not waited for: the export is planned and sent at once.
+    let mut waitable = running_add();
+    waitable["reviewSet"] = json!({"id": OTHER_SET});
     let setup = Setup::new().await;
-    setup.preflight(json!({"value": [other]})).await;
+    setup.preflight(json!({"value": [waitable]})).await;
     setup.ready_with(setup.succeeded()).await;
     let slept = setup.harness.clock.sleeps().len();
     let run = setup
@@ -818,6 +820,12 @@ async fn the_end_of_an_after_running_wait_names_no_search() {
         .find(|line| line.contains("is unfinished after"))
         .unwrap_or_else(|| panic!("{stderr}"));
     assert!(line.ends_with("reading the case again"), "{line}");
+    // An add to another review set may still run.
+    assert!(
+        line.contains("that the export waits for is unfinished"),
+        "{line}"
+    );
+    assert!(!line.contains("no review-set operation"), "{line}");
     assert!(!line.contains("search"), "{line}");
 }
 
@@ -1291,6 +1299,14 @@ async fn an_operation_that_is_not_this_export_exits_1_with_nothing_downloaded() 
             }),
         ),
         (
+            "a review set id that is not a string",
+            Box::new(|op: &mut Value| op["reviewSet"] = json!({"id": 7})),
+        ),
+        (
+            "a review set that is not an object",
+            Box::new(|op: &mut Value| op["reviewSet"] = json!("the set")),
+        ),
+        (
             "no output name on an export that succeeded",
             Box::new(|op: &mut Value| {
                 op["outputName"] = Value::Null;
@@ -1328,6 +1344,8 @@ async fn the_review_set_is_compared_only_when_graph_gives_one() {
         // be the set sent, which is no mismatch and nothing the tool read.
         (Some(json!({"id": SET.replace('-', "")})), "unread"),
         (Some(Value::Null), "unread"),
+        (Some(json!({})), "unread"),
+        (Some(json!({"id": null})), "unread"),
         (None, "unread"),
     ] {
         let setup = Setup::new().await;

@@ -1586,8 +1586,8 @@ this request started, and the request sent may still be running, so check
 before sending again.
 A value that is present and differs is still
 .Li UnexpectedLocation ,
-and so is an operation that was already listed when the case's operations
-were read after approval.
+and so is an operation that was already listed when the tool last read the
+case's operations before sending.
 Graph's message about the request is never shown, because it can quote the
 review set's or the search's name.
 The plan warns about Teams channel coverage and about Microsoft 365 Copilot
@@ -1655,7 +1655,8 @@ is added to the description.
 An add to a review set in the case that has not finished blocks the plan
 .Pq Li ReviewSetFilling ,
 because what the review set holds may still be changing; Graph does not say
-which review set an unfinished add uses, so any one counts, and
+which review set an unfinished add uses, so any one counts unless Graph does
+name another review set for it, and
 .Fl -allow-concurrent
 does not override it.
 An unfinished operation whose action is none that Graph documents counts as
@@ -1696,8 +1697,8 @@ this request started, and the request sent may still be running, so check
 before sending again.
 A value that is present and differs is still
 .Li UnexpectedLocation ,
-and so is an operation that was already listed when the case's operations
-were read after approval.
+and so is an operation that was already listed when the tool last read the
+case's operations before sending.
 Graph's message about the request is never shown, because it can quote the
 output name or description sent.
 The result gives
@@ -1777,8 +1778,12 @@ for mail and Teams messages in
 files.
 .It Fl -allow-concurrent , Fl -after-running
 Start despite another unfinished export of a review set, or wait first for
-the case's unfinished exports of and adds to review sets, and for any
-unfinished operation whose action Graph does not document.
+the operations that block the plan: the case's unfinished exports of review
+sets, its unfinished adds to review sets other than one Graph shows to be to
+another review set, and any unfinished operation whose action Graph does not
+document.
+An add that Graph shows to be to another review set is not waited for and
+may still be running when the wait ends.
 An entry with no usable id or status is not waited for and blocks the plan.
 .It Fl -no-wait , Fl -no-download , Fl -wait-timeout Ar DUR , Fl -poll-interval Ar DUR , Fl -out Ar DIR
 As for

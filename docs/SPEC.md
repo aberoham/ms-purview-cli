@@ -3344,8 +3344,14 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   two options on its own. An operation that the `Location` header names and that was
   already in the case's operation list as read after approval existed before the request,
   so it is `UnexpectedLocation` before any wait or read, under `--no-wait` too
-  (`ActionRun::existed`, ids compared ignoring ASCII case); `review-set add` reads no
-  operation list under `--allow-concurrent`, so it has no such check then.
+  (`ActionRun::existed`, ids compared ignoring ASCII case); under `--allow-concurrent`
+  `review-set add` reads no operation list after approval, so it keeps the ids of the list
+  its plan read, and an operation created between the plan and the send is not covered
+  then. A `reviewSet` (or, for an add, `search`) that is present and not an object, or
+  whose `id` is present and not a string, is unusable as a braced GUID is: only an absent
+  or `null` relationship or id is "not given". The progress line that ends the wait says
+  that no operation the export waits for is unfinished, since an add to another review
+  set may still run.
   `earliestCreatedDateTime` is the limit the check applies, with its fraction of a second,
   for `review-set add` too. Graph's message is dropped from a failed read of the operation
   list and from a

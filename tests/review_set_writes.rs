@@ -1157,6 +1157,18 @@ async fn an_operation_that_is_not_this_add_exits_1_with_nothing_downloaded() {
             }),
         ),
         (
+            "a review set id that is not a string",
+            Box::new(|op: &mut Value| op["reviewSet"] = json!({"id": 7})),
+        ),
+        (
+            "a search that is not an object",
+            Box::new(|op: &mut Value| op["search"] = json!(7)),
+        ),
+        (
+            "a search id that is not a string",
+            Box::new(|op: &mut Value| op["search"] = json!({"id": ["x"]})),
+        ),
+        (
             "another search",
             Box::new(|op: &mut Value| {
                 op["search"] = json!({"id": "00000000-0000-4000-8000-000000000052"});
@@ -1350,6 +1362,8 @@ async fn a_location_naming_an_add_listed_before_the_request_is_refused() {
     for args in [
         vec!["--json", "--yes"],
         vec!["--json", "--yes", "--no-wait"],
+        // The checks after approval do not list then: the plan's list.
+        vec!["--json", "--yes", "--allow-concurrent"],
     ] {
         let setup = Setup::new().await;
         let mut old = setup.succeeded();

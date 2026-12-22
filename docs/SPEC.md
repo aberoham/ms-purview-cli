@@ -6694,7 +6694,8 @@ tests/fixtures/zips/hostile/       manifest for generated zips: "../evil.csv", 1
 tests/fixtures/export/             report Items_0.csv with Target path rows (one missing part, one duplicate, one unjoined), entries list for the items zip
 tests/fixtures/msg/                generator specs: HTML-only with VML text, text-only, UTF-16 HTML, cp1252 binary HTML, quoted history,
                                    Teams message, Teams system message, RTF-only, broken sector chain, recipients and attachments, headers
-tests/fixtures/exchanges/          estimate, report, export, case-close, hold-get-sync-timeout, operation-get-review-set-export
+tests/fixtures/exchanges/          estimate, report, export, case-close, hold-get-sync-timeout, operation-get-review-set-export,
+                                   download-review-set-export-report, hold-release-dry-run
 ```
 
 ### 8.4 Unit tests

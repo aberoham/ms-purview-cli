@@ -111,6 +111,71 @@ async fn a_hold_whose_sync_timed_out_replays_as_not_effective() {
     assert_eq!(result["effective"], false);
 }
 
+/// The plan to release that hold, with a mailbox, a team, a OneDrive and a
+/// site in it: five reads, the hold's state in the preflight, and nothing
+/// sent, which the replay checks by having no further exchange.
+#[tokio::test]
+async fn a_dry_run_of_a_release_replays_its_five_reads_and_sends_nothing() {
+    let replay = Replay::new("hold-release-dry-run").await;
+    let hold = "00000000-0000-4000-8000-000000000061";
+    let run = replay
+        .run(&[
+            "hold",
+            "release",
+            CASE,
+            "--hold-id",
+            hold,
+            "--dry-run",
+            "--json",
+        ])
+        .await;
+    assert_eq!(
+        run.outcome.exit_code,
+        0,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    let results = &run.json()["results"];
+    assert_eq!(results["applied"], false);
+    assert!(results["result"].is_null(), "{results}");
+    let plan = &results["plan"];
+    assert_eq!(plan["method"], "DELETE");
+    assert!(
+        plan["path"].as_str().unwrap().ends_with(hold),
+        "{}",
+        plan["path"]
+    );
+    assert!(plan.get("body").is_none_or(Value::is_null), "{plan}");
+    let digest = plan["digest"].as_str().unwrap();
+    assert_eq!(digest.len(), 64, "{digest}");
+    let effects = plan["effects"].to_string();
+    assert!(effects.contains("with its 4 sources"), "{effects}");
+
+    let preflight = plan["preflight"].as_array().unwrap();
+    let state = preflight.iter().find(|line| line.is_object()).unwrap();
+    assert_eq!(state["status"], "error");
+    assert_eq!(state["isEnabled"], true);
+    assert_eq!(state["keeps"], "all content");
+    assert_eq!(state["query"], "matches");
+    assert_eq!(state["scopeEqualsList"], true);
+    assert_eq!(state["marked"], true);
+    assert!(
+        state["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("PolicySyncTimeout"),
+        "{state}"
+    );
+    let sources = state["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 4, "{state}");
+    for source in sources {
+        assert_eq!(source["holdStatus"], "applied", "{source}");
+    }
+    let lines = plan["preflight"].to_string();
+    assert!(lines.contains("shows no other hold"), "{lines}");
+}
+
 #[tokio::test]
 async fn a_finished_review_set_export_replays_with_its_name_and_files() {
     let replay = Replay::new("operation-get-review-set-export").await;

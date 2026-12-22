@@ -678,11 +678,20 @@ pub async fn active_operations(
         .collect())
 }
 
+/// The ids of an operation list's entries, as Graph gave them.
+pub fn listed_ids(items: &[Value]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| item.get("id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// As `active_operations`, by the rule `active_unless` takes.
 async fn active_operations_unless(
     graph: &GraphClient,
     case: CaseId,
-    other: &(dyn Fn(&str) -> bool + Sync),
+    other: &(dyn Fn(&OperationRecord) -> bool + Sync),
     log: &mut (dyn Write + Send),
 ) -> Result<Vec<Active>> {
     let items = graph
@@ -701,14 +710,27 @@ async fn active_operations_unless(
 /// cannot be read, which no action is ruled out for. A caller that looks
 /// at more than one action tells them apart by the record.
 pub fn active_among(items: Vec<Value>, actions: &[&str]) -> Vec<(Active, Option<OperationRecord>)> {
-    active_unless(items, |found| !actions.contains(&found))
+    active_unless(items, |record| {
+        action_is(record, |found| !actions.contains(&found))
+    })
 }
 
-/// As `active_among`, with the caller's own rule for which action rules an
-/// entry out: `other` is asked about each trimmed, non-empty action.
+/// Whether `record` gives an action, trimmed and not empty, that `rule`
+/// holds for: an entry with no readable action is of no known action.
+pub fn action_is(record: &OperationRecord, rule: impl Fn(&str) -> bool) -> bool {
+    record
+        .action
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|found| !found.is_empty() && rule(found))
+}
+
+/// As `active_among`, with the caller's own rule for which entry is ruled
+/// out: `other` is asked about each entry that can be read, and says
+/// whether it is known to be one the caller does not look for.
 pub fn active_unless(
     items: Vec<Value>,
-    other: impl Fn(&str) -> bool,
+    other: impl Fn(&OperationRecord) -> bool,
 ) -> Vec<(Active, Option<OperationRecord>)> {
     let mut active = Vec::new();
     for item in items {
@@ -725,14 +747,9 @@ pub fn active_unless(
             ));
             continue;
         };
-        // Only an entry known to be of another action, or known to be
-        // finished, is ruled out.
-        let other_action = record
-            .action
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|found| !found.is_empty() && other(found));
-        if other_action || record.status.is_known_finished() {
+        // Only an entry known to be another kind, or known to be finished,
+        // is ruled out.
+        if other(&record) || record.status.is_known_finished() {
             continue;
         }
         // Ids are checked: anything else is Graph's text.
@@ -885,17 +902,29 @@ pub async fn wait_for_active(
     timing: crate::poll::Timing,
     started: std::time::Duration,
 ) -> Result<Waited> {
-    let other = |found: &str| !actions.contains(&found);
-    wait_for_active_unless(preflight, case, &other, noun, timing, started).await
+    let other =
+        |record: &OperationRecord| action_is(record, |found: &str| !actions.contains(&found));
+    wait_for_active_unless(
+        preflight,
+        case,
+        &other,
+        "reading the search again",
+        noun,
+        timing,
+        started,
+    )
+    .await
 }
 
-/// As `wait_for_active`, with the caller's own rule for which action rules
-/// an entry out (`active_unless`), so that a command waits for every entry
-/// its plan would block on.
+/// As `wait_for_active`, with the caller's own rule for which entry is
+/// ruled out (`active_unless`), so that a command waits for exactly the
+/// entries its plan would block on, and `next`, what the command does when
+/// the wait ends, for the progress line.
 pub async fn wait_for_active_unless(
     preflight: &mut crate::safety::Preflight<'_>,
     case: CaseId,
-    other: &(dyn Fn(&str) -> bool + Sync),
+    other: &(dyn Fn(&OperationRecord) -> bool + Sync),
+    next: &str,
     noun: &str,
     timing: crate::poll::Timing,
     started: std::time::Duration,
@@ -945,7 +974,7 @@ pub async fn wait_for_active_unless(
             if show_progress {
                 let _ = writeln!(
                     preflight.log,
-                    "no {noun} of case {case} is unfinished after {}; reading the search again",
+                    "no {noun} of case {case} is unfinished after {}; {next}",
                     crate::poll::elapsed_text(waited)
                 );
             }
@@ -1091,6 +1120,10 @@ pub struct ActionRun {
     /// (`docs/SPEC.md` section 3.5, "The operation"). Its report files are
     /// downloaded and listed, never read, and no content part is fetched.
     pub set_export: Option<super::review_set_export::ExportCheck>,
+    /// The ids of the case's operations as listed in the checks after
+    /// approval, when the command listed them: an operation that existed
+    /// before the request was sent is never the one the request started.
+    pub existed: Vec<String>,
     /// The options an export of partially indexed items sent, which its
     /// operation must echo; `None` for every other run.
     pub export_echo: Option<ExportEcho>,
@@ -1810,7 +1843,7 @@ pub struct Finished {
     /// For an add to or an export of a review set that finished without
     /// succeeding and whose record lacked a value the operation check
     /// compares: the fixed note. Nothing was downloaded.
-    pub unverified: Option<&'static str>,
+    pub unverified: Option<String>,
 }
 
 impl ActionRun {
@@ -1883,6 +1916,20 @@ impl ActionRun {
                     response.status
                 ))
             })?;
+        // An operation listed before the request was sent cannot be the
+        // one it started, whatever its record says.
+        let named = operation.to_string();
+        if self
+            .existed
+            .iter()
+            .any(|id| id.trim().eq_ignore_ascii_case(&named))
+        {
+            return Err(PurviewError::UnexpectedLocation(format!(
+                "operation {operation} of case {case}, which the {label}'s Location header \
+                 named, was already listed before the request was sent, so it is not the \
+                 operation of this request; nothing was downloaded. {hint}"
+            )));
+        }
         if self.no_wait {
             return Ok(Sent::Submitted(operation));
         }
@@ -2032,8 +2079,10 @@ impl ActionRun {
             // is another operation. A value that is there and differs is
             // still another operation.
             Some((Err(super::review_set_write::NotVerified::Missing(_)), _)) if failed => {
-                let note = super::review_set_write::FAILED_UNVERIFIED;
-                let reasons = incomplete_reason(
+                let note = super::review_set_write::failed_unverified(case);
+                // The reason carries the note, so that it reaches stderr in
+                // the human view whatever the download flags say.
+                let mut reasons: Vec<Value> = incomplete_reason(
                     &record,
                     MessageAt::OperationGet {
                         case,
@@ -2042,13 +2091,21 @@ impl ActionRun {
                 )
                 .into_iter()
                 .collect();
+                for reason in &mut reasons {
+                    let message = reason["message"].as_str().unwrap_or_default();
+                    reason["message"] = json!(if message.is_empty() {
+                        note.clone()
+                    } else {
+                        format!("{}. Also: {note}", message.trim_end_matches('.'))
+                    });
+                }
                 return Ok(Sent::Finished(Finished {
                     operation,
                     record,
                     evidence: None,
                     evidence_path: None,
                     evidence_digest: None,
-                    evidence_note: Some(note.to_owned()),
+                    evidence_note: None,
                     files: Vec::new(),
                     reasons,
                     collection: Collection::Unchecked,

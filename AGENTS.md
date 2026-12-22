@@ -469,13 +469,17 @@ run with `python3`.
   `NotVerified::Differs` or `Missing`; for an operation that ended
   `failed` or `submissionFailed`, `Missing` alone makes `after_send`
   return the failed operation with `Finished::unverified`
-  (`FAILED_UNVERIFIED`, `verified: false`, exit 4, nothing downloaded),
-  and `Differs` is always `UnexpectedLocation`.
+  (`failed_unverified`, also appended to the exit-4 reason; `verified:
+  false`, nothing downloaded), and `Differs` is always
+  `UnexpectedLocation`, as is an operation whose id was in the operation
+  list read at the recheck (`ActionRun::existed`, which `review-set add`
+  fills too unless `--allow-concurrent`).
   Graph's message is dropped from the operation-list read and from a read
   that ends the wait. `--after-running` waits for every entry the plan
   would block on (`action::wait_for_active_unless` with the same rule), and
-  a refusal advises the flag only when every entry it names is
-  `Active::waitable` (`wait_advice`); the `--allow-concurrent` warning is
+  a refusal advises the flag only when every entry that blocks, which
+  are the ones the wait examines (`does_not_block`), is
+  `Active::waitable` (`Busy::waitable`, `wait_advice`); the `--allow-concurrent` warning is
   given only when no add blocks. It then reads the case and the review set
   again under Ctrl-C. The plan (`WritePlan::export_review_set`, the body
   `model::requests::ExportReviewSet`: `outputName`, `description`,

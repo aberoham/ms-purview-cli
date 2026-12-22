@@ -22,7 +22,8 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 const CASES: &str = "/v1.0/security/cases/ediscoveryCases";
 const CASE: &str = "00000000-0000-4000-8000-000000000031";
-const SET: &str = "00000000-0000-4000-8000-000000000081";
+// With a letter, so that a test of letter case has a case to change.
+const SET: &str = "00000000-0000-4000-8000-00000000008a";
 const OTHER_SET: &str = "00000000-0000-4000-8000-000000000082";
 const ALEX_OID: &str = "00000000-0000-4000-8000-000000000011";
 const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
@@ -499,7 +500,17 @@ async fn an_unfinished_add_blocks_the_plan_whatever_allow_concurrent_says() {
     // add that names this review set.
     let mut named = running_add();
     named["reviewSet"] = json!({"id": SET});
-    for add in [running_add(), named, maybe_this_set(), upper_case_set()] {
+    // Braces make an id the tool accepts for no review set, so it is not
+    // known to be another set's either.
+    let mut braced = running_add();
+    braced["reviewSet"] = json!({"id": format!("{{{SET}}}")});
+    for add in [
+        running_add(),
+        named,
+        maybe_this_set(),
+        upper_case_set(),
+        braced,
+    ] {
         let setup = Setup::new().await;
         setup.preflight(json!({"value": [add]})).await;
         setup.accept().await;
@@ -693,6 +704,121 @@ async fn the_refusal_advises_after_running_only_for_entries_it_waits_for() {
         }
         assert!(setup.posts().await.is_empty());
     }
+}
+
+/// The advice and the wait cover the same set, the entries that block the
+/// plan. Beside an add it could wait for, a blocking entry it cannot wait
+/// for ends the wait at once, so the flag is not advised, and with it the
+/// refusal comes with no wait.
+#[tokio::test]
+async fn the_refusal_does_not_advise_after_running_beside_an_entry_it_cannot_wait_for() {
+    let setup = Setup::new().await;
+    // An export whose status cannot be read.
+    let other = json!({
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0004",
+        "action": "contentExport",
+        "status": "somethingNew",
+    });
+    setup
+        .preflight(json!({"value": [running_add(), other]}))
+        .await;
+    setup.accept().await;
+    let run = setup.export(&["--json", "--yes"]).await;
+    assert_eq!(run.json()["error"]["code"], "ReviewSetFilling");
+    let text = message(&run);
+    assert!(
+        !text.contains("run the command with --after-running"),
+        "{text}"
+    );
+    assert!(text.contains("cannot be waited for"), "{text}");
+    let slept = setup.harness.clock.sleeps().len();
+    let run = setup.export(&["--json", "--yes", "--after-running"]).await;
+    assert_eq!(run.json()["error"]["code"], "ReviewSetFilling");
+    assert_eq!(setup.harness.clock.sleeps().len(), slept);
+    assert!(setup.posts().await.is_empty());
+}
+
+/// An add known to be to another review set does not block the plan, so it
+/// neither ends the `--after-running` wait nor is waited for, even when it
+/// has no usable id: the wait goes on for the add that blocks, and the
+/// refusal without the flag advises it.
+#[tokio::test]
+async fn an_add_to_another_review_set_neither_ends_the_wait_nor_is_waited_for() {
+    let other =
+        json!({"action": "addToReviewSet", "status": "running", "reviewSet": {"id": OTHER_SET}});
+    let setup = Setup::new().await;
+    setup
+        .preflight(json!({"value": [running_add(), other.clone()]}))
+        .await;
+    setup.accept().await;
+    let run = setup.export(&["--json", "--yes"]).await;
+    assert_eq!(run.json()["error"]["code"], "ReviewSetFilling");
+    let text = message(&run);
+    assert!(
+        text.contains("run the command with --after-running"),
+        "{text}"
+    );
+    // With the flag the wait runs to its deadline, for the blocking add.
+    let slept = setup.harness.clock.sleeps().len();
+    let run = setup
+        .export(&[
+            "--json",
+            "--yes",
+            "--after-running",
+            "--wait-timeout",
+            "30s",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 5, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "WaitTimeout");
+    assert_eq!(run.json()["waitingFor"], json!([OTHER_OP]));
+    assert!(setup.harness.clock.sleeps().len() > slept);
+    assert!(setup.posts().await.is_empty());
+
+    // Alone, it is not waited for: the export is planned and sent at once,
+    // and the progress line of a wait that ended names no search.
+    let setup = Setup::new().await;
+    setup.preflight(json!({"value": [other]})).await;
+    setup.ready_with(setup.succeeded()).await;
+    let slept = setup.harness.clock.sleeps().len();
+    let run = setup
+        .export(&["--json", "--yes", "--after-running", "--no-download"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    assert_eq!(setup.harness.clock.sleeps().len(), slept);
+    assert_eq!(setup.posts().await.len(), 1);
+}
+
+/// The progress line that ends an `--after-running` wait says what this
+/// command reads next, which is not a search.
+#[tokio::test]
+async fn the_end_of_an_after_running_wait_names_no_search() {
+    let setup = Setup::new().await;
+    setup
+        .get_first(
+            &case_path("/operations"),
+            1,
+            json!({"value": [running_add()]}),
+        )
+        .await;
+    setup.ready_with(setup.succeeded()).await;
+    let run = setup
+        .export_as(
+            NAME,
+            &["--yes", "--after-running", "--no-download"],
+            |env| {
+                env.stderr_is_terminal = true;
+            },
+        )
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let stderr = run.stderr();
+    let line = stderr
+        .lines()
+        .find(|line| line.contains("is unfinished after"))
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(line.ends_with("reading the case again"), "{line}");
+    assert!(!line.contains("search"), "{line}");
 }
 
 /// `--allow-concurrent` promises to start the export only when it does: not
@@ -1127,6 +1253,44 @@ async fn an_operation_that_is_not_this_export_exits_1_with_nothing_downloaded() 
             }),
         ),
         (
+            // Braces make an id the tool accepts for no review set: it is
+            // refused, never taken for the set in another form.
+            "the review set's GUID in braces",
+            Box::new(|op: &mut Value| {
+                op["reviewSet"] = json!({"id": format!("{{{SET}}}")});
+            }),
+        ),
+        (
+            // Present in a form the tool does not read: not missing, so
+            // also refused on an export that failed.
+            "an output name that is not a string, on an export that failed",
+            Box::new(|op: &mut Value| {
+                op["status"] = json!("failed");
+                op["outputName"] = json!(7);
+            }),
+        ),
+        (
+            "a creation time that is not a time, on an export that failed",
+            Box::new(|op: &mut Value| {
+                op["status"] = json!("failed");
+                op["createdDateTime"] = json!("soon");
+            }),
+        ),
+        (
+            "a creator id that is not a string, on an export that failed",
+            Box::new(|op: &mut Value| {
+                op["status"] = json!("failed");
+                op["createdBy"] = json!({"user": {"id": 7}});
+            }),
+        ),
+        (
+            "a creator that is not an object, on an export that failed",
+            Box::new(|op: &mut Value| {
+                op["status"] = json!("failed");
+                op["createdBy"] = json!("someone");
+            }),
+        ),
+        (
             "no output name on an export that succeeded",
             Box::new(|op: &mut Value| {
                 op["outputName"] = Value::Null;
@@ -1351,32 +1515,84 @@ async fn a_failed_export_without_the_values_to_compare_is_reported_as_failed() {
         assert_eq!(result["relationships"], "unread");
         assert_eq!(result["collection"], "unchecked");
         assert!(result["files"].as_array().unwrap().is_empty(), "{result}");
+        let confirm = "could not confirm that it is the operation this request started";
         let notes = result["notes"].to_string();
-        assert!(
-            notes.contains("is not verified as the operation of this request"),
-            "{notes}"
-        );
+        assert!(notes.contains(confirm), "{notes}");
         assert!(!notes.contains("Observed, PR 10.0"), "{notes}");
         let reasons = document["outcome"]["reasons"].as_array().unwrap();
-        assert!(!reasons.is_empty(), "{document}");
+        assert_eq!(reasons.len(), 1, "{document}");
+        let why = reasons[0]["message"].as_str().unwrap();
         assert!(
-            !reasons
-                .iter()
-                .any(|reason| reason["code"] == "ItemsNotDownloaded"),
-            "{document}"
+            why.contains(&format!("finished with status {status}")),
+            "{why}"
+        );
+        assert!(why.contains(confirm), "{why}");
+        assert!(why.contains("may still be running"), "{why}");
+        assert!(
+            why.contains(&format!("purview operation list {CASE}")),
+            "{why}"
         );
         assert!(setup.downloads().await.is_empty());
 
-        // In the human view the failure and the note both reach stderr.
-        let human = setup.export(&["--yes"]).await;
-        assert_eq!(human.outcome.exit_code, 4, "{}", human.stderr());
+        // In the human view the failure and the warning both reach stderr,
+        // with and without --no-download.
+        for args in [vec!["--yes"], vec!["--yes", "--no-download"]] {
+            let human = setup.export(&args).await;
+            assert_eq!(human.outcome.exit_code, 4, "{}", human.stderr());
+            let stderr = human.stderr();
+            assert!(stderr.contains(confirm), "{stderr}");
+            assert!(stderr.contains("may still be running"), "{stderr}");
+            assert!(
+                stderr.contains(&format!("purview operation list {CASE}")),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+/// An operation that was already listed when the case was read after
+/// approval existed before the request, so it is never the export the
+/// request started, whatever its record says: a failed one with nothing to
+/// compare is not reported as this request's failure.
+#[tokio::test]
+async fn a_location_naming_an_operation_listed_before_the_request_is_refused() {
+    for args in [
+        vec!["--json", "--yes"],
+        vec!["--json", "--yes", "--no-wait"],
+    ] {
+        let setup = Setup::new().await;
+        let mut old = setup.succeeded();
+        old["status"] = json!("failed");
+        old["outputName"] = Value::Null;
+        old["createdBy"] = Value::Null;
+        old["createdDateTime"] = Value::Null;
+        setup
+            .preflight(json!({"value": [
+                {"id": OP.to_uppercase(), "action": "contentExport", "status": "failed"},
+            ]}))
+            .await;
+        setup.accept().await;
+        setup.get(&operation_path(), old).await;
+        setup.serve_files().await;
+        let run = setup.export(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "UnexpectedLocation");
+        let text = message(&run);
         assert!(
-            human
-                .stderr()
-                .contains("is not verified as the operation of this request"),
-            "{}",
-            human.stderr()
+            text.contains("already listed before the request was sent"),
+            "{text}"
         );
+        assert!(
+            text.contains(&format!("purview operation list {CASE}")),
+            "{text}"
+        );
+        assert_eq!(setup.posts().await.len(), 1);
+        assert!(setup.downloads().await.is_empty());
+        assert!(!setup
+            .graph_requests()
+            .await
+            .iter()
+            .any(|request| request.url.path() == operation_path()));
     }
 }
 

@@ -290,8 +290,13 @@ asks for it, and show the dry-run plan first.
   `--after-running`, not `--allow-concurrent`, unless you know it is for
   another review set.
 - The result's `relationships: "unread"` means Graph did not say which
-  review set and search the add used; the tool checked the operation its
-  own request named by creator, time and options. The add's report files
+  review set and search the add used, or gave an id the tool could not
+  confirm as the one sent (the same GUID in another form); the tool
+  checked the operation its own request named by creator, time and
+  options. `verified: false` with exit 4 means that operation failed and
+  its record lacked a value to compare, so it is not confirmed as this
+  request's: read `purview operation list <case>` before sending again,
+  since the request sent may still be running. The add's report files
   are downloaded but not read (`collection: "unchecked"`); to read one,
   give its `localPath` to `purview parse items` or `parse summary`, since
   `parse <case> <op>` does not find an add's file. Each file's
@@ -313,9 +318,13 @@ asks for it, and show the dry-run plan first.
   the command exits 4 with `ItemsNotDownloaded`, which is expected: show the
   requester the result, and run the `purview download` command it prints
   only when they agree to fetch the content. `relationships: "unread"`
-  means Graph did not say which review set the export used; the tool
-  checked the operation its own request named by output name, creator and
-  time.
+  means Graph did not say which review set the export used, or gave an id
+  the tool could not confirm as the one sent (the same GUID in another
+  form); the tool checked the operation its own request named by output
+  name, creator and time. `verified: false` with exit 4 means that
+  operation failed and its record lacked a value to compare, so it is not
+  confirmed as this request's: read `purview operation list <case>`
+  before sending again, since the request sent may still be running.
 - An export stopped while `--after-running` waited (exit 5 or 130, "nothing
   was sent") sent nothing: run the same command again when you are ready.
   One stopped after it was submitted (`--no-wait`, the deadline, or Ctrl-C

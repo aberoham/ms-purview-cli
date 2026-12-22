@@ -1580,8 +1580,14 @@ or
 and whose record lacks a value the check compares is reported as that failed
 operation, exit 4, with
 .Li verified: false
-and nothing downloaded; a value that is present and differs is still
-.Li UnexpectedLocation .
+and nothing downloaded: the tool could not confirm that it is the operation
+this request started, and the request sent may still be running, so check
+.Ic operation list
+before sending again.
+A value that is present and differs is still
+.Li UnexpectedLocation ,
+and so is an operation that was already listed when the case's operations
+were read after approval.
 Graph's message about the request is never shown, because it can quote the
 review set's or the search's name.
 The plan warns about Teams channel coverage and about Microsoft 365 Copilot
@@ -1591,7 +1597,9 @@ The result gives
 .Li relationships
 .Po
 .Li unread
-when Graph gave no review set or search to compare
+when Graph gave no review set or search to compare, or gave an id that may
+be the one sent in another form, such as the same GUID without hyphens,
+which the tool cannot confirm
 .Pc ,
 .Li sent
 (the review set and search ids and the options), and
@@ -1682,8 +1690,14 @@ or
 and whose record lacks a value the check compares is reported as that failed
 operation, exit 4, with
 .Li verified: false
-and nothing downloaded; a value that is present and differs is still
-.Li UnexpectedLocation .
+and nothing downloaded: the tool could not confirm that it is the operation
+this request started, and the request sent may still be running, so check
+.Ic operation list
+before sending again.
+A value that is present and differs is still
+.Li UnexpectedLocation ,
+and so is an operation that was already listed when the case's operations
+were read after approval.
 Graph's message about the request is never shown, because it can quote the
 output name or description sent.
 The result gives
@@ -1691,7 +1705,9 @@ The result gives
 .Li relationships
 .Po
 .Li unread
-when Graph gave no review set to compare
+when Graph gave no review set to compare, or gave an id that may be the one
+sent in another form, such as the same GUID without hyphens, which the tool
+cannot confirm
 .Pc ,
 .Li sent
 (the review set id, the output name and the options), and

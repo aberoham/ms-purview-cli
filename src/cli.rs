@@ -1807,8 +1807,14 @@ request's Location header names: its action, its creator (the signed-in \
 account), its creation time, its options and any review set or search Graph \
 does give; anything else exits 1 (UnexpectedLocation) with nothing \
 downloaded. Graph's own message about the request is not shown, since it can \
-quote the review set's or the search's name. The result says relationships: unread when Graph gave no review \
-set or search to compare. The add's report files are downloaded into the \
+quote the review set's or the search's name. An operation listed before the request was sent is never taken for it \
+(UnexpectedLocation). One that ended failed or submissionFailed and lacks \
+a value the check compares is reported as that failed operation (exit 4, \
+verified: false, nothing downloaded): the tool could not confirm it is the \
+one this request started, so check 'operation list' before sending again. The result says \
+relationships: unread when Graph gave no review set or search to compare, or \
+gave an id that may be the one sent in another form (the same GUID without \
+hyphens, say), which the tool cannot confirm. The add's report files are downloaded into the \
 data directory (or --out) and not read: collection stays unchecked. A \
 stopped add resumes with 'operation get --wait --check'.",
         after_help = "\
@@ -1841,8 +1847,14 @@ Location header names: its action, its output name, its creator (the \
 signed-in account), its creation time and the review set when Graph gives \
 one; anything else exits 1 (UnexpectedLocation) with nothing downloaded. \
 Graph's own message about the request is not shown, since it can quote the \
-output name or description sent. The result says relationships: unread when \
-Graph gave no review set to compare. Only the export's report files \
+output name or description sent. An operation listed before the request was sent is never taken for it \
+(UnexpectedLocation). One that ended failed or submissionFailed and lacks \
+a value the check compares is reported as that failed operation (exit 4, \
+verified: false, nothing downloaded): the tool could not confirm it is the \
+one this request started, so check 'operation list' before sending again. The result says \
+relationships: unread when Graph gave no review set to compare, or gave an \
+id that may be the one sent in another form (the same GUID without hyphens, \
+say), which the tool cannot confirm. Only the export's report files \
 (Reports-*) are downloaded, into the data directory (or --out), and not \
 read: collection stays unchecked. When the export has content parts \
 (Items.* and PSTs.*), they are not downloaded and the command exits 4 with \

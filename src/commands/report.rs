@@ -1599,6 +1599,7 @@ impl WriteCommand for Report {
             evidence_of: Some(EvidenceOf::Report),
             add: None,
             set_export: None,
+            existed: Vec::new(),
             export_echo: self.unindexed().then(|| {
                 let options = self.export_options();
                 ExportEcho {

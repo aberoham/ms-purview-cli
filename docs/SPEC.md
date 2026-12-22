@@ -3128,7 +3128,9 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   Anything else is `UnexpectedLocation`, as in `after_send` today: exit 1, nothing
   fetched, and the error gives the `purview operation list <case>` command to find the
   operation by hand (section 4.4); no candidates are read. A verified result carries
-  `relationships: "unread"` when either relationship could not be compared, and its notes
+  `relationships: "unread"` when either relationship could not be compared (Graph gave
+  none, or gave an id that may be the one sent in another form, "As built (PR 10.3)"
+  below), and its notes
   say in fixed text that Graph does not show which review set and search the operation
   used, so the tool relies on the `Location` header of its own request. A `Location` on
   another host, as a hold's was (Observed, PR 8.0a), is `UnexpectedLocation`, and the
@@ -3301,14 +3303,16 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   counts as both an export and an add, since neither can be ruled out. An add is listed as
   finished only with a status Graph documents as finished
   (`OperationStatus::is_known_finished`); one with a missing or unknown status is
-  unfinished, and never listed as both. `--after-running` waits for every entry the plan
-  would block on (`wait_for_active_unless` with the same rule): every unfinished
-  `contentExport` and `addToReviewSet` in the case, an add that names another review set
-  included, and every entry of a missing or undocumented action. As for every command, it
+  unfinished, and never listed as both. `--after-running` waits for exactly the entries the plan
+  would block on (`wait_for_active_unless` with the plan's rule, `does_not_block`): every
+  unfinished `contentExport`, every unfinished `addToReviewSet` not known to be to another
+  review set, and every entry of a missing or undocumented action. An add known to be to
+  another review set is neither waited for nor ends the wait. As for every command, it
   waits only for an entry with a usable id and a status read as not started or running
   (`Active::waitable`); any other entry blocks the plan at once, with the flag or without,
-  and the refusal then advises `--after-running` only when every entry it names can be
-  waited for, else `operation list`. Under `--allow-concurrent` the plan warns that the
+  and the refusal then advises `--after-running` only when every entry the wait examines,
+  which are the entries that block, can be waited for (`Busy::waitable`), else `operation
+  list`. Under `--allow-concurrent` the plan warns that the
   flag starts the export despite a possible duplicate only when no unfinished add blocks
   it. `operation get`'s human view shows an operation's creation time with its fraction of
   a second, when it has one, so that it can be compared with `earliestCreatedDateTime`. An id Graph gives for a review set is compared as an opaque id
@@ -3319,15 +3323,32 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   closed on "maybe the same": an unfinished add that names such an id blocks the plan, the
   recheck and is waited for, as one whose review set cannot be read; the operation check
   takes it for no mismatch and reports `relationships: "unread"`, since the tool cannot say
-  it is the set. The operation check tells a value that is present and differs
+  it is the set. "Maybe the same" covers only the forms a GUID parser reads and
+  `ReviewSetId::parse` accepts: the 32 digits without hyphens, and the `urn:uuid:` form. A
+  GUID in braces is not one of them: `ReviewSetId` refuses `{` and `}`, so the id is
+  unusable, which the operation check takes for a mismatch (`UnexpectedLocation`) and the
+  unfinished-add check for an add whose review set cannot be read (it blocks). The
+  operation check tells a value that is present and differs
   (`NotVerified::Differs`, always `UnexpectedLocation`) from one the record does not carry
-  (`Missing`). For an operation that ended `failed` or `submissionFailed`, missing values
+  (`Missing`). Only an absent or `null` value is missing: an `outputName` that is not a
+  string, a `createdDateTime` that is not a time and a `createdBy` whose user id is not a
+  string are present and differ. For an operation that ended `failed` or `submissionFailed`, missing values
   alone do not make it another operation: the command reports the failed operation (exit
-  4, its status, `verified: false`, the fixed note `FAILED_UNVERIFIED`, no file
-  downloaded), so that the operator sees that it failed. On an operation of any other
-  status a missing value is still `UnexpectedLocation`. `review-set add` follows the same
-  rule for its creator, creation time and options. `earliestCreatedDateTime` is the limit the check applies, with its fraction of a
-  second. Graph's message is dropped from a failed read of the operation list and from a
+  4, its status, `verified: false`, no file downloaded), so that the operator sees that it
+  failed. The tool has not confirmed that this operation is the one the request started,
+  so the exit-4 reason and the result's note (`failed_unverified`) say so, say that the
+  request sent may still be running, and give the `operation list` command to read before
+  sending again; the reason reaches stderr in the human view under `--no-download` too. On
+  an operation of any other status a missing value is still `UnexpectedLocation`.
+  `review-set add` follows the same rule for its creator, creation time and each of its
+  two options on its own. An operation that the `Location` header names and that was
+  already in the case's operation list as read after approval existed before the request,
+  so it is `UnexpectedLocation` before any wait or read, under `--no-wait` too
+  (`ActionRun::existed`, ids compared ignoring ASCII case); `review-set add` reads no
+  operation list under `--allow-concurrent`, so it has no such check then.
+  `earliestCreatedDateTime` is the limit the check applies, with its fraction of a second,
+  for `review-set add` too. Graph's message is dropped from a failed read of the operation
+  list and from a
   read that ends the wait for the operation; a transient failure during that wait still
   prints Graph's error as a warning, as for every command that waits (`src/poll.rs`). A stopped document is not a success envelope, so the command wraps the
   `outputName` under `sent` itself and adds `untrustedNotice`. `operation get` on a review

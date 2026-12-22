@@ -523,9 +523,15 @@ impl NotVerified {
 
 /// The note on an operation that finished without succeeding and whose
 /// record did not carry the values the operation check compares.
-pub const FAILED_UNVERIFIED: &str = "the operation finished without succeeding, and its record \
-     did not carry every value the tool compares with what it sent, so it is not verified as \
-     the operation of this request; nothing was downloaded";
+pub fn failed_unverified(case: CaseId) -> String {
+    format!(
+        "the operation the request's Location header named finished without succeeding, and \
+         its record did not carry every value the tool compares with what it sent, so the tool \
+         could not confirm that it is the operation this request started; the request sent may \
+         still be running. Nothing was downloaded. Check 'purview operation list {case}' \
+         before sending again"
+    )
+}
 
 /// The creator and creation-time checks an add and an export share: what
 /// differs, and what is missing, each in fixed text.
@@ -536,7 +542,18 @@ pub(crate) fn creator_and_time(
     since_text: &str,
 ) -> (Vec<String>, Vec<String>) {
     let (mut differs, mut missing) = (Vec::new(), Vec::new());
+    // Only a value that is absent or null is missing: one that is there in
+    // a form the tool does not read is not the value expected.
+    let given = |value: Option<&Value>| value.is_some_and(|value| !value.is_null());
+    let creator = record.raw.get("createdBy");
+    let user = creator.and_then(|creator| creator.get("user"));
+    let unreadable_creator = given(creator) && !creator.is_some_and(Value::is_object)
+        || given(user) && !user.is_some_and(Value::is_object)
+        || given(user.and_then(|user| user.get("id")));
     match record.created_by.as_ref().and_then(identity::user_id) {
+        None if unreadable_creator => {
+            differs.push("its createdBy gives no user id the tool can read".to_owned());
+        }
         None => missing.push("its createdBy carries no user id".to_owned()),
         Some(id) if account.oid.is_empty() || !id.eq_ignore_ascii_case(&account.oid) => {
             differs.push("its createdBy is not the signed-in account's object id".to_owned())
@@ -544,6 +561,9 @@ pub(crate) fn creator_and_time(
         Some(_) => {}
     }
     match record.created_date_time {
+        None if given(record.raw.get("createdDateTime")) => {
+            differs.push("its createdDateTime is not a time the tool can read".to_owned());
+        }
         None => missing.push("its createdDateTime is missing".to_owned()),
         Some(created) if created < since => differs.push(format!(
             "its createdDateTime is earlier than {since_text}, five minutes before the checks \
@@ -614,8 +634,9 @@ impl AddCheck {
     }
 
     fn since_text(&self) -> String {
+        // With its fraction, when it has one: the limit the check applies.
         self.since
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
     }
 
     /// Checks `record`, already shown to be an add with add detail, against
@@ -635,10 +656,22 @@ impl AddCheck {
             detail.items_to_include.as_ref(),
             detail.additional_data_options.as_ref(),
         );
-        if !self.options.echoed(items, additional) {
-            let absent = |value: Option<&Value>| value.is_none_or(Value::is_null);
-            if absent(items) && absent(additional) {
-                missing.push("it gives no itemsToInclude or additionalDataOptions".to_owned());
+        // Each option on its own: one that is absent is missing, not a
+        // difference, whatever the other says.
+        for (sent, got, name) in [
+            (json!(self.options.items.as_str()), items, "itemsToInclude"),
+            (
+                self.options.additional(),
+                additional,
+                "additionalDataOptions",
+            ),
+        ] {
+            let sent = option_set(Some(&sent));
+            if sent.is_some() && option_set(got) == sent {
+                continue;
+            }
+            if got.is_none_or(Value::is_null) {
+                missing.push(format!("it gives no {name}"));
             } else {
                 differs.push(
                     "its itemsToInclude or additionalDataOptions are not the ones sent".to_owned(),
@@ -732,6 +765,9 @@ pub struct ReviewSetAdd {
     /// Whether an `--after-running` wait ran, so that later reads listen
     /// for Ctrl-C.
     waited: bool,
+    /// The ids of the case's operations as listed after approval, when
+    /// they were listed (not under `--allow-concurrent`).
+    existed: Vec<String>,
 }
 
 /// What the plan has read when the search check (and any wait) ends.
@@ -802,6 +838,7 @@ impl ReviewSetAdd {
             planned: None,
             since: None,
             waited: false,
+            existed: Vec::new(),
         }
     }
 
@@ -1347,14 +1384,25 @@ impl WriteCommand for ReviewSetAdd {
             return Err(changed("its latest estimate is not the one shown"));
         }
         if !self.flags.allow_concurrent {
-            let active = active_operations(preflight.graph, case, &ADD_ACTIONS, preflight.log)
+            let listing_failed = |error: PurviewError| {
+                error.context(format!(
+                    "listing the operations of case {case} again after approval; nothing was sent"
+                ))
+            };
+            let items = preflight
+                .graph
+                .list(&ReadRoute::Operations(case), &Query::new(), preflight.log)
                 .await
-                .map_err(|error| {
-                    error.context(format!(
-                        "listing the operations of case {case} again after approval; nothing \
-                         was sent"
-                    ))
-                })?;
+                .map_err(listing_failed)?
+                .complete()
+                .map_err(|error| listing_failed(error.context("listing the case's operations")))?;
+            // Kept for the operation check: one listed here existed before
+            // the request, so it is never the add the request started.
+            self.existed = super::action::listed_ids(&items);
+            let active: Vec<Active> = super::action::active_among(items, &ADD_ACTIONS)
+                .into_iter()
+                .map(|(active, _)| active)
+                .collect();
             if !active.is_empty() {
                 return Err(PurviewError::ConcurrentOperation(format!(
                     "an add to a review set in case {case} was started after the plan was shown \
@@ -1394,6 +1442,7 @@ impl WriteCommand for ReviewSetAdd {
             evidence_of: None,
             add: Some(check.clone()),
             set_export: None,
+            existed: self.existed.clone(),
             export_echo: None,
             list_hint: "",
             no_wait: self.flags.no_wait,
@@ -1431,7 +1480,7 @@ impl WriteCommand for ReviewSetAdd {
             "files": finished.files,
         });
         let mut notes = Vec::new();
-        if let Some(note) = finished.unverified {
+        if let Some(note) = finished.unverified.as_deref() {
             notes.push(note);
         } else if relationships == "unread" {
             notes.push(UNREAD_NOTE);

@@ -24,7 +24,8 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 const CASES: &str = "/v1.0/security/cases/ediscoveryCases";
 const CASE: &str = "00000000-0000-4000-8000-000000000031";
 const SEARCH: &str = "00000000-0000-4000-8000-000000000051";
-const SET: &str = "00000000-0000-4000-8000-000000000081";
+// With a letter, so that a test of letter case has a case to change.
+const SET: &str = "00000000-0000-4000-8000-00000000008a";
 const OTHER_SET: &str = "00000000-0000-4000-8000-000000000082";
 const ALEX: &str = "alex.wilber@contoso.example";
 const ALEX_OID: &str = "00000000-0000-4000-8000-000000000011";
@@ -1148,6 +1149,14 @@ async fn an_operation_that_is_not_this_add_exits_1_with_nothing_downloaded() {
             }),
         ),
         (
+            // Braces make an id the tool accepts for no review set: it is
+            // refused, never taken for the set in another form.
+            "the review set's GUID in braces",
+            Box::new(|op: &mut Value| {
+                op["reviewSet"] = json!({"id": format!("{{{SET}}}")});
+            }),
+        ),
+        (
             "another search",
             Box::new(|op: &mut Value| {
                 op["search"] = json!({"id": "00000000-0000-4000-8000-000000000052"});
@@ -1205,58 +1214,122 @@ async fn relationships_are_read_when_graph_gives_the_ones_sent() {
 /// operation, and an add that succeeded without one is too.
 #[tokio::test]
 async fn a_failed_add_without_the_values_to_compare_is_reported_as_failed() {
-    let blank = |operation: &mut Value| {
+    type Blank = fn(&mut Value);
+    let all: Blank = |operation| {
         operation["createdBy"] = Value::Null;
         operation["createdDateTime"] = Value::Null;
         operation["itemsToInclude"] = Value::Null;
         operation["additionalDataOptions"] = Value::Null;
     };
-    for status in ["failed", "submissionFailed"] {
-        let setup = Setup::new().await;
-        let mut operation = setup.succeeded();
-        operation["status"] = json!(status);
-        blank(&mut operation);
-        setup.ready_with(operation).await;
-        let run = setup.add(&["--json", "--yes"]).await;
-        assert_eq!(run.outcome.exit_code, 4, "{status}: {}", run.stdout());
-        let document = run.json();
-        let result = &document["results"]["result"];
-        assert_eq!(result["operationStatus"], status);
-        assert_eq!(result["verified"], false, "{result}");
-        assert_eq!(result["relationships"], "unread");
-        assert!(result["files"].as_array().unwrap().is_empty(), "{result}");
-        assert!(
-            result["notes"]
-                .to_string()
-                .contains("is not verified as the operation of this request"),
-            "{result}"
-        );
-        assert!(!document["outcome"]["reasons"]
-            .as_array()
-            .unwrap()
-            .is_empty());
-        assert!(setup.downloads().await.is_empty());
+    // Each value missing on its own, the others as sent, and all at once.
+    let cases: [(&str, Blank); 5] = [
+        ("createdBy", |operation| {
+            operation["createdBy"] = Value::Null
+        }),
+        ("createdDateTime", |operation| {
+            operation.as_object_mut().unwrap().remove("createdDateTime");
+        }),
+        ("itemsToInclude", |operation| {
+            operation["itemsToInclude"] = Value::Null;
+        }),
+        ("additionalDataOptions", |operation| {
+            operation
+                .as_object_mut()
+                .unwrap()
+                .remove("additionalDataOptions");
+        }),
+        ("all", all),
+    ];
+    for (what, blank) in cases {
+        for status in ["failed", "submissionFailed"] {
+            let setup = Setup::new().await;
+            let mut operation = setup.succeeded();
+            operation["status"] = json!(status);
+            // Sent with Teams context, so that an absent option is not the
+            // empty set that was sent.
+            operation["additionalDataOptions"] = json!("messageConversationExpansion");
+            blank(&mut operation);
+            setup.ready_with(operation).await;
+            let run = setup.add(&["--json", "--yes", "--teams-context"]).await;
+            assert_eq!(
+                run.outcome.exit_code,
+                4,
+                "{what} {status}: {}",
+                run.stdout()
+            );
+            let document = run.json();
+            let result = &document["results"]["result"];
+            assert_eq!(result["operationStatus"], status);
+            assert_eq!(result["verified"], false, "{what}: {result}");
+            assert_eq!(result["relationships"], "unread");
+            assert!(result["files"].as_array().unwrap().is_empty(), "{result}");
+            let confirm = "could not confirm that it is the operation this request started";
+            assert!(result["notes"].to_string().contains(confirm), "{result}");
+            let reasons = document["outcome"]["reasons"].as_array().unwrap();
+            assert_eq!(reasons.len(), 1, "{document}");
+            let why = reasons[0]["message"].as_str().unwrap();
+            assert!(
+                why.contains(&format!("finished with status {status}")),
+                "{why}"
+            );
+            assert!(why.contains(confirm), "{why}");
+            assert!(why.contains("may still be running"), "{why}");
+            assert!(
+                why.contains(&format!("purview operation list {CASE}")),
+                "{why}"
+            );
+            assert!(setup.downloads().await.is_empty());
+        }
     }
 
-    // Failed, with a creator that is there and is another account's.
+    // Failed, with one value missing and another that is there and differs:
+    // another creator, or another option.
+    let differing: [Blank; 4] = [
+        |operation| {
+            operation["createdDateTime"] = Value::Null;
+            operation["createdBy"] =
+                json!({"user": {"id": "00000000-0000-4000-8000-000000000012"}});
+        },
+        |operation| {
+            operation["itemsToInclude"] = Value::Null;
+            operation["additionalDataOptions"] = json!("0");
+        },
+        // Present in a form the tool does not read: not missing.
+        |operation| operation["createdDateTime"] = json!(7),
+        |operation| operation["createdBy"] = json!({"user": {"id": ["x"]}}),
+    ];
+    for differ in differing {
+        let setup = Setup::new().await;
+        let mut operation = setup.succeeded();
+        operation["status"] = json!("failed");
+        operation["additionalDataOptions"] = json!("messageConversationExpansion");
+        differ(&mut operation);
+        setup.ready_with(operation).await;
+        let run = setup.add(&["--json", "--yes", "--teams-context"]).await;
+        assert_eq!(
+            run.json()["error"]["code"],
+            "UnexpectedLocation",
+            "{}",
+            run.stdout()
+        );
+    }
+
+    // Sent without Teams context: no itemsToInclude, and "0", the empty
+    // set that was sent, is one value missing and none that differs.
     let setup = Setup::new().await;
     let mut operation = setup.succeeded();
     operation["status"] = json!("failed");
-    blank(&mut operation);
-    operation["createdBy"] = json!({"user": {"id": "00000000-0000-4000-8000-000000000012"}});
+    operation["itemsToInclude"] = Value::Null;
+    operation["additionalDataOptions"] = json!("0");
     setup.ready_with(operation).await;
     let run = setup.add(&["--json", "--yes"]).await;
-    assert_eq!(
-        run.json()["error"]["code"],
-        "UnexpectedLocation",
-        "{}",
-        run.stdout()
-    );
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    assert_eq!(run.json()["results"]["result"]["verified"], false);
 
     // Succeeded, with nothing to compare.
     let setup = Setup::new().await;
     let mut operation = setup.succeeded();
-    blank(&mut operation);
+    all(&mut operation);
     setup.ready_with(operation).await;
     let run = setup.add(&["--json", "--yes"]).await;
     assert_eq!(
@@ -1266,6 +1339,100 @@ async fn a_failed_add_without_the_values_to_compare_is_reported_as_failed() {
         run.stdout()
     );
     assert!(setup.downloads().await.is_empty());
+}
+
+/// An operation that was already listed when the case was read after
+/// approval existed before the request, so it is never the add the request
+/// started, whatever its record says: a failed one with nothing to compare
+/// is not reported as this request's failure.
+#[tokio::test]
+async fn a_location_naming_an_add_listed_before_the_request_is_refused() {
+    for args in [
+        vec!["--json", "--yes"],
+        vec!["--json", "--yes", "--no-wait"],
+    ] {
+        let setup = Setup::new().await;
+        let mut old = setup.succeeded();
+        old["status"] = json!("failed");
+        old["createdBy"] = Value::Null;
+        old["createdDateTime"] = Value::Null;
+        setup
+            .preflight(
+                setup.search(),
+                json!({"value": [{"id": OP.to_uppercase(), "action": "addToReviewSet", "status": "failed"}]}),
+                estimate(GIB, None),
+            )
+            .await;
+        setup.accept().await;
+        setup.get(&operation_path(), old).await;
+        setup.serve_file().await;
+        let run = setup.add(&args).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "UnexpectedLocation");
+        let text = message(&run);
+        assert!(
+            text.contains("already listed before the request was sent"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("purview operation list {CASE}")),
+            "{text}"
+        );
+        assert_eq!(setup.posts().await.len(), 1);
+        assert!(setup.downloads().await.is_empty());
+        assert!(!setup
+            .graph_requests()
+            .await
+            .iter()
+            .any(|request| request.url.path() == operation_path()));
+    }
+}
+
+/// Advances the clock by `by`, then answers with `response`.
+struct AdvanceOn {
+    clock: std::sync::Arc<ms_purview_cli::env::ManualClock>,
+    by: Duration,
+    response: ResponseTemplate,
+}
+
+impl Respond for AdvanceOn {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        self.clock.advance(self.by);
+        self.response.clone()
+    }
+}
+
+/// The earliest creation time shown is the limit the check applies, with
+/// its fraction of a second.
+#[tokio::test]
+async fn an_adds_earliest_creation_time_keeps_its_fraction() {
+    let setup = Setup::new().await;
+    // The estimate's last read, in the checks after approval, comes half a
+    // second after the plan.
+    let latest = search_path("/lastEstimateStatisticsOperation");
+    setup.get_first(&latest, 1, estimate(GIB, None)).await;
+    Mock::given(method("GET"))
+        .and(path(latest))
+        .respond_with(AdvanceOn {
+            clock: setup.harness.clock.clone(),
+            by: Duration::from_millis(500),
+            response: json_response(200, estimate(GIB, None)),
+        })
+        .with_priority(2)
+        .mount(&setup.harness.graph)
+        .await;
+    setup.ready_with(setup.succeeded()).await;
+    let limit = ms_purview_cli::env::Clock::now(setup.harness.clock.as_ref())
+        + chrono::Duration::milliseconds(500)
+        - chrono::Duration::minutes(5);
+    let run = setup.add(&["--json", "--yes", "--no-wait"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let shown = run.json()["results"]["result"]["earliestCreatedDateTime"].clone();
+    assert_eq!(
+        shown,
+        limit.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    );
+    assert!(shown.as_str().unwrap().ends_with(".500Z"), "{shown}");
 }
 
 #[tokio::test]

@@ -150,6 +150,15 @@ impl ExportCheck {
         let (mut differs, mut missing) =
             creator_and_time(record, account, self.since, &self.since_text());
         match detail.output_name.as_deref() {
+            // Absent or null is missing; a value of another type is not
+            // the name sent.
+            None if record
+                .raw
+                .get("outputName")
+                .is_some_and(|name| !name.is_null()) =>
+            {
+                differs.push("its outputName is not the one sent".to_owned());
+            }
             None => missing.push("it gives no outputName".to_owned()),
             Some(name) if name != self.name => {
                 differs.push("its outputName is not the one sent".to_owned());
@@ -265,6 +274,12 @@ struct Busy {
     other_adds: Vec<Active>,
     /// Finished adds to a review set in the case, whichever set.
     finished_adds: Vec<Active>,
+    /// The id of every entry listed, as Graph gave it.
+    ids: Vec<String>,
+    /// Whether `--after-running` would wait: every entry that blocks the
+    /// plan (`blocks`), which are the ones its wait examines, can be
+    /// waited for. One that cannot ends the wait at once.
+    waitable: bool,
 }
 
 /// An operation as a plan line names it: a checked id and a status Graph
@@ -312,6 +327,30 @@ async fn operations(preflight: &mut Preflight<'_>, case: CaseId) -> Result<Vec<V
     })
 }
 
+/// Whether `record` is of an action Graph documents that is neither an
+/// export of a review set nor an add to one.
+fn other_action(record: &OperationRecord) -> bool {
+    super::action::action_is(record, |action| OTHER_ACTIONS.contains(&action))
+}
+
+/// Whether `record` is an add known to be to another review set than
+/// `set`. Only an id known to be another set's: one that may be this
+/// set's in another form blocks, as an unread one does.
+fn other_set(record: &OperationRecord, set: &ReviewSetId) -> bool {
+    super::action::action_is(record, |action| action == ADD_ACTION)
+        && matches!(
+            related(&record.raw, "reviewSet", set_id),
+            Related::Id(id) if compare_id(&id, set.as_str()) == SameId::Different
+        )
+}
+
+/// Whether an unfinished `record` does not block an export of `set`: the
+/// one rule for the plan's blocking entries and for the entries
+/// `--after-running` waits for.
+fn does_not_block(record: &OperationRecord, set: &ReviewSetId) -> bool {
+    other_action(record) || other_set(record, set)
+}
+
 fn sorted(items: Vec<Value>, set: &ReviewSetId) -> Busy {
     let finished_adds = items
         .iter()
@@ -326,8 +365,15 @@ fn sorted(items: Vec<Value>, set: &ReviewSetId) -> Busy {
         adds: Vec::new(),
         other_adds: Vec::new(),
         finished_adds,
+        ids: super::action::listed_ids(&items),
+        waitable: true,
     };
-    for (active, record) in active_unless(items, |action| OTHER_ACTIONS.contains(&action)) {
+    for (active, record) in active_unless(items, other_action) {
+        // An add known to be to another review set does not block and is
+        // not waited for, so it does not count.
+        if record.as_ref().is_none_or(|record| !other_set(record, set)) {
+            busy.waitable &= active.waitable();
+        }
         let action = record
             .as_ref()
             .and_then(|record| record.action.as_deref())
@@ -341,13 +387,7 @@ fn sorted(items: Vec<Value>, set: &ReviewSetId) -> Busy {
         match (action, &record) {
             (Some(REVIEW_SET_EXPORT_ACTION), _) => busy.exports.push((active, name)),
             (Some(ADD_ACTION), Some(record)) => {
-                // Only an id known to be another set's: one that may be
-                // this set's in another form blocks, as an unread one does.
-                let other_set = matches!(
-                    related(&record.raw, "reviewSet", set_id),
-                    Related::Id(id) if compare_id(&id, set.as_str()) == SameId::Different
-                );
-                if other_set {
+                if other_set(record, set) {
                     busy.other_adds.push(active);
                 } else {
                     busy.adds.push(active);
@@ -379,25 +419,32 @@ fn plural(count: usize) -> &'static str {
 }
 
 /// How to get past the entries that block: `--after-running` waits only
-/// for an entry with a usable id and a status read as not started or
-/// running (`Active::waitable`), so it is advised only when every entry is
-/// one.
-fn wait_advice(case: CaseId, blocking: &[Active]) -> String {
-    if blocking.iter().all(Active::waitable) {
+/// when every unfinished entry it examines, blocking or not, has a usable
+/// id and a status read as not started or running (`Active::waitable`), so
+/// it is advised only then (`Busy::waitable`).
+fn wait_advice(case: CaseId, waitable: bool) -> String {
+    if waitable {
         format!(
             "Wait with 'purview operation get {case} <op> --wait', or run the command with \
              --after-running"
         )
     } else {
         format!(
-            "An entry with no usable id, or whose status cannot be read, cannot be waited for, \
-             and --after-running does not wait for it: check 'purview operation list {case}' \
-             and run the command again once it is finished or no longer listed"
+            "An unfinished entry of the case's operation list has no usable id, or a status that \
+             cannot be read, so it cannot be waited for, and --after-running then waits for \
+             nothing: check 'purview operation list {case}' and run the command again once it \
+             is finished or no longer listed"
         )
     }
 }
 
-fn filling_message(case: CaseId, set: &ReviewSetId, adds: &[Active], when: &str) -> String {
+fn filling_message(
+    case: CaseId,
+    set: &ReviewSetId,
+    adds: &[Active],
+    waitable: bool,
+    when: &str,
+) -> String {
     format!(
         "case {case} has {} add{} to a review set not yet finished{when} ({}), so what review \
          set {} holds may still be changing; nothing was sent. An add's review set reads null \
@@ -408,11 +455,16 @@ fn filling_message(case: CaseId, set: &ReviewSetId, adds: &[Active], when: &str)
         plural(adds.len()),
         described(adds),
         sanitize(set.as_str()),
-        wait_advice(case, adds),
+        wait_advice(case, waitable),
     )
 }
 
-fn concurrent_message(case: CaseId, exports: &[(Active, Value)], when: &str) -> String {
+fn concurrent_message(
+    case: CaseId,
+    exports: &[(Active, Value)],
+    waitable: bool,
+    when: &str,
+) -> String {
     let exports: Vec<Active> = exports.iter().map(|(active, _)| active.clone()).collect();
     format!(
         "case {case} has {} export{} of a review set not yet finished{when} that may be a \
@@ -421,7 +473,7 @@ fn concurrent_message(case: CaseId, exports: &[(Active, Value)], when: &str) -> 
         exports.len(),
         plural(exports.len()),
         described(&exports),
-        wait_advice(case, &exports),
+        wait_advice(case, waitable),
     )
 }
 
@@ -461,6 +513,8 @@ pub struct ReviewSetExport {
     /// Whether an `--after-running` wait ran, so that later reads listen
     /// for Ctrl-C.
     waited: bool,
+    /// The ids of the case's operations as listed after approval.
+    existed: Vec<String>,
 }
 
 impl ReviewSetExport {
@@ -473,6 +527,7 @@ impl ReviewSetExport {
             planned: None,
             since: None,
             waited: false,
+            existed: Vec::new(),
         }
     }
 
@@ -551,12 +606,17 @@ impl ReviewSetExport {
         // The unfinished adds come first: no flag overrides them.
         let blocked = if !busy.adds.is_empty() {
             Some(Blocked::Filling(filling_message(
-                case.id, &set, &busy.adds, "",
+                case.id,
+                &set,
+                &busy.adds,
+                busy.waitable,
+                "",
             )))
         } else if !busy.exports.is_empty() && !self.flags.allow_concurrent {
             Some(Blocked::Concurrent(concurrent_message(
                 case.id,
                 &busy.exports,
+                busy.waitable,
                 "",
             )))
         } else {
@@ -731,14 +791,16 @@ impl WriteCommand for ReviewSetExport {
                 .await;
         }
         let started = preflight.clock.elapsed();
-        // Every entry the plan would block on, an operation of an
-        // undocumented action among them, and an add that names another
-        // review set too.
-        let other = |action: &str| OTHER_ACTIONS.contains(&action);
+        // Exactly the entries the plan would block on, an operation of an
+        // undocumented action among them. An add known to be to another
+        // review set is neither waited for nor ends the wait.
+        let waited_set = set.clone();
+        let other = move |record: &OperationRecord| does_not_block(record, &waited_set);
         if let Waited::Stopped(stopped) = super::action::wait_for_active_unless(
             preflight,
             case.id,
             &other,
+            "reading the case again",
             "review-set operation",
             self.flags.timing,
             started,
@@ -835,6 +897,7 @@ impl WriteCommand for ReviewSetExport {
                 case,
                 &planned.set,
                 &busy.adds,
+                busy.waitable,
                 " when the case was read again after approval",
             )));
         }
@@ -842,9 +905,13 @@ impl WriteCommand for ReviewSetExport {
             return Err(PurviewError::ConcurrentOperation(concurrent_message(
                 case,
                 &busy.exports,
+                busy.waitable,
                 " when the case was read again after approval",
             )));
         }
+        // An operation listed here existed before the request, so it is
+        // never the export the request started.
+        self.existed = busy.ids;
         // The operation check and reconciliation look from just before the
         // send: after these reads, not when the plan was shown.
         self.since = Some(preflight.clock.now() - CLOCK_SKEW);
@@ -866,6 +933,7 @@ impl WriteCommand for ReviewSetExport {
             evidence_of: None,
             add: None,
             set_export: Some(check.clone()),
+            existed: self.existed.clone(),
             export_echo: None,
             list_hint: "",
             no_wait: self.flags.no_wait,
@@ -902,7 +970,7 @@ impl WriteCommand for ReviewSetExport {
             "collection": finished.collection.as_str(),
             "files": finished.files,
         });
-        if let Some(note) = finished.unverified {
+        if let Some(note) = finished.unverified.as_deref() {
             result["notes"] = json!([note]);
         } else if relationships == "unread" {
             result["notes"] = json!([UNREAD_NOTE]);

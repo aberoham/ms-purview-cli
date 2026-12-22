@@ -111,6 +111,106 @@ async fn a_hold_whose_sync_timed_out_replays_as_not_effective() {
     assert_eq!(result["effective"], false);
 }
 
+/// The plan to release that hold, with a mailbox, a team, a OneDrive and a
+/// site in it: five reads, the hold's state in the preflight, and nothing
+/// sent, which the replay checks by having no further exchange.
+#[tokio::test]
+async fn a_dry_run_of_a_release_replays_its_five_reads_and_sends_nothing() {
+    let replay = Replay::new("hold-release-dry-run").await;
+    let hold = "00000000-0000-4000-8000-000000000061";
+    let run = replay
+        .run(&[
+            "hold",
+            "release",
+            CASE,
+            "--hold-id",
+            hold,
+            "--dry-run",
+            "--json",
+        ])
+        .await;
+    assert_eq!(
+        run.outcome.exit_code,
+        0,
+        "{} {}",
+        run.stdout(),
+        run.stderr()
+    );
+    let results = &run.json()["results"];
+    assert_eq!(results["applied"], false);
+    assert_eq!(results.get("result"), Some(&Value::Null), "{results}");
+    let plan = &results["plan"];
+    // Built from pieces, as in `tests/hold_releases.rs`.
+    assert_eq!(plan["method"], ["DEL", "ETE"].concat());
+    assert_eq!(
+        plan["path"],
+        format!("/security/cases/ediscoveryCases/{CASE}/legalHolds/{hold}")
+    );
+    assert!(plan.get("body").is_none_or(Value::is_null), "{plan}");
+    let digest = plan["digest"].as_str().unwrap();
+    assert!(
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "{digest}"
+    );
+    // The two warnings every release carries, and no other.
+    assert_eq!(plan["warnings"].as_array().unwrap().len(), 2, "{plan}");
+    let effects = plan["effects"].to_string();
+    assert!(effects.contains("with its 4 sources"), "{effects}");
+
+    let preflight = plan["preflight"].as_array().unwrap();
+    let state = preflight.iter().find(|line| line.is_object()).unwrap();
+    assert_eq!(state["hold"], hold);
+    assert_eq!(state["displayName"], "Hold orders 2026-01-05 0900Z");
+    assert_eq!(state["status"], "error");
+    assert_eq!(state["isEnabled"], true);
+    assert_eq!(state["keeps"], "all content");
+    assert_eq!(state["query"], "matches");
+    assert_eq!(state["scopeEqualsList"], true);
+    assert_eq!(state["marked"], true);
+    assert!(
+        state["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("PolicySyncTimeout"),
+        "{state}"
+    );
+    assert_eq!(
+        state["sources"],
+        json!([
+            {
+                "email": "orders@contoso.example",
+                "holdStatus": "applied",
+                "includedSources": "mailbox",
+                "siteWebUrl": null,
+                "source": "user source #1"
+            },
+            {
+                "email": "alex@contoso.example",
+                "holdStatus": "applied",
+                "includedSources": "mailbox",
+                "siteWebUrl": null,
+                "source": "user source #2"
+            },
+            {
+                "holdStatus": "applied",
+                "source": "site source #1",
+                "webUrl": "https://contoso.example/personal/alex_contoso_example"
+            },
+            {
+                "holdStatus": "applied",
+                "source": "site source #2",
+                "webUrl": "https://contoso.example/teams/orders"
+            }
+        ]),
+        "{state}"
+    );
+    let lines = plan["preflight"].to_string();
+    assert!(lines.contains("shows no other hold"), "{lines}");
+}
+
 #[tokio::test]
 async fn a_finished_review_set_export_replays_with_its_name_and_files() {
     let replay = Replay::new("operation-get-review-set-export").await;

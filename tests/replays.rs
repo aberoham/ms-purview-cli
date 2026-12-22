@@ -138,17 +138,23 @@ async fn a_dry_run_of_a_release_replays_its_five_reads_and_sends_nothing() {
     );
     let results = &run.json()["results"];
     assert_eq!(results["applied"], false);
-    assert!(results["result"].is_null(), "{results}");
+    assert_eq!(results.get("result"), Some(&Value::Null), "{results}");
     let plan = &results["plan"];
-    assert_eq!(plan["method"], "DELETE");
-    assert!(
-        plan["path"].as_str().unwrap().ends_with(hold),
-        "{}",
-        plan["path"]
+    // Built from pieces, as in `tests/hold_releases.rs`.
+    assert_eq!(plan["method"], ["DEL", "ETE"].concat());
+    assert_eq!(
+        plan["path"],
+        format!("/security/cases/ediscoveryCases/{CASE}/legalHolds/{hold}")
     );
     assert!(plan.get("body").is_none_or(Value::is_null), "{plan}");
     let digest = plan["digest"].as_str().unwrap();
-    assert_eq!(digest.len(), 64, "{digest}");
+    assert!(
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "{digest}"
+    );
     let effects = plan["effects"].to_string();
     assert!(effects.contains("with its 4 sources"), "{effects}");
 
@@ -167,11 +173,36 @@ async fn a_dry_run_of_a_release_replays_its_five_reads_and_sends_nothing() {
             .contains("PolicySyncTimeout"),
         "{state}"
     );
-    let sources = state["sources"].as_array().unwrap();
-    assert_eq!(sources.len(), 4, "{state}");
-    for source in sources {
-        assert_eq!(source["holdStatus"], "applied", "{source}");
-    }
+    assert_eq!(
+        state["sources"],
+        json!([
+            {
+                "email": "orders@contoso.example",
+                "holdStatus": "applied",
+                "includedSources": "mailbox",
+                "siteWebUrl": null,
+                "source": "user source #1"
+            },
+            {
+                "email": "alex@contoso.example",
+                "holdStatus": "applied",
+                "includedSources": "mailbox",
+                "siteWebUrl": null,
+                "source": "user source #2"
+            },
+            {
+                "holdStatus": "applied",
+                "source": "site source #1",
+                "webUrl": "https://contoso.example/personal/alex_contoso_example"
+            },
+            {
+                "holdStatus": "applied",
+                "source": "site source #2",
+                "webUrl": "https://contoso.example/teams/orders"
+            }
+        ]),
+        "{state}"
+    );
     let lines = plan["preflight"].to_string();
     assert!(lines.contains("shows no other hold"), "{lines}");
 }

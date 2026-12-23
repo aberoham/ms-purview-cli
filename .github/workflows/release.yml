@@ -103,7 +103,8 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            runner: macos-latest
+            # By name, not macos-latest: see the note in ci.yml.
+            runner: macos-15
             archive: tar.gz
           - target: x86_64-apple-darwin
             runner: macos-15-intel
@@ -276,7 +277,7 @@ jobs:
   sign-macos:
     name: Sign macOS ${{ matrix.target }}
     needs: [build, fixtures]
-    runs-on: macos-latest
+    runs-on: macos-15
     # Defense in depth; the environment reviewer and tag ruleset are the boundary.
     if: github.repository_owner_id == 586805 && github.actor == 'aberoham' && github.triggering_actor == 'aberoham'
     environment: release

@@ -1220,7 +1220,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   is its signing helper, and `docs/macos-signing.md` lists the GitHub
   settings it depends on. Its `fixtures` job runs `tests/generated.rs`,
   and `.github/scripts/smoke-fixtures.sh` runs the local commands on those
-  fixtures from each unpacked archive (and the signed Apple silicon one),
+  fixtures from each unpacked archive but the cross-compiled Apple silicon
+  one, and from both signed macOS ones (`verify-apple-silicon` runs after
+  signing and the release does not wait for it),
   as CI's `test` job does on each platform's release build;
   a change to a smoke-tested command's exit code or output needs a change
   there. The Homebrew formula lives in the separate
@@ -1476,6 +1478,9 @@ checks say; the agent is the gate. Before merging, run `gh pr checks <n>`
 and confirm that `Public data` is listed and successful for the head
 commit, and `CI` too unless the change is to Markdown or `docs/` alone,
 which `CI` skips. A check that is missing or still running has not passed.
+`Apple silicon` is the one exception: a run cancelled with no step run, because
+GitHub had no arm64 macOS runner, does not block a merge. A failed test there
+does.
 
 The grant covers a reviewed pull request from a branch of this repository
 only. It does not cover a pull request from a fork, a push to `main`, a

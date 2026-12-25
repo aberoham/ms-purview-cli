@@ -1,0 +1,50 @@
+name: Apple silicon
+
+# The tests of ci.yml on arm64 macOS. A workflow of its own, which the
+# release does not call, because GitHub at times assigns no arm64 macOS
+# runner and cancels the job. A cancelled run with no steps says nothing
+# about the change; a failed test does.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-silicon-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  test:
+    name: Test (Apple silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup installs the release named in rust-toolchain.toml.
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: cargo test --all-targets --locked
+      - run: cargo build --release --locked
+      - name: Generate the fixtures
+        run: cargo test --locked --test generated -- --ignored
+        env:
+          PURVIEW_FIXTURES_DIR: ${{ runner.temp }}/fixtures
+      - name: Smoke-test the release build on the fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          .github/scripts/smoke-fixtures.sh target/release/purview "${RUNNER_TEMP}/fixtures"

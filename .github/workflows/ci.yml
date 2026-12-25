@@ -72,7 +72,11 @@ jobs:
     name: Test (${{ matrix.os }})
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # The Intel image, because jobs asking for an arm64 macOS runner were
+        # often cancelled with none assigned (Observed). apple-silicon.yml
+        # runs the same tests on arm64, where a missing runner holds up
+        # neither this workflow nor a release.
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -7043,7 +7043,7 @@ runs are never cancelled.
   which must exit 0.
 
 **`apple-silicon.yml`.** The `test` job's steps on arm64 macOS, on the same events and on
-`v*` tags. It is
+`v*` tags, without a build cache. It is
 separate from `ci.yml`, and the release does not call it, because GitHub at times assigns no
 arm64 macOS runner and cancels the job (Observed).
 

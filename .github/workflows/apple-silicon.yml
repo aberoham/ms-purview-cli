@@ -4,7 +4,8 @@ name: Apple silicon
 # release does not call, because GitHub at times assigns no arm64 macOS
 # runner and cancels the job. A cancelled run with no steps says nothing
 # about the change; a failed test does. Release tags run it too: the CI
-# that release.yml calls tests macOS on Intel only.
+# that release.yml calls tests macOS on Intel only. GitHub does not apply
+# path filters to tag pushes.
 on:
   push:
     branches: [main]
@@ -18,7 +19,7 @@ permissions:
 
 concurrency:
   group: apple-silicon-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   CARGO_TERM_COLOR: always

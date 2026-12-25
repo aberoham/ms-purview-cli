@@ -7042,7 +7042,8 @@ runs are never cancelled.
   `tests/scripts/msg-crosscheck.py` on both with `--strict` and the expected errors,
   which must exit 0.
 
-**`apple-silicon.yml`.** The `test` job's steps on arm64 macOS, on the same events. It is
+**`apple-silicon.yml`.** The `test` job's steps on arm64 macOS, on the same events and on
+`v*` tags. It is
 separate from `ci.yml`, and the release does not call it, because GitHub at times assigns no
 arm64 macOS runner and cancels the job (Observed).
 

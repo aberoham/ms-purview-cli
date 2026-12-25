@@ -3,10 +3,12 @@ name: Apple silicon
 # The tests of ci.yml on arm64 macOS. A workflow of its own, which the
 # release does not call, because GitHub at times assigns no arm64 macOS
 # runner and cancels the job. A cancelled run with no steps says nothing
-# about the change; a failed test does.
+# about the change; a failed test does. Release tags run it too: the CI
+# that release.yml calls tests macOS on Intel only.
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
     paths-ignore: ["**.md", "docs/**"]

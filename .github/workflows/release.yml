@@ -456,3 +456,15 @@ jobs:
             flags+=(--prerelease)
           fi
           gh release create "$RELEASE_TAG" "${flags[@]}" purview-* checksums-sha256.txt
+
+      - name: Say what the release did not wait for
+        shell: bash
+        run: |
+          {
+            echo "### Check Apple silicon before announcing this release"
+            echo
+            echo "This job did not wait for an arm64 Mac to run the signed Apple silicon archive."
+            echo "Check that **Verify signed macOS aarch64-apple-darwin** passed in" \
+              "[this run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})," \
+              "and the **Apple silicon** workflow on this tag."
+          } >>"$GITHUB_STEP_SUMMARY"

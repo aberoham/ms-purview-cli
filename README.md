@@ -108,7 +108,7 @@ Protections active today:
 
 ## Platforms
 
-Release builds cover macOS (Apple silicon and Intel, Developer ID signed and notarised), Linux (x86-64 and Arm64, statically linked with musl) and Windows (x86-64). Every release smoke-tests each archive. The Windows binary is not code-signed.
+Release builds cover macOS (Apple silicon and Intel, Developer ID signed and notarised), Linux (x86-64 and Arm64, statically linked with musl) and Windows (x86-64). Every archive is smoke-tested before a release is published, except the Apple silicon one: its test needs an arm64 Mac from GitHub, and the release does not wait for it. The Windows binary is not code-signed.
 
 ## Install
 

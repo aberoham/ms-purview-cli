@@ -38,7 +38,7 @@ jobs:
         run: |
           rustup toolchain install
           rustc --version
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      # No build cache: a release tag's result must not depend on one.
       - run: cargo test --all-targets --locked
       - run: cargo build --release --locked
       - name: Generate the fixtures

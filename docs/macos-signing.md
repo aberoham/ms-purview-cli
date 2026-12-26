@@ -33,11 +33,15 @@ binary cannot be stapled, so Gatekeeper checks the ticket online the first
 time a quarantined copy runs.
 
 Signing runs after compilation and before release checksums are generated.
-After notarisation and credential cleanup, the signing job smoke-tests the
-signed native Apple silicon archive (running `purview version`, `purview --help`,
+Both macOS builds are compiled and signed on GitHub's Intel image, the Apple
+silicon one by cross-compilation. After notarisation and credential cleanup,
+the signing job smoke-tests the signed Intel archive (running `purview version`, `purview --help`,
 `purview kql` with no configuration, and `.github/scripts/smoke-fixtures.sh`
-against generated fixtures; the Intel build is smoke-tested unsigned on its own
-runner). The release job then attests build provenance for every archive as
+against generated fixtures). The `verify-apple-silicon` job runs the same
+commands on the signed Apple silicon archive. The release does not wait for
+that job, because GitHub at times has no arm64 macOS runner to give it: when
+it never started, run it again, or run the smoke test on the published archive
+on an Apple silicon Mac. The release job then attests build provenance for every archive as
 published, including the signed macOS ones. Keep the signing identifier stable
 across versions: changing it, or signing with another certificate, makes macOS
 treat the binary as a different program, so existing keychain items ask for

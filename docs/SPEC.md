@@ -7032,7 +7032,7 @@ runs are never cancelled.
   - `actionlint` and `zizmor`;
   - from PR 1.2: `shellcheck contrib/*.sh` and the fake-`az` provisioning tests;
   - from PR 1.7: the signing-script test.
-- **`test`:** a matrix of Ubuntu, macOS and Windows, running
+- **`test`:** a matrix of Ubuntu, macOS (Intel) and Windows, running
   `cargo test --all-targets --locked` and `cargo build --release --locked`, then (from
   v0.5.0) the release smoke test, `.github/scripts/smoke-fixtures.sh`, on that build and
   the generated fixtures, so that a pull request finds what a tagged release would.
@@ -7042,6 +7042,11 @@ runs are never cancelled.
   `tests/scripts/msg-crosscheck.py` on both with `--strict` and the expected errors,
   which must exit 0.
 
+**`apple-silicon.yml`.** The `test` job's steps on arm64 macOS, on the same events and on
+`v*` tags, without a build cache. It is
+separate from `ci.yml`, and the release does not call it, because GitHub at times assigns no
+arm64 macOS runner and cancels the job (Observed).
+
 **`public-data.yml`** (from PR 0.1). It runs on every pull request and every push to `main`,
 with no path filter, so docs-only changes are checked. It runs the public-data lint only
 (section 8.1).
@@ -7049,7 +7054,7 @@ with no path filter, so docs-only changes are checked. It runs the public-data l
 **`release.yml`** (tag `v*`, from PR 1.7):
 1. Verify the tag against the `Cargo.toml` version.
 2. Call CI and the public-data lint.
-3. Build `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-musl`,
+3. Build `aarch64-apple-darwin` (cross-compiled on the Intel image), `x86_64-apple-darwin`, `x86_64-unknown-linux-musl`,
    `aarch64-unknown-linux-musl` and `x86_64-pc-windows-msvc`. Check that the Linux binaries
    are statically linked.
 4. Package `bin/purview` and `share/doc/purview/`: `README.md`, `SKILL.md`, `LICENSE`,
@@ -7057,7 +7062,9 @@ with no path filter, so docs-only changes are checked. It runs the public-data l
    `docs/reviews/`), and `contrib/create-purview-app.sh` (plus `contrib/resign.sh` in the
    Unix archives).
 5. Smoke-test each archive with the commands that release ships (section 11 lists them per
-   release), and run them again on the signed Apple silicon binary after notarisation. A
+   release), except the cross-compiled Apple silicon one, and run them again on both signed
+   macOS binaries after notarisation: the Intel one in the signing job, the Apple silicon one
+   in `verify-apple-silicon`, which the release does not wait for. A
    `fixtures` job runs `tests/generated.rs` once and shares its zips (an estimate zip, an
    export's items zip and its report) as an artifact; `.github/scripts/smoke-fixtures.sh`
    runs the local commands of the v0.2.0 to v0.5.0 smoke tests on them and checks each exit

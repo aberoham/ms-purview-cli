@@ -30,7 +30,7 @@ jobs:
     name: Test (Apple silicon)
     # The maintainer's own runner, a clean virtual machine per job, when the
     # MAC_RUNNER variable names it. Forks and bots always get GitHub's.
-    runs-on: ${{ github.actor == 'aberoham' && github.triggering_actor == 'aberoham' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-latest' }}
+    runs-on: ${{ github.actor == 'aberoham' && github.triggering_actor == 'aberoham' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'aberoham') && vars.MAC_RUNNER || 'macos-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

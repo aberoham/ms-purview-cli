@@ -79,7 +79,7 @@ jobs:
           # variable), an arm64 Mac, it runs through Rosetta. Forks and bots
           # always get GitHub's Intel image. apple-silicon.yml tests arm64.
           - os: macos-intel
-            runner: ${{ github.actor == 'aberoham' && github.triggering_actor == 'aberoham' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-15-intel' }}
+            runner: ${{ github.actor == 'aberoham' && github.triggering_actor == 'aberoham' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'aberoham') && vars.MAC_RUNNER || 'macos-15-intel' }}
             target: x86_64-apple-darwin
           - os: windows-latest
             runner: windows-latest

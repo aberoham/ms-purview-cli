@@ -7050,8 +7050,8 @@ arm64 macOS runner and cancels the job (Observed).
 **macOS runners.** The macOS jobs of all three workflows run on the maintainer's own runner,
 an arm64 Mac that gives each job a clean virtual machine, when the repository variable
 `MAC_RUNNER` holds its label. It runs the Intel build through Rosetta. Without the variable,
-and for pull requests from forks and runs started by anyone but the maintainer, they run on
-GitHub's `macos-15-intel` and `macos-latest`.
+and for pull requests from forks or opened by anyone but the maintainer, and runs started by
+anyone else, they run on GitHub's `macos-15-intel` and `macos-latest`.
 
 **`public-data.yml`** (from PR 0.1). It runs on every pull request and every push to `main`,
 with no path filter, so docs-only changes are checked. It runs the public-data lint only

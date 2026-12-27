@@ -469,7 +469,8 @@ jobs:
           {
             echo "### Check Apple silicon before announcing this release"
             echo
-            echo "This job did not wait for an arm64 Mac to run the signed Apple silicon archive."
+            echo "The release did not wait for these. If the macOS jobs ran on GitHub's Intel image," \
+              "nothing else has run the Apple silicon archive."
             echo "Check that **Verify signed macOS aarch64-apple-darwin** passed in" \
               "[this run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})," \
               "and the **Apple silicon** workflow on this tag."

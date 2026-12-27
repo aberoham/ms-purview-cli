@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The macOS release archives are both built and signed on GitHub's Intel image, the Apple silicon one by cross-compilation, because arm64 macOS runners were often unavailable. The signed Apple silicon archive is still smoke-tested on Apple silicon, but the release no longer waits for that test.
+- The macOS release archives are built, signed and smoke-tested on the maintainer's own Apple silicon runner, in a clean virtual machine per job, because GitHub's macOS runners were often unavailable. The Intel archive is tested through Rosetta, no longer on an Intel Mac. The jobs fall back to GitHub's Intel image, where the Apple silicon archive is cross-compiled and the release does not wait for its test.
 
 ## v0.11.0 - 2026-12-22
 

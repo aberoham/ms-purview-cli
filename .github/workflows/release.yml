@@ -102,14 +102,15 @@ jobs:
     strategy:
       matrix:
         include:
-          # Cross-compiled on the Intel image, whose runners stay available
-          # when arm64 ones do not (Observed). verify-apple-silicon runs it.
+          # The macOS jobs run on the maintainer's own runner, an arm64 Mac
+          # with a clean virtual machine per job, when the MAC_RUNNER
+          # variable names it. It runs the Intel build through Rosetta. The
+          # fallback is GitHub's Intel image, which cannot run the arm64 one.
           - target: aarch64-apple-darwin
-            runner: macos-15-intel
-            cross: true
+            runner: ${{ github.actor == 'aberoham' && github.triggering_actor == 'aberoham' && vars.MAC_RUNNER || 'macos-15-intel' }}
             archive: tar.gz
           - target: x86_64-apple-darwin
-            runner: macos-15-intel
+            runner: ${{ github.actor == 'aberoham' && github.triggering_actor == 'aberoham' && vars.MAC_RUNNER || 'macos-15-intel' }}
             archive: tar.gz
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-latest
@@ -123,7 +124,6 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.ref_name }}
       TARGET: ${{ matrix.target }}
-      CROSS: ${{ matrix.cross || false }}
     # No build cache: a release artifact must not depend on state that an
     # earlier, less trusted workflow run could have written.
     steps:
@@ -198,7 +198,7 @@ jobs:
           done
           test -x "smoke/${package}/share/doc/purview/contrib/resign.sh"
           test -x "smoke/${package}/share/doc/purview/contrib/create-purview-app.sh"
-          if [[ "$CROSS" == true ]]; then
+          if [[ "$TARGET" == aarch64-apple-darwin && "$(uname -m)" == x86_64 ]]; then
             test "$(lipo -archs "smoke/${package}/bin/purview")" = arm64
             echo "Not native to this runner; verify-apple-silicon runs the signed archive."
             exit 0
@@ -266,10 +266,13 @@ jobs:
       # The local commands of the v0.2.0 to v0.5.0 smoke tests
       # (docs/SPEC.md section 11), run from the unpacked archive.
       - name: Smoke-test the archive on the generated fixtures
-        if: ${{ !matrix.cross }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$TARGET" == aarch64-apple-darwin && "$(uname -m)" == x86_64 ]]; then
+            echo "Not native to this runner; verify-apple-silicon runs the signed archive."
+            exit 0
+          fi
           binary="smoke/purview-${RELEASE_TAG}-${TARGET}/bin/purview"
           if [[ "$RUNNER_OS" == Windows ]]; then
             binary="${binary}.exe"
@@ -286,7 +289,7 @@ jobs:
   sign-macos:
     name: Sign macOS ${{ matrix.target }}
     needs: [build, fixtures]
-    runs-on: macos-15-intel
+    runs-on: ${{ github.actor == 'aberoham' && github.triggering_actor == 'aberoham' && vars.MAC_RUNNER || 'macos-15-intel' }}
     # Defense in depth; the environment reviewer and tag ruleset are the boundary.
     if: github.repository_owner_id == 586805 && github.actor == 'aberoham' && github.triggering_actor == 'aberoham'
     environment: release
@@ -333,8 +336,8 @@ jobs:
         run: python3 .github/scripts/macos-signing.py cleanup
       # The signed archive must still run as the unsigned one did. It runs
       # here, after the credentials are gone, with no secret in its
-      # environment. This runner is an Intel one, so only the Intel build is
-      # run; verify-apple-silicon runs the signed arm64 build.
+      # environment. An arm64 runner runs both builds; GitHub's Intel image
+      # runs the Intel one, and verify-apple-silicon the arm64 one.
       - name: Download the generated fixtures
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -345,7 +348,7 @@ jobs:
         run: |
           set -euo pipefail
           package="purview-${RELEASE_TAG}-${TARGET}"
-          if [[ "$TARGET" != "$(uname -m | sed 's/^arm64$/aarch64/')-apple-darwin" ]]; then
+          if [[ "$TARGET" == aarch64-apple-darwin && "$(uname -m)" == x86_64 ]]; then
             echo "Not native to this runner; verify-apple-silicon runs it."
             exit 0
           fi
@@ -365,14 +368,15 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # Runs the signed arm64 archive on Apple silicon. The release job does not
-  # wait for it, because GitHub at times assigns no arm64 macOS runner. A
+  # Runs the signed arm64 archive on Apple silicon, which sign-macos cannot do
+  # on GitHub's Intel image. The release job does not wait for it, because
+  # GitHub at times assigns no arm64 macOS runner. A
   # failure or a missing runner marks this run as failed after the release is
   # out: read the log, and run the job again if it never started.
   verify-apple-silicon:
     name: Verify signed macOS aarch64-apple-darwin
     needs: [sign-macos, fixtures]
-    runs-on: macos-latest
+    runs-on: ${{ github.actor == 'aberoham' && github.triggering_actor == 'aberoham' && vars.MAC_RUNNER || 'macos-latest' }}
     timeout-minutes: 15
     env:
       RELEASE_TAG: ${{ github.ref_name }}
@@ -465,7 +469,8 @@ jobs:
           {
             echo "### Check Apple silicon before announcing this release"
             echo
-            echo "This job did not wait for an arm64 Mac to run the signed Apple silicon archive."
+            echo "The release did not wait for these. If the macOS jobs ran on GitHub's Intel image," \
+              "nothing else has run the Apple silicon archive."
             echo "Check that **Verify signed macOS aarch64-apple-darwin** passed in" \
               "[this run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})," \
               "and the **Apple silicon** workflow on this tag."

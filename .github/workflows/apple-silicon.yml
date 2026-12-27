@@ -1,11 +1,11 @@
 name: Apple silicon
 
 # The tests of ci.yml on arm64 macOS. A workflow of its own, which the
-# release does not call, because GitHub at times assigns no arm64 macOS
-# runner and cancels the job. A cancelled run with no steps says nothing
-# about the change; a failed test does. Release tags run it too: the CI
-# that release.yml calls tests macOS on Intel only. GitHub does not apply
-# path filters to tag pushes.
+# release does not call, because GitHub's own runners, the fallback, at times
+# assign no arm64 macOS runner and cancel the job. A cancelled run with no
+# steps says nothing about the change; a failed test does. Release tags run
+# it too: the CI that release.yml calls tests the Intel build only. GitHub
+# does not apply path filters to tag pushes.
 on:
   push:
     branches: [main]
@@ -28,7 +28,9 @@ env:
 jobs:
   test:
     name: Test (Apple silicon)
-    runs-on: macos-latest
+    # The maintainer's own runner, a clean virtual machine per job, when the
+    # MAC_RUNNER variable names it. Forks and bots always get GitHub's.
+    runs-on: ${{ github.actor == 'aberoham' && github.triggering_actor == 'aberoham' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

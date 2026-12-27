@@ -1220,10 +1220,13 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   is its signing helper, and `docs/macos-signing.md` lists the GitHub
   settings it depends on. Its `fixtures` job runs `tests/generated.rs`,
   and `.github/scripts/smoke-fixtures.sh` runs the local commands on those
-  fixtures from each unpacked archive but the cross-compiled Apple silicon
-  one, and from both signed macOS ones (`verify-apple-silicon` runs after
-  signing and the release does not wait for it),
-  as CI's `test` job does on each platform's release build;
+  fixtures from each unpacked archive and from both signed macOS ones,
+  as CI's `test` job does on each platform's release build. The macOS jobs
+  run on the maintainer's own runner, an arm64 Mac with a clean virtual
+  machine per job, when the repository variable `MAC_RUNNER` holds its
+  label; without it, and for forks and bots, they run on GitHub's. GitHub's
+  Intel image cannot run the arm64 build, so there only
+  `verify-apple-silicon` does, for which the release does not wait;
   a change to a smoke-tested command's exit code or output needs a change
   there. The Homebrew formula lives in the separate
   `aberoham/homebrew-tap` repository, which reads new releases by itself.

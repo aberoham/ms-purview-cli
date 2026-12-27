@@ -72,12 +72,20 @@ jobs:
     name: Test (${{ matrix.os }})
     strategy:
       matrix:
-        # The Intel image, because jobs asking for an arm64 macOS runner were
-        # often cancelled with none assigned (Observed). apple-silicon.yml
-        # runs the same tests on arm64, where a missing runner holds up
-        # neither this workflow nor a release.
-        os: [ubuntu-latest, macos-15-intel, windows-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          - os: ubuntu-latest
+            runner: ubuntu-latest
+          # The Intel build. On the maintainer's own runner (the MAC_RUNNER
+          # variable), an arm64 Mac, it runs through Rosetta. Forks and bots
+          # always get GitHub's Intel image. apple-silicon.yml tests arm64.
+          - os: macos-intel
+            runner: ${{ github.actor == 'aberoham' && github.triggering_actor == 'aberoham' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-15-intel' }}
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,6 +95,10 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install
+          if [[ -n "$TARGET" ]]; then
+            rustup target add "$TARGET"
+            echo "CARGO_BUILD_TARGET=${TARGET}" >>"$GITHUB_ENV"
+          fi
           rustc --version
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo test --all-targets --locked
@@ -101,7 +113,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          binary=target/release/purview
+          binary="target/${CARGO_BUILD_TARGET:+${CARGO_BUILD_TARGET}/}release/purview"
           if [[ "$RUNNER_OS" == Windows ]]; then
             binary="${binary}.exe"
           fi

@@ -17,6 +17,7 @@
 use std::io::Write;
 use std::time::Duration;
 
+use crate::commands::case::failure_text;
 use crate::env::{Clock, Interrupt};
 use crate::error::{PurviewError, Result};
 use crate::graph::GraphClient;
@@ -200,12 +201,8 @@ impl Poller<'_> {
                 }
                 Err(error) if error.is_transient_graph_failure() => {
                     asked = error.retry_after();
-                    let _ = writeln!(
-                        log,
-                        "warning: reading the {} failed ({}); still waiting",
-                        R::NOUN,
-                        sanitize(&error.to_string())
-                    );
+                    let what = format!("the {}", R::NOUN);
+                    let _ = writeln!(log, "{}", failed_read_warning(&what, &error));
                 }
                 Err(error) => return Err(error),
             }
@@ -301,19 +298,7 @@ impl Poller<'_> {
                 Err(error) if error.is_transient_graph_failure() => {
                     present = false;
                     asked = error.retry_after();
-                    // The code and status only: Graph's message can quote
-                    // the record's text.
-                    let (code, status) = error.metadata();
-                    let _ = writeln!(
-                        log,
-                        "warning: reading it failed ({}{}); still waiting",
-                        sanitize(code),
-                        if status == 0 {
-                            String::new()
-                        } else {
-                            format!(", HTTP {status}")
-                        }
-                    );
+                    let _ = writeln!(log, "{}", failed_read_warning("it", &error));
                 }
                 Err(error) => return Err(error),
             }
@@ -336,6 +321,25 @@ impl Poller<'_> {
             }
         }
     }
+}
+
+/// The warning for a read that failed in a way the wait outlasts: the code,
+/// the HTTP status and any `Retry-After`, never Graph's message, which can
+/// repeat text sent in the request or held in the tenant.
+fn failed_read_warning(what: &str, error: &PurviewError) -> String {
+    let retry = error.retry_after().map_or(String::new(), |after| {
+        // Rounded up, as the wait is not cut to whole seconds.
+        let seconds = after.as_secs() + u64::from(after.subsec_nanos() > 0);
+        format!(", Graph asked to retry after {seconds} s")
+    });
+    // No status: no complete response came back (`GraphUnreachable`), and
+    // the error's own text, which quotes nothing, says why.
+    let failure = if error.graph_status().is_none() {
+        sanitize(&error.to_string())
+    } else {
+        failure_text(error)
+    };
+    format!("warning: reading {what} failed ({failure}{retry}); still waiting")
 }
 
 /// The record in a poll's answer, checked: every record read, not only
@@ -439,6 +443,7 @@ pub fn timing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::GraphErrorDetails;
 
     #[test]
     fn the_schedule_steps_from_10_to_30_to_60_seconds() {
@@ -497,5 +502,31 @@ mod tests {
         assert_eq!(text(35), "35s");
         assert_eq!(text(250), "4m10s");
         assert_eq!(text(3720), "1h02m");
+    }
+
+    /// The one warning of both waits.
+    #[test]
+    fn a_failed_read_warns_without_graphs_message() {
+        let error = PurviewError::Graph(Box::new(GraphErrorDetails {
+            status: 503,
+            code: "ServiceUnavailable".into(),
+            message: "canary-output-name".into(),
+            retry_after: Some(Duration::from_millis(60_500)),
+            ..Default::default()
+        }));
+        assert_eq!(
+            failed_read_warning("the case", &error),
+            "warning: reading the case failed (ServiceUnavailable, HTTP 503, Graph asked to \
+             retry after 61 s); still waiting"
+        );
+        let error = PurviewError::GraphUnreachable {
+            reason: "the request timed out".into(),
+            attempts: 3,
+        };
+        assert_eq!(
+            failed_read_warning("it", &error),
+            "warning: reading it failed (could not reach Microsoft Graph: the request timed out \
+             (3 attempts)); still waiting"
+        );
     }
 }

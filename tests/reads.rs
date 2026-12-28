@@ -1265,8 +1265,11 @@ async fn a_long_retry_after_spaces_the_next_read_instead_of_ending_the_wait() {
     Mock::given(method("GET"))
         .and(path(operation_path(ESTIMATE)))
         .respond_with(
-            json_response(503, json!({"error": {"code": "ServiceUnavailable"}}))
-                .insert_header("Retry-After", "120"),
+            json_response(
+                503,
+                json!({"error": {"code": "ServiceUnavailable", "message": "canary-output-name"}}),
+            )
+            .insert_header("Retry-After", "120"),
         )
         .up_to_n_times(1)
         .with_priority(1)
@@ -1287,11 +1290,14 @@ async fn a_long_retry_after_spaces_the_next_read_instead_of_ending_the_wait() {
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
     assert_eq!(sleeps_since(&harness, before), [Duration::from_secs(120)]);
     assert!(
-        run.stderr()
-            .starts_with("warning: reading the operation failed (Graph asked to retry after 120"),
+        run.stderr().starts_with(
+            "warning: reading the operation failed (ServiceUnavailable, HTTP 503, Graph \
+                 asked to retry after 120 s); still waiting\n"
+        ),
         "{}",
         run.stderr()
     );
+    assert!(!run.stderr().contains("canary"), "{}", run.stderr());
 }
 
 #[tokio::test]
@@ -1782,7 +1788,10 @@ async fn any_5xx_while_waiting_is_waited_out() {
         .and(path(operation_path(ESTIMATE)))
         .respond_with(json_response(
             507,
-            json!({"error": {"code": "InsufficientStorage"}}),
+            json!({"error": {
+                "code": "InsufficientStorage",
+                "message": "canary-output-name for alex@contoso.example",
+            }}),
         ))
         .up_to_n_times(1)
         .with_priority(1)
@@ -1801,6 +1810,17 @@ async fn any_5xx_while_waiting_is_waited_out() {
         .run(&["--json", "operation", "get", CASE, ESTIMATE, "--wait"])
         .await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    // The code and the status, never Graph's message.
+    assert!(
+        run.stderr().starts_with(
+            "warning: reading the operation failed (InsufficientStorage, HTTP 507); still waiting\n"
+        ),
+        "{}",
+        run.stderr()
+    );
+    for output in [run.stdout(), run.stderr()] {
+        assert!(!output.contains("canary-output-name"), "{output}");
+    }
 }
 
 #[tokio::test]

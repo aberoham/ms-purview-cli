@@ -3355,8 +3355,9 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   `earliestCreatedDateTime` is the limit the check applies, with its fraction of a second,
   for `review-set add` too. Graph's message is dropped from a failed read of the operation
   list and from a
-  read that ends the wait for the operation; a transient failure during that wait still
-  prints Graph's error as a warning, as for every command that waits (`src/poll.rs`). A stopped document is not a success envelope, so the command wraps the
+  read that ends the wait for the operation; a transient failure during that wait prints
+  a warning without Graph's message (section 4.6), as for every command that waits
+  (`src/poll.rs`). A stopped document is not a success envelope, so the command wraps the
   `outputName` under `sent` itself and adds `untrustedNotice`. `operation get` on a review
   set's export adds `reviewSetId`, `relationships` and `collection`, and `--check`
   downloads its `Reports-` files without reading them. Whether `export index` and `export
@@ -3724,9 +3725,12 @@ States, from the Graph documentation for `caseOperationStatus`:
 - **Each read** is checked: a record without a valid id or status, or for another
   operation, ends the command. A read that ends after the deadline does not count, even if it
   shows the operation finished; the command exits 5 with that status.
-- **Failed reads.** A read that gets no response, or 429 or any 5xx after `GraphClient`'s own
-  three attempts, does not end the wait; a warning goes to stderr. That includes a
-  `Retry-After` longer than the 60 seconds `GraphClient` waits for (section 4.3): the poll
+- **Failed reads.** A read that gets no complete response, or 429 or any 5xx, once
+  `GraphClient` has made whatever attempts it makes (section 4.3), does not end the wait. A
+  warning goes to stderr with the code, the HTTP status and any `Retry-After`, never Graph's
+  message, which can repeat sent or tenant text; when no status came back, it says why in
+  the tool's own words. That includes a
+  `Retry-After` longer than the 60 seconds `GraphClient` waits for: the poll
   waits the interval or the `Retry-After`, whichever is longer, cut to the deadline. Any
   other failure, including a token that cannot be had, ends the command.
 - **Interval schedule:** 10 s for the first 2 minutes, then 30 s up to 10 minutes, then

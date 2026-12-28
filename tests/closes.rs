@@ -456,6 +456,43 @@ async fn wait_reads_the_case_until_it_is_closed() {
 }
 
 #[tokio::test]
+async fn a_failed_read_of_the_wait_warns_without_graphs_message() {
+    let harness = signed_in().await;
+    let answer = |response: ResponseTemplate, times: u64, priority: u8| {
+        Mock::given(method("GET"))
+            .and(path(case_path()))
+            .respond_with(response)
+            .up_to_n_times(times)
+            .with_priority(priority)
+            .mount(&harness.graph)
+    };
+    // The plan and the recheck read the case; the wait's first read fails
+    // through the client's three attempts; the next finds it closed.
+    let down = json!({"error": {"code": "ServiceUnavailable", "message": "canary-case-name"}});
+    answer(json_response(200, case("active", MARKED)), 2, 1).await;
+    answer(json_response(503, down), 3, 2).await;
+    answer(json_response(200, case("closed", MARKED)), 100, 3).await;
+    mount_holds(&harness, &[]).await;
+    mount_close(&harness, ResponseTemplate::new(204)).await;
+    let run = harness
+        .run(&close(&[
+            "--json",
+            "--yes",
+            "--wait",
+            "--poll-interval",
+            "5s",
+        ]))
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}{}", run.stdout(), run.stderr());
+    assert_eq!(run.json()["results"]["result"]["status"], "closed");
+    let warning = "warning: reading the case failed (ServiceUnavailable, HTTP 503); still waiting";
+    assert!(run.stderr().contains(warning), "{}", run.stderr());
+    for output in [run.stdout(), run.stderr()] {
+        assert!(!output.contains("canary-case-name"), "{output}");
+    }
+}
+
+#[tokio::test]
 async fn the_wait_deadline_gives_the_case_close_shape() {
     let harness = ready(&[case("closing", MARKED)]).await;
     let run = harness

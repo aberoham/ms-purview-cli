@@ -889,7 +889,9 @@ run with `python3`.
   fresh submission, and Ctrl-C through `Env`'s `Interrupt`. A read that
   fails with no response, 429 or 5xx, including a `Retry-After` longer than
   `GraphClient` waits for, does not end the wait; the next read comes
-  after the interval or the `Retry-After`, whichever is longer.
+  after the interval or the `Retry-After`, whichever is longer, and a
+  warning gives the code, HTTP status and any `Retry-After`, or why no
+  complete response came back, never Graph's message.
   `Poller::until_gone` is the release's wait: it ends only on 404
   (`GoneEnd::Gone`), continues on 200 and on those transient failures,
   and ends with any other error; `TimedOut` and `Interrupted` carry
@@ -1334,7 +1336,11 @@ check whether the other repository needs the same fix.
   pasted value could be a secret. They name the flag or variable instead. A
   stored account's own address, and an app registration that has passed the
   GUID check, may be shown; the sign-in notice prints the registration on
-  purpose.
+  purpose. One more exception, decided in #202: the `download` command that
+  `download_command` (`src/commands/action.rs`) prints when an export's
+  content parts are not fetched repeats the `--out` path given, made
+  absolute. The path is the operator's own, and without it the command
+  would download into another directory.
 - Every sink writes through the Redactor: stdout and stderr through `Env`,
   and later trace files and the download manifest. Never write to
   `std::io::stdout()` or `std::io::stderr()`, or use `println!` and

@@ -5,7 +5,7 @@
 //! through `estimate --dry-run`. Every request to the mock Graph is
 //! recorded.
 
-mod support;
+use crate::support;
 
 use serde_json::{json, Value};
 use support::*;

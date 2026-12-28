@@ -3449,6 +3449,7 @@ contrib/
 tests/
   scripts/msg-crosscheck.py  development only: uv script with extract-msg pinned (phase 5)
   generated.rs   ignored: writes the fixtures of msg-crosscheck and the release smoke test
+  suite.rs       the integration tests' one program: lists the files below and the rest
   cli.rs         assert_cmd: offline process contracts only
   flows.rs       in-process flows through cli::execute_with against wiremock origins
   support/       origins, replay loader, zip and .msg generators, canary scanner

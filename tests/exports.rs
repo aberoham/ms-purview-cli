@@ -4,7 +4,7 @@
 //! every part, and the collection check from the `Reports-…zip` part
 //! alone. Every request to the mock Graph and download origin is recorded.
 
-mod support;
+use crate::support;
 
 use std::io::Write;
 use std::net::SocketAddr;

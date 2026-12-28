@@ -2,7 +2,7 @@
 //! a wiremock Graph, an in-memory credential store and a data directory
 //! holding a hand-written `manifest.json` and an estimate zip built here.
 
-mod support;
+use crate::support;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

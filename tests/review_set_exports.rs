@@ -5,7 +5,7 @@
 //! content part), the stopped runs, reconciliation, and the wrapping of
 //! tenant text. Every request is recorded.
 
-mod support;
+use crate::support;
 
 use std::io::Write;
 use std::net::SocketAddr;

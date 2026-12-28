@@ -2,7 +2,7 @@
 //! 401 refresh, body limits, the trace and the verbose log. A fake token
 //! provider stands in for the stored credential.
 
-mod support;
+use crate::support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

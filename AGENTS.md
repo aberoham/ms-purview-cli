@@ -1526,6 +1526,11 @@ cargo test --all-targets
 cargo build --release
 ```
 
+The integration tests are one program, `tests/suite.rs`, so that the tests of
+different files run at the same time. Add a new file to its list (a test
+fails until you do), and run one file with `cargo test --test suite reads::`.
+`fixture_lint`, `generated` and `man_page` stay programs of their own.
+
 The public-data lint alone is `cargo test --test fixture_lint`. For workflow
 changes, also run `actionlint` and `zizmor --offline .github/workflows`. For
 shell changes, run `bash -n` and ShellCheck. For changes to

@@ -5,7 +5,7 @@
 //! request to the mock Graph, identity platform and download origin is
 //! recorded.
 
-mod support;
+use crate::support;
 
 use std::io::Write;
 use std::net::SocketAddr;

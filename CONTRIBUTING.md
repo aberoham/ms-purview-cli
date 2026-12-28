@@ -26,6 +26,8 @@ cargo test --all-targets
 cargo build --release
 ```
 
+While working on one area, `cargo test --test suite reads::` runs the tests of `tests/reads.rs` alone. List a new test file in `tests/suite.rs`.
+
 Also run every check that applies to what you changed:
 
 - **Public-data lint:** `cargo test --test fixture_lint` (always required, including documentation-only changes).

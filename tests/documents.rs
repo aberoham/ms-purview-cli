@@ -5,7 +5,7 @@
 //! export, and `export document` writes one out. Exports are written here
 //! from synthetic entries and rows; nothing touches a network.
 
-mod support;
+use crate::support;
 
 use serde_json::Value;
 use support::msggen::{items_zip, Message, Value as P};

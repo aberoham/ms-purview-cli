@@ -5,7 +5,7 @@
 //! refusal, the read after the requests, and the checks before and after
 //! approval of a source added later. Every request is recorded.
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 

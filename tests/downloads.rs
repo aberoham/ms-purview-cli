@@ -3,7 +3,7 @@
 //! download origins reached through host names that match the production
 //! host rule, an in-memory credential store and a manual clock.
 
-mod support;
+use crate::support;
 
 use std::io::Write;
 use std::net::SocketAddr;

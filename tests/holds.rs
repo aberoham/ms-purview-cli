@@ -3,7 +3,7 @@
 //! id pinning, the effective scope, the source check, `effective`, and
 //! the wrapping of tenant text. Both commands only read.
 
-mod support;
+use crate::support;
 
 use serde_json::{json, Value};
 use support::*;

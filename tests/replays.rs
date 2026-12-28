@@ -4,7 +4,7 @@
 //! of real traces, so these catch what a mock written for one behaviour
 //! leaves out.
 
-mod support;
+use crate::support;
 
 use serde_json::{json, Value};
 use support::replay::Replay;

@@ -1411,7 +1411,10 @@ mod polling {
         assert_eq!(end, PollEnd::TimedOut { last: None });
         let log = String::from_utf8(log).unwrap();
         assert!(
-            log.contains("warning: reading the operation failed (could not reach Microsoft Graph"),
+            log.contains(
+                "warning: reading the operation failed (could not reach Microsoft Graph: the \
+                 connection failed (3 attempts)); still waiting"
+            ),
             "{log}"
         );
     }

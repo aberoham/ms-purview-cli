@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The macOS release archives are built, signed and smoke-tested on the maintainer's own Apple silicon runner, in a clean virtual machine per job, because GitHub's macOS runners were often unavailable. The Intel archive is tested through Rosetta, no longer on an Intel Mac. The jobs fall back to GitHub's Intel image, where the Apple silicon archive is cross-compiled and the release does not wait for its test.
+- While a command waits for an operation, a case or a hold, the warning for a failed read gives the error code, the HTTP status and any `Retry-After`, and no longer Graph's message, which can repeat text sent in the request or held in the tenant. `hold release --wait` already left the message out; its warning now gives the `Retry-After` too. (#201)
 
 ## v0.11.0 - 2026-12-22
 

@@ -554,13 +554,16 @@ async fn the_wait_ends_only_on_404_and_continues_on_429_and_5xx() {
         dry_run_digest(&dry).await
     };
     // The plan, the recheck and the first read of the wait find the
-    // policy; then 429 and 503, each through the client's three attempts;
+    // policy; then a 429 through the client's three attempts, and a 503
+    // whose Retry-After is longer than the client waits, so read once;
     // then 404.
     get_first(&harness, &hold_path(""), json_response(200, policy()), 3, 1).await;
-    let busy = json!({"error": {"code": "TooManyRequests", "message": "x"}});
+    let busy = json!({"error": {"code": "TooManyRequests", "message": "canary-hold-name"}});
     get_first(&harness, &hold_path(""), json_response(429, busy), 3, 2).await;
-    let down = json!({"error": {"code": "ServiceUnavailable", "message": "x"}});
-    get_first(&harness, &hold_path(""), json_response(503, down), 3, 3).await;
+    // A code that is not a plain identifier could hold tenant text too.
+    let down = json!({"error": {"code": "canary hold code", "message": "canary-hold-name"}});
+    let down = json_response(503, down).insert_header("Retry-After", "120");
+    get_first(&harness, &hold_path(""), down, 1, 3).await;
     get_first(
         &harness,
         &hold_path(""),
@@ -587,12 +590,21 @@ async fn the_wait_ends_only_on_404_and_continues_on_429_and_5xx() {
     assert_eq!(result["deleteAccepted"], true);
     let stderr = run.stderr();
     assert_eq!(stderr.matches("still waiting").count(), 2, "{stderr}");
+    for line in [
+        "warning: reading it failed (TooManyRequests, HTTP 429); still waiting",
+        "warning: reading it failed (GraphError, HTTP 503, Graph asked to retry after 120 s); \
+         still waiting",
+    ] {
+        assert!(stderr.contains(line), "{stderr}");
+    }
+    assert!(!stderr.contains("canary"), "{stderr}");
+    assert!(!run.stdout().contains("canary"), "{}", run.stdout());
     assert!(
         stderr.contains("can no longer be read by its id"),
         "{stderr}"
     );
     assert_eq!(writes(&harness).await.len(), 1);
-    assert_eq!(hold_reads(&harness).await, 3 + 3 + 3 + 1);
+    assert_eq!(hold_reads(&harness).await, 3 + 3 + 1 + 1);
 }
 
 #[tokio::test]

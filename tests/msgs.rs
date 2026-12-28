@@ -648,6 +648,7 @@ async fn a_slow_first_item_stops_admission_at_twice_the_jobs() {
                 written.fetch_add(1, Ordering::SeqCst);
             })
         }),
+        ..Default::default()
     };
     let run = harness
         .run_with(&["export", "read", &path, "--jobs", "2"], |env, _| {

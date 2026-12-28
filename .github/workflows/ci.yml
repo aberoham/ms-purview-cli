@@ -84,8 +84,15 @@ jobs:
           - os: windows-latest
             runner: windows-latest
     runs-on: ${{ matrix.runner }}
+    # A faster link than Cargo.toml's release profile, except on a release
+    # tag, which builds as shipped. apple-silicon.yml builds as shipped on
+    # main too. Pull requests and main must have the same values here:
+    # rust-cache puts CARGO_* variables in its key, and a pull request starts
+    # from main's cache.
     env:
       TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/') && 'true' || 'thin' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '16' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -143,7 +150,8 @@ jobs:
         run: cargo test --locked --test generated -- --ignored
         env:
           PURVIEW_FIXTURES_DIR: ${{ runner.temp }}/fixtures
-      - run: cargo build --release --locked
+      # A debug build: this job compares what is read, not speed.
+      - run: cargo build --locked
       # Two generated items have an error (rtfOnly and unsupportedClass), so
       # export read must exit 4, and any other exit code fails the job.
       - name: Read the items with export read
@@ -152,7 +160,7 @@ jobs:
           set -euo pipefail
           dir="${RUNNER_TEMP}/fixtures"
           status=0
-          target/release/purview export read "${dir}/Items.1.001.zip" >"${dir}/read.jsonl" || status=$?
+          target/debug/purview export read "${dir}/Items.1.001.zip" >"${dir}/read.jsonl" || status=$?
           if [[ "$status" -ne 4 ]]; then
             echo "export read exited ${status}, expected 4" >&2
             exit 1

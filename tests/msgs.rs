@@ -2,7 +2,7 @@
 //! `msggen`, and `purview export read` in-process on zips of them. Every
 //! value is synthetic.
 
-mod support;
+use crate::support;
 
 use ms_purview_cli::msg::body::Body;
 use ms_purview_cli::msg::parse_msg;
@@ -823,8 +823,9 @@ async fn a_pst_part_is_refused_before_any_record() {
 
 /// The memory test of `docs/SPEC.md` section 8.7: 20,000 items of about
 /// 300 KB over three items zips are read with a peak resident memory under
-/// 300 MB. Ignored by default; run it with
-/// `cargo test --release --test msgs -- --ignored memory`.
+/// 300 MB. Ignored by default. Run it alone, as it measures the largest
+/// child process of the whole test program:
+/// `cargo test --release --test suite memory_stays_under -- --ignored`.
 #[cfg(unix)]
 #[test]
 #[ignore]

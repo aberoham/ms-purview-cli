@@ -6,10 +6,29 @@ rust-version = "1.100"
 license = "MIT"
 description = "Microsoft Purview eDiscovery (Premium) from the terminal, through Microsoft Graph"
 repository = "https://github.com/aberoham/ms-purview-cli"
+autotests = false
 
 [[bin]]
 name = "purview"
 path = "src/main.rs"
+
+# The integration tests are one program, tests/suite.rs, which lists the
+# files. The others are run by name, in workflows and by hand.
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+[[test]]
+name = "fixture_lint"
+path = "tests/fixture_lint.rs"
+
+[[test]]
+name = "generated"
+path = "tests/generated.rs"
+
+[[test]]
+name = "man_page"
+path = "tests/man_page.rs"
 
 [dependencies]
 async-trait = "0.1"

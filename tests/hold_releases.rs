@@ -6,7 +6,7 @@
 //! the warning about the case's other holds, and the wrapping of tenant
 //! text. Every request is recorded.
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 

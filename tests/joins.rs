@@ -3,7 +3,7 @@
 //! process, on items zips of `msggen` messages and reports written here.
 //! Every value is synthetic.
 
-mod support;
+use crate::support;
 
 use serde_json::Value;
 use support::msggen::{items_zip, Message, Value as P};

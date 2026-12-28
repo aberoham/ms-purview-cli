@@ -1080,8 +1080,8 @@ async fn wrap_untrusted_wraps_the_title_key_and_sender() {
 }
 
 /// The acceptance timing of `docs/SPEC.md` section 11: 200,000 rows in
-/// under 10 seconds. Run with `cargo test --release --test items --
-/// --ignored`.
+/// under 10 seconds. Run it alone, as other tests would slow it:
+/// `cargo test --release --test suite two_hundred_thousand -- --ignored`.
 #[tokio::test]
 #[ignore]
 async fn two_hundred_thousand_rows_in_under_ten_seconds() {

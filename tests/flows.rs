@@ -2,7 +2,7 @@
 //! identity platform, an in-memory credential store and a manual clock.
 //! Nothing here reaches the network or the operating-system keychain.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

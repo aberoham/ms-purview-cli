@@ -3,7 +3,7 @@
 //! identity platform that record every request, an in-memory credential
 //! store and a manual clock.
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 use std::time::Duration;

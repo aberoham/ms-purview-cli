@@ -8,7 +8,7 @@
 //! each test can say exactly what was sent: no POST before approval, one
 //! after it, and none at all when the write is refused before sign-in.
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 use std::time::Duration;

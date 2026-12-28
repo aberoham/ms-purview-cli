@@ -4,7 +4,7 @@
 //! types, the summary's list of unread items, and how attachments of
 //! every kind are written and named. Items come from `support::msggen`; nothing touches a network.
 
-mod support;
+use crate::support;
 
 use ms_purview_cli::msg::body::Body;
 use ms_purview_cli::msg::{attachment as read_attachment, parse_msg, AttachmentError};

@@ -125,6 +125,17 @@ pub struct ReadProbe {
     /// Called once an item's record has been written, before its permit
     /// returns.
     pub written: Option<ItemHook>,
+    /// Stands in for `JSON_MAX_ITEMS`, so that a test can pass the limit
+    /// with a few items.
+    pub json_max_items: Option<usize>,
+}
+
+impl ReadProbe {
+    /// The most records a `--json` document holds without
+    /// `--force-buffer`.
+    pub fn json_limit(&self) -> usize {
+        self.json_max_items.unwrap_or(JSON_MAX_ITEMS)
+    }
 }
 
 impl std::fmt::Debug for ReadProbe {
@@ -135,6 +146,7 @@ impl std::fmt::Debug for ReadProbe {
             .field("read", &self.read.is_some())
             .field("parsing", &self.parsing.is_some())
             .field("written", &self.written.is_some())
+            .field("json_max_items", &self.json_max_items)
             .finish()
     }
 }
@@ -346,8 +358,9 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         || !request.immutable_ids.is_empty()
         || !request.filters.is_empty()
         || request.thread_dedup;
-    if request.json && !request.force_buffer && !selecting && inputs.items > JSON_MAX_ITEMS {
-        return Err(too_many());
+    let json_limit = env.export_read_probe.json_limit();
+    if request.json && !request.force_buffer && !selecting && inputs.items > json_limit {
+        return Err(too_many(json_limit));
     }
     // One marker id for a JSON Lines run, with its notice on stderr once;
     // a `--json` document carries its own marker and notice. The id is made
@@ -404,7 +417,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
             &redactor,
             &quiet,
             jobs,
-            |events, permits| count_copies(request, events, permits),
+            |events, permits| count_copies(request, json_limit, events, permits),
         )?
     } else {
         Copies::default()
@@ -599,6 +612,7 @@ impl Copies {
 /// refuse only after every item had been read twice.
 fn count_copies(
     request: &ReadRequest,
+    json_limit: usize,
     events: Receiver<Event>,
     permits: Sender<()>,
 ) -> Result<Copies> {
@@ -623,15 +637,15 @@ fn count_copies(
                 && record["class"].as_str().is_some_and(is_copilot_class);
             if is_document(&record) {
                 kept += 1;
-                if request.json && !request.force_buffer && kept > JSON_MAX_ITEMS {
-                    return Err(too_many());
+                if request.json && !request.force_buffer && kept > json_limit {
+                    return Err(too_many(json_limit));
                 }
             } else if !copilot {
                 let seen = threads.see(&record);
                 if seen.dropped.is_none() {
                     kept += 1;
-                    if request.json && !request.force_buffer && kept > JSON_MAX_ITEMS {
-                        return Err(too_many());
+                    if request.json && !request.force_buffer && kept > json_limit {
+                        return Err(too_many(json_limit));
                     }
                 }
                 copies.note(&seen);
@@ -650,9 +664,9 @@ fn count_copies(
     }
 }
 
-fn too_many() -> PurviewError {
+fn too_many(limit: usize) -> PurviewError {
     PurviewError::message(format!(
-        "--json holds every record in memory and stops at {JSON_MAX_ITEMS}; use JSON Lines \
+        "--json holds every record in memory and stops at {limit}; use JSON Lines \
          (the default, or --jsonl), or add --force-buffer"
     ))
 }
@@ -914,7 +928,8 @@ fn write_in_order(
         while let Some(record) = waiting.remove(&next) {
             let (mut record, marked) = record?;
             if is_document(&record) {
-                write_document(env, request, (marker, tally, buffered), record, next)?;
+                let sink = (marker, probe, &mut *tally, &mut *buffered);
+                write_document(env, request, sink, record, next)?;
                 if let Some(hook) = &probe.written {
                     hook(next);
                 }
@@ -973,8 +988,8 @@ fn write_in_order(
             if repeat {
                 // Counted above.
             } else if request.json {
-                if !request.force_buffer && buffered.len() == JSON_MAX_ITEMS {
-                    return Err(too_many());
+                if !request.force_buffer && buffered.len() == probe.json_limit() {
+                    return Err(too_many(probe.json_limit()));
                 }
                 buffered.push(record);
             } else if !write_line(env, marker, record)? {
@@ -1289,7 +1304,7 @@ fn is_document(record: &Value) -> bool {
 fn write_document(
     env: &mut Env,
     request: &ReadRequest,
-    (marker, tally, buffered): (Option<&str>, &mut Tally, &mut Vec<Value>),
+    (marker, probe, tally, buffered): (Option<&str>, &ReadProbe, &mut Tally, &mut Vec<Value>),
     mut record: Value,
     next: usize,
 ) -> Result<()> {
@@ -1300,8 +1315,8 @@ fn write_document(
     let part = tally.unread.part(&record);
     let mut unread = Unread::of(&record, next + 1, part);
     if request.json {
-        if !request.force_buffer && buffered.len() == JSON_MAX_ITEMS {
-            return Err(too_many());
+        if !request.force_buffer && buffered.len() == probe.json_limit() {
+            return Err(too_many(probe.json_limit()));
         }
         buffered.push(record);
     } else if !write_line(env, marker, record)? {

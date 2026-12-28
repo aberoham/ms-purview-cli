@@ -934,10 +934,17 @@ async fn headers_come_only_when_asked_for_and_are_wrapped() {
 }
 
 #[tokio::test]
-async fn json_past_10000_items_needs_force_buffer() {
+async fn json_past_the_limit_needs_force_buffer() {
+    // The limit is lowered for speed; `the_json_limit_is_10000` holds the
+    // one the tool ships with.
+    const LIMIT: usize = 20;
+    const PAST: u32 = 21;
+    let limited = |env: &mut ms_purview_cli::env::Env, _: &ms_purview_cli::env::Captured| {
+        env.export_read_probe.json_max_items = Some(LIMIT);
+    };
     let harness = Harness::new().await;
     let note = note("One", "Text").build();
-    let all: Vec<(u32, Vec<u8>)> = (1..=10_001).map(|n| (n, note.clone())).collect();
+    let all: Vec<(u32, Vec<u8>)> = (1..=PAST).map(|n| (n, note.clone())).collect();
     let zip = items(&harness, &all);
     let admitted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let probe = ms_purview_cli::export::read::ReadProbe {
@@ -947,6 +954,7 @@ async fn json_past_10000_items_needs_force_buffer() {
                 admitted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             })
         }),
+        json_max_items: Some(LIMIT),
         ..Default::default()
     };
     let run = harness
@@ -959,28 +967,33 @@ async fn json_past_10000_items_needs_force_buffer() {
     assert_eq!(admitted.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert!(run.stderr().is_empty(), "{}", run.stderr());
     let document: Value = serde_json::from_str(&run.stdout()).unwrap();
-    assert!(document["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("--force-buffer"));
+    let message = document["error"]["message"].as_str().unwrap();
+    assert!(message.contains("stops at 20; use JSON Lines"), "{message}");
+    assert!(message.contains("--force-buffer"), "{message}");
     let run = harness
-        .run(&["--json", "export", "read", &zip, "--force-buffer"])
+        .run_with(
+            &["--json", "export", "read", &zip, "--force-buffer"],
+            limited,
+        )
         .await;
     assert_eq!(run.outcome.exit_code, 0);
     let document: Value = serde_json::from_str(&run.stdout()).unwrap();
-    assert_eq!(document["count"], 10_001);
+    assert_eq!(document["count"], PAST);
     // --thread-dedup may bring the document under the limit, so it is not
-    // refused up front: 10,001 copies of one message are one record.
+    // refused up front: 21 copies of one message are one record.
     let run = harness
-        .run(&["--json", "export", "read", &zip, "--thread-dedup"])
+        .run_with(
+            &["--json", "export", "read", &zip, "--thread-dedup"],
+            limited,
+        )
         .await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     let document: Value = serde_json::from_str(&run.stdout()).unwrap();
     assert_eq!(document["count"], 1);
-    assert_eq!(document["results"][0]["copies"], 10_001);
-    // 10,001 messages that are not copies stay past the limit: refused
+    assert_eq!(document["results"][0]["copies"], PAST);
+    // 21 messages that are not copies stay past the limit: refused
     // while they are counted, with nothing written.
-    let distinct: Vec<(u32, Vec<u8>)> = (1..=10_001)
+    let distinct: Vec<(u32, Vec<u8>)> = (1..=PAST)
         .map(|n| {
             let id = format!("<m{n}@contoso.example>");
             let message = self::note("One", "Text").with(MESSAGE_ID, P::Unicode(id));
@@ -989,7 +1002,10 @@ async fn json_past_10000_items_needs_force_buffer() {
         .collect();
     let distinct = items(&harness, &distinct);
     let run = harness
-        .run(&["--json", "export", "read", &distinct, "--thread-dedup"])
+        .run_with(
+            &["--json", "export", "read", &distinct, "--thread-dedup"],
+            limited,
+        )
         .await;
     assert_eq!(run.outcome.exit_code, 1);
     assert!(run.stderr().is_empty(), "{}", run.stderr());
@@ -999,23 +1015,28 @@ async fn json_past_10000_items_needs_force_buffer() {
         .unwrap()
         .contains("--force-buffer"));
     let run = harness
-        .run(&[
-            "--json",
-            "export",
-            "read",
-            &distinct,
-            "--thread-dedup",
-            "--force-buffer",
-        ])
+        .run_with(
+            &[
+                "--json",
+                "export",
+                "read",
+                &distinct,
+                "--thread-dedup",
+                "--force-buffer",
+            ],
+            limited,
+        )
         .await;
     assert_eq!(run.outcome.exit_code, 0);
     let document: Value = serde_json::from_str(&run.stdout()).unwrap();
-    assert_eq!(document["count"], 10_001);
+    assert_eq!(document["count"], PAST);
     // With a filter the limit is met while reading; the report's warning
     // about a missing column waits for the document, so stderr stays
     // empty when the run fails.
     let header = HEADER.replace(",Conversation type", "");
-    let rows: String = (1..=10_001)
+    // More rows than messages, so that the report is read in several
+    // 64 KiB pieces.
+    let rows: String = (1..=1_000)
         .map(|n| {
             format!(
                 "<m{n}@contoso.example>,IMM{n},IPM.Note,2026-07-01 08:00:00Z,alex@contoso.example,\
@@ -1024,22 +1045,26 @@ async fn json_past_10000_items_needs_force_buffer() {
             )
         })
         .collect();
+    assert!(rows.len() > 64 << 10);
     let report = write(
         &harness,
         "Reports-x.zip",
         items_zip(&[("Items_0_x.csv", format!("{header}\n{rows}").into_bytes())]),
     );
     let run = harness
-        .run(&[
-            "--json",
-            "export",
-            "read",
-            &zip,
-            "--report",
-            &report,
-            "--workload",
-            "exchange",
-        ])
+        .run_with(
+            &[
+                "--json",
+                "export",
+                "read",
+                &zip,
+                "--report",
+                &report,
+                "--workload",
+                "exchange",
+            ],
+            limited,
+        )
         .await;
     assert_eq!(run.outcome.exit_code, 1);
     assert!(run.stderr().is_empty(), "{}", run.stderr());
@@ -1049,21 +1074,31 @@ async fn json_past_10000_items_needs_force_buffer() {
         .unwrap()
         .contains("--force-buffer"));
     let run = harness
-        .run(&[
-            "export",
-            "read",
-            &zip,
-            "--report",
-            &report,
-            "--entry",
-            &entry(1),
-        ])
+        .run_with(
+            &[
+                "export",
+                "read",
+                &zip,
+                "--report",
+                &report,
+                "--entry",
+                &entry(1),
+            ],
+            limited,
+        )
         .await;
     assert!(
         run.stderr().contains("warning: columns missing"),
         "{}",
         run.stderr()
     );
+}
+
+#[test]
+fn the_json_limit_is_10000() {
+    use ms_purview_cli::export::read::{ReadProbe, JSON_MAX_ITEMS};
+    assert_eq!(JSON_MAX_ITEMS, 10_000);
+    assert_eq!(ReadProbe::default().json_limit(), JSON_MAX_ITEMS);
 }
 
 /// A part saved under another name joins by the server's name in the

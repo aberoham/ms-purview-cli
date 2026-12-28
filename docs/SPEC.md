@@ -7035,15 +7035,18 @@ runs are never cancelled.
 - **`test`:** a matrix of Ubuntu, macOS (the Intel build) and Windows, running
   `cargo test --all-targets --locked` and `cargo build --release --locked`, then (from
   v0.5.0) the release smoke test, `.github/scripts/smoke-fixtures.sh`, on that build and
-  the generated fixtures, so that a pull request finds what a tagged release would.
+  the generated fixtures, so that a pull request finds what a tagged release would. The
+  release build uses `lto = "thin"` and 16 codegen units, except on a release tag, which
+  uses the release profile as shipped.
 - **`msg-crosscheck`** (from PR 5.3): Ubuntu, `astral-sh/setup-uv` pinned by SHA and `uv`
   by version; generates the items zip (`cargo test --test generated -- --ignored`), runs
-  `purview export read` on it, which must exit 4, and runs
+  a debug build's `purview export read` on it, which must exit 4, and runs
   `tests/scripts/msg-crosscheck.py` on both with `--strict` and the expected errors,
   which must exit 0.
 
 **`apple-silicon.yml`.** The `test` job's steps on arm64 macOS, on the same events and on
-`v*` tags, without a build cache. It is
+`v*` tags, without a build cache. Its release build is the shipped profile on `main` and
+tags, and the faster one of `ci.yml` on pull requests. It is
 separate from `ci.yml`, and the release does not call it, because GitHub at times assigns no
 arm64 macOS runner and cancels the job (Observed).
 

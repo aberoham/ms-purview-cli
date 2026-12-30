@@ -10,6 +10,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -20,8 +21,36 @@ use super::join::is_document_entry;
 use crate::msg::body::{plain_text, Body};
 use crate::msg::{Bodies, Mailbox, MsgItem, ParseOptions};
 
-/// The largest HTML file read; those observed are far below 1 MiB.
-pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// The largest HTML file read. Pictures in the file can fill most of it: some
+/// observed are above 8 MiB, with under 1 MiB of anything else.
+pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The most of a file that is read beside its pictures.
+const MAX_TEXT: usize = 8 * 1024 * 1024;
+
+/// The start of an image that holds its picture, and the picture. The text of
+/// a page has no `<` as such, so none of it is taken for one.
+static PICTURE: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    regex::bytes::Regex::new(
+        r#"(?i-u)(<img\b[^<>]*?\ssrc\s*=\s*["']data:image/[a-z0-9.+-]{1,40};base64,)[a-z0-9+/=]+"#,
+    )
+    .expect("a valid pattern")
+});
+
+/// Reads a file, as `parse` does. One above `MAX_TEXT` is read without the data
+/// of its pictures, of which a record says only that there are some.
+pub fn read(bytes: Vec<u8>) -> Result<Option<Transcript>, (&'static str, String)> {
+    let kept = match bytes.len() > MAX_TEXT {
+        true => PICTURE.replace_all(&bytes, &b"$1"[..]),
+        false => Cow::Borrowed(&bytes[..]),
+    };
+    if kept.len() > MAX_TEXT {
+        let detail = format!("the file holds more than {MAX_TEXT} bytes beside its pictures");
+        return Err(("entryTooLarge", detail));
+    }
+    let read = crate::panics::caught(|| parse(&kept));
+    read.map_err(|_| ("entryUnreadable", "the file could not be read".to_owned()))
+}
 
 /// Whether an entry can be a transcript: an HTML file that is not a document.
 pub fn is_html_entry(name: &str) -> bool {
@@ -108,7 +137,7 @@ impl Message {
 }
 
 /// Reads a file; `None` when it holds no message of the form known.
-pub fn parse(bytes: &[u8]) -> Option<Transcript> {
+fn parse(bytes: &[u8]) -> Option<Transcript> {
     let (html, _, _) = encoding_rs::UTF_8.decode(bytes);
     // Most HTML files of an export are fragments of messages.
     if !html.contains("message__header") {

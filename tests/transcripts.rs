@@ -288,6 +288,37 @@ async fn a_file_that_its_row_leaves_out_gives_no_error() {
     }
 }
 
+/// Pictures in the file do not count towards what is read of it, and text is
+/// never taken for one.
+#[tokio::test]
+async fn a_file_that_is_large_for_its_pictures_is_read() {
+    let harness = Harness::new().await;
+    let picture = "QUJD".repeat(3 * 1024 * 1024);
+    let shown = format!("Before<img src=\"data:image/png;base64,{picture}\">After");
+    let written = "&lt;img src=\"data:image/png;base64,QUJD\"";
+    let large =
+        page(&(message(ALEX, "8:07 AM", &shown, "") + &message(ALEX, "8:08 AM", written, "")));
+    let long = page(&message(
+        ALEX,
+        "8:07 AM",
+        &"Text ".repeat(2 * 1024 * 1024),
+        "",
+    ));
+    let zip = part(&harness, &[large, long]);
+    let run = harness.run(&["export", "read", &zip]).await;
+    let records = lines(&run);
+    assert_eq!(records.len(), 3);
+    let body = records[0]["body"].as_str().unwrap();
+    assert!(body.contains("Before") && body.contains("After"), "{body}");
+    let body = records[1]["body"].as_str().unwrap();
+    assert!(body.contains("base64,QUJD"), "{body}");
+    assert_eq!(records[2]["error"], "entryTooLarge");
+    assert_eq!(run.outcome.exit_code, 4);
+    let run = harness.run(&["export", "index", &zip]).await;
+    let kinds: Vec<Value> = lines(&run).iter().map(|one| one["kind"].clone()).collect();
+    assert_eq!(kinds, ["transcript", "notUnderstood"]);
+}
+
 /// What is not a transcript, or not all of one, is never passed over.
 #[tokio::test]
 async fn what_is_not_understood_makes_the_run_exit_4() {

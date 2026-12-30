@@ -2406,23 +2406,11 @@ lists,
 reads and
 .Cm export attachment
 writes an attachment of.
-Until a PST export made by this tool has been observed, a
-.Cm pst
-export downloads its
-.Pa Reports-*.zip
-part only, whatever the latest estimate or the
-.Li volume
-settings would allow, and exits 4 with
-.Li ItemsNotDownloaded
-and the
-.Cm download
-command when it lists any other part;
-.Li volume.export_items_per_estimated_item
-is not read.
-Refused with
-.Fl -max-items
-or
-.Fl -max-size .
+Its parts are downloaded within the same limits as with
+.Cm msg ,
+but not with any of the options from
+.Fl -html-transcripts
+on, below.
 .It Fl -include-partially-indexed
 Send
 .Li exportCriteria: searchHits,partiallyIndexed
@@ -2430,16 +2418,20 @@ in place of
 .Li searchHits ;
 the size compared adds the estimate's
 .Li unindexedItemsSize ,
-and an estimate without it fails with
+and an estimate without it, or with a 0 because it did not count these items,
+as the estimates of this tool do not, fails with
 .Li VolumeUnchecked
 unless
 .Fl -allow-large .
+The items are those of every location searched, whatever the query and its
+dates say, unless
+.Fl -advanced-indexing
+is given too.
 The plan shows the criteria, the
 .Li additionalOptions
 and the
 .Li exportLocation ,
-and warns that what partially indexed items add to the report rows is not
-checked.
+and warns of this.
 The default item limit counts the estimate's indexed items only, so it may be
 low;
 .Fl -max-items
@@ -2498,7 +2490,8 @@ Add
 .Li advancedIndexing
 to the
 .Li additionalOptions
-sent.
+sent, which asks Purview to index these items first, so that the query can be
+asked of them.
 Graph may not show it when the export is read back, so the items parts may not
 be downloaded automatically; the plan warns of this.
 Requires
@@ -2513,8 +2506,9 @@ sent: Teams conversations as HTML transcripts, which
 reads.
 .Pp
 This option and the five below go together in any combination.
-What Graph makes of them has not been checked with an export made by this tool,
-so an export with any of them downloads its
+An export with any of them and
+.Fl -format Cm pst
+has not been checked, so it downloads its
 .Pa Reports-*.zip
 part only and exits 4 with
 .Li ItemsNotDownloaded
@@ -2524,11 +2518,11 @@ command when it lists any other part, unless
 .Fl -no-download
 or
 .Fl -no-wait
-is given.
-Each is refused with
+is given;
 .Fl -max-items
-or
-.Fl -max-size .
+and
+.Fl -max-size
+are refused with it.
 An operation that succeeded is checked against what was sent, as under
 .Fl -include-partially-indexed ,
 and the result has
@@ -2849,7 +2843,8 @@ entry, or item of a
 .Pa .pst
 file, to read
 .Pq a larger one gets Li entryTooLarge .
-An HTML file of Teams messages is read to 8 MiB at most.
+An HTML file of Teams messages is read when it is 64 MiB at most, and 8 MiB at
+most without the pictures in it.
 Default:
 .Li 64MiB .
 .It Fl -max-body-chars Ar N

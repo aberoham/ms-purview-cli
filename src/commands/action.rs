@@ -97,7 +97,7 @@ pub fn copilot_warning(query: &str) -> Option<String> {
 }
 
 /// `copilot_warning` for a plan whose run downloads no content part
-/// (`export create --format pst`): Purview still collects the
+/// (`Report::report_only`): Purview still collects the
 /// conversations into the export, and only a later explicit `purview
 /// download` would bring them to this computer.
 pub fn copilot_warning_in(query: &str, report_only: bool) -> Option<String> {
@@ -1371,21 +1371,12 @@ pub struct ItemsGate {
 }
 
 impl ItemsGate {
-    /// The gate of `export create --format pst` until a PST export made by
-    /// the tool is observed (`docs/SPEC.md` section 3.5): the report part
-    /// is downloaded and counted, and every other part is refused before
-    /// any limit is looked at, so that neither the latest estimate nor the
-    /// `volume` settings can open the second fetch.
-    pub fn report_only() -> Self {
-        Self::report_only_because(
-            "--format pst downloads the report part only, until a PST export made by this tool \
-             has been observed to list one report row per exported item",
-        )
-    }
-
-    /// `report_only`'s gate for another reason: an export with one of
-    /// `ExportExtras`, or one whose `additionalOptions` could not be verified
-    /// (`Echo::Unverified` or `Echo::OptionsMismatch`).
+    /// The gate of a PST export with one of `ExportExtras`, or of an export
+    /// whose `additionalOptions` could not be verified (`Echo::Unverified` or
+    /// `Echo::OptionsMismatch`): the report part is downloaded and counted,
+    /// and every other part is refused before any limit is looked at, so that
+    /// neither the latest estimate nor the `volume` settings can open the
+    /// second fetch.
     pub fn report_only_because(why: &str) -> Self {
         Self {
             max_items: None,
@@ -2899,7 +2890,7 @@ mod tests {
 
     #[test]
     fn a_report_only_gate_refuses_every_part_beyond_the_report_before_any_limit() {
-        let gate = ItemsGate::report_only();
+        let gate = ItemsGate::report_only_because("of a test reason");
         // Counts and sizes that any limit would allow change nothing.
         let counted = ExportCount {
             items: Some(1),
@@ -2908,17 +2899,14 @@ mod tests {
             ..Default::default()
         };
         let why = gate.refusal(&counted).unwrap();
-        assert!(
-            why.contains("--format pst downloads the report part only"),
-            "{why}"
-        );
+        assert_eq!(why, "of a test reason");
         // Nothing beyond the report: nothing to refuse.
         assert_eq!(gate.refusal(&ExportCount::default()), None);
         // A limit that would allow the parts does not open them either.
         let limited = ItemsGate {
             max_items: Some(10),
             max_size: None,
-            ..ItemsGate::report_only()
+            ..gate.clone()
         };
         assert_eq!(limited.refusal(&counted), Some(why));
         let line = gate.plan_line();

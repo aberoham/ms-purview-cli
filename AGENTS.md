@@ -62,19 +62,16 @@ PR 8.1 (`hold list` and `hold get`, read-only), PR 8.2 (`hold create` and
 built ahead of the live checks PR 8.0b and 8.0c, which run from that build,
 placed and read back present in field use, while what Graph does after
 placement stays Not checked until they finish; released ahead of them by
-the maintainer's decision of 15 December 2026), PR 8.3 (`hold release`), PR 9.1 (`export create --format`, in
-report-only mode), PR 9.8 (`export create --include-partially-indexed`
-and `--advanced-indexing`, pending its live check), PR 9.15 (the flags of
-`ExportExtras`, pending its live check), PR 10.1 (`review-set list` and `review-set get`,
+the maintainer's decision of 15 December 2026), PR 8.3 (`hold release`), PR 9.1 (`export create --format`), PR 9.8 (`export create --include-partially-indexed`
+and `--advanced-indexing`), PR 9.15 (the flags of
+`ExportExtras`, report-only with `--format pst`), PR 10.1 (`review-set list` and `review-set get`,
 read-only), PR 10.2 (`review-set create` and `review-set add`, with
 its live acceptance check) and PR 10.3 (`review-set export`, not yet run
 against a tenant) are
-built; the live checks PR 8.0b and 8.0c, PR 9.0 (the
-live check of a PST export made by the tool, which with that of PR 9.15
-would lift the report-only rule) and PR 10.4 are not. Reading PST exports, and
-accounting for everything an export holds (`docs/SPEC.md` sections 4.12 and
-4.13, issue #212), are being built, one pull request at a time. Until a pull request
-implements one, the rules in this file describe the tool. When the live
+built, and so are reading PST exports and accounting for everything an
+export holds (`docs/SPEC.md` sections 4.12 and 4.13); the live checks PR 8.0b
+and 8.0c and PR 10.4 are not done. Until a pull request implements one, the
+rules in this file describe the tool. When the live
 checks PR 8.0b and 8.0c pass or change a rule, change this paragraph, the
 write allow list below and `SKILL.md`'s "Holds".
 
@@ -638,12 +635,8 @@ run with `python3`.
   body (`exportFormat` from `--format`, `model::requests::ExportFormat`,
   `msg` by default and then byte for byte as before), the plan's export
   warnings, and every part downloaded, with only the `Reports-` part read.
-  With `--format pst` the export is report-only: the gate is
-  `ItemsGate::report_only`, which refuses every part beyond the report
-  before any limit (`ItemsNotDownloaded`), `volume_use()` is
-  `VolumeUse::ExportSize`, the plan adds `PST_WARNING` and the line
-  `export format: pst`, and `cli` refuses `--max-items` and `--max-size`
-  with it before sign-in; `export_size` puts
+  With `--format pst` the plan adds `PST_WARNING` and the line
+  `export format: pst`; `export_size` puts
   `size` in the result (the estimate's size, the factor, and once every
   items part is downloaded their total and its ratio to the estimate).
   `--include-partially-indexed` (`ReportFlags::partially_indexed`, a
@@ -652,7 +645,9 @@ run with `python3`.
   `searchHits,partiallyIndexed` and, with advanced indexing, appends
   `advancedIndexing` to `additionalOptions`; without them the body is byte
   for byte as before. `unindexed()` makes `latest_estimate` add
-  `unindexedItemsSize` in `plan` and `recheck`, as `review-set add` does;
+  `unindexedItemsSize` in `plan` and `recheck`, as `review-set add` does,
+  and take a 0 as unknown unless the estimate's `statisticsOptions` holds
+  `includeUnindexedStats`, which the tool's `estimate` does not send;
   the plan adds a preflight line with the criteria, options and location,
   `PARTIALLY_INDEXED_WARNING` and, when the default item limit applies,
   `LOW_DEFAULT_WARNING`; and `ActionRun::export_echo`
@@ -681,10 +676,13 @@ run with `python3`.
   export whose criteria include `partiallyIndexed`.
   `model::requests::ExportExtras` holds the six options of PR 9.15, whose
   values `ExportOptions::additional` appends. With any of them the export
-  is report-only as with `--format pst` (`Report::report_only`,
-  `EXTRAS_REPORT_ONLY`), is held to its echo, and is refused with
-  `--max-items` and `--max-size` in `cli`; the plan adds `EXTRAS_WARNING`
-  and, with `--cloud-attachments`, `CLOUD_ATTACHMENTS_WARNING`.
+  is held to its echo, and the plan adds `EXTRAS_WARNING`
+  and, with `--cloud-attachments`, `CLOUD_ATTACHMENTS_WARNING`. With any of them and
+  `--format pst`, not yet observed together, the export is report-only
+  (`Report::report_only`): `ItemsGate::report_only_because` refuses every
+  part beyond the report before any limit (`ItemsNotDownloaded`),
+  `volume_use()` is `VolumeUse::ExportSize`, and `cli` refuses `--max-items`
+  and `--max-size` before sign-in.
   `commands/parse.rs` is `parse locations|failures|coverage|
   summary|items|profile`, local (`coverage` reads several estimates of one
   query through `report::estimate::coverage`, where only a row with the status `Succeeded`, in a run whose collection

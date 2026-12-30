@@ -1038,8 +1038,7 @@ teamsAndYammerConversations,includeReport`
 (Observed) under `--teams-context`. `--no-teams-context` sends `additionalOptions:
 includeReport`, asking for the hits without the messages around them. Graph accepted it,
 and the export's report held about one row per estimated item (Observed, in field use of
-v0.7.1), so the flag is no longer experimental. `msg` is the default, and `pst` is offered
-in report-only mode (PST export, below). `--include-partially-indexed` sends
+v0.7.1), so the flag is no longer experimental. `msg` is the default (PST export, below). `--include-partially-indexed` sends
 `exportCriteria: searchHits,partiallyIndexed`, and `--advanced-indexing` appends
 `advancedIndexing` to `additionalOptions` (partially indexed items, below). There is no `--no-report`: the report part of the package carries the metadata that
 `export index` and `export read` join on.
@@ -1187,10 +1186,9 @@ Settled in PR 4.1:
   whatever operation the `Location` header named. The volume warning is not repeated by the
   check.
 
-PST export (phase 9, issue #60). PR 9.1 built what follows in report-only mode: the flag,
-`ExportFormat`, the plan, `is_content_part`, the readers' refusals and the report-only
-gate. PR 9.0's live check has not been done, so nothing below is Observed for an export
-made by the tool, and the rule that lifts report-only mode is still designed.
+PST export (phase 9, issue #60). PR 9.1 built what follows in report-only mode; the live
+checks of PR 9.0 and PR 9.15 (`docs/api-notes.md`, "PR 9.0 and PR 9.15") lifted that mode, but
+for `--format pst` together with one of the options of section 4.13.
 
 - **Graph (Docs, "ediscoverySearch: exportResult" and "ediscoverySearchExportOperation
   resource type", read 13 December 2026).** `exportFormat` is required and takes `pst`
@@ -1207,8 +1205,8 @@ made by the tool, and the rule that lifts report-only mode is still designed.
   operation, not a request parameter, and is not sent. No `exportStructure` appears on
   either v1.0 page. The documentation's PST examples send `pst` with `htmlTranscripts, splitSource, includeFolderAndPath, condensePaths,
   friendlyName` and with `splitSource` alone; none sends `pst` with
-  `teamsAndYammerConversations,includeReport`, the tool's body. That Graph accepts the
-  tool's body with `pst` is Not checked.
+  `teamsAndYammerConversations,includeReport`, the tool's body, which Graph accepts
+  (Observed, PR 9.0).
 - **What a PST export holds (Observed, one export not made by this tool (Derived: the
   tool asked only for `.msg` then); `export index` below).** A `PSTs.001.<export name>.zip` part holds
   `Exchange/<mailbox>.001.pst` files; the same export's `Items.1.001.<export name>.zip` part
@@ -1228,9 +1226,7 @@ made by the tool, and the rule that lifts report-only mode is still designed.
 - **Plan.** Shows the format. With `pst` it adds: "Mail is delivered as .pst files in PSTs.*
   parts. export index, export read and export attachment do not read PST
   parts; open them in a mail client, or export again with --format msg to read items here."
-  The size check, the Teams context choice and its growth warnings are unchanged. Until PR
-  9.0 lifts the report-only rule below, the plan says the mail parts are not downloaded and
-  gives `purview download` for them, and does not mention `--max-items` or `--max-size`.
+  The size check, the Teams context choice and its growth warnings are unchanged.
 - **Downloads.** `action::is_items_part` becomes `is_content_part`: today's rule exactly (a
   server name starting `Items.` and ending `.zip`, in any ASCII case, so `Items.zip` and
   `Items..zip` stay excluded), or the same rule with `PSTs.` in place of `Items.`. The
@@ -1243,24 +1239,18 @@ made by the tool, and the rule that lifts report-only mode is still designed.
 - **Item limit.** The report part's rows are still counted against the item limit before any
   content part is fetched. In the PST export first observed, each mail item had a row whose
   `Target path` lay inside a `.pst`, so rows still predict items (Derived), though not files:
-  a PST part holds a few `.pst` files, not one file per item. Until PR 9.0 observes a PST
-  export made by the tool, `--format pst` downloads the report part only and exits 4 with
-  `ItemsNotDownloaded`, whose message gives `purview download <case> <op>`, as issue #60
-  proposes; `--max-items` and `--max-size` are refused with `--format pst` until then, so
-  no limit can be mistaken for permission. Refusing the flags is not enough on its own:
-  today the gate falls back to `volume.export_items_per_estimated_item` times the latest
-  estimate's count (`items_gate`, `commands/report.rs`), and an export with no gate keeps
-  every part (`Keep::Every` in `ActionRun::after_send`, `commands/action.rs`). So in
-  report-only mode the export always carries a gate, built by its own constructor
-  (`ItemsGate::report_only`), whose `refusal` gives `ItemsNotDownloaded` whenever a part
-  beyond the report exists, before it looks at any limit; neither the estimate, the
-  `volume` settings nor anything else can open the second fetch. Since that gate sets no
-  item limit from the ratio, `volume_use()` (`commands/report.rs`) returns
-  `VolumeUse::ExportSize` in report-only mode, as it does today with `--max-items`, so an
-  invalid `volume.export_items_per_estimated_item` does not refuse a report-only PST
-  export before its gate; today it returns `VolumeUse::Export` for any downloading export
-  without `--max-items`. PRs 9.0 and 9.15 lift this together, if the rows hold and the options
-  do what they say (decided 29 December 2026; every "until PR 9.0" about this rule means both).
+  a PST part holds a few `.pst` files, not one file per item. The PST exports the tool made
+  had one row for each exported item (Observed, PR 9.0), so the limits of a `.msg` export
+  apply.
+- **Report-only mode.** `--format pst` with one of the options of section 4.13 downloads its
+  report part only, since the two were checked apart and not together (decided 30 December
+  2026). It exits 4 with `ItemsNotDownloaded`, whose message gives `purview download <case>
+  <op>`, and `--max-items` and `--max-size` are refused, so no limit can be mistaken for
+  permission. Such an export always carries a gate (`ItemsGate::report_only_because`), whose
+  `refusal` gives `ItemsNotDownloaded` whenever a part beyond the report exists, before it
+  looks at any limit; neither the estimate, the `volume` settings nor anything else can open
+  the second fetch. `volume_use()` (`commands/report.rs`) returns `VolumeUse::ExportSize`
+  for it, so an invalid `volume.export_items_per_estimated_item` does not refuse it.
 - **Readers.** `export index` and `export read` keep refusing a PST export's parts and report
   with `PstPart` (exit 1, before any record is written; shipped in #119 and #123). Its
   message (`export::index::pst_export`) names `export attachment` beside `export index` and
@@ -1290,8 +1280,8 @@ Settled in PR 9.1:
   before. The `.msg` plan shows its format as it did, in the effects (".msg files") and the
   body's `exportFormat`. A `pst` plan adds the preflight line `export format: pst
   (exportFormat pst)` and the warning above, and its effects say that mail comes as `.pst`
-  files in `PSTs.*` parts and that only the report part is downloaded.
-- `--max-items` or `--max-size` with `--format pst` is refused in `cli` before sign-in,
+  files in `PSTs.*` parts.
+- `--max-items` or `--max-size` in report-only mode is refused in `cli` before sign-in,
   naming the flags only. An unknown `--format` value is Clap's error, without the value.
 - The report-only gate's plan line names `purview download <case> <op>`; the
   `ItemsNotDownloaded` reason after the export names the full command, as for a `.msg`
@@ -1301,8 +1291,8 @@ Settled in PR 9.1:
   it reads an entry. A `manifest.json` beside the zip that cannot be read is a warning on
   stderr, as in `export index`.
 
-Partially indexed items (issue #60, PR 9.8; built, pending its live check). Nothing below
-is Observed for an export made by the tool.
+Partially indexed items (issue #60, PR 9.8; built and checked live: `docs/api-notes.md`, "PR
+9.8").
 
 - **Graph (Docs, "ediscoverySearch: exportResult").** `exportCriteria` takes `searchHits`
   and `partiallyIndexed`, sent together as `searchHits,partiallyIndexed`; `advancedIndexing`
@@ -1323,7 +1313,11 @@ is Observed for an export made by the tool.
   (Docs), scaled by the Teams context factor as before, as `review-set add
   --include-partially-indexed` does (`report::latest_estimate` with `unindexed`). An
   estimate without `unindexedItemsSize` cannot be compared (`VolumeUnchecked`, unless
-  `--allow-large`). The recheck after approval reads the estimate by the same rule, and
+  `--allow-large`). Nor can one that gives 0 and whose `statisticsOptions` does not hold
+  `includeUnindexedStats`: an estimate counts these items only when asked to (Docs), and the
+  tool's `includeQueryStats` alone gives 0 while the export held gigabytes of them (Observed,
+  PR 9.8). `review-set add --include-partially-indexed` follows the same rule. Whether
+  `estimate` should ask for them is open. The recheck after approval reads the estimate by the same rule, and
   another size than the plan's is `SearchChanged`. `result.size.estimatedSize` is that sum,
   and the stderr line after the download calls it the estimate's "indexed and partially
   indexed size".
@@ -1333,8 +1327,9 @@ is Observed for an export made by the tool.
   report-only), the plan warns so and names `--max-items`, which replaces it.
 - **Plan.** A preflight line gives `exportCriteria`, `additionalOptions` and
   `exportLocation` as sent, and says the size compared is `indexedItemsSize` plus
-  `unindexedItemsSize`. A fixed warning says that what partially indexed items add to the
-  report's rows and the items parts, with advanced indexing on or off, is Not checked. The
+  `unindexedItemsSize`. A fixed warning says that these are the items of every location
+  searched, whatever the query says, and what one live check found with advanced indexing on
+  and off. The
   export warning names the indexed item count and the size with partially indexed items.
 - **After the export.** When the operation succeeded, in full or in part, and before any
   file is fetched, it must echo what was sent (`action::ExportEcho`), each value a string
@@ -1375,12 +1370,8 @@ is Observed for an export made by the tool.
   `additionalOptions` holds `unknownFutureValue` or is not a string, else `read` (the criteria, location and options
   are Graph's own, in the record). `download` is the operator's explicit command and checks
   nothing.
-- **Live check (PR 9.8, not done).** On a small named search over a consenting mailbox
-  whose estimate has partially indexed items: whether Graph accepts the body with and
-  without `advancedIndexing`; what the finished operation echoes for `exportCriteria` and
-  `additionalOptions`, without the `Prefer` header; what partially indexed items add to the
-  report's rows and the items parts, with advanced indexing on and off; and whether the
-  default item limit stops the items download. Until then the plan's warning stands.
+- **Live check (PR 9.8, done).** `docs/api-notes.md`, "PR 9.8", has what Graph accepts and
+  echoes, and what these items add with advanced indexing on and off.
 
 #### `purview operation list <case>` (read)
 
@@ -3313,7 +3304,7 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   named by a pattern PR 10.0 records, and never a content part; for other pairs, nothing.
   Those files are downloaded first; content parts only when PR 10.0 has shown the layout
   and a count to compare them with, else exit 4 with `ItemsNotDownloaded` and the
-  `download` command, as `--format pst` is report-only today. `operation get --check` and
+  `download` command. `operation get --check` and
   `manifest.json` follow the same rule as for adds. Whether `export index` and `export
   read` can read a review-set export (its load file, its folder structure, the `.msg`
   items) is PR 10.3's question, from PR 10.0's files.
@@ -4267,7 +4258,7 @@ Every sink (stdout, stderr, trace, manifest) writes through the `Redactor` (sect
    counts the repeats, and the second writes each kept record with its `copies`.
 
 **Peak memory** is about `W × (max-entry-bytes + parsed item)` for the window, plus the CSV
-join map. A transcript, at most 8 MiB of HTML, is split into its messages before they are
+join map. A transcript, at most 64 MiB of HTML, 8 MiB of it beside its pictures, is split into its messages before they are
 admitted, so one file's messages are held beside the window. The join map is roughly 1 KB per report row (Assumption), held for the whole run.
 Every run without `--dedup` also keeps two 32-byte digests for each distinct message it has
 seen, for the summary's count of repeats; with it, section 4.13 says what is kept. Under either flag the first pass holds its own copy of the
@@ -4674,7 +4665,7 @@ A record with no text body read has `nearMatched` `null`: what its text says is 
 `nearMatched` how many of those are `true`; their ratio is what a proximity rule of `N`
 words would keep of the body matches, for these terms and this text.
 
-### 4.12 Reading PST exports (phase 9, issue #212; being built)
+### 4.12 Reading PST exports (phase 9, issue #212; built)
 
 **Status.** The maintainer decided on 29 December 2026 to build this, with the reader of our
 own (section 12.5, question 13), after past exports made in the Purview portal were read with
@@ -4685,8 +4676,8 @@ of any text below in this section that differs:
   stored entry is read in place and a compressed one is `PstUnreadable`, which says why.
   Question 2's temporary file, its `scratch/` directory and its size cap are not built:
   they would write people's mail to disk for a case no export has shown. A stored entry
-  needs no cap, since its window cannot pass the end of the zip. PR 9.0 still records the
-  method of a search's export made by the tool.
+  needs no cap, since its window cannot pass the end of the zip. The search's exports of PR
+  9.0 were stored too.
 - **Copies agree when they are the same message.** Rows of one key in one `.pst` differ in
   `Location ID`, `Immutable ID` and size in every repeat seen, and in some also in the
   received time or `Has attachment` (Observed), so the agreement rule of question 4, which
@@ -5245,7 +5236,7 @@ rows are taken out of the join with it: `Join::left` counts any row of a given p
 taken as unjoined (`src/export/join.rs`), so the skipped part's rows are counted
 separately, as rows of a skipped part, and never make `RowsUnjoined` or exit 4.
 
-### 4.13 Accounting for everything in an export (issue #212; being built)
+### 4.13 Accounting for everything in an export (issue #212; built)
 
 People answer data subject access requests with these exports, so a reader that leaves
 something out without saying so does harm. The rule: **every entry of every part given, and
@@ -5404,8 +5395,8 @@ messages are counted by their containers before any is parsed, so one that does 
 form known still has its `position`, as a record with `error` `transcriptUnreadable` that counts
 under `ItemsFailed`, and `messages` counts it. Text in the file outside every container, other
 than its title, a picture there, or a card that cannot be read, counts the file under
-`ContentNotUnderstood`, and its messages are still written. The HTML, at most 8 MiB of it,
-is read in one pass over its tags (`src/export/transcript.rs`), never run, and nothing it links to is fetched. Fragments and
+`ContentNotUnderstood`, and its messages are still written. The HTML, at most 8 MiB of it
+beside the pictures it holds as `data:` addresses and 64 MiB with them, is read in one pass over its tags (`src/export/transcript.rs`), never run, and nothing it links to is fetched. Fragments and
 pictures are the parts of messages the export split off; whether a transcript in the same
 export repeats them is not known, so they are counted and named by position.
 
@@ -5448,17 +5439,17 @@ be compared. Reading attachments' content costs time, so only `--dedup` does it.
 `--folder-paths`, `--condense-paths`, `--friendly-names` and `--split-by-location`, which add
 `htmlTranscripts`, `cloudAttachments`, `includeFolderAndPath`, `condensePaths`,
 `friendlyName` and `splitSource` to `additionalOptions` (Docs). Without them the body is byte
-for byte as before. What Graph makes of them is Not checked until the live check of PR 9.15; they
-are built before it, an exception to "only as each is observed" (section 3.5), because the check
-needs them. Until it passes, an export with any of them downloads its report part only, through
-the gate of `--format pst`, whatever its format, so `--max-items` and `--max-size` are refused
-with them before sign-in. The plan lists the options asked for as Not checked. Any of them may go
+for byte as before. They were built before their live check, an exception to "only as each is
+observed" (section 3.5), because the check needed them. Graph accepts and echoes all six, and in
+`.msg` exports made with them every item had one report row (`docs/api-notes.md`, "PR 9.0 and PR
+9.15"), so the ordinary limits apply. With `--format pst` too the export downloads its report part
+only (section 3.5). Any of them may go
 with any other: Graph's reference gives no condition between them (Docs). The echo
 check is the one of section 3.5 (`action::ExportEcho`), which knows these values already:
 `additionalOptions` is `verified` as sent, or with its one hidden value read back as
 `unknownFutureValue` or left out; `unverified` when that stands for two or more hidden values
 sent, or all of them are left out; and `mismatch` for anything else. `unverified` and `mismatch`
-keep the report-only gate after the live check passes too.
+download the report part only, whatever the format.
 Linked files are not in Graph's estimate, so with `--cloud-attachments` the plan
 says that the size compared with `max_export_size` leaves them out, and that one user's exports
 came out 1.2 to 2.5 times their estimate (issue #15).
@@ -8042,14 +8033,14 @@ without it was not sent.
 
 **Release:** the next minor version after the PR that completes the phase.
 
-### Phase 9: PST export (PR 9.1 and PR 9.8 built; PR 9.0 not done; the reading PRs being built)
+### Phase 9: PST export (built; PR 9.0 done)
 
 Issue #60. The maintainer approved writing this design, which was written on 13 December
 2026 for review: `export create --format pst`. Section 3.5 (`export create`) and section
-7.5 describe it. PR 9.1 built `--format` in report-only mode, since PR 9.0's live check has
-not been done; sections 3.5 and 7.5 describe it as built.
+7.5 describe it. PR 9.1 built `--format` in report-only mode, which PR 9.0's live check
+lifted.
 
-**PR 9.0: Observation: a PST export made by the tool.**
+**PR 9.0: Observation: a PST export made by the tool (done; `docs/api-notes.md`, "PR 9.0 and PR 9.15").**
 - Scope: live check only, on a small named search in a case created for the check, with a
   test build that sends `exportFormat: pst` and the tool's `additionalOptions`, with and
   without Teams context.
@@ -8084,7 +8075,7 @@ not been done; sections 3.5 and 7.5 describe it as built.
   live counts, which stay in the maintainer's private notes (the rule on
   measurements at the top of this document; `AGENTS.md`).
 
-**PR 9.1: `export create --format` (built, report-only mode).**
+**PR 9.1: `export create --format` (built, in report-only mode until PR 9.0).**
 - Scope: the flag, `ExportFormat`, the plan line, `is_content_part`, the `PstPart` message
   (`pst_export`), `export attachment` opened through `export::index::Parts` with both
   refusals, `--max-items` and `--max-size` refused with `--format pst` until PR 9.0, the manual page and `SKILL.md`. If PR 9.0 has not
@@ -8215,8 +8206,7 @@ pending its live check).**
   limits, with no items request; `--no-download` with options unverified or mismatched,
   exit 4; `sent` in the `--no-wait` and deadline documents; `optionsEcho` from `operation
   get --check`.
-- Live check, not done: the list under "Live check" in section 3.5, recorded in
-  `docs/api-notes.md` as ratios and shapes only.
+- Live check, done: `docs/api-notes.md`, "PR 9.8".
 
 The PRs of section 4.13, each with tests of every state it adds:
 - **PR 9.9: entries by layout.** `kind`, documents and items with friendly names, nested files
@@ -8227,9 +8217,9 @@ The PRs of section 4.13, each with tests of every state it adds:
 - **PR 9.12: Teams transcripts** (built).
 - **PR 9.13: several exports**, `--dedup` and `heldIn` (built).
 - **PR 9.14: the procedure for a data subject access request** in `SKILL.md` (built).
-- **PR 9.15: `export create`'s options** (built, pending its live check), with the plan's Not checked warning. Live
-  check: a small named search exported with them, beside PR 9.0's. `--format pst` stays
-  report-only until both pass.
+- **PR 9.15: `export create`'s options** (built). Live check, done beside PR 9.0's: a small
+  named search exported with them as `.msg`. With `--format pst` they stay report-only until
+  one such export is observed.
 
 ### Phase 10: review sets (designed; PR 10.1 built)
 
@@ -8525,7 +8515,8 @@ that does not depend on whether the claim is true. The table says which:
     (`docs/api-notes.md`, "PR 8.0a and 8.0d"); and the `DELETE`'s answer and the time until
     the policy reads 404 ("PR 8.3: releasing a hold"), its need for `Content-Length` still
     Not checked.
-19. A PST export made by the tool (phase 9, PR 9.0): whether Graph accepts the tool's body
+19. (Settled for the tool's own body: `docs/api-notes.md`, "PR 9.0 and PR 9.15".) A PST
+    export made by the tool (phase 9, PR 9.0): whether Graph accepts the tool's body
     with `pst`, the parts it lists, how many `.pst` files a mailbox's mail fills with the
     tool's body (no `splitSource`), and whether report rows still count exported items.
     One such export not made by this tool is Observed (section 3.5, `export index`). For
@@ -8535,7 +8526,7 @@ that does not depend on whether the claim is true. The table says which:
     `Target path` inside a `.pst`, and whether Teams items and Copilot conversations
     appear inside a `.pst`. A review set's export showed all of these but Copilot
     conversations (`docs/api-notes.md`, "PR 10.0: two exports of a review set").
-20. An export of partially indexed items made by the tool (PR 9.8, built): whether Graph
+20. (Settled: `docs/api-notes.md`, "PR 9.8".) An export of partially indexed items made by the tool (PR 9.8, built): whether Graph
     accepts `exportCriteria: searchHits,partiallyIndexed`, with and without
     `advancedIndexing`; what the operation echoes for `exportCriteria` and
     `additionalOptions` without `Prefer: include-unknown-enum-members`; and what partially
@@ -8665,8 +8656,8 @@ answers.
    export useful to the operator without the tool downloading its mail, or should phase 9
    wait for PR 9.0?
    Settled (maintainer, 14 December 2026): keep the report-only rule, as shipped in v0.9.0,
-   until PR 9.0. The report alone gives counts and locations. Since 29 December 2026 the rule
-   waits for PR 9.15's live check too.
+   until PR 9.0. The report alone gives counts and locations. Both live checks have
+   passed, and the rule is left only for a PST export with the options of PR 9.15.
 10. `PstPart` stays an error (exit 1, before any record is written), as shipped in #119 and #123. A
     comment on #60 asked for exit 4. Keep exit 1?
     Settled (maintainer, 14 December 2026): keep exit 1. Nothing was read, so exit 4, which
@@ -8810,8 +8801,8 @@ settled for PR 10.3, which is built report-only.
   still records `access: read-only` and refuses every write before sign-in, and
   `contrib/create-purview-app.sh` with `READ_ONLY=1` still makes a registration whose Graph
   permission is `eDiscovery.Read.All` alone.
-- Reading PST exports was listed here on 15 December 2026 and is being built since 29
-  December 2026 (issue #212, sections 4.12 and 4.13). It is not a condition of v1.0.
+- Reading PST exports was listed here on 15 December 2026 and is built (issue #212,
+  sections 4.12 and 4.13). It is not a condition of v1.0.
 
 ### 12.8 Scope of v1.0
 

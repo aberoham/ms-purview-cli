@@ -2635,21 +2635,22 @@ ratio to the estimate's size. The report part's Locations file gives \
 collection: complete when every location was searched, incomplete when one \
 failed, and unchecked when the report was not read. Item content is never \
 printed. --format pst asks for mail as .pst files in PSTs.* parts instead, \
-which export index, export read and export attachment read; until a \
-PST export made by this tool has been observed, only its report part is \
-downloaded, the command exits 4 with ItemsNotDownloaded when there are other \
-parts, and --max-items and --max-size are refused with it. \
+which export index, export read and export attachment read. \
 --include-partially-indexed adds the search's partially indexed items \
 (exportCriteria searchHits,partiallyIndexed), and the size compared then \
-adds the estimate's unindexedItemsSize; an estimate without it cannot be \
-compared. The default item limit counts indexed items only, so it may be \
+adds the estimate's unindexedItemsSize. This tool's estimates do not count \
+these items, so without --allow-large the plan is refused with \
+VolumeUnchecked. They are those of every location searched, whatever the \
+query and its dates say; --advanced-indexing asks Purview to index them \
+first, so that the query can be asked of them. The default item limit counts indexed items only, so it may be \
 low then; --max-items replaces it. --advanced-indexing, valid only with \
 --include-partially-indexed, adds advancedIndexing to additionalOptions. \
-What partially indexed items add to the report's rows is not yet checked. \
 --html-transcripts, --cloud-attachments, --folder-paths, --condense-paths, \
 --friendly-names and --split-by-location each add a value to \
-additionalOptions; an export with any of them downloads its report part only, \
-as with --format pst, and refuses --max-items and --max-size. \
+additionalOptions. With --format pst and any of them, only the report part is \
+downloaded, until such an export made by this tool has been observed: the \
+command exits 4 with ItemsNotDownloaded when there are other parts, and \
+--max-items and --max-size are refused. \
 --strict makes incomplete or unchecked exit 4. A stopped export resumes with 'operation get --wait \
 --check', which fetches only the report part and prints its counts; \
 'download' then fetches the items with no limit. The command waits by \
@@ -4226,22 +4227,16 @@ async fn run(
         }) => {
             let collect = commands::report::Collect::Export;
             let extras = args.extras();
-            if extras.any() && (args.max_items.is_some() || args.max_size.is_some()) {
-                return Err(PurviewError::message(
-                    "--max-items and --max-size cannot be used with --html-transcripts, \
-                     --cloud-attachments, --folder-paths, --condense-paths, --friendly-names or \
-                     --split-by-location: an export with any of them downloads its report part \
-                     only, until one made by this tool has been observed; 'purview download' \
-                     fetches the other parts",
-                ));
-            }
             if args.format == FormatArg::Pst
+                && extras.any()
                 && (args.max_items.is_some() || args.max_size.is_some())
             {
                 return Err(PurviewError::message(
-                    "--max-items and --max-size cannot be used with --format pst: a PST export \
-                     downloads its report part only, until a PST export made by this tool has \
-                     been observed; 'purview download' fetches the other parts",
+                    "--max-items and --max-size cannot be used with --format pst and any of \
+                     --html-transcripts, --cloud-attachments, --folder-paths, --condense-paths, \
+                     --friendly-names and --split-by-location: such an export downloads its \
+                     report part only, until one made by this tool has been observed; 'purview \
+                     download' fetches the other parts",
                 ));
             }
             let reason = args

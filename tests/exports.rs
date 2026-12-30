@@ -2068,12 +2068,60 @@ async fn the_body_asks_for_pst_only_with_the_flag() {
 }
 
 #[tokio::test]
-async fn a_pst_export_downloads_the_report_part_only_whatever_the_limits_allow() {
+async fn a_pst_export_downloads_its_parts_within_the_limits() {
+    let mut setup = Setup::new().await;
+    setup.ready_pst(2, 20).await;
+    let run = setup.run(&["--json", "--yes", "--format", "pst"]).await;
+    let shown = format!("{} {}", run.stdout(), run.stderr());
+    assert_eq!(run.outcome.exit_code, 0, "{shown}");
+    assert_eq!(setup.post_body().await["exportFormat"], "pst");
+    assert_eq!(setup.downloaded_keys().await[0], "report");
+    assert!(setup.downloaded_keys().await.len() > 1);
+    let document = run.json();
+    let plan = &document["results"]["plan"];
+    let preflight = plan["preflight"].to_string();
+    assert!(preflight.contains("export format: pst"), "{preflight}");
+    assert!(preflight.contains("at most 20 items"), "{preflight}");
+    let effects = plan["effects"].to_string();
+    assert!(effects.contains(".pst files") && !effects.contains(".msg files"));
+    assert!(effects.contains("then its items parts"), "{effects}");
+    let warnings = plan["warnings"].to_string();
+    assert!(warnings.contains("Mail is delivered as .pst files in PSTs.* parts"));
+    assert!(warnings.contains("the download is large"), "{warnings}");
+    let result = &document["results"]["result"];
+    assert_eq!(result["items"]["itemsDownloaded"], true);
+    assert_eq!(result["collection"], "complete");
+
+    // Above the default limit, unless --max-items allows more.
+    let mut setup = Setup::new().await;
+    setup.ready_pst(2, 21).await;
+    let run = setup.run(&["--json", "--yes", "--format", "pst"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let reason = &run.json()["outcome"]["reasons"][0];
+    assert_eq!(reason["code"], "ItemsNotDownloaded");
+    assert_eq!(setup.downloaded_keys().await, ["report"]);
+    let mut setup = Setup::new().await;
+    setup.ready_pst(2, 21).await;
+    let args = ["--json", "--yes", "--format", "pst", "--max-items", "21"];
+    let run = setup.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+}
+
+#[tokio::test]
+async fn a_pst_export_with_a_further_option_downloads_the_report_part_only() {
     let mut setup = Setup::new().await;
     // An estimate of 2 items and a report of 1 row: ten times the estimate
     // would allow every part.
     setup.ready_pst(2, 1).await;
-    let run = setup.run(&["--json", "--yes", "--format", "pst"]).await;
+    let mut record = setup.succeeded();
+    record["additionalOptions"] =
+        json!("teamsAndYammerConversations,includeReport,includeFolderAndPath");
+    record["exportFormat"] = json!("pst");
+    setup.harness.graph.reset().await;
+    setup.preflight(json!({"value": []}), estimate_of(2)).await;
+    setup.accept().await;
+    setup.get(&operation_path(), record).await;
+    let run = setup.run(&PST_AND_OPTION).await;
     assert_eq!(
         run.outcome.exit_code,
         4,
@@ -2087,7 +2135,7 @@ async fn a_pst_export_downloads_the_report_part_only_whatever_the_limits_allow()
     assert_eq!(reason["code"], "ItemsNotDownloaded");
     let message = reason["message"].as_str().unwrap();
     assert!(
-        message.contains("--format pst downloads the report part only"),
+        message.contains("--format pst with these additionalOptions downloads the report part"),
         "{message}"
     );
     assert!(
@@ -2135,7 +2183,7 @@ async fn a_pst_export_downloads_the_report_part_only_whatever_the_limits_allow()
 }
 
 #[tokio::test]
-async fn a_bad_ratio_in_config_does_not_stop_a_pst_export() {
+async fn a_bad_ratio_in_config_does_not_stop_an_export_that_does_not_use_it() {
     let mut setup = Setup::new().await;
     set_config(
         &setup.harness,
@@ -2143,7 +2191,7 @@ async fn a_bad_ratio_in_config_does_not_stop_a_pst_export() {
         json!({"export_items_per_estimated_item": 0}),
     );
     setup.ready_pst(2, 1).await;
-    let run = setup.run(&["--json", "--yes", "--format", "pst"]).await;
+    let run = setup.run(&PST_AND_OPTION).await;
     assert_eq!(
         run.outcome.exit_code,
         4,
@@ -2159,19 +2207,23 @@ async fn a_bad_ratio_in_config_does_not_stop_a_pst_export() {
 }
 
 #[tokio::test]
-async fn the_limits_are_refused_with_format_pst_before_sign_in() {
+async fn the_limits_are_refused_with_pst_and_a_further_option_before_sign_in() {
     let setup = Setup::new().await;
     setup.ready().await;
-    for (flag, value) in [("--max-items", "5"), ("--max-size", "1GiB")] {
-        let run = setup
-            .run(&["--json", "--dry-run", "--format", "pst", flag, value])
-            .await;
-        assert_eq!(run.outcome.exit_code, 1, "{flag}");
-        let message = run.json()["error"]["message"].to_string();
-        assert!(
-            message.contains("--max-items and --max-size cannot be used with --format pst"),
-            "{message}"
-        );
+    for (option, _) in EXTRAS {
+        for (flag, value) in [("--max-items", "5"), ("--max-size", "2GiB")] {
+            let pst = ["--json", "--dry-run", "--format", "pst"];
+            let run = setup
+                .run(&[&pst[..], &[option, flag, value]].concat())
+                .await;
+            assert_eq!(run.outcome.exit_code, 1, "{option} {flag}");
+            let message = run.json()["error"]["message"].to_string();
+            assert!(
+                message.contains("with --format pst and any of"),
+                "{message}"
+            );
+            assert!(message.contains(option), "{message}");
+        }
     }
     // Refused before any Graph read.
     assert!(setup
@@ -2181,11 +2233,25 @@ async fn the_limits_are_refused_with_format_pst_before_sign_in() {
         .await
         .unwrap()
         .is_empty());
-    // The same flags with --format msg are accepted, as before.
-    let run = setup
-        .run(&["--json", "--dry-run", "--format", "msg", "--max-items", "5"])
-        .await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    // Either alone takes them.
+    for alone in [
+        &["--format", "msg"][..],
+        &["--format", "pst"],
+        &["--folder-paths"],
+    ] {
+        let limits = [
+            "--json",
+            "--dry-run",
+            "--max-items",
+            "5",
+            "--max-size",
+            "2GiB",
+        ];
+        let run = setup.run(&[&limits[..], alone].concat()).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+        let preflight = run.json()["results"]["plan"]["preflight"].to_string();
+        assert!(preflight.contains("at most 5 items"), "{preflight}");
+    }
     assert!(setup.posts().await.is_empty());
 }
 
@@ -2217,7 +2283,7 @@ async fn a_pst_plan_words_each_download_for_what_the_run_does() {
     // A run that downloads nothing warns only about a later download.
     for other in ["--no-download", "--no-wait"] {
         let run = setup
-            .run(&["--json", "--dry-run", "--format", "pst", other])
+            .run(&[&PST_AND_OPTION[..], &["--dry-run", other]].concat())
             .await;
         assert_eq!(run.outcome.exit_code, 0, "{other} {}", run.stdout());
         let shown = warnings(&run);
@@ -2230,7 +2296,9 @@ async fn a_pst_plan_words_each_download_for_what_the_run_does() {
     }
     // Copilot conversations: Purview collects them; only an explicit
     // download brings them.
-    let run = setup.run(&["--json", "--dry-run", "--format", "pst"]).await;
+    let run = setup
+        .run(&[&PST_AND_OPTION[..], &["--dry-run"]].concat())
+        .await;
     let shown = warnings(&run);
     assert!(
         shown.contains("Purview collects them into the export, and a later explicit 'purview download' brings them"),
@@ -2409,8 +2477,7 @@ impl Setup {
     }
 }
 
-const PARTIAL_WARNING: &str = "What they add to the report's rows and the items parts, with \
-                               advanced indexing on or off, is Not checked.";
+const PARTIAL_WARNING: &str = "those of every location searched, whatever the query";
 const LOW_DEFAULT: &str = "which does not count partially indexed items, so it may be low";
 
 #[tokio::test]
@@ -2479,7 +2546,7 @@ async fn partially_indexed_items_change_only_the_criteria_and_the_plan_shows_the
         &["--max-items", "500"][..],
         &["--no-download"][..],
         &["--no-wait"][..],
-        &["--format", "pst"][..],
+        &["--format", "pst", "--folder-paths"][..],
     ] {
         let mut argv = vec!["--json", "--dry-run", "--include-partially-indexed"];
         argv.extend_from_slice(others);
@@ -2581,6 +2648,40 @@ async fn the_size_compared_adds_the_unindexed_size_only_with_the_flag() {
     let run = setup.run(&["--json", "--yes", "--no-wait"]).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert_eq!(setup.posts().await.len(), 1);
+}
+
+/// An estimate that did not ask for partially indexed items says 0 for them.
+#[tokio::test]
+async fn an_unindexed_size_of_zero_counts_only_when_the_estimate_asked_for_it() {
+    let args = [
+        "--json",
+        "--yes",
+        "--no-wait",
+        "--include-partially-indexed",
+    ];
+    for (options, code) in [
+        (json!("includeQueryStats"), 1),
+        (Value::Null, 1),
+        (json!(7), 1),
+        (json!("includeQueryStats, includeUnindexedStats"), 0),
+    ] {
+        let setup = Setup::new().await;
+        let mut latest = estimate_with(GIB, Some(0));
+        latest["statisticsOptions"] = options.clone();
+        setup.preflight(json!({"value": []}), latest).await;
+        setup.accept().await;
+        let run = setup.run(&args).await;
+        assert_eq!(run.outcome.exit_code, code, "{options} {}", run.stdout());
+        if code == 1 {
+            assert_eq!(run.json()["error"]["code"], "VolumeUnchecked");
+            let message = run.json()["error"]["message"].to_string();
+            assert!(message.contains("did not count partially"), "{message}");
+            assert!(message.contains("--allow-large"), "{message}");
+        }
+        // Without the flag, nothing about them matters.
+        let run = setup.run(&["--json", "--dry-run"]).await;
+        assert_eq!(run.outcome.exit_code, 0, "{options} {}", run.stdout());
+    }
 }
 
 #[tokio::test]
@@ -3051,6 +3152,9 @@ async fn operation_get_shows_the_options_echo_in_its_human_view() {
     assert!(!run.stdout().contains("Options echo"), "{}", run.stdout());
 }
 
+/// A PST export with one of `EXTRAS`, which downloads its report part only.
+const PST_AND_OPTION: [&str; 5] = ["--json", "--yes", "--format", "pst", "--folder-paths"];
+
 const EXTRAS: [(&str, &str); 6] = [
     ("--html-transcripts", "htmlTranscripts"),
     ("--cloud-attachments", "cloudAttachments"),
@@ -3061,7 +3165,7 @@ const EXTRAS: [(&str, &str); 6] = [
 ];
 
 #[tokio::test]
-async fn each_further_option_is_sent_and_downloads_the_report_part_only() {
+async fn each_further_option_is_sent_and_its_items_are_downloaded() {
     let every: Vec<&str> = EXTRAS.iter().map(|(flag, _)| *flag).collect();
     let values: Vec<&str> = EXTRAS.iter().map(|(_, value)| *value).collect();
     let runs = EXTRAS
@@ -3077,24 +3181,23 @@ async fn each_further_option_is_sent_and_downloads_the_report_part_only() {
         let mut argv = vec!["--json", "--yes"];
         argv.extend(&flags);
         let run = setup.run(&argv).await;
-        assert_eq!(run.outcome.exit_code, 4, "{flags:?} {}", run.stdout());
+        assert_eq!(run.outcome.exit_code, 0, "{flags:?} {}", run.stdout());
         let body = setup.post_body().await;
         assert_eq!(body["additionalOptions"], sent, "{flags:?}");
         assert_eq!(body["exportCriteria"], "searchHits");
         assert_eq!(body["exportFormat"], "msg");
-        assert_eq!(setup.downloaded_keys().await, ["report"], "{flags:?}");
+        assert_eq!(
+            setup.downloaded_keys().await,
+            ["report", "items1"],
+            "{flags:?}"
+        );
         let document = run.json();
-        let reason = &document["outcome"]["reasons"][0];
-        assert_eq!(reason["code"], "ItemsNotDownloaded", "{document}");
-        let message = reason["message"].as_str().unwrap();
-        assert!(message.contains("until one made by this tool"), "{message}");
-        assert!(!message.contains("--format pst"), "{message}");
         assert_eq!(document["results"]["result"]["optionsEcho"], "verified");
         let plan = &document["results"]["plan"];
         let warnings = plan["warnings"].to_string();
         let asked = format!("asks for {}", values.replace(',', ", "));
         assert!(warnings.contains(&asked), "{warnings}");
-        assert!(warnings.contains("Not checked"), "{warnings}");
+        assert!(warnings.contains("optionsEcho"), "{warnings}");
         assert_eq!(
             warnings.contains("messages link to are not in the estimate"),
             flags.contains(&"--cloud-attachments"),
@@ -3126,7 +3229,7 @@ async fn a_further_option_must_be_echoed() {
         (
             "--cloud-attachments",
             "teamsAndYammerConversations,cloudAttachments,unknownFutureValue",
-            4,
+            0,
             "verified",
         ),
     ];
@@ -3139,7 +3242,8 @@ async fn a_further_option_must_be_echoed() {
         assert_eq!(run.outcome.exit_code, code, "{flag} {}", run.stdout());
         let result = &run.json()["results"]["result"];
         assert_eq!(result["optionsEcho"], echo, "{flag} {echoed}");
-        assert_eq!(setup.downloaded_keys().await, ["report"]);
+        let items = usize::from(echo == "verified");
+        assert_eq!(setup.downloaded_keys().await.len(), 1 + items);
     }
     let setup = Setup::new().await;
     setup
@@ -3152,34 +3256,18 @@ async fn a_further_option_must_be_echoed() {
 }
 
 #[tokio::test]
-async fn a_further_option_takes_no_item_limit() {
+async fn a_plan_with_a_further_option_says_what_is_downloaded() {
     let setup = Setup::new().await;
     setup.ready().await;
-    for (flag, _) in EXTRAS {
-        for limit in [["--max-items", "5"], ["--max-size", "2GiB"]] {
-            let run = setup
-                .run(&["--json", "--dry-run", flag, limit[0], limit[1]])
-                .await;
-            assert_eq!(run.outcome.exit_code, 1, "{flag} {}", run.stdout());
-            let error = run.json()["error"].to_string();
-            assert!(error.contains(flag), "{error}");
-        }
-    }
-    let requests = setup.harness.graph.received_requests().await.unwrap();
-    assert!(requests.is_empty());
     // A .msg plan names no PST part, and promises no download it will not make.
     for others in [&[][..], &["--no-download"], &["--no-wait"]] {
         let argv = [&["--json", "--dry-run", "--folder-paths"], others].concat();
         let run = setup.run(&argv).await;
         let plan = &run.json()["results"]["plan"];
         assert!(!plan.to_string().contains("PSTs"), "{plan}");
-        assert!(
-            !plan["warnings"].to_string().contains("only the report"),
-            "{plan}"
-        );
+        assert!(!plan.to_string().contains("report part only"), "{plan}");
         assert_eq!(
-            plan.to_string()
-                .contains("Downloads the export's report part only"),
+            plan.to_string().contains("then its items parts"),
             others.is_empty(),
             "{plan}"
         );

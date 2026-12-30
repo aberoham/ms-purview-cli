@@ -31,7 +31,7 @@ use crate::model::requests::{
     PartiallyIndexed, ResponsiveLocations, SearchHits, TeamsConversations,
 };
 use crate::model::valid::{CaseKey, SearchKey, SearchRef};
-use crate::model::wire::{Action, OperationRecord, OperationStatus, Source};
+use crate::model::wire::{option_set, Action, OperationRecord, OperationStatus, Source};
 use crate::naming::{Naming, Values};
 use crate::poll::Timing;
 use crate::report::estimate::Collection;
@@ -61,18 +61,20 @@ const PST_WARNING: &str = "Mail is delivered as .pst files in PSTs.* parts. expo
 /// (`docs/SPEC.md` section 3.5).
 const PARTIALLY_INDEXED_WARNING: &str =
     "The export includes the search's partially indexed items (exportCriteria \
-     searchHits,partiallyIndexed). What they add to the report's rows and the items parts, with \
-     advanced indexing on or off, is Not checked.";
-/// The plan's warning under `--advanced-indexing`: Graph returns
-/// `advancedIndexing` and `includeReport` on a read only with `Prefer:
-/// include-unknown-enum-members` (Docs), which the tool does not send, so
-/// the two may read back as one `unknownFutureValue` that cannot show
-/// whether advanced indexing ran.
+     searchHits,partiallyIndexed): those of every location searched, whatever the query and its \
+     dates say. In one live check they added about one item for every four found, none within the \
+     query's dates, and made the export about seven times its estimate. With --advanced-indexing \
+     the same export held only what the query found.";
+/// The plan's warning under `--advanced-indexing`: Graph is documented to
+/// return `advancedIndexing` and `includeReport` on a read only with `Prefer:
+/// include-unknown-enum-members`, which the tool does not send. It returned
+/// both without it (Observed, PR 9.8), but if it did not, the two would read
+/// as one `unknownFutureValue` that cannot show whether advanced indexing ran.
 const ADVANCED_INDEXING_WARNING: &str =
     "Graph may not show advancedIndexing when the export is read back (Docs: it needs a Prefer \
-     header this tool does not send). If it does not, the export's options are unverified, and \
-     a command that waits for the export does not download its items parts: it exits 4 and names \
-     the 'purview download' command for them.";
+     header this tool does not send; in one live check it was shown). If it does not, the \
+     export's options are unverified, and a command that waits for the export does not download \
+     its items parts: it exits 4 and names the 'purview download' command for them.";
 /// The plan's warning when the default item limit applies to an export of
 /// partially indexed items (Derived: the limit is set from the estimate's
 /// `indexedItemCount`, which does not count them).
@@ -82,19 +84,18 @@ const LOW_DEFAULT_WARNING: &str =
      --max-items replaces it.";
 /// The plan's warning for the options of `ExportExtras`.
 const EXTRAS_WARNING: &str =
-    "What Graph makes of these options is Not checked, so this command never downloads more than \
-     the export's report part. Of all the options sent, Graph may show only some when the export \
-     is read back (Docs), and once the export has succeeded, optionsEcho in the result of a run \
-     that waits for it says whether they could be confirmed.";
+    "Graph is documented to show only some options when an export is read back. Once the export \
+     has succeeded, optionsEcho in the result of a run that waits for it says whether they could \
+     be confirmed; if not, the parts beyond the report stay in Purview.";
 /// The plan's warning under `--cloud-attachments`: linked files are not in
 /// Graph's estimate (Observed, issue #15).
 const CLOUD_ATTACHMENTS_WARNING: &str =
     "The files that messages link to are not in the estimate, so the size compared with \
      volume.max_export_size leaves them out: one user's exports came out 1.2 to 2.5 times their estimate.";
-/// Why an export with one of `ExportExtras` downloads its report part only.
-const EXTRAS_REPORT_ONLY: &str =
-    "an export with these additionalOptions downloads the report part only, until one made by \
-     this tool has been observed";
+/// Why a PST export with one of `ExportExtras` downloads its report part only.
+const REPORT_ONLY: &str =
+    "--format pst with these additionalOptions downloads the report part only, until such an \
+     export made by this tool has been observed";
 /// The rows per estimated item seen in item reports with Teams context on
 /// (`docs/SPEC.md` section 6.6; Observed, one tenant).
 const ROWS_PER_ITEM: (u64, u64) = (10, 37);
@@ -339,11 +340,11 @@ impl Report {
     }
 
     /// Whether only the export's report part may be downloaded: `export
-    /// create --format pst`, or with one of `ExportExtras`, until such an
-    /// export made by the tool is observed (`docs/SPEC.md` sections 3.5 and
-    /// 4.13).
+    /// create --format pst` with one of `ExportExtras`, until such an
+    /// export made by the tool is observed. Each was observed without the
+    /// other (`docs/SPEC.md` sections 3.5 and 4.13).
     fn report_only(&self) -> bool {
-        self.is_pst() || self.has_extras()
+        self.is_pst() && self.has_extras()
     }
 
     /// The size factor for this run's export settings and `query`.
@@ -421,7 +422,8 @@ impl Basis {
 /// Graph, such as a sign-in that cannot be refreshed, is the command's.
 /// With `unindexed` (`review-set add --include-partially-indexed`) the size
 /// is `indexedItemsSize` plus `unindexedItemsSize`, both properties of an
-/// estimate (Docs), and a missing one leaves no size to compare.
+/// estimate (Docs), and a missing one, or a 0 from an estimate that did not
+/// count them, leaves no size to compare.
 pub(crate) async fn latest_estimate(
     graph: &GraphClient,
     case: CaseId,
@@ -534,6 +536,18 @@ pub(crate) async fn latest_estimate(
             "its latest estimate has no indexedItemsSize".into(),
         ));
     };
+    // An estimate counts them only when asked to (Docs); one that was not
+    // gives 0 (Observed), as the estimates of this tool do.
+    let asked = option_set(record.raw.get("statisticsOptions"))
+        .is_some_and(|options| options.contains("includeUnindexedStats"));
+    if unindexed && !asked && detail.unindexed_items_size == Some(0) {
+        return Ok(unknown(
+            Some(operation),
+            "its latest estimate did not count partially indexed items, as this tool's estimates \
+             do not, so its unindexedItemsSize of 0 is not their size"
+                .into(),
+        ));
+    }
     let size =
         if unindexed {
             match detail
@@ -1308,14 +1322,10 @@ impl WriteCommand for Report {
             warnings.push(ADVANCED_INDEXING_WARNING.into());
         }
         warnings.push(EXPIRY_WARNING.into());
-        let (report_only, is_pst) = (self.report_only(), self.is_pst());
+        let report_only = self.report_only();
         self.gate = (collect == Collect::Export && self.downloads()).then(|| {
             if report_only {
-                return if is_pst {
-                    ItemsGate::report_only()
-                } else {
-                    ItemsGate::report_only_because(EXTRAS_REPORT_ONLY)
-                };
+                return ItemsGate::report_only_because(REPORT_ONLY);
             }
             items_gate(
                 &basis,
@@ -1383,7 +1393,7 @@ impl WriteCommand for Report {
                  hold."
                     .into(),
             ],
-            Collect::Export if self.report_only() => {
+            Collect::Export => {
                 let mut effects = vec![format!(
                     "Runs search {} over {}, and adds an export operation to case {case} that \
                      collects a copy of every item found, with its message body and \
@@ -1399,27 +1409,14 @@ impl WriteCommand for Report {
                         ", as .msg files (documents in their own format)"
                     }
                 )];
-                if self.downloads() {
+                if self.downloads() && self.report_only() {
                     effects.push(
                         "Downloads the export's report part only, into the directory the result \
                          names; its other parts stay in Purview until 'purview \
                          download' fetches them."
                             .into(),
                     );
-                }
-                effects.push("Changes no mailbox and places no hold.".into());
-                effects
-            }
-            Collect::Export => {
-                let mut effects = vec![format!(
-                    "Runs search {} over {}, and adds an export operation to case {case} that \
-                     collects a copy of every item found, with its message body and \
-                     attachments, as .msg files (documents in their own format), and the item \
-                     report beside them.",
-                    search.id,
-                    checked.scope_text()
-                )];
-                if self.downloads() {
+                } else if self.downloads() {
                     effects.push(
                         "Downloads the export's report part, then its items parts if the \
                          item limit in preflight allows, into the directory the result names: \

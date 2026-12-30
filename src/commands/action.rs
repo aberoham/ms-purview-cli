@@ -15,6 +15,7 @@ use super::{case_id_quietly, matched_line, resolve_search_quietly, Produced};
 use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, WriteResponse};
 use crate::kql::{enforce, GuardConfig, Override};
+use crate::model::requests::ExportFormat;
 use crate::model::valid::{CaseKey, SearchKey, SearchRef};
 use crate::model::wire::{Action, OperationDetail, OperationRecord, OperationStatus, Source};
 use crate::output::sanitize;
@@ -667,15 +668,28 @@ pub async fn active_operations(
     actions: &[&str],
     log: &mut (dyn Write + Send),
 ) -> Result<Vec<Active>> {
+    let (active, _) = list_operations(graph, case, actions, log).await?;
+    Ok(active)
+}
+
+/// `active_operations`, and the ids of every operation listed.
+pub async fn list_operations(
+    graph: &GraphClient,
+    case: CaseId,
+    actions: &[&str],
+    log: &mut (dyn Write + Send),
+) -> Result<(Vec<Active>, Vec<String>)> {
     let items = graph
         .list(&ReadRoute::Operations(case), &Query::new(), log)
         .await?
         .complete()
         .map_err(|error| error.context("listing the case's operations"))?;
-    Ok(active_among(items, actions)
+    let listed = listed_ids(&items);
+    let active = active_among(items, actions)
         .into_iter()
         .map(|(active, _)| active)
-        .collect())
+        .collect();
+    Ok((active, listed))
 }
 
 /// The ids of an operation list's entries, as Graph gave them.
@@ -1142,6 +1156,8 @@ pub struct ActionRun {
     /// approval, when the command listed them: an operation that existed
     /// before the request was sent is never the one the request started.
     pub existed: Vec<String>,
+    /// The `exportFormat` an export sent, which its operation must have.
+    pub export_format: Option<ExportFormat>,
     /// The options an export of partially indexed items sent, which its
     /// operation must echo; `None` for every other run.
     pub export_echo: Option<ExportEcho>,
@@ -2020,6 +2036,17 @@ impl ActionRun {
                  is not {}; nothing was downloaded. {hint}",
                 self.noun
             )));
+        }
+        // Another format is another export, whose parts the plan did not show.
+        if let Some(format) = self.export_format {
+            let given = record.raw.get("exportFormat").unwrap_or(&Value::Null);
+            if !given.is_null() && *given != json!(format) {
+                return Err(PurviewError::UnexpectedLocation(format!(
+                    "operation {operation} of case {case}, which the {label}'s Location header \
+                     named, does not have the exportFormat sent, so it may not be the export \
+                     asked for; nothing was downloaded. {hint}"
+                )));
+            }
         }
         // An export with an ExportEcho must echo the options sent:
         // otherwise its report may not hold what the plan asked for. An

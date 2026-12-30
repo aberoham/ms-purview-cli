@@ -940,6 +940,7 @@ impl WriteCommand for ReviewSetExport {
             add: None,
             set_export: Some(check.clone()),
             existed: self.existed.clone(),
+            export_format: None,
             export_echo: None,
             list_hint: "",
             no_wait: self.flags.no_wait,

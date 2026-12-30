@@ -542,9 +542,9 @@ unchanged. With the flag the size limit compares the latest estimate's
 after approval, and an estimate without `unindexedItemsSize` refuses with
 `VolumeUnchecked` unless `--allow-large`. So does an estimate that gives 0
 without having been asked to count these items, as the tool's own estimates
-do. Without `--advanced-indexing` these are the items of every location
-searched, whatever the query and its dates say (Observed), and the plan says
-so. The default item limit counts indexed items only, so the plan warns that
+do. These items need not match the query or its dates, and the plan says
+so: in a live check without `--advanced-indexing` the export held many from
+outside the query's dates (Observed). The default item limit counts indexed items only, so the plan warns that
 it may be low and names `--max-items`. After an export that succeeded, in full or in part, and
 before any file is fetched, the operation must echo the criteria and location
 sent, compared as sets that keep every member; otherwise the command exits 1

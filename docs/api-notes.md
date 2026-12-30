@@ -1498,7 +1498,8 @@ times with the tool: twice with `--format pst` (with and without Teams context),
   `complete`.
 - Read back without the `Prefer` header, `additionalOptions` gave every value sent, in
   another order: `includeReport` and the values from `htmlTranscripts` on by name, none as
-  `unknownFutureValue`. So `optionsEcho` was `verified` for each.
+  `unknownFutureValue`. So `optionsEcho` was `verified` for each export with a further
+  option; the tool does not check it for the others.
 
 **Rows and parts**
 - Each part was a `Reports-` file, an `Items.1.001.<export>.zip`, or a `PSTs.001.<export>.zip`

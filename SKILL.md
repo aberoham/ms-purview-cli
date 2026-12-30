@@ -527,12 +527,11 @@ text repeats what `export read` gave, but say that they were not read.
 indexed items too: items Purview could not fully index. Add `--advanced-indexing`, which needs it, to ask Purview to
 index them further first.
 
-Without `--advanced-indexing` the export holds every partially indexed item
-of the locations searched, whatever the query and its dates say. In a field
-check that was about one item for every four found, none within the query's
-dates, and an export seven times its estimate. With it, the same export held
-only what the query found. So use both flags unless the requester wants every
-such item, and tell the requester which was used.
+These items need not match the query or its dates. In one field check
+without `--advanced-indexing` they came to about one item for every four
+found, none within the query's dates, and an export seven times its estimate.
+With it, the same export held only what the query found. So use both flags
+unless the requester wants the others too, and say which you used.
 
 This tool's estimates do not count partially indexed items, and say 0 for
 them. Their size is therefore not known before the export, and the plan is
@@ -559,8 +558,9 @@ files, which `export read` reads), `--cloud-attachments` (the files that
 messages link to), `--folder-paths`, `--condense-paths`, `--friendly-names`
 and `--split-by-location`, in any combination. In a
 field check of all six together, and of `--cloud-attachments` alone, every
-report row had its file and `export read` gave as many Teams messages from
-the transcripts as from `.msg` files. With `--format pst` and any of them,
+exported file had its report row, and `export read` gave as many Teams messages from
+the transcripts as from `.msg` files. Some linked files were not exported
+(`Failed to download item`), which `export index` lists as `notExported`. With `--format pst` and any of them,
 which has not been checked, only the report part is downloaded, the command
 exits 4 with `ItemsNotDownloaded` when there are other parts, and
 `--max-items` and `--max-size` are refused: show the requester the report's

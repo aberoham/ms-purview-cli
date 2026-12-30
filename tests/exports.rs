@@ -2477,7 +2477,7 @@ impl Setup {
     }
 }
 
-const PARTIAL_WARNING: &str = "those of every location searched, whatever the query";
+const PARTIAL_WARNING: &str = "need not match the query or its dates";
 const LOW_DEFAULT: &str = "which does not count partially indexed items, so it may be low";
 
 #[tokio::test]
@@ -2648,6 +2648,75 @@ async fn the_size_compared_adds_the_unindexed_size_only_with_the_flag() {
     let run = setup.run(&["--json", "--yes", "--no-wait"]).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
     assert_eq!(setup.posts().await.len(), 1);
+}
+
+/// The operation Graph names must be new, and have the format sent.
+#[tokio::test]
+async fn an_export_of_another_format_or_one_that_existed_is_not_downloaded() {
+    let setup = Setup::new().await;
+    setup
+        .preflight(json!({"value": []}), estimate(json!(GIB)))
+        .await;
+    setup.accept().await;
+    let mut record = setup.succeeded();
+    record["exportFormat"] = json!("pst");
+    setup.get(&operation_path(), record).await;
+    let run = setup.run(&["--json", "--yes"]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "UnexpectedLocation");
+    assert!(run.stdout().contains("exportFormat"), "{}", run.stdout());
+    assert!(setup.downloads().await.is_empty());
+
+    for flags in [&[][..], &["--allow-concurrent"]] {
+        let setup = Setup::new().await;
+        let old = json!({"id": OP, "action": "exportResult", "status": "succeeded"});
+        setup
+            .preflight(json!({"value": [old]}), estimate(json!(GIB)))
+            .await;
+        setup.accept().await;
+        setup.get(&operation_path(), setup.succeeded()).await;
+        let run = setup.run(&[&["--json", "--yes"], flags].concat()).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        assert_eq!(run.json()["error"]["code"], "UnexpectedLocation");
+        assert!(run.stdout().contains("already listed"), "{}", run.stdout());
+        assert!(setup.downloads().await.is_empty());
+    }
+}
+
+/// The rest of such an estimate still counts: its item limit, and any
+/// change to it after the plan was shown.
+#[tokio::test]
+async fn an_estimate_without_partially_indexed_items_still_gives_its_count() {
+    let setup = Setup::new().await;
+    let args = [
+        "--json",
+        "--yes",
+        "--no-teams-context",
+        "--include-partially-indexed",
+        "--allow-large",
+        "--reason",
+        "agreed",
+    ];
+    Mock::given(method("GET"))
+        .and(path(search_path("/lastEstimateStatisticsOperation")))
+        .respond_with(json_response(200, estimate_with(GIB, Some(0))))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&setup.harness.graph)
+        .await;
+    let later = estimate_with(2 * GIB, Some(0));
+    setup.preflight(json!({"value": []}), later).await;
+    setup.accept().await;
+    let run = setup.run(&[&args[..], &["--dry-run"]].concat()).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let plan = run.json()["results"]["plan"].to_string();
+    assert!(plan.contains("lists at most"), "{plan}");
+    assert!(plan.contains("is a lower bound"), "{plan}");
+    assert!(!plan.contains("with its partially indexed items"), "{plan}");
+    let run = setup.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "SearchChanged");
+    assert!(setup.posts().await.is_empty());
 }
 
 /// An estimate that did not ask for partially indexed items says 0 for them.

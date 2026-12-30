@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- `export create` and `review-set add` with `--include-partially-indexed` refuse with `VolumeUnchecked`, unless `--allow-large`, when the search's latest estimate did not count partially indexed items. This tool's estimates do not, and give 0 for their size, which was compared as if it were real: in a live check such an export was seven times its estimate. The plan now says that without `--advanced-indexing` these items are those of every location searched, whatever the query and its dates say. (#60)
+- `export create` and `review-set add` with `--include-partially-indexed` refuse with `VolumeUnchecked`, unless `--allow-large`, when the search's latest estimate did not count partially indexed items. This tool's estimates do not, and give 0 for their size, which was compared as if it were real: in a live check such an export was seven times its estimate. The plan now says that these items need not match the query or its dates. (#60)
+- `report` and `export create` refuse with `UnexpectedLocation`, and download nothing, when Graph's answer names an operation that the case already had, or an export of another format than the one sent.
 - `export create --format pst` downloads every part within the same item and size limits as a `.msg` export, and takes `--max-items` and `--max-size`. It downloaded the report part only and exited 4, until a live check showed one report row for each exported item. (#60)
 - `export read` and `export index` read a Teams transcript of up to 64 MiB when at most 8 MiB of it is not pictures. One above 8 MiB was listed as `notUnderstood`.
 - `export read` keeps the alternative text of an image in a Hypertext Markup Language (HTML) body that comes after more than 100 line breaks with no text between them. Such text was left out, and a body of images alone could be reported as having no text. It also keeps line breaks that it dropped where the HTML source had many lines with no text.

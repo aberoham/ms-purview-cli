@@ -10,7 +10,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::LazyLock;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -28,28 +27,47 @@ pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// The most of a file that is read beside its pictures.
 const MAX_TEXT: usize = 8 * 1024 * 1024;
 
-/// The start of an image that holds its picture, and the picture. The text of
-/// a page has no `<` as such, so none of it is taken for one.
-static PICTURE: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-    regex::bytes::Regex::new(
-        r#"(?i-u)(<img\b[^<>]*?\ssrc\s*=\s*["']data:image/[a-z0-9.+-]{1,40};base64,)[a-z0-9+/=]+"#,
-    )
-    .expect("a valid pattern")
-});
-
-/// Reads a file, as `parse` does. One above `MAX_TEXT` is read without the data
-/// of its pictures, of which a record says only that there are some.
+/// Reads a file. One above `MAX_TEXT` is read without the data of its
+/// pictures, of which a record says only that there are some.
 pub fn read(bytes: Vec<u8>) -> Result<Option<Transcript>, (&'static str, String)> {
-    let kept = match bytes.len() > MAX_TEXT {
-        true => PICTURE.replace_all(&bytes, &b"$1"[..]),
-        false => Cow::Borrowed(&bytes[..]),
-    };
-    if kept.len() > MAX_TEXT {
-        let detail = format!("the file holds more than {MAX_TEXT} bytes beside its pictures");
-        return Err(("entryTooLarge", detail));
+    crate::panics::caught(|| {
+        let (html, _, _) = encoding_rs::UTF_8.decode(&bytes);
+        if html.len() <= MAX_TEXT {
+            return Ok(parse(&html));
+        }
+        let kept = without_pictures(&html);
+        if kept.len() > MAX_TEXT {
+            let detail = format!("the file holds more than {MAX_TEXT} bytes beside its pictures");
+            return Err(("entryTooLarge", detail));
+        }
+        Ok(parse(&kept))
+    })
+    .unwrap_or_else(|_| Err(("entryUnreadable", "the file could not be read".to_owned())))
+}
+
+/// The page without the pictures that its images hold in their own address.
+/// Only an address is cut, never what the page shows.
+fn without_pictures(html: &str) -> String {
+    let mut kept = String::new();
+    let mut from = 0;
+    for tag in Scan::new(html).filter(|tag| tag.starts && tag.name == "img") {
+        let address = attribute(&html[tag.start..tag.end], "src").unwrap_or_default();
+        let picture = address
+            .get(..11)
+            .filter(|start| start.eq_ignore_ascii_case("data:image/"))
+            .and_then(|_| address.split_once(','))
+            .map(|(_, picture)| picture);
+        if let Some(picture) = picture {
+            // The picture is a part of `html`.
+            let start = picture.as_ptr() as usize - html.as_ptr() as usize;
+            kept.push_str(&html[from..start]);
+            from = start + picture.len();
+        }
+        if kept.len() > MAX_TEXT {
+            break;
+        }
     }
-    let read = crate::panics::caught(|| parse(&kept));
-    read.map_err(|_| ("entryUnreadable", "the file could not be read".to_owned()))
+    kept + &html[from..]
 }
 
 /// Whether an entry can be a transcript: an HTML file that is not a document.
@@ -136,14 +154,13 @@ impl Message {
     }
 }
 
-/// Reads a file; `None` when it holds no message of the form known.
-fn parse(bytes: &[u8]) -> Option<Transcript> {
-    let (html, _, _) = encoding_rs::UTF_8.decode(bytes);
+/// Reads a page; `None` when it holds no message of the form known.
+fn parse(html: &str) -> Option<Transcript> {
     // Most HTML files of an export are fragments of messages.
     if !html.contains("message__header") {
         return None;
     }
-    let page = Page::new(&html);
+    let page = Page::new(html);
     let mut read = Transcript {
         stray: page.cut_short,
         ..Transcript::default()
@@ -199,17 +216,31 @@ struct Page<'a> {
     cut_short: bool,
 }
 
-impl<'a> Page<'a> {
+/// The page's tags in order, in one pass.
+struct Scan<'a> {
+    html: &'a str,
+    from: usize,
+    /// Whether the page ended inside a tag.
+    cut_short: bool,
+}
+
+impl<'a> Scan<'a> {
     fn new(html: &'a str) -> Self {
-        let mut page = Self {
+        Self {
             html,
-            tags: Vec::new(),
+            from: 0,
             cut_short: false,
-        };
+        }
+    }
+}
+
+impl<'a> Iterator for Scan<'a> {
+    type Item = Tag<'a>;
+
+    fn next(&mut self) -> Option<Tag<'a>> {
+        let html = self.html;
         let bytes = html.as_bytes();
-        let mut open: HashMap<Cow<'a, str>, Vec<u32>> = HashMap::new();
-        let mut from = 0;
-        while let Some(start) = html[from..].find('<').map(|at| from + at) {
+        while let Some(start) = html[self.from..].find('<').map(|at| self.from + at) {
             let rest = &html[start..];
             let starts = bytes.get(start + 1).is_some_and(u8::is_ascii_alphabetic);
             let ends = bytes.get(start + 1) == Some(&b'/');
@@ -221,13 +252,14 @@ impl<'a> Page<'a> {
                 }
                 // A `<` that is text.
                 _ => {
-                    from = start + 1;
+                    self.from = start + 1;
                     continue;
                 }
             };
             let Some(mut end) = end.map(|end| start + end) else {
-                page.cut_short = true;
-                break;
+                self.cut_short = true;
+                self.from = html.len();
+                return None;
             };
             let name = match (starts, ends) {
                 (true, _) => &rest[1..],
@@ -240,25 +272,50 @@ impl<'a> Page<'a> {
                 true => Cow::Owned(name.to_ascii_lowercase()),
                 false => name,
             };
-            let index = page.tags.len();
-            if starts && (["script", "style"].contains(&&*name) || HIDING.contains(&&*name)) {
+            if starts && holds_no_tags(&name) {
                 // Its content goes with it, up to its end tag.
                 end = raw_end(html, end, &name);
-            } else if starts {
-                open.entry(name.clone()).or_default().push(index as u32);
-            } else if let Some(start) = open.get_mut(&name).and_then(Vec::pop) {
-                page.tags[start as usize].close = Some(index);
             }
-            page.tags.push(Tag {
+            self.from = end;
+            return Some(Tag {
                 name,
                 start,
                 end,
                 starts,
                 close: None,
             });
-            from = end;
         }
-        page
+        None
+    }
+}
+
+/// Whether an element's content is text, whatever is in it.
+fn holds_no_tags(name: &str) -> bool {
+    ["script", "style"].contains(&name) || HIDING.contains(&name)
+}
+
+impl<'a> Page<'a> {
+    fn new(html: &'a str) -> Self {
+        let mut tags: Vec<Tag<'a>> = Vec::new();
+        let mut open: HashMap<Cow<'a, str>, Vec<u32>> = HashMap::new();
+        let mut scan = Scan::new(html);
+        for tag in &mut scan {
+            let index = tags.len();
+            if tag.starts && !holds_no_tags(&tag.name) {
+                open.entry(tag.name.clone()).or_default().push(index as u32);
+            } else if tag.starts {
+                // Its end tag is a part of it.
+            } else if let Some(start) = open.get_mut(&tag.name).and_then(Vec::pop) {
+                tags[start as usize].close = Some(index);
+            }
+            tags.push(tag);
+        }
+        let cut_short = scan.cut_short;
+        Self {
+            html,
+            tags,
+            cut_short,
+        }
     }
 
     /// Whether the page shows text at `range`, which holds no tag.

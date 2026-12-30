@@ -1645,7 +1645,8 @@ Send
 .Li itemsToInclude: searchHits,partiallyIndexed ;
 the size compared adds the estimate's
 .Li unindexedItemsSize ,
-and an estimate without it fails with
+and an estimate without it, or with a 0 because it did not count these items,
+as the estimates of this tool do not, fails with
 .Li VolumeUnchecked
 unless
 .Fl -allow-large .
@@ -2423,10 +2424,7 @@ as the estimates of this tool do not, fails with
 .Li VolumeUnchecked
 unless
 .Fl -allow-large .
-The items are those of every location searched, whatever the query and its
-dates say, unless
-.Fl -advanced-indexing
-is given too.
+The items need not match the query or its dates.
 The plan shows the criteria, the
 .Li additionalOptions
 and the
@@ -2490,8 +2488,7 @@ Add
 .Li advancedIndexing
 to the
 .Li additionalOptions
-sent, which asks Purview to index these items first, so that the query can be
-asked of them.
+sent, which asks Purview to index these items further first.
 Graph may not show it when the export is read back, so the items parts may not
 be downloaded automatically; the plan warns of this.
 Requires
@@ -5341,6 +5338,10 @@ plus
 when report items or items parts' size exceed limits or cannot be gated, and
 with
 .Fl -format Cm pst
+and an option from
+.Fl -html-transcripts
+to
+.Fl -split-by-location
 when the run downloads and the export lists any part beyond the report.
 .It
 .Cm review-set export :

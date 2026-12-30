@@ -190,7 +190,7 @@ nothing else on stdout, whatever the exit code; their summary and any reasons go
 | 0 | Success, including a write applied or a `--dry-run` | `{"results": …, "count": …}`. For a write, `results` is `{"applied": true|false, "plan": {…}, "result": {…}|null}` and `count` is 1. `--results-only` prints that inner object |
 | 1 | Failure, including argument errors, guard refusals and `WriteRefused` | `{"error": {"code", "status", "message"}}` |
 | 3 | Write not applied: no `--yes` in a non-interactive run, the user declined, or the plan's digest is not the one given with `--expect-digest` | `{"plan": {…}, "applied": false, "error": {"code": "ConfirmationRequired", "Declined" or "DigestMismatch", "status": 0, "message"}}` |
-| 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, items that failed to parse or join, an export's parts not downloaded (`ItemsNotDownloaded`: past the item or size limit, when the report part cannot be counted, or with `--format pst` when the run downloads, without `--no-download` or `--no-wait`, and the export lists a part beyond the report), an operation `operation list --resolve` could not read, or a list `case record` could not read to its last page | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, whose message is fixed text with the status and `resultInfo`'s numeric `code` and `subcode`, never Graph's message or an unknown status. When Graph gave a message, `operation get` adds that it is in the record's `resultInfo`, which `--wrap-untrusted` wraps; `download`, `estimate`, `report` and `export create`, which do not print the record, add `see purview operation get <case> <op> for Graph's message` with the two ids. The envelope is printed whole even under `--results-only` |
+| 4 | Finished but incomplete: operation `partiallySucceeded`, `failed` or `submissionFailed`, an unknown terminal status, `--strict` with failed locations or missing evidence, items that failed to parse or join, an export's parts not downloaded (`ItemsNotDownloaded`: past the item or size limit, when the report part cannot be counted, or with `--format pst` and an option of section 4.13 when the run downloads, without `--no-download` or `--no-wait`, and the export lists a part beyond the report), an operation `operation list --resolve` could not read, or a list `case record` could not read to its last page | The command's normal envelope, plus `"outcome": {"code": "Incomplete", "reasons": [ … ]}`. Each reason is `{"code", "message"}`; an operation gives `OperationPartiallySucceeded`, `OperationFailed`, `OperationSubmissionFailed` or `UnknownStatus`, whose message is fixed text with the status and `resultInfo`'s numeric `code` and `subcode`, never Graph's message or an unknown status. When Graph gave a message, `operation get` adds that it is in the record's `resultInfo`, which `--wrap-untrusted` wraps; `download`, `estimate`, `report` and `export create`, which do not print the record, add `see purview operation get <case> <op> for Graph's message` with the two ids. The envelope is printed whole even under `--results-only` |
 | 5 | Wait deadline reached | The wait of `--after-running`: `{"caseId", "waitingFor", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`, with nothing sent. Operation waits: `{"caseId", "operationId", "status", "elapsedSeconds", "resume": [ … ], "error": {"code": "WaitTimeout", …}}`. Case-close waits: `{"caseId", "caseStatus", "elapsedSeconds", "resume": ["purview case get <case>"], "error": {"code": "WaitTimeout", …}}` |
 | 130 | Interrupted (Ctrl-C) while waiting or downloading (`download`, `operation get --check`, and the download of `estimate`, `report` and `export create`) | As exit 5, with code `Interrupted`. `download` alone prints `results` and `count` for the files already published, with `error` beside them, whole even under `--results-only` (section 3.5) |
 
@@ -1050,7 +1050,7 @@ v0.7.1), so the flag is no longer experimental. `msg` is the default (PST export
 2. `Items.1.001.<export name>.zip`: the items, on the order of gigabytes for a few thousand
    items. The `1.001` suggests numbered parts for larger exports (Derived). The tool
    downloads every `Items.*.zip` listed. A PST export lists `PSTs.*.zip` parts too (PST
-   export, below); `--format pst` downloads none of its parts but the report part.
+   export, below).
 
 `collection` comes from the report part, by the export check above.
 
@@ -1145,7 +1145,8 @@ Settled in PR 4.1:
   `{action}` `export`.
 - The answer must be 202, and the operation the `Location` header names must be an
   `exportResult` operation with export detail before any file is fetched; anything else is
-  `UnexpectedLocation`.
+  `UnexpectedLocation`, as is an operation listed before the request was sent (for `report`
+  too), or one with another `exportFormat` than the one sent.
 - Every file the operation lists is downloaded, report part first and items parts within the
   limit above, into the data directory unless `--out` is given (a directory the command creates is 0700; an existing one keeps its mode, section
   5.4). Only a file whose server name starts with `Reports-` is read: its
@@ -1224,8 +1225,8 @@ for `--format pst` together with one of the options of section 4.13.
   `ExportFormat`, which serialises only as `msg` or `pst` (section 7.5); `eml` is never
   sent. The rest of the body is unchanged.
 - **Plan.** Shows the format. With `pst` it adds: "Mail is delivered as .pst files in PSTs.*
-  parts. export index, export read and export attachment do not read PST
-  parts; open them in a mail client, or export again with --format msg to read items here."
+  parts. export index lists what they hold, export read reads it and export attachment
+  writes an attachment out."
   The size check, the Teams context choice and its growth warnings are unchanged.
 - **Downloads.** `action::is_items_part` becomes `is_content_part`: today's rule exactly (a
   server name starting `Items.` and ending `.zip`, in any ASCII case, so `Items.zip` and
@@ -1251,24 +1252,8 @@ for `--format pst` together with one of the options of section 4.13.
   looks at any limit; neither the estimate, the `volume` settings nor anything else can open
   the second fetch. `volume_use()` (`commands/report.rs`) returns `VolumeUse::ExportSize`
   for it, so an invalid `volume.export_items_per_estimated_item` does not refuse it.
-- **Readers.** `export index` and `export read` keep refusing a PST export's parts and report
-  with `PstPart` (exit 1, before any record is written; shipped in #119 and #123). Its
-  message (`export::index::pst_export`) names `export attachment` beside `export index` and
-  `export read` as readers of `.msg` exports only, and changes from "export create, which
-  always asks for .msg" to naming `export create --format msg`. `export attachment` opens its zip through
-  `export::index::Parts`, as the other two do, so that it sees the `manifest.json` beside
-  it, and gains two refusals, both before it reads any entry: a zip that
-  `export::index::refuse_pst_part` refuses (no `.msg` entry, and a `.pst` entry or
-  a `manifest.json` listing a `PSTs.` part), and, in any zip, a mixed one included, an
-  `--entry` whose name ends in `.pst` in any ASCII case, since `refuse_pst_part` accepts a
-  zip that holds any `.msg` and `export attachment` today reads whatever entry it is given.
-  The `.pst` `--entry` refusal has its own `PstPart` message, saying that the entry given is
-  a PST file, which `export attachment` does not read, since the zip may be a `.msg` export's.
-  The refusals name no file. No reader parses a PST, and none decompresses a PST export's
-  `.pst` entry; `export document` (PR 7.2) writes out a user's own `.pst` document
-  (`SharePoint/Items/<32 hex>.pst`) as it writes any document, without parsing it.
-  The zip refusals read only entry names; the report refusal of `export index` and `export
-  read` reads the report's `Target path` column (`export/index.rs`), as today.
+- **Readers.** Section 4.12: `export index`, `export read` and `export attachment` read
+  PST parts.
 - **Out of scope here.** `--include-partially-indexed` and `--advanced-indexing` (issue #60)
   are a separate item, PR 9.8 (partially indexed items, below), built pending its live
   check, since what partially indexed items add to a report's rows is not observed.
@@ -1316,7 +1301,8 @@ Partially indexed items (issue #60, PR 9.8; built and checked live: `docs/api-no
   `--allow-large`). Nor can one that gives 0 and whose `statisticsOptions` does not hold
   `includeUnindexedStats`: an estimate counts these items only when asked to (Docs), and the
   tool's `includeQueryStats` alone gives 0 while the export held gigabytes of them (Observed,
-  PR 9.8). `review-set add --include-partially-indexed` follows the same rule. Whether
+  PR 9.8). Its indexed size is then a lower bound: above the limit it is `TooLarge`, else
+  `VolumeUnchecked`, and its item count still sets the default item limit. `review-set add --include-partially-indexed` follows the same rule. Whether
   `estimate` should ask for them is open. The recheck after approval reads the estimate by the same rule, and
   another size than the plan's is `SearchChanged`. `result.size.estimatedSize` is that sum,
   and the stderr line after the download calls it the estimate's "indexed and partially
@@ -1327,9 +1313,8 @@ Partially indexed items (issue #60, PR 9.8; built and checked live: `docs/api-no
   report-only), the plan warns so and names `--max-items`, which replaces it.
 - **Plan.** A preflight line gives `exportCriteria`, `additionalOptions` and
   `exportLocation` as sent, and says the size compared is `indexedItemsSize` plus
-  `unindexedItemsSize`. A fixed warning says that these are the items of every location
-  searched, whatever the query says, and what one live check found with advanced indexing on
-  and off. The
+  `unindexedItemsSize`. A fixed warning says that these items need not match the query, and
+  what one live check found; under `--advanced-indexing` another says what it found with it. The
   export warning names the indexed item count and the size with partially indexed items.
 - **After the export.** When the operation succeeded, in full or in part, and before any
   file is fetched, it must echo what was sent (`action::ExportEcho`), each value a string
@@ -3097,7 +3082,8 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   6.9), with `SizeFactor` as for `report`. With `--include-partially-indexed` the size
   compared is `indexedItemsSize` plus the estimate's `unindexedItemsSize` (Docs: both are
   properties of `ediscoveryEstimateOperation`), and when either is missing or not a
-  number there is no verified size and the plan is refused with `VolumeUnchecked`. Over
+  number, or the estimate did not count these items and gives 0 (section 3.5, partially
+  indexed items), there is no verified size and the plan is refused with `VolumeUnchecked`. Over
   `max_export_size` it is refused with `TooLarge`. Either refusal is overridden only by
   `--allow-large` with a non-blank `--reason`, as for `report`, and the plan records the
   reason.
@@ -5128,30 +5114,12 @@ differences:
   has as `.msg` does (Derived).
 
 **Question 6: what Graph's PST export holds.**
-- Mailbox files: Learn's `exportFormat` enum says "Individual .pst files for each
-  mailbox" (Docs). It does not say one file per mailbox, and Purview splits large PSTs
-  (Docs, Purview's eDiscovery limits page), so how many files a mailbox fills, and
-  whether one file ever holds two mailboxes under the tool's options, are Assumptions
-  until PR 9.0.
-- Parts and names: Observed for one export not made by this tool (section 3.5): a
-  `PSTs.001.<export name>.zip` part holding `Exchange/<mailbox>.001.pst` files. How many
-  `.pst` files one mailbox fills, and how many `PSTs.` parts one export has: Not checked.
-- The next four points are Not checked for a search's export. In a review set's export
-  (`docs/api-notes.md`, "PR 10.0: two exports of a review set", Observed) the messages lay in
-  one folder, `Items`; the header was Unicode with the permute method; every message had
-  `PidTagInternetMessageId` and every recipient row `PidTagSmtpAddress`; and Teams messages
-  were in the `.pst` with the class `IPM.SkypeTeams.Message`.
-- Folder layout inside a `.pst`: Not checked.
-- Unicode or ANSI, and the encoding (`bCryptMethod`): Not checked. Unicode is an
-  Assumption: ANSI PSTs are limited to 2 GB (Docs, MS-PST).
-- Whether items carry `PidTagInternetMessageId`, and whether recipient rows carry
-  `PidTagSmtpAddress`: Not checked.
-- Teams items: in the observed export, the `Items.` part held one Teams transcript as
-  `TeamsMessagesData/item.html`, outside any `.pst` (Observed, section 3.5). Whether Teams
-  items also appear inside a `.pst`, and in what class, is Not checked. Reading HTML
-  transcripts is outside this design.
-- Copilot conversations: Not checked.
-- Each of these is added to PR 9.0's scope (section 11).
+- Settled by PR 9.0 for a small mailbox (`docs/api-notes.md`, "PR 9.0 and PR 9.15"): one
+  `Exchange.001.pst`, Unicode with the permute method, all messages in one folder, each
+  with `PidTagInternetMessageId`, and Teams messages and Copilot conversations among them.
+- Learn's `exportFormat` enum says "Individual .pst files for each mailbox" (Docs), and
+  Purview splits large PSTs (Docs, Purview's eDiscovery limits page). How many files a large
+  mailbox fills, and whether one file ever holds two mailboxes, are Not checked.
 
 **Question 7: fixtures and cross-checks.**
 - **Fixtures are generated at test time.** The public-data lint refuses files it cannot
@@ -6537,7 +6505,8 @@ succeed, a partial success within the limit (its size is a lower bound; above th
 is `TooLarge`), an estimate created before the search's `lastModifiedDateTime` (it may count
 another query), either time missing, no readable id, or no `indexedItemsSize` (or, with
 `--include-partially-indexed` on `export create` or `review-set add`, no
-`unindexedItemsSize`). Running an
+`unindexedItemsSize`, or a 0 from an estimate that did not count them: its indexed size is
+a lower bound, as a partial success's is). Running an
 estimate does not change the search's `lastModifiedDateTime` (Observed). `--allow-large
 --reason` overrides all of these, and the plan warns `VOLUME:`. A read that gets no answer
 from Graph, or a token that cannot be refreshed, is the command's error, which no flag
@@ -8185,8 +8154,8 @@ section 4.13 take the place of any line below that differs.
 - Scope: `tests/scripts/pst-crosscheck.py` (development only), a CI job that runs it on
   generated PSTs, and the release smoke test reading a generated PST export.
 
-**PR 9.8: `export create --include-partially-indexed` and `--advanced-indexing` (built,
-pending its live check).**
+**PR 9.8: `export create --include-partially-indexed` and `--advanced-indexing` (built and
+checked live).**
 - Scope: issue #60's remaining part, as section 3.5 ("Partially indexed items") describes
   it: the two flags, `ExportOptions` and `PartiallyIndexed`, the size rule of `review-set
   add --include-partially-indexed` in the plan and the recheck, the plan's line and

@@ -635,6 +635,10 @@ run with `python3`.
   body (`exportFormat` from `--format`, `model::requests::ExportFormat`,
   `msg` by default and then byte for byte as before), the plan's export
   warnings, and every part downloaded, with only the `Reports-` part read.
+  `ActionRun::existed` holds the operations last listed before the request
+  (`list_operations`) and `ActionRun::export_format` the format sent: an
+  operation that existed, or of another `exportFormat`, is
+  `UnexpectedLocation`, nothing downloaded.
   With `--format pst` the plan adds `PST_WARNING` and the line
   `export format: pst`; `export_size` puts
   `size` in the result (the estimate's size, the factor, and once every
@@ -646,10 +650,13 @@ run with `python3`.
   `advancedIndexing` to `additionalOptions`; without them the body is byte
   for byte as before. `unindexed()` makes `latest_estimate` add
   `unindexedItemsSize` in `plan` and `recheck`, as `review-set add` does,
-  and take a 0 as unknown unless the estimate's `statisticsOptions` holds
-  `includeUnindexedStats`, which the tool's `estimate` does not send;
+  and mark a 0 `uncounted` (the size a lower bound, refused as
+  `VolumeUnchecked` or `TooLarge`; the item count kept) unless the
+  estimate's `statisticsOptions` holds `includeUnindexedStats`, which the
+  tool's `estimate` does not send;
   the plan adds a preflight line with the criteria, options and location,
-  `PARTIALLY_INDEXED_WARNING` and, when the default item limit applies,
+  `PARTIALLY_INDEXED_WARNING` (`PARTIALLY_INDEXED_ADVANCED_WARNING` with
+  advanced indexing) and, when the default item limit applies,
   `LOW_DEFAULT_WARNING`; and `ActionRun::export_echo`
   (`action::ExportEcho::check`, run only on an operation that succeeded
   in full or in part) makes `after_send` refuse with

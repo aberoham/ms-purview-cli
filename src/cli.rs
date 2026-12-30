@@ -1791,7 +1791,8 @@ volume.size_factor_teams_context when Teams context is on and the query can \
 match Teams items, is within volume.max_export_size, else --allow-large \
 with --reason. --include-partially-indexed adds partially indexed items, \
 and the size compared then adds the estimate's unindexedItemsSize; an \
-estimate without it is refused (VolumeUnchecked) unless --allow-large. \
+estimate without it, or one that did not count them, as this tool's do not, \
+is refused (VolumeUnchecked) unless --allow-large. \
 Choose Teams context with exactly one of --teams-context and \
 --no-teams-context. An add to a review set in the case not yet finished may \
 be a duplicate, and needs --allow-concurrent, or --after-running to wait for \
@@ -2640,9 +2641,8 @@ which export index, export read and export attachment read. \
 (exportCriteria searchHits,partiallyIndexed), and the size compared then \
 adds the estimate's unindexedItemsSize. This tool's estimates do not count \
 these items, so without --allow-large the plan is refused with \
-VolumeUnchecked. They are those of every location searched, whatever the \
-query and its dates say; --advanced-indexing asks Purview to index them \
-first, so that the query can be asked of them. The default item limit counts indexed items only, so it may be \
+VolumeUnchecked. They need not match the query or its dates; \
+--advanced-indexing asks Purview to index them further first. The default item limit counts indexed items only, so it may be \
 low then; --max-items replaces it. --advanced-indexing, valid only with \
 --include-partially-indexed, adds advancedIndexing to additionalOptions. \
 --html-transcripts, --cloud-attachments, --folder-paths, --condense-paths, \
@@ -3225,7 +3225,7 @@ minutes, then 60s after 10)"
         value_name = "FORMAT",
         default_value_t = FormatArg::Msg,
         help = "msg (the default) for .msg files, or pst for .pst files \
-in PSTs.* parts, of which only the report part is downloaded"
+in PSTs.* parts"
     )]
     format: FormatArg,
     #[arg(
@@ -3244,7 +3244,8 @@ advancedIndexing); needs --include-partially-indexed"
     #[arg(
         long,
         help = "Ask for Teams conversations as HTML transcripts (additionalOptions \
-htmlTranscripts); as each of the five options after it, only the report part is then downloaded"
+htmlTranscripts); with --format pst and this or one of the five options after it, only the \
+report part is downloaded"
     )]
     html_transcripts: bool,
     #[arg(
@@ -4235,7 +4236,7 @@ async fn run(
                     "--max-items and --max-size cannot be used with --format pst and any of \
                      --html-transcripts, --cloud-attachments, --folder-paths, --condense-paths, \
                      --friendly-names and --split-by-location: such an export downloads its \
-                     report part only, until one made by this tool has been observed; 'purview \
+                     report part only, until such an export has been observed; 'purview \
                      download' fetches the other parts",
                 ));
             }

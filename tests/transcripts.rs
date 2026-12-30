@@ -295,7 +295,9 @@ async fn a_file_that_is_large_for_its_pictures_is_read() {
     let harness = Harness::new().await;
     let picture = "QUJD".repeat(3 * 1024 * 1024);
     let shown = format!("Before<img src=\"data:image/png;base64,{picture}\">After");
-    let written = "&lt;img src=\"data:image/png;base64,QUJD\"";
+    let written = "&lt;img src=\"data:image/png;base64,QUJD\" \
+                   <textarea><img src=\"data:image/png;base64,REVG\"></textarea>\
+                   <img alt='src=\"data:image/png;base64,R0hJ\"' src=\"cid:x\">";
     let large =
         page(&(message(ALEX, "8:07 AM", &shown, "") + &message(ALEX, "8:08 AM", written, "")));
     let long = page(&message(
@@ -311,7 +313,9 @@ async fn a_file_that_is_large_for_its_pictures_is_read() {
     let body = records[0]["body"].as_str().unwrap();
     assert!(body.contains("Before") && body.contains("After"), "{body}");
     let body = records[1]["body"].as_str().unwrap();
-    assert!(body.contains("base64,QUJD"), "{body}");
+    for kept in ["base64,QUJD", "base64,REVG", "base64,R0hJ"] {
+        assert!(body.contains(kept), "{kept}: {body}");
+    }
     assert_eq!(records[2]["error"], "entryTooLarge");
     assert_eq!(run.outcome.exit_code, 4);
     let run = harness.run(&["export", "index", &zip]).await;

@@ -1,0 +1,52 @@
+name: Dependency audit
+
+on:
+  # A new advisory can name a crate that Cargo.lock has held for months, so
+  # the audit also runs each day, not only when the dependencies change.
+  schedule:
+    - cron: "17 5 * * *"
+  push:
+    branches: [main]
+    paths: ["Cargo.toml", "Cargo.lock", ".github/workflows/audit.yml"]
+  pull_request:
+    paths: ["Cargo.toml", "Cargo.lock", ".github/workflows/audit.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_AUDIT_VERSION: "0.23.0"
+
+jobs:
+  audit:
+    name: RustSec advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup installs the release named in rust-toolchain.toml.
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+      # cargo-audit is pinned by version and built from its own lock file.
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked --version "${CARGO_AUDIT_VERSION}"
+      # Fails on an advisory against a crate in Cargo.lock. A yanked or
+      # unmaintained crate is a warning in the log, not a failure.
+      #
+      # RUSTSEC-2026-0736 (html2text before 0.17.5 writes a link's href
+      # unescaped into the footnote list of its plain decorator) is ignored
+      # until 0.17.5 can be locked: src/msg/body.rs renders with
+      # html2text::config::rich(), which makes no footnote list. Remove the
+      # flag with that update.
+      - name: cargo audit
+        run: cargo audit --ignore RUSTSEC-2026-0736

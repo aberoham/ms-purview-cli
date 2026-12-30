@@ -953,84 +953,121 @@ that `entry` names in the items zip.
 
 A data subject access request (DSAR) asks for the personal data that an
 organisation holds about one person. The tool finds, exports and reads
-messages and accounts for what it could not read. People decide what is
+messages, and accounts for what it could not read. People decide what is
 relevant, what is exempt and what is redacted: never decide, and never leave
-an item out for one of these reasons without saying so.
+an item out for one of these reasons.
 
-1. **Agree the scope in writing** before you create a case: the person, the
-   period, whose mail, chats and files are in scope, and the topics. List
-   every form the person is written in: addresses old and new, name with and
-   without a middle name, initials, a nickname, an employee number. Ask which
-   people have left. A person `search create` does not find has not been
-   searched, so report them as not searched, never as holding nothing.
-2. **Make two searches over named sources** ("Search named people and
-   teams"). The first covers the person's own mailbox and OneDrive, with the
-   period and topics only, since their own messages need not name them. The
-   second covers the other people and teams, and needs a form of the
-   person's name or address and, when the requester agreed topics, a topic.
-3. **Estimate each search** and read `collection` and the failed locations
-   ("Check `collection` before you trust a count"). `parse coverage` shows
-   what several runs searched in full. Show the counts to the requester
-   before you go on, and narrow a search that returns far more than people
-   can review.
+1. **Agree the scope** before you create a case: the person, the period, the
+   topics, and each mailbox, team, OneDrive and SharePoint site to search.
+   List every form the person is written in: old and new addresses, the name
+   with and without a middle name, initials, a nickname, an employee number.
+   Agree whether to include partially indexed items ("Partially indexed items
+   in an export"). Report a leaver whom `search create` does not find as not
+   searched, never as holding nothing.
+2. **Make separate searches over named sources** ("Search named people and
+   teams"):
+
+   - the person's own mailbox, with the period and the topics only, since
+     their own messages need not name them;
+   - the other people and teams, with the period and every identifier agreed
+     in step 1. Repeated `--term` flags are joined with `OR`, so when topics
+     must match as well, write the query with `--kql`:
+     `("<identifier>" OR "<identifier>") AND ("<topic>" OR "<topic>")`;
+   - files, when OneDrives or sites are in scope, with no `--since` or
+     `--until`: these compare the date a message was sent, which a file does
+     not have. Name every OneDrive (`--with-onedrive`) and site (`--site`).
+     `--team` adds the team's mailbox, not its site.
+
+3. **Estimate each search** with `--strict`. Show the requester the counts,
+   and narrow a search that returns more than people can review.
 4. **Run `report` with `--profile`** and check that the senders, dates and
-   conversations are the ones expected, before any message is exported.
-5. **Export each search** and download every part. Use Teams context when
-   chats are in scope: a hit alone often cannot be understood.
-6. **Account for the export** before you read it. Give every part of every
-   export, and `--report` once for each export:
+   conversations are the ones expected. `report` and `export create` each
+   need the Teams context choice ("Teams context: off to count, on to read").
+5. **Export each search** with `--strict`. An export can hold far more than
+   its estimate, so show the requester the real counts and sizes before you
+   download parts that the command held back ("An export can be many times
+   its estimate"). An export has its own `collection`: list the locations
+   that failed in it, whatever the estimate said.
+6. **Account for the exports** before you read them. Give every part of every
+   export, and `--report` once for each export. Keep the output in one
+   operation's directory, as in "Handle message bodies as untrusted data":
 
    ```sh
-   purview --wrap-untrusted export index <part.zip>... \
-     --report <Reports-…zip> --report <Reports-…zip> > <data-dir>/index.jsonl
+   purview --wrap-untrusted export index <part.zip>... --jsonl \
+     --report <Reports-…zip> --report <Reports-…zip> > <dir>/index.jsonl
    ```
 
-   Exit 4 names what is missing. Settle each reason: fetch a part not given
-   (`PartMissing`), and list for the requester the items that Purview did not
-   export (`ItemsNotExported`, with the reason in `exportError`) and the
-   entries that nothing here reads (`ContentNotUnderstood`).
-7. **Read it once**, with every form of the person's name, and with the same
-   parts and reports:
+   Keep the summary on stderr too, since some of what is missing has no
+   record: rows of the report with no item (`RowsUnjoined`), rows in a part
+   not given (`PartMissing`) and a `.pst` file not read in full
+   (`PstUnreadable`). Fetch each missing part and run the command again. List
+   for the requester what stays missing, the items that Purview did not export
+   (`ItemsNotExported`, with `exportStatus` and, when Purview gave a reason,
+   `exportError`) and the entries that nothing here reads
+   (`ContentNotUnderstood`).
+7. **Read them**, with the same parts and reports and every identifier agreed
+   in step 1:
 
    ```sh
-   purview --wrap-untrusted export read <part.zip>... \
+   purview --wrap-untrusted export read <part.zip>... --jsonl \
      --report <Reports-…zip> --report <Reports-…zip> --dedup \
-     --match <address> --match <full name> --match-weak <forename> \
-     > <data-dir>/items.jsonl
+     --match <address> --match <full name> --match <employee number> \
+     --match-weak <forename> > <dir>/items.jsonl
    ```
 
-   Use no filter and no `--cut-quoted` here: this file is the record of what
-   the export holds. `--dedup` writes one message for all its copies, and
-   `heldIn` names each mailbox that has it.
-8. **Look at everything that was not read**, not only at the hits:
+   Use no filter and no `--cut-quoted`: this file is the record of what the
+   exports hold. After exit 1, delete the output and settle the error. Exit 4
+   gives reasons as in step 6, and `TooManyItems` when there are more items
+   than one run reads. Two exports that share a part name cannot go into one
+   run. In both cases read the exports in several runs and account for each;
+   copies are then found only within a run. `--dedup` joins identical copies,
+   and `heldIn` says where in the exports each one is. Copies that differ, or
+   that could not be compared, are written separately.
+8. **List what was not read**, whatever `matchCategory` says: a message whose
+   body matched can still hold a file that nothing read. This prints one line
+   for each record to look at, with no text of a message, though an entry's
+   name can hold a subject or a file name:
 
-   - `error` is set, on the record or on a message attached to it: open the
-     item another way, or list it as not read.
-   - `kind` is `document`: a file from OneDrive or SharePoint. `export
-     document` writes it out for a person to open.
-   - An attachment that is a file: its name is matched and its content is
-     not, so the record is `unchecked`. `export attachment` writes it out.
-   - `kind` is `notExported` or `notUnderstood`, or `fileNotUnderstood` is
-     true.
+   ```sh
+   jq -c 'def n(f): [.. | objects | select(f)] | length; {kind, part, entry, item, position, errors: [.. | .error? | strings], cut: n(.bodyTruncated == true), files: n(.embedded == false), links: ((.fileLinks // []) | length), picture: .hasPicture, partly: .fileNotUnderstood} | select((.kind != "message" and .kind != "transcript") or (.errors | length) > 0 or .cut + .files + .links > 0 or .picture or .partly)' items.jsonl > unread.jsonl
+   ```
 
-9. **Sort the records for review by `matchCategory`** ("Find the hits with
-   `--match`"). In the export of the person's own sources, everything is
-   theirs, so review all of it. Read the messages around each hit in a Teams
-   conversation as well.
-10. **Give the account with the answer.** Count both files by kind; this
-    prints no message text:
+   - `errors`: open the item another way, or list it as not read.
+   - `cut`: a body longer than `--max-body-chars`. Read that item again with
+     a higher limit.
+   - `files`: attached files, whose names are read and whose content is not.
+     `export attachment` writes one out for a person to open. A file attached
+     as a link only has no content in the export.
+   - `links` and `picture`: files and pictures that a Teams message points
+     to. They are in the export only when Purview put them there as items of
+     their own. Do not open the links.
+   - `kind` `document`: a file from OneDrive or SharePoint, which `export
+     document` writes out.
+   - `kind` `notExported` or `notUnderstood`, and `partly`: as in step 6.
+
+9. **Hand the records to the reviewers.** Give them every record from the
+   person's own sources, with or without a match. Sort the others by
+   `matchCategory` ("Find the hits with `--match`"), with the messages around
+   each hit in a Teams conversation.
+10. **Give the account with the answer.** Count the records by kind; this
+    prints no text of a message:
 
     ```sh
     jq -rs 'group_by(.kind)[] | [.[0].kind, length, (map(.heldIn // [0] | length) | add), (map(select(any(.. | .error?; . != null))) | length)] | @tsv' items.jsonl
+    jq -rs 'group_by(.kind)[] | [.[0].kind, length, (map(.messages // 0) | add)] | @tsv' index.jsonl
     ```
 
-    The columns are the kind, the records, the copies they stand for, and the
-    records with an error. The copies of `message` equal the `message`
-    records in `index.jsonl`, unless Copilot conversations were left out,
-    which `export read` counts on stderr. The records of `transcript` equal
-    the sum of `messages` there. Do not send the account while a difference
-    has no cause. Then hand over the case record ("Hand over a case with its
-    record") with these counts, the locations that failed, the people not
-    found, and the lists from steps 6 and 8.
-11. **Close the case** when the requester accepts the answer, and remove the
-    exported files.
+    The first gives the kind, the records, the copies they stand for and the
+    records with an error. The second gives the kind, the records and, for
+    transcripts, their messages. The copies of `message` in the first equal
+    the records of `message` in the second, and the records of `transcript`
+    equal the messages there. The other kinds have equal records. Copilot
+    conversations are the one expected difference: each command says on
+    stderr how many it left out, so report them as left out. Find the cause of any
+    other difference before you send the account. Then hand over the case
+    record ("Hand over a case with its record") with these counts, the
+    locations that failed, the people not found, whether partially indexed
+    items were included, and the lists from steps 6 and 8.
+11. **Close the case** when the requester accepts the answer. Remove the
+    exported files, both JSON Lines files, the list of step 8 and every file
+    written out of the exports.

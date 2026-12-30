@@ -1298,6 +1298,11 @@ async fn a_term_in_an_attached_message_is_found_and_told_apart() {
     assert_eq!(last["matchCategory"], "quotedOnly");
     assert_eq!(last["localMatch"], "matched");
     assert_eq!(last["attachments"][0]["message"]["quotedCut"], true);
+    assert!(
+        run.stderr().contains("which cut 1 body"),
+        "{}",
+        run.stderr()
+    );
 }
 
 /// Each category is split by whether the sender matched, and the `--json`

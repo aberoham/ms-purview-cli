@@ -450,6 +450,9 @@ impl Refused {
                                   message that is not in the item, and has no attachments of its \
                                   own"
             .to_owned(),
+            Self::Embedded if index.len() > msg::ATTACHED_LEVELS => {
+                "the attachment is a message, not a file, and deeper than is read".to_owned()
+            }
             Self::Embedded => format!(
                 "the attachment is a message, not a file: export read gives its text, in the \
                  attachment's message; name one of its own attachments with --index {}.<N>",
@@ -609,7 +612,7 @@ pub(crate) fn write_new(path: &Path, data: &[u8], what: &str) -> Result<()> {
             // The path is not repeated: it holds --out.
             PurviewError::message(format!(
                 "the file for this {what} exists already in --out and is not replaced; move it \
-                 away first"
+                 away first, or give another --out"
             ))
         } else {
             error.into()

@@ -2891,12 +2891,16 @@ directory in the data directory"
 
 #[derive(Debug, Clone, Args)]
 struct ExportAttachmentArgs {
-    #[arg(value_name = "ITEMS_ZIP", help = "An export's Items.*.zip part")]
+    #[arg(
+        value_name = "ITEMS_ZIP",
+        help = "An export's Items.*.zip or PSTs.*.zip part"
+    )]
     zip: PathBuf,
     #[arg(
         long,
         value_name = "ENTRY",
-        help = "The item's entry, as export read gives it, such as Exchange/Items/<id>.msg"
+        help = "The item's entry, as export read gives it, such as Exchange/Items/<id>.msg or a \
+.pst file"
     )]
     entry: String,
     #[arg(
@@ -2916,7 +2920,8 @@ item has more than one. 2.1 is attachment 1 of the message attached at 2"
     #[arg(
         long,
         value_name = "SIZE",
-        help = "Largest .msg to read, such as 64MiB (default), as for export read"
+        help = "Largest .msg, or most of a .pst item, to read, such as 64MiB (default), as for \
+export read"
     )]
     max_entry_bytes: Option<String>,
     #[arg(
@@ -3037,7 +3042,7 @@ struct ExportReadArgs {
     #[arg(
         long = "match",
         value_name = "TERM",
-        help = "Mark each record's localMatch: whether its own text holds this word, phrase or prefix (word*); may be repeated"
+        help = "Mark each record's localMatch: whether its own text, or that of a message attached to it, holds this word, phrase or prefix (word*); may be repeated"
     )]
     matches: Vec<String>,
     #[arg(

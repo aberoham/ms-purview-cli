@@ -438,6 +438,9 @@ impl<R: Read + Seek> Pst<R> {
         path: &[usize],
         budget: &mut Budget,
     ) -> Result<Node, AttachmentError> {
+        if kind(nid) != MESSAGE {
+            return Err(PstError::Unreadable("the number is not an item's").into());
+        }
         let mut node = self.node(nid)?;
         for index in path {
             let (mut attachment, info) = self.attachment_at(node, *index, budget)?;
@@ -615,10 +618,22 @@ impl<R: Read + Seek> Pst<R> {
             .into_iter()
             .enumerate()
         {
-            let (attachment, info) = self.attachment_info(node, codepage, budget)?;
-            if info.embedded {
-                embedded.push((index, attachment));
-            }
+            let info = match self.attachment_info(node, codepage, budget) {
+                Ok((attachment, info)) => {
+                    if info.embedded {
+                        embedded.push((index, attachment));
+                    }
+                    info
+                }
+                // The rest of the item is still read.
+                Err(PstError::Unreadable(detail)) => {
+                    let code = "pstItemUnreadable";
+                    let unread = Err(Attached::Unread { code, detail });
+                    raw.attached.push((index, unread));
+                    AttachmentInfo::default()
+                }
+                Err(error) => return Err(error),
+            };
             raw.item.attachments.push(info);
         }
         // Last, so that a message that cannot be read, or that takes what is

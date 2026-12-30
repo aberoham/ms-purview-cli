@@ -4543,8 +4543,9 @@ does not show.
   terms found, also when the item has an error (which still counts for exit 4). Otherwise
   `matchedTerms` is `[]` and `localMatch` is `unchecked` when no text was read (an error,
   a record that could not be parsed, or a text body that could not be read), when the item
-  has any attachment (none is read, and an image's name says nothing of its content:
-  Teams inline images have no extension, Observed), or when the query could match an item
+  has an attached file, or an attached message has one or was not read (no file is read,
+  and an image's name says nothing of its content: Teams inline images have no extension,
+  Observed), or when the query could match an item
   holding none of its terms (an OR branch with no term, such as `orders-api OR
   participants:…`, or a negated word on its own; NOT swaps AND and OR, as the guard's
   `every_match` does). With `--report`, a row whose `Has attachment` is `True` counts as
@@ -4583,6 +4584,7 @@ was found in, always listed in this order:
 - `from`: the `from` and `sender` mailboxes' names and addresses, and the row's `Sender`.
 - `to`, `cc`, `bcc`: each recipient's name and address.
 - `attachmentNames`: each attachment's name.
+- `attachedMessage`: any of these in a message attached to the item, at any level.
 
 `--match-weak` terms are matched in the same fields into `weakFields`. Each record counted
 gets one category, the first of these that fits:
@@ -5298,8 +5300,10 @@ the export is complete.
 `conversationTopic`, `internetMessageId`, the people, `sent`, `received`, `body`, `bodySource`,
 `bodyTruncated`, `quotedCut`, `error`, `errorDetail` and `attachments`), to eight levels, all
 under the item's one byte budget; one deeper has the `error` `attachedTooDeep`. It is `null`
-for a file. An error there counts the item under `ItemsFailed`; the item's own `error` and
-content stay as they are.
+for a file, unless the attachment in a `.pst` cannot be read at all, when it holds the error.
+An error there counts the item under `ItemsFailed`; the item's own `error` and content stay as
+they are. A Copilot conversation is left out by its own class or its row's; one attached to a
+mail item is read with the item, as its other attached messages are.
 `--match` searches its subject, people, body and attachments' names as one field,
 `attachedMessage`, in `matchedFields` and, for a weak term, `weakFields`. A record whose only
 strong hit outside the address fields is there has the new `matchCategory` `attachedOnly`, which

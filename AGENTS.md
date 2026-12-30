@@ -688,8 +688,8 @@ run with `python3`.
 - `src/msg/` reads `.msg` items from memory, with no I/O: `cfbread.rs` is
   the Compound File Binary container through `cfb`, `props.rs` the MAPI
   properties of MS-OXMSG (`__substg1.0_<id><type>` streams and the fixed
-  `__properties_version1.0`, whose header is 32 bytes for the message and
-  8 for a recipient or attachment), and `body.rs` the body selection of
+  `__properties_version1.0`, whose header is 32 bytes for the message,
+  24 for an attached message and 8 for a recipient or attachment), and `body.rs` the body selection of
   `docs/SPEC.md` section 4.11 (`PidTagHtml` decoded with
   `PidTagInternetCodepage`, cleaned and converted with `html2text`, then
   `PidTagBody`, then `rtfOnly`, `attachmentOnly`, `emptyBody` or

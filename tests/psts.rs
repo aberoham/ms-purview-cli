@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::time::{Duration, Instant};
 
 use ms_purview_cli::msg::body::Body;
-use ms_purview_cli::msg::{BodyWanted, MsgItem, ParseOptions};
+use ms_purview_cli::msg::{Attached, BodyWanted, MsgItem, ParseOptions};
 use ms_purview_cli::pst::{AttachmentError, Listing, Pst, PstError};
 
 use crate::support::msggen::{attachment, embedded_message, recipient, Message, Value};
@@ -327,6 +327,12 @@ fn a_hidden_item_is_counted() {
     file.nodes.push(hidden);
     let listing = list(&file).1;
     assert_eq!((listing.items.len(), listing.hidden), (1, 1));
+    // It is not one that can be asked for.
+    let read = list(&file).0.attachment_count(0x9_0008, &[], MAX);
+    assert!(matches!(
+        read,
+        Err(AttachmentError::Pst(PstError::Unreadable(_)))
+    ));
 }
 
 #[test]
@@ -443,7 +449,12 @@ fn a_tree_of_blocks_that_repeats_or_lies_is_refused() {
     // A size that is not the blocks', which the item itself finds too, so
     // that no wrong size is reported.
     let (file, nid) = with_tree(|file, _, ids| file.add_tree(1, 19_999, &ids));
-    unreadable(read(&mut list(&file).0, nid));
+    let item = read(&mut list(&file).0, nid).unwrap();
+    let unread = item.attachments[0].message.as_deref();
+    assert!(
+        matches!(unread, Some(Attached::Unread { .. })),
+        "{unread:?}"
+    );
     refused(|file, _, ids| file.add_tree(1, 19_999, &ids));
     refused(|file, _, ids| file.add_tree(1, 20_001, &ids));
     refused(|file, _, ids| file.add_tree(1, u32::MAX as usize, &ids));

@@ -1081,6 +1081,15 @@ async fn an_attached_message_that_cannot_be_read_is_the_item_s_error() {
     for level in (0..9).rev() {
         deep = embedding(&level.to_string(), deep);
     }
+    let mut damaged = Message::note("Outer").with(0x1000, P::Unicode("Text".into()));
+    damaged.attachments = vec![Props::default().with(0x3707, P::Long(1))];
+    let [_, (zip, _)] = both(&harness, &damaged);
+    let run = harness.run(&["export", "read", &zip]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let record = &lines(&run)[0];
+    assert_eq!(record["body"], "Text");
+    let message = &record["attachments"][0]["message"];
+    assert_eq!(message["error"], "pstItemUnreadable");
     let mut missing = Message::note("Outer").with(0x1000, P::Unicode("Text".into()));
     missing.attachments = vec![embedded_message("Gone"), attachment("a.txt", b"a")];
     for (message, codes) in [

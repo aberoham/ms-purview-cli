@@ -2150,9 +2150,7 @@ fn count_mark(tally: &mut Tally, record: &mut Value, marked: Option<Marked>, wea
         .position(|known| *known == category)
         .expect("every category is listed");
     tally.categories[at][usize::from(!evidence.sender())] += 1;
-    if record["quotedCut"] == Value::Bool(true) {
-        tally.bodies_cut += 1;
-    }
+    tally.bodies_cut += bodies_cut(record);
     if let Some(near) = evidence.near {
         tally.near_body += usize::from(evidence.strong.contains(Field::Body));
         tally.near_matched += usize::from(near);
@@ -2188,6 +2186,16 @@ fn error_of(record: &Value) -> Option<Cow<'_, str>> {
             nested => nested,
         })
     })
+}
+
+/// How many bodies of a record were cut, its own and those of the messages
+/// attached to it.
+fn bodies_cut(record: &Value) -> usize {
+    let attached = record["attachments"].as_array().into_iter().flatten();
+    usize::from(record["quotedCut"] == Value::Bool(true))
+        + attached
+            .map(|attachment| bodies_cut(&attachment["message"]))
+            .sum::<usize>()
 }
 
 fn failed(mut record: Map<String, Value>, code: &str, detail: &str) -> Value {
@@ -2389,8 +2397,8 @@ fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool
 /// upper bound; without it, any quoted message naming them makes the reply
 /// `bodyMatched`, so it is a lower bound. Either holds only for the terms
 /// given, the quote markers the cut recognises and the text read: quoted
-/// history in another style, an attached message, or a form of the name
-/// not searched for can each hide a mention.
+/// history in another style, or a form of the name not searched for, can
+/// each hide a mention.
 fn address_bound(tally: &Tally) -> &'static str {
     if tally.cut_quoted {
         "upper"

@@ -743,11 +743,11 @@ never group messages by `to` alone, which leaves out the sender, so that
 each person's messages look like a conversation of their own.
 
 - `unchecked` means the tool could not tell: no text was read, the item
-  has attachments (Purview's index reads text in images and attached
-  files; the tool does not), or the query could match without a term.
+  has attached files (Purview's index reads text in images and attached
+  files; the tool reads attached messages only), or the query could match without a term.
   Look at `unchecked` items that sit near a hit; never report one as "not
   a hit".
-- `notMatched` means only that the item's own text holds no term. It is
+- `notMatched` means only that the text of the item and its attached messages holds no term. It is
   not proof that Purview did not match it.
 - `matchedFields` says where the terms were found: `body`, `subject`,
   `from`, `to`, `cc`, `bcc`, `attachmentNames` and `attachedMessage` (any
@@ -824,8 +824,9 @@ these counts to the requester with the findings.
 
 **Look at every item with an error before you remove the export.** The
 summary lists them by place in their part, and by entry unless the export
-has friendly names; `jq -c 'select(.error != null) | .entry'` on the output
-gives those. They were not read, and they may be the hits:
+has friendly names; `jq -c 'select(any(..|.error?; . != null)) | [.entry, .item]'`
+on the output gives those, the ones whose error is in an attached message
+among them. They were not read, and they may be the hits:
 Purview's index reads text inside images and attached files, and in one
 field test the search terms were in a screenshot and an attached text file
 that `export read` could not show. For an `attachmentOnly` item, write the

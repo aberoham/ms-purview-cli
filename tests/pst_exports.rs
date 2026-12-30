@@ -734,14 +734,15 @@ async fn read_counts_a_missing_copy_that_two_rows_name_between_them() {
         |copy: u32, name: &str| orders(1, 1, copy).replace("Orders,,", &format!("Orders,{name},"));
     let report = report(&harness, &[named(1, "Alpha"), named(2, "Beta")]);
     let flags = ["--immutable-id", "IMM1", "--subject-regex", "Beta"];
-    let run = read(
-        &harness,
-        &[&zip],
-        &[&["--report", &report], &flags[..]].concat(),
-    )
-    .await;
+    let flags = [&["--report", &report], &flags[..]].concat();
+    let run = read(&harness, &[&zip], &flags).await;
     assert_eq!(lines(&run).len(), 1);
     assert_eq!(codes(&run), ["RowsUnjoined: 1"]);
+    // Both are missing.
+    let other = Pst::new(&[Folder::new("Inbox").message(mail(2, 2))]);
+    let zip = part(&harness, &[(&file(1), other.build())]);
+    let run = read(&harness, &[&zip], &flags).await;
+    assert_eq!(codes(&run), ["SelectionUnmatched: 1", "RowsUnjoined: 2"]);
 }
 
 /// What an `--entry` names is a file that a part holds: not a folder with
@@ -768,6 +769,29 @@ async fn read_takes_an_entry_for_a_pst_only_where_there_is_one() {
     let zip = part(&harness, &[(&file(1), empty.build())]);
     let run = read(&harness, &[&zip], &["--entry", &file(1)]).await;
     assert_eq!(codes(&run), ["SelectionUnmatched: 1"]);
+
+    // A row of the file as a whole is not of the one item asked for, and a
+    // selected file may lie in a folder whose name is selected too.
+    let folder = "Exchange/archive.pst";
+    let inner = format!("{folder}/mail.pst");
+    let pst = Pst::new(&[Folder::new("Inbox").message(mail(1, 1))]);
+    let item = format!("{:08x}", pst.messages()[0]);
+    let first = part(&harness, &[(folder, pst.build())]);
+    let second = items_zip(&[(&inner, pst.build())]);
+    let second = write(&harness, "PSTs.002.export.zip", &second);
+    let rows = [
+        row(&id(1), 1, "Orders", PART, folder),
+        row(&id(1), 2, "Orders", "PSTs.002.export.zip", &inner),
+        row(&id(3), 3, "Orders", "PSTs.002.export.zip", &inner),
+        row(&id(4), 4, "Orders", PART, folder).replace("Successful", "Skipped"),
+    ];
+    let report = self::report(&harness, &rows);
+    let flags = ["--report", &report, "--entry", folder, "--entry", &inner];
+    let run = read(&harness, &[&first, &second], &flags).await;
+    assert_eq!(codes(&run), ["ItemsNotExported: 1", "RowsUnjoined: 1"]);
+    let flags = ["--report", &report, "--entry", folder, "--item", &item];
+    let run = read(&harness, &[&first], &flags).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
 
     // An item's number is its own in one file alone.
     let pst = Pst::new(&[Folder::new("Inbox").message(mail(1, 1))]);

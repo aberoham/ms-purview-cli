@@ -412,13 +412,6 @@ impl Join {
             }
         }
         for RowsLeft { rows, count } in &self.psts_left {
-            if *count == rows.len() {
-                for row in rows.iter() {
-                    let wanted = left.wants(verdict(std::slice::from_ref(row)), 1);
-                    left.unjoined += usize::from(wanted);
-                }
-                continue;
-            }
             // Which of the rows has no item cannot be told, so they are
             // judged together, as the message's items were.
             if left.wants(verdict(rows), *count) {

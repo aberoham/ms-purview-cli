@@ -223,10 +223,11 @@ impl Scan {
             let Some(agreed) = self.keyed.remove(key) else {
                 continue;
             };
-            let items = match agreed.shown {
-                Some(_) => self.copies.get(key).copied().unwrap_or(0),
-                None => 0,
-            };
+            if agreed.shown.is_none() {
+                left.extend(agreed.rows.iter().cloned().map(RowsLeft::one));
+                continue;
+            }
+            let items = self.copies.get(key).copied().unwrap_or(0);
             let count = agreed.rows.len().saturating_sub(items);
             if count > 0 {
                 left.push(RowsLeft {

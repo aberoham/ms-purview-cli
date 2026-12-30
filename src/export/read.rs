@@ -1168,12 +1168,13 @@ impl<'a> Walk<'a> {
                     self.walked.keys_skipped += usize::from(key_unread);
                     continue;
                 }
-                self.walked.keys_unread += usize::from(key_unread);
                 if request.leaves_out(item.class.as_deref()) {
+                    self.walked.keys_unread += usize::from(key_unread);
                     self.walked.copilot += 1;
                     continue;
                 }
                 self.admit()?;
+                self.walked.keys_unread += usize::from(key_unread);
                 match row.joined {
                     Some(true) => self.walked.joined += 1,
                     Some(false) if ambiguous => self.walked.ambiguous += 1,
@@ -1280,15 +1281,22 @@ impl<'a> Walk<'a> {
         let request = self.request;
         let path = row.target_path.as_deref().and_then(normalise_target_path);
         let entry = path.and_then(|(part, entry)| {
+            // Which of a file's items a row is for is known only by its ID.
+            if !request.items.is_empty() {
+                return None;
+            }
             let own = request.entries.get(&entry);
             own.or_else(|| {
+                let is_given = given.contains(&part);
                 let mut folders = entry.match_indices('/').map(|(at, _)| &entry[..at]);
-                let file = folders.find_map(|file| request.entries.get(file))?;
-                let is_file = match given.contains(&part) {
-                    true => self.named_psts.contains(&(part, file.clone())),
-                    false => is_pst_file(file),
-                };
-                (request.items.is_empty() && is_file).then_some(file)
+                folders.find_map(|file| {
+                    let file = request.entries.get(file)?;
+                    let is_file = match is_given {
+                        true => self.named_psts.contains(&(part.clone(), file.clone())),
+                        false => is_pst_file(file),
+                    };
+                    is_file.then_some(file)
+                })
             })
         });
         let id = row.item.immutable_id.as_deref();

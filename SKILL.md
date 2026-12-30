@@ -808,7 +808,7 @@ stderr ends with one line per reason, `incomplete: <code>: <message>`:
 - `SelectionUnmatched`: an `--entry`, `--item` or `--immutable-id` matched no
   item;
 - `PstUnreadable`: a `.pst` file, a folder of one or an item's Internet
-  message ID could not be read; the message gives the file's place;
+  message ID could not be read; for a whole file the message gives its place;
 - `JoinAmbiguous` and `JoinKeyMissing`: items of a `.pst` file whose report
   row cannot be told, because the rows of their ID differ or they have none;
 - `TooManyItems`: the run stopped after 2,000,000 items; read fewer parts at

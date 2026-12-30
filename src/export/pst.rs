@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Seek};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
@@ -394,7 +394,7 @@ pub fn with_pst<T>(
     // The reader is written not to panic; if it does, the file is damaged
     // in a way it did not foresee, and the other files are still read.
     let mut found = Faults::default();
-    let opened = catch_unwind(AssertUnwindSafe(|| {
+    let opened = crate::panics::caught(AssertUnwindSafe(|| {
         let size = window.size();
         let mut pst = Pst::open(window, size)?;
         let scan = Scan::read(&mut pst, &mut rows, max, &mut found)?;

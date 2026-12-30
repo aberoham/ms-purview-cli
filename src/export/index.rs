@@ -12,7 +12,6 @@
 use std::collections::BTreeSet;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -289,7 +288,7 @@ pub fn run(
             let read = match &mut zip {
                 Some(zip) if is_html_entry(name) && !left_out => {
                     let bytes = read_entry_bytes(zip, entry.index, transcript::MAX_BYTES).ok();
-                    let read = |bytes: Vec<u8>| catch_unwind(|| transcript::parse(&bytes));
+                    let read = |bytes: Vec<u8>| crate::panics::caught(|| transcript::parse(&bytes));
                     bytes.and_then(|bytes| read(bytes).unwrap_or_default())
                 }
                 _ => None,

@@ -25,7 +25,7 @@
 //! active-content markers found in it.
 
 use std::io::Write;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
@@ -512,13 +512,23 @@ fn read_attachment(request: &AttachmentRequest, parts: &mut Parts) -> Result<Fou
         .map_err(|(code, _)| {
             PurviewError::message(format!("the entry could not be read from the zip ({code})"))
         })?;
-    let refused = |error| Refused::from(error).error(&request.index);
-    let index = chosen(&request.index, || {
-        msg::attachment_count(&bytes, &[]).map_err(refused)
+    // As for an item of a PST file below: the reader is written not to
+    // panic, and if it does the item is damaged in a way it did not foresee.
+    let read = crate::panics::caught(AssertUnwindSafe(|| {
+        let refused = |error| Refused::from(error).error(&request.index);
+        let index = chosen(&request.index, || {
+            msg::attachment_count(&bytes, &[]).map_err(refused)
+        })?;
+        let (last, path) = index.split_last().expect("an index is never empty");
+        let attachment = msg::attachment(&bytes, path, *last)
+            .map_err(|error| Refused::from(error).error(&index))?;
+        Ok((index, attachment))
+    }));
+    let (index, attachment) = read.unwrap_or_else(|_| {
+        Err(PurviewError::message(
+            "the item could not be read: its reader stopped on it",
+        ))
     })?;
-    let (last, path) = index.split_last().expect("an index is never empty");
-    let attachment =
-        msg::attachment(&bytes, path, *last).map_err(|error| Refused::from(error).error(&index))?;
     Ok(Found {
         stem: item_file_stem(&request.entry),
         index,
@@ -541,7 +551,7 @@ fn pst_attachment(
     })?;
     // The reader is written not to panic; if it does, the file is damaged in
     // a way it did not foresee.
-    let read = catch_unwind(AssertUnwindSafe(|| {
+    let read = crate::panics::caught(AssertUnwindSafe(|| {
         let size = window.size();
         let refused = |error: PstError| Refused::from(error).error(&request.index);
         let mut pst = Pst::open(window, size).map_err(refused)?;

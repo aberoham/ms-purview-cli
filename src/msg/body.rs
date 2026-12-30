@@ -962,7 +962,7 @@ pub fn html_to_text(html: &str) -> Option<String> {
     let cleaned = cleaned.into_owned();
     let width = TEXT_WIDTH.max(cleaned.len().saturating_add(1));
     let convert = |flat| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::panics::caught(std::panic::AssertUnwindSafe(|| {
             // Raw mode lays a table out as one column with a line per cell, and
             // draws no borders, so a table is never wider or longer than its
             // text (Derived from `html2text` 0.17's source and output).

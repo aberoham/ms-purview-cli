@@ -301,7 +301,8 @@ impl Input for Stdin {
             }
         })
         .await
-        .map_err(io::Error::other)?
+        // Fixed text: a join error can repeat a panic's message.
+        .map_err(|_| io::Error::other("reading standard input stopped unexpectedly"))?
     }
 }
 

@@ -151,7 +151,9 @@ run with `python3`.
 
 ## Architecture
 
-- `src/main.rs` is the tokio entry point. It calls `cli::execute`.
+- `src/main.rs` is the entry point. It sets the panic hook
+  (`panics::install`), then builds the tokio runtime and runs
+  `cli::execute` on it.
 - `src/cli.rs` holds the Clap tree, dispatch and the top-level printer.
   `execute_with(Env, args) -> Outcome` runs a whole command in-process; it
   is `#[doc(hidden)]` and exists for tests. It checks a read command's
@@ -1009,6 +1011,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `MemoryStore` tests use.
 - `src/error.rs` defines `PurviewError` and `metadata()`, which gives the
   JSON error code and HTTP status.
+- `src/panics.rs` is what a panic may print. `main` calls `install`,
+  whose hook prints nothing for a panic inside `panics::caught` and, for
+  any other, one fixed line with the source location, never the panic's
+  message, which can quote text being read. Catch a panic only with
+  `panics::caught`; a test refuses any other catch in `src/`.
 - `src/output.rs` implements tables, `--plain` tab-separated values, the
   JSON envelopes and terminal sanitisation.
 - `src/config.rs` reads and writes `config.json` atomically, refuses
@@ -1405,7 +1412,9 @@ check whether the other repository needs the same fix.
 - Every sink writes through the Redactor: stdout and stderr through `Env`,
   and later trace files and the download manifest. Never write to
   `std::io::stdout()` or `std::io::stderr()`, or use `println!` and
-  `eprintln!`, in command code. Pass `Env`'s writers instead.
+  `eprintln!`, in command code. Pass `Env`'s writers instead. The one
+  exception is the panic hook of `src/panics.rs`, which has no `Env` and
+  writes fixed text.
 - JSON is redacted as a value (`Redactor::redact_value`) before it is
   serialised, because escaping can hide a secret from byte-level matching.
   The serialised bytes are then checked; a match left outside string

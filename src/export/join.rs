@@ -73,7 +73,11 @@ pub fn document_file_name(name: &str) -> Option<(String, bool)> {
     let (stem, extension) = match hashed_parts(name) {
         Some((stem, tail)) => (stem.to_owned(), tail.strip_prefix('.')),
         None => {
-            let extension = file_name(name).rsplit_once('.').map(|(_, last)| last);
+            // A name that starts with its one dot is all name.
+            let extension = file_name(name)
+                .rsplit_once('.')
+                .filter(|(base, _)| !base.trim_matches('.').is_empty())
+                .map(|(_, last)| last);
             (hashed_stem("document", name), extension)
         }
     };
@@ -279,6 +283,10 @@ mod tests {
     #[test]
     fn a_friendly_document_gets_a_name_of_the_tool_s_own() {
         let name = |entry: &str| document_file_name(entry).unwrap();
+        for dotted in [".CanaryProject", "..CanaryProject"] {
+            let (file, kept) = name(&format!("SharePoint/Team/{dotted}"));
+            assert!(!kept && !file.contains("Canary"), "{file}");
+        }
         let (one, kept) = name("SharePoint/Team/Salaries 2026.old.XLSX");
         assert!(kept);
         assert!(one.starts_with("document-") && one.ends_with(".XLSX"));

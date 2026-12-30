@@ -14,7 +14,7 @@ Reads every .pst file in the zip with libpff and compares each message with
 the record `purview export read` wrote for it: that both readers list the
 same items, and each item's folder, class, Internet message ID, subject,
 from and sender, recipients in order, times, attachments (name, size and
-whether it is a message), transport headers (so read with --headers), and the
+whether it is a message), transport headers (so `export read` needs --headers), and the
 words of its body. libpff gives a body taken from RTF as RTF only, so that one
 is counted apart, when libpff finds an RTF property too. Its binding does not open
 an attached message, but gives the first block of its properties: the class,
@@ -26,7 +26,8 @@ least 80% alike, because the two readers turn HTML into text differently. A
 text that agrees only once each web address is left out, since `export read`
 shortens them, is counted apart. Prints counts only, never a value, so it can
 run on a private export; a failure gives the kind of its exception alone.
-Each .pst is copied to a temporary directory until it is read: a run that is
+Counted apart too, and not as agreeing: a field empty in both readers, a body
+that --cut-quoted or --max-body-chars cut, and a message with an error. Each .pst is copied to a temporary directory until it is read: a run that is
 killed leaves the copies there.
 
 Exits 1 when a field differs, an item is in one reader only, libpff cannot
@@ -222,14 +223,21 @@ def without_addresses(value):
 def same_words(ours, theirs, exact):
     if bool((ours or "").strip()) != bool((theirs or "").strip()):
         return False
+    texts = [(ours or "").split(), (theirs or "").split()]
     ours, theirs = words(ours), words(theirs)
+    if not ours and not theirs:
+        # Signs alone, such as an emoji.
+        return texts[0] == texts[1]
     if exact or not ours or not theirs:
         return ours == theirs
     shared = (Counter(ours) & Counter(theirs)).total()
     return 2 * shared >= 0.8 * (len(ours) + len(theirs))
 
 
-WORDS = partial(same_words, exact=True)
+def same_lines(ours, theirs):
+    """Whether two texts are equal, whatever ends their lines."""
+    ours, theirs = ((text or "").splitlines() for text in (ours, theirs))
+    return ours == theirs
 
 
 def holds(block, message):
@@ -280,8 +288,7 @@ def compare(record, theirs, blocks, counts, exact):
         else:
             tally(field, a, b)
     if record.get("headers") or theirs["headers"]:
-        # Compared by word, as line ends are kept in one form.
-        tally("headers", record.get("headers"), theirs["headers"], WORDS)
+        tally("headers", record.get("headers"), theirs["headers"], same_lines)
     else:
         counts["headers: empty in both"] += 1
     attached = [a["message"] for a in record.get("attachments") or [] if a["embedded"]]
@@ -292,10 +299,10 @@ def compare(record, theirs, blocks, counts, exact):
     if not (ours_body or "").strip() and not theirs["body"].strip():
         unread = theirs["only RTF"] and not record.get("error")
         counts[f"body: {'differ' if unread else 'empty in both'}"] += 1
-    elif theirs["only RTF"]:
-        counts["body: from RTF"] += 1
     elif record.get("bodyTruncated") or record.get("quotedCut"):
         counts["body: cut"] += 1
+    elif theirs["only RTF"]:
+        counts["body: from RTF"] += 1
     else:
         tally("body", ours_body, theirs["body"], partial(same_words, exact=exact))
 

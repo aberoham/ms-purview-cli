@@ -1603,7 +1603,9 @@ then `purview export read <dir>/Items.1.001.zip > <dir>/read.jsonl`
 the options in `.github/workflows/ci.yml`. For
 changes to `src/pst/`, do the same with `uv run tests/scripts/pst-crosscheck.py
 <PSTs.zip> <export-read.jsonl>`, which compares with libpff (`--strict` for
-the generated `PSTs.001.zip`; read with `--headers` to compare those too). A
+the generated `PSTs.001.zip`), on records read with `--headers`, and with
+`--include-copilot` on a real export; `docs/SPEC.md` section 4.12, question
+7, says what it covers. A
 change to `msggen`, `pstgen` or to what `export read` writes can need a change to
 the fixture or the script; `docs/SPEC.md` section 3.5, "Settled in PR
 5.3", lists what each covers.

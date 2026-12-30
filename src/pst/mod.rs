@@ -21,7 +21,8 @@ use chrono::{DateTime, Utc};
 
 use crate::msg::body::{decode_html, Html};
 use crate::msg::{
-    self, id, AttachmentData, AttachmentInfo, BodyWanted, Mailbox, MsgItem, ParseOptions,
+    self, id, Attached, AttachmentData, AttachmentInfo, BodyWanted, Mailbox, MsgItem, ParseOptions,
+    ATTACHED_LEVELS,
 };
 pub use crypt::Crypt;
 use ltp::{Properties, Table};
@@ -117,6 +118,9 @@ pub struct RawItem {
     rtf: bool,
     has_body: bool,
     codepage: Option<u32>,
+    /// The messages attached to it, each by its place in `item`'s
+    /// attachments.
+    attached: Vec<(usize, Result<RawItem, Attached>)>,
 }
 
 impl RawItem {
@@ -132,6 +136,13 @@ impl RawItem {
         };
         let mut item = self.item;
         bodies.choose(options, &mut item);
+        for (index, attached) in self.attached {
+            let attached = attached.map_or_else(
+                |unread| unread,
+                |raw| Attached::Read(raw.finish(options)),
+            );
+            item.attachments[index].message = Some(Box::new(attached));
+        }
         item.mark_attachment_only();
         item
     }
@@ -141,8 +152,10 @@ impl RawItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachmentError {
     Pst(PstError),
-    /// The item has no attachment at that index; holds how many it has.
+    /// The message has no attachment at that index; holds how many it has.
     NoSuchAttachment(usize),
+    /// The path leads through a file, which has no attachments.
+    NotAMessage,
     /// An attached message, which is an item and not a file.
     Embedded,
     /// No data: a link to a file, say.
@@ -383,7 +396,20 @@ impl<R: Read + Seek> Pst<R> {
     ) -> Result<RawItem, AttachmentError> {
         let budget = &mut Budget::new(max);
         let node = self.message_at(nid, path, budget)?;
-        Ok(self.message(node, options, budget)?)
+        Ok(self.message(node, options, path.len(), budget)?)
+    }
+
+    /// How many attachments the message at `path` in item `nid` has.
+    pub fn attachment_count(
+        &mut self,
+        nid: u32,
+        path: &[usize],
+        max: u64,
+    ) -> Result<usize, AttachmentError> {
+        let budget = &mut Budget::new(max);
+        let node = self.message_at(nid, path, budget)?;
+        let message = Properties::open(&mut self.ndb, node, budget)?;
+        Ok(self.attachments(&message.sub, budget)?.len())
     }
 
     /// One attachment's content: the last index of `path`, in the message
@@ -416,7 +442,7 @@ impl<R: Read + Seek> Pst<R> {
         for index in path {
             let (mut attachment, info) = self.attachment_at(node, *index, budget)?;
             if !info.embedded {
-                return Err(AttachmentError::NoData);
+                return Err(AttachmentError::NotAMessage);
             }
             let inner = attachment.object(&mut self.ndb, id::ATTACH_DATA, budget)?;
             node = inner.ok_or(AttachmentError::NoData)?;
@@ -489,14 +515,17 @@ impl<R: Read + Seek> Pst<R> {
             size,
             content_type: attachment.string(ndb, id::ATTACH_MIME_TAG, budget)?,
             embedded,
+            message: None,
         };
         Ok((attachment, info))
     }
 
+    /// The message at `node`, `level` messages below the item.
     fn message(
         &mut self,
         node: Node,
         options: ParseOptions,
+        level: usize,
         budget: &mut Budget,
     ) -> Result<RawItem, PstError> {
         let ndb = &mut self.ndb;
@@ -580,11 +609,62 @@ impl<R: Read + Seek> Pst<R> {
                 raw.item.add_recipient(kind, Mailbox { name, address });
             }
         }
-        for node in self.attachments(&message.sub, budget)? {
-            let (_, info) = self.attachment_info(node, codepage, budget)?;
+        let mut embedded = Vec::new();
+        for (index, node) in self
+            .attachments(&message.sub, budget)?
+            .into_iter()
+            .enumerate()
+        {
+            let (attachment, info) = self.attachment_info(node, codepage, budget)?;
+            if info.embedded {
+                embedded.push((index, attachment));
+            }
             raw.item.attachments.push(info);
         }
+        // Last, so that a message that cannot be read, or that takes what is
+        // left of the item's budget, costs nothing of the one that holds it.
+        for (index, attachment) in embedded {
+            let attached = self.attached(attachment, options, level, budget);
+            raw.attached.push((index, attached));
+        }
         Ok(raw)
+    }
+
+    /// The message that `attachment` holds, `level` messages below the item.
+    fn attached(
+        &mut self,
+        mut attachment: Properties,
+        options: ParseOptions,
+        level: usize,
+        budget: &mut Budget,
+    ) -> Result<RawItem, Attached> {
+        if level == ATTACHED_LEVELS {
+            return Err(Attached::TOO_DEEP);
+        }
+        let options = ParseOptions {
+            headers: false,
+            ..options
+        };
+        let read = attachment
+            .object(&mut self.ndb, id::ATTACH_DATA, budget)
+            .and_then(|node| {
+                let node = node.ok_or(PstError::Unreadable("the attached message has no data"))?;
+                self.message(node, options, level + 1, budget)
+            });
+        read.map_err(|error| match error {
+            PstError::TooLarge => Attached::Unread {
+                code: "entryTooLarge",
+                detail: "the item is larger than --max-entry-bytes with the messages attached",
+            },
+            PstError::Unreadable(detail) | PstError::Unsupported(detail) => Attached::Unread {
+                code: "pstItemUnreadable",
+                detail,
+            },
+            PstError::Io(_) => Attached::Unread {
+                code: "pstItemUnreadable",
+                detail: "the file could not be read from disk",
+            },
+        })
     }
 }
 

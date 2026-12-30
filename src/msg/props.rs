@@ -26,15 +26,17 @@ pub enum Header {
     Message,
     /// A recipient: 8 bytes.
     Recipient,
-    /// An attachment: 8 bytes (an embedded message would be 24, and is not
-    /// read).
+    /// An attachment: 8 bytes.
     Attachment,
+    /// A message attached to another: 24 bytes.
+    Attached,
 }
 
 impl Header {
     fn len(self) -> usize {
         match self {
             Self::Message => 32,
+            Self::Attached => 24,
             Self::Recipient | Self::Attachment => 8,
         }
     }

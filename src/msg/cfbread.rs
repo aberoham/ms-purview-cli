@@ -43,6 +43,12 @@ impl<'a> Container<'a> {
         self.unreadable
     }
 
+    /// Lets the rest of the item be read after an attached message that
+    /// could not be. What reading it took stays taken from the budget.
+    pub fn forgive(&mut self) {
+        self.unreadable = false;
+    }
+
     /// Records that a stream that exists could not be read in full.
     pub fn mark_unreadable(&mut self) {
         self.unreadable = true;
@@ -99,9 +105,20 @@ impl<'a> Container<'a> {
         self.file.is_stream(path(storage, name))
     }
 
+    /// Whether `storage` exists.
+    pub fn has_storage(&self, storage: &str) -> bool {
+        self.file.is_storage(path(storage, ""))
+    }
+
     /// The names of the storages directly inside `storage` whose names
-    /// start with `prefix`, sorted.
-    pub fn children(&self, storage: &str, prefix: &str) -> Vec<String> {
+    /// start with `prefix`, sorted. Each takes the size of its directory
+    /// entry from the budget, so that storages which share theirs cannot
+    /// make the item larger than it is; past it the container is unreadable.
+    pub fn children(&mut self, storage: &str, prefix: &str) -> Vec<String> {
+        const ENTRY: u64 = 128;
+        if self.unreadable {
+            return Vec::new();
+        }
         let Ok(entries) = self.file.read_storage(path(storage, "")) else {
             return Vec::new();
         };
@@ -109,6 +126,13 @@ impl<'a> Container<'a> {
             .filter(|entry| entry.is_storage() && entry.name().starts_with(prefix))
             .map(|entry| entry.name().to_owned())
             .collect();
+        match self.budget.checked_sub(names.len() as u64 * ENTRY) {
+            Some(left) => self.budget = left,
+            None => {
+                self.unreadable = true;
+                return Vec::new();
+            }
+        }
         names.sort();
         names
     }

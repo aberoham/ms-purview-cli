@@ -189,6 +189,7 @@ async fn each_message_of_a_transcript_is_a_record() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["kind"], "transcript");
     assert_eq!(records[0]["messages"], 3);
+    assert_eq!(records[0]["fileNotUnderstood"], false);
 
     let run = harness
         .run(&["export", "read", &zip, "--wrap-untrusted"])
@@ -242,7 +243,8 @@ async fn the_messages_are_filtered_and_matched_one_by_one() {
         let positions = records.iter().map(|record| record["position"].clone());
         positions.collect()
     };
-    assert_eq!(positions(&run), [json!(1), json!(2), json!(1)]);
+    // An app gives no address, so who sent the third is not known.
+    assert_eq!(positions(&run), [json!(1), json!(2), json!(3), json!(1)]);
     // Two messages with one row are not repeats.
     let run = harness
         .run(&[&base[..], &["--thread-dedup"]].concat())
@@ -288,6 +290,25 @@ async fn what_is_not_understood_makes_the_run_exit_4() {
         ),
         (
             page(&(known.clone() + "<textarea>Aside</textarea>")),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
+        // A part of the template given twice.
+        (
+            page(&message(
+                ALEX,
+                "8:07 AM",
+                "One</p></div><p class=\"message__recepient\">Sam Example</p><div><p>Two",
+                "",
+            )),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
+        // A comment that a browser ends sooner.
+        (
+            page(&(known.clone() + "<!--a--!>Shown<!--b-->")),
             "transcript",
             0,
             "ContentNotUnderstood",
@@ -343,6 +364,11 @@ async fn what_is_not_understood_makes_the_run_exit_4() {
             .filter(|record| record["error"] == "transcriptUnreadable");
         assert_eq!(failed.count(), errors, "{page}");
         assert!(!run.stderr().contains("Known"), "{}", run.stderr());
+        let whole = records[0]["fileNotUnderstood"] != true;
+        assert!(
+            !whole || code != "ContentNotUnderstood" || kinds != "transcript",
+            "{page}"
+        );
         if code == "ContentNotUnderstood" {
             let run = harness.run(&["export", "index", &zip]).await;
             assert_eq!(run.outcome.exit_code, 4, "{page}");
@@ -425,4 +451,75 @@ async fn hostile_transcripts_end() {
     assert_eq!(run.outcome.exit_code, 4);
     assert!(lines(&run).len() >= pages.len());
     assert!(start.elapsed().as_secs() < 120, "{:?}", start.elapsed());
+}
+
+#[tokio::test]
+async fn files_pictures_and_cards_leave_nothing_unsaid() {
+    let harness = Harness::new().await;
+    let link = |url: &str| format!("<span class=\"file__link\">{url}</span>");
+    let spaced = "https://contoso.example/Shared Documents/Plan.docx?sig=canary-sig-0001";
+    let files = format!(
+        "<p>{}{}</p>",
+        link(spaced),
+        link("https://contoso.example/b")
+    );
+    let shown = json!({"body": [
+        {"type": "TextBlock", "text": "https://contoso.example/contract", "maxLines": 2},
+        {"type": "Input.Number", "label": "Amount", "value": 4200},
+        {"type": "Action.OpenUrl", "title": "Open", "url": "https://contoso.example/open"}]});
+    let pages = [
+        message(ALEX, "8:07 AM", "Two", &files),
+        message(ALEX, "8:08 AM", "", &FILE.replace("8:07", "8:08")),
+        message(ALEX, "8:09 AM", "<img src=\"x\">", ""),
+        message(ALEX, "8:10 AM", &card(&shown), ""),
+    ];
+    let zip = part(&harness, &pages.map(|message| page(&message)));
+    let run = harness
+        .run(&["export", "read", &zip, "--match", "nosuchword"])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    assert!(!run.stdout().contains("canary-sig"), "{}", run.stdout());
+    let records = lines(&run);
+    let urls: Vec<&Value> = records[0]["fileLinks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| &file["url"])
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "https://contoso.example/Shared Documents/Plan.docx?REDACTED",
+            "https://contoso.example/b"
+        ]
+    );
+    assert_eq!(records[0]["localMatch"], "unchecked");
+    assert_eq!(records[1]["error"], "attachmentOnly", "{}", records[1]);
+    assert_eq!(records[1]["hasPicture"], false);
+    assert_eq!(records[2]["error"], "attachmentOnly", "{}", records[2]);
+    assert_eq!(records[2]["hasPicture"], true);
+    let body = records[3]["body"].as_str().unwrap();
+    let words: Vec<&str> = body.split_whitespace().collect();
+    assert_eq!(
+        words,
+        ["https://contoso.example/contract", "Amount", "4200", "Open"]
+    );
+}
+
+#[tokio::test]
+async fn an_author_without_an_address_is_not_filtered_away() {
+    let harness = Harness::new().await;
+    let named = |time| message("Alex Example", time, "Hello", "");
+    let zip = part(&harness, &[page(&(named("8:07 AM") + &named("8:08 AM")))]);
+    let report = report(&harness, 1);
+    for (sender, count) in [("alex@contoso.example", 2), ("sam@contoso.example", 1)] {
+        let run = harness
+            .run(&[
+                "export", "read", &zip, "--report", &report, "--sender", sender,
+            ])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        // Who sent the second is not known.
+        assert_eq!(lines(&run).len(), count, "{sender}");
+    }
 }

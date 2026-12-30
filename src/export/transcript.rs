@@ -7,6 +7,7 @@
 //! fetched. A message's body is the part of its container that nothing here
 //! recognises, so that what is not known is shown and not lost.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -16,7 +17,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
 
 use super::join::is_document_entry;
-use crate::msg::body::plain_text;
+use crate::msg::body::{plain_text, Body};
 use crate::msg::{Bodies, Mailbox, MsgItem, ParseOptions};
 
 /// The largest HTML file read; those observed are far below 1 MiB.
@@ -32,7 +33,7 @@ pub fn is_html_entry(name: &str) -> bool {
 #[derive(Debug, Default)]
 pub struct Transcript {
     /// `None` for one that does not have the form known.
-    pub messages: Vec<Option<Message>>,
+    pub messages: Vec<Option<Box<Message>>>,
     /// Whether the file has text or a picture outside its messages, or a
     /// card in one that cannot be read.
     pub stray: bool,
@@ -95,6 +96,13 @@ impl Message {
             present: true,
         };
         bodies.choose(options, &mut item);
+        if self.chat.pictures || !self.chat.files.is_empty() {
+            for body in std::iter::once(&mut item.body).chain(item.match_body.as_mut()) {
+                if matches!(body, Body::Empty | Body::Missing) {
+                    *body = Body::LinkOnly;
+                }
+            }
+        }
         (item, self.chat)
     }
 }
@@ -119,7 +127,8 @@ pub fn parse(bytes: &[u8]) -> Option<Transcript> {
         if page.has_class(at, "message") {
             let message = tag.close.and_then(|close| page.message(at, close));
             read.stray |= message.as_ref().is_some_and(|(_, whole)| !whole);
-            read.messages.push(message.map(|(message, _)| message));
+            read.messages
+                .push(message.map(|(message, _)| Box::new(message)));
         }
         read.stray |= ["img", "swift"].contains(&&*tag.name);
         // Its text is in the tag. The page's own title is not a message's.
@@ -142,9 +151,9 @@ pub fn parse(bytes: &[u8]) -> Option<Transcript> {
 const HIDING: [&str; 6] = ["iframe", "noembed", "noframes", "textarea", "title", "xmp"];
 
 /// A tag of the page.
-struct Tag {
+struct Tag<'a> {
     /// In lower case; an end tag's too.
-    name: String,
+    name: Cow<'a, str>,
     start: usize,
     end: usize,
     /// Whether it starts an element, and the tag that ends that element.
@@ -156,7 +165,7 @@ struct Tag {
 /// tags (a script, a style or one of `HIDING`), up to its end tag.
 struct Page<'a> {
     html: &'a str,
-    tags: Vec<Tag>,
+    tags: Vec<Tag<'a>>,
     /// Whether it ends inside a tag.
     cut_short: bool,
 }
@@ -169,14 +178,14 @@ impl<'a> Page<'a> {
             cut_short: false,
         };
         let bytes = html.as_bytes();
-        let mut open: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut open: HashMap<Cow<'a, str>, Vec<u32>> = HashMap::new();
         let mut from = 0;
         while let Some(start) = html[from..].find('<').map(|at| from + at) {
             let rest = &html[start..];
             let starts = bytes.get(start + 1).is_some_and(u8::is_ascii_alphabetic);
             let ends = bytes.get(start + 1) == Some(&b'/');
             let end = match rest {
-                _ if rest.starts_with("<!--") => rest.find("-->").map(|at| at + 3),
+                _ if rest.starts_with("<!--") => comment_end(rest),
                 _ if starts => tag_end(rest.as_bytes()),
                 _ if ends || rest.starts_with("<!") || rest.starts_with("<?") => {
                     rest.find('>').map(|at| at + 1)
@@ -197,15 +206,19 @@ impl<'a> Page<'a> {
                 _ => "",
             };
             let stop = name.find(|c: char| c.is_whitespace() || c == '/' || c == '>');
-            let name = name[..stop.unwrap_or(name.len())].to_ascii_lowercase();
+            let name = Cow::Borrowed(&name[..stop.unwrap_or(name.len())]);
+            let name = match name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                true => Cow::Owned(name.to_ascii_lowercase()),
+                false => name,
+            };
             let index = page.tags.len();
             if starts && (["script", "style"].contains(&&*name) || HIDING.contains(&&*name)) {
                 // Its content goes with it, up to its end tag.
                 end = raw_end(html, end, &name);
             } else if starts {
-                open.entry(name.clone()).or_default().push(index);
+                open.entry(name.clone()).or_default().push(index as u32);
             } else if let Some(start) = open.get_mut(&name).and_then(Vec::pop) {
-                page.tags[start].close = Some(index);
+                page.tags[start as usize].close = Some(index);
             }
             page.tags.push(Tag {
                 name,
@@ -278,7 +291,8 @@ impl<'a> Page<'a> {
     /// whether all of it could be read.
     fn message(&self, container: usize, end: usize) -> Option<(Message, bool)> {
         let mut message = Message::default();
-        let mut has_header = false;
+        const PARTS: [&str; 3] = ["message__header", "message__recepient", "message__content"];
+        let (mut has_header, mut has_recipients, mut has_content) = (false, false, false);
         let mut preview = Vec::new();
         let mut previews = 0;
         // The spans just before, which name a file when its link follows.
@@ -321,13 +335,19 @@ impl<'a> Page<'a> {
                 if self.shows_only(within, &[&author, &message.chat.date_text]) {
                     known.push(whole.clone());
                 }
-            } else if self.has_class(at, "message__recepient") {
+            } else if self.has_class(at, "message__recepient") && !has_recipients {
+                has_recipients = true;
                 let to = close.map(|close| self.text(at, close)).unwrap_or_default();
                 let to = to.split(';').filter(|to| !to.trim().is_empty());
                 message.item.to = to.map(mailbox_of).collect();
                 known.push(whole.clone());
-            } else if self.has_class(at, "message__content") {
+            } else if self.has_class(at, "message__content") && !has_content {
+                has_content = true;
                 spans.clear();
+            } else if PARTS.iter().any(|class| self.has_class(at, class)) {
+                // The template has each once, so one of them can be markup
+                // that the sender wrote; it stays in the body.
+                whole_cards = false;
             } else if let [_, ..] = &self.find(within, "message__reactions")[..] {
                 let mut shown = Vec::new();
                 for reaction in self.find(within, "reaction") {
@@ -346,19 +366,30 @@ impl<'a> Page<'a> {
                 if self.shows_only(within, &shown) {
                     known.push(whole.clone());
                 }
-            } else if let [link] = self.find(within, "file__link")[..] {
-                let name = spans.pop().map(|(range, name)| {
+            } else if let links @ [first, ..] = &self.find(within, "file__link")[..] {
+                let mut name = spans.pop().map(|(range, name)| {
                     known.push(range);
                     name
                 });
-                if let Some((range, _)) = spans.pop().filter(|(_, label)| label.ends_with(':')) {
+                if let Some((range, _)) = spans.pop().filter(|(_, label)| label == "Attachment:") {
                     known.push(range);
                 }
-                let url = self.text(link.0, link.1);
-                if self.shows_only(within, &[&url]) {
+                let url = |link: &(usize, usize)| self.text(link.0, link.1);
+                if links.len() == 1 && self.shows_only(within, &[&url(first)]) {
                     known.push(whole.clone());
+                } else {
+                    // Its address goes out as a file's, never as text, whose
+                    // redaction ends an address at a space.
+                    known.extend(
+                        links
+                            .iter()
+                            .map(|link| self.tags[link.0].start..self.tags[link.1].end),
+                    );
                 }
-                message.chat.files.push(FileLink { name, url });
+                message.chat.files.extend(links.iter().map(|link| FileLink {
+                    name: name.take(),
+                    url: url(link),
+                }));
             }
             if is_span && known.last().is_none_or(|known| known.start != tag.start) {
                 spans.push((whole, self.text(at, within.1)));
@@ -416,7 +447,7 @@ fn card(encoded: &str) -> Option<(String, bool)> {
     // What a card's fields say of how it looks or works; the text of every
     // other is what it shows (Docs: the Adaptive Card and Office 365
     // connector card schemas), or is not known, and is given.
-    const FORM: [&str; 24] = [
+    const FORM: [&str; 25] = [
         "$schema",
         "actionStyle",
         "associatedInputs",
@@ -429,6 +460,7 @@ fn card(encoded: &str) -> Option<(String, bool)> {
         "iconUrl",
         "id",
         "layout",
+        "maxLines",
         "method",
         "minHeight",
         "msteams",
@@ -449,6 +481,13 @@ fn card(encoded: &str) -> Option<(String, bool)> {
         "image",
         "images",
     ];
+    let is_target = |key: &str| {
+        let key = key.to_ascii_lowercase();
+        PICTURES.iter().any(|name| name.eq_ignore_ascii_case(&key))
+            || ["href", "target", "uri", "url"]
+                .iter()
+                .any(|end| key.ends_with(end))
+    };
     let is_address = |text: &str| {
         let web = text.starts_with("https://") || text.starts_with("http://");
         web && !text.contains(char::is_whitespace)
@@ -463,10 +502,20 @@ fn card(encoded: &str) -> Option<(String, bool)> {
         pictures |= PICTURES.contains(&key) && !value.is_null();
         match value {
             Value::String(kind) if key == "type" => pictures |= kind == "Image",
-            Value::String(_) if FORM.contains(&key) => {}
-            Value::String(text) if is_address(text) => {
+            Value::String(_) | Value::Number(_) if FORM.contains(&key) => {}
+            // What a link or a picture leads to; an address under another key
+            // is text that the card shows.
+            Value::String(text) if is_address(text) && is_target(key) => {
                 let url = escaped(text);
                 html.push_str(&format!("<a href=\"{url}\"></a>"));
+            }
+            Value::Number(number) => {
+                found = true;
+                html.push_str(&format!("<p>{number}</p>"));
+            }
+            Value::Bool(set) if ["text", "title", "value"].contains(&key) => {
+                found = true;
+                html.push_str(&format!("<p>{set}</p>"));
             }
             Value::String(text) if !text.trim().is_empty() => {
                 found = true;
@@ -490,6 +539,22 @@ fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('"', "&quot;")
+}
+
+/// Where the comment that `html` starts with ends, as a browser ends one:
+/// `--!>` does too, and `<!-->` is whole.
+fn comment_end(html: &str) -> Option<usize> {
+    if let Some(short) = ["<!-->", "<!--->"]
+        .iter()
+        .find(|short| html.starts_with(**short))
+    {
+        return Some(short.len());
+    }
+    let dashes = html[4..].match_indices("--").map(|(at, _)| at + 6);
+    dashes
+        .flat_map(|at| [(at, ">"), (at, "!>"), (at, "->")])
+        .find(|(at, end)| html[*at..].starts_with(end))
+        .map(|(at, end)| at + end.len())
 }
 
 /// Where the tag that `html` starts with ends. A `>` in a quoted value does
@@ -600,6 +665,8 @@ const PREVIEW: &str = "\"RecipientsPreview\"";
 /// is read of it; and how many it says there are.
 fn recipients_preview(script: &str) -> Vec<(Vec<Mailbox>, Option<u64>)> {
     let parse = |(at, _): (usize, &str)| {
+        // A key of its own follows another's value.
+        script[..at].trim_end().strip_suffix(',')?;
         let value = script[at + PREVIEW.len()..]
             .trim_start()
             .strip_prefix(':')?;

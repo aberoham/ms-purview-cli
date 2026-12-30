@@ -5337,7 +5337,8 @@ a storage (Docs, MS-OXMSG 2.2.2.1), a `.pst` as a sub-node (Docs, MS-PST 2.4.6.2
 
 **Teams transcripts.** One HTML file holds one or more messages of one conversation. Each
 gives one record, with `entry`, `part` and the file's row as for any item, and:
-- `position`, from 1, and `messages`, how many the file has;
+- `position`, from 1, and `messages`, how many the file has, and `fileNotUnderstood`, whether the
+  file counts under `ContentNotUnderstood` (below); `export index` gives the last two too;
 - `from` (name and address) and `to`, as the transcript gives them;
 - `toCount`, how many recipients the file says there are: Purview's template lists at most ten,
   in the message's metadata, and leaves the visible line blank (Observed);
@@ -5348,10 +5349,20 @@ gives one record, with `entry`, `part` and the file's row as for any item, and:
 - `body`, `reactions` (`name`, `address`, `reaction` and `dateText`) and `fileLinks` (`name` and
   `url`, the address without its query). The body is all of the message's container that
   nothing else here recognises, so that an unknown part is shown and not lost. The text of an
-  app's card, JSON in Base64 in the attribute of a tag (Observed), is part of it.
+  app's card, JSON in Base64 in the attribute of a tag (Observed), is part of it, with the web
+  addresses it shows, but not those its links and pictures lead to;
+- `hasPicture`, whether it shows a picture. A message with no text but a picture or a file's link
+  has the error `attachmentOnly`, since what it says is not in the entry.
+
+A sender's text that Purview wrote as markup of the template's own form could not be told from
+the template. The parts of a message (author, recipients, content) are therefore read once each,
+and a second one stays in the body and counts the file under `ContentNotUnderstood`. Who sent a
+message, and to whom, is what the file says.
 
 The class is the row's. The filters are asked of each message, by its own date and author; the
-row's are the first message's. `--thread-dedup` never drops a message. `--match` looks at the
+row's are the first message's, and its sender stands for an author given by name alone. A later
+message whose author has no address passes `--sender` and `--sender-domain`, since who sent it is
+not known. `--thread-dedup` never drops a message. `--match` looks at the
 author, recipients, body, links, the names and addresses of linked files (as attachments' names)
 and those who reacted (the field `reactions`, an address field); the row's title only for the
 first message. A message without a hit that links a file or shows a picture is `unchecked`.

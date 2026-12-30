@@ -62,6 +62,9 @@ pub enum Body {
     /// No body text, and one or more attachments, which hold the content
     /// (Observed: Teams posts of an image or a file).
     AttachmentOnly,
+    /// A Teams transcript's message with no text, but with a file's link or a
+    /// picture.
+    LinkOnly,
     /// No body property at all, and no attachment.
     #[default]
     Missing,
@@ -98,6 +101,11 @@ impl Body {
                 "attachmentOnly",
                 "no body text; the content is in the attachments, which 'purview export \
                  attachment' writes out",
+            )),
+            Self::LinkOnly => Some((
+                "attachmentOnly",
+                "no body text; the message holds a link to a file or a picture, which is not in \
+                 this entry",
             )),
             Self::Empty => Some(("emptyBody", "the body holds no text")),
             Self::UnsupportedClass => {
@@ -293,6 +301,28 @@ static VML_STYLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:[vowx]\\:\*|\.shape)\s*\{\s*behavior\s*:[^}]*\}").expect("a valid pattern")
 });
 
+/// A comment, as a browser ends one (Docs: the HTML standard, "comment
+/// state"): `--!>` does too, and `<!-->` is whole.
+const COMMENT: &str = r"<!--(?:-?>|.*?(?:--!?>|\z))";
+
+/// A table's caption and footer, which `html2text` 0.17 drops with their
+/// text. The parser puts a block that stands where a caption does before the
+/// table.
+static CAPTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?i)<(/?)caption(?:[\s/]{ATTRIBUTES})?>")).expect("a valid pattern")
+});
+static TFOOT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?i)<(/?)tfoot(?:[\s/]{ATTRIBUTES})?>")).expect("a valid pattern")
+});
+
+/// Text in a list outside its items, which `bound_layout` makes one once it
+/// is an element.
+static LOOSE: LazyLock<Regex> = LazyLock::new(|| {
+    let pattern =
+        format!(r"(?i)(<(?:ol|dl)(?:\s{ATTRIBUTES})?>|</(?:li|dt|dd)\s*>)(\s*[^<\s][^<]*)");
+    Regex::new(&pattern).expect("a valid pattern")
+});
+
 /// A horizontal rule, which `html2text` 0.17 drops; it is kept as `---`.
 static HR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)<hr\b[^>]*>").expect("a valid pattern"));
@@ -306,13 +336,13 @@ static HR: LazyLock<Regex> =
 /// `/r&#101;newal` reads as `/renewal`. The text `html_to_text` makes never
 /// shows them, so local matching reads them here; they are never output.
 pub fn link_targets(html: &str) -> Vec<String> {
-    static COMMENT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?s)<!--.*?(?:-->|\z)").expect("a valid pattern"));
+    static COMMENTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!("(?s){COMMENT}")).expect("a valid pattern"));
     static HREF: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)[\s"'/]href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#)
             .expect("a valid pattern")
     });
-    let html = COMMENT.replace_all(html, " ");
+    let html = COMMENTS.replace_all(html, " ");
     HREF.captures_iter(&html)
         .filter_map(|captures| {
             captures
@@ -400,7 +430,7 @@ pub(crate) fn shows_nothing(html: &str) -> bool {
 /// The text between the tags of `html`, with nothing in their place.
 pub(crate) fn plain_text(html: &str) -> String {
     static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
-        let pattern = format!(r"(?s)<!--.*?(?:-->|\z)|</?[A-Za-z!]{ATTRIBUTES}>");
+        let pattern = format!(r"(?s){COMMENT}|</?[A-Za-z!]{ATTRIBUTES}>");
         Regex::new(&pattern).expect("a valid pattern")
     });
     references_decoded(&MARKUP.replace_all(html, ""))
@@ -415,7 +445,7 @@ pub(crate) fn without_open_tags(html: &str) -> Option<Cow<'_, str>> {
     const MAX_FORMATS: usize = 64;
     static TAG: LazyLock<Regex> = LazyLock::new(|| {
         let pattern = format!(
-            r"(?si)<!--.*?(?:-->|\z)|<textarea\b.*?(?:</textarea|\z)|<(/?)([A-Za-z][^\s/>]*){ATTRIBUTES}>"
+            r"(?si){COMMENT}|<textarea\b.*?(?:</textarea|\z)|<(/?)([A-Za-z][^\s/>]*){ATTRIBUTES}>"
         );
         Regex::new(&pattern).expect("a valid pattern")
     });
@@ -503,6 +533,8 @@ fn wide_tables(page: &RcDom) -> HashSet<*const u8> {
     struct Table {
         rows: usize,
         most_cells: usize,
+        /// The most rows a cell spans: the converter adds what is missing.
+        most_spanned: usize,
         /// Cells that span others, each of which can add columns.
         spans: usize,
     }
@@ -524,8 +556,12 @@ fn wide_tables(page: &RcDom) -> HashSet<*const u8> {
                 if let (Some(table), Element { attrs, .. }) = (table, &node.data) {
                     let spans = |name: &str| name == "colspan" || name == "rowspan";
                     let attrs = attrs.borrow();
+                    let rows = attrs.iter().find(|attr| &*attr.name.local == "rowspan");
+                    let rows = rows.and_then(|attr| attr.value.trim().parse().ok());
                     let spans = attrs.iter().any(|attr| spans(&attr.name.local));
-                    tables[table].1.spans += usize::from(spans);
+                    let table = &mut tables[table].1;
+                    table.spans += usize::from(spans);
+                    table.most_spanned = table.most_spanned.max(rows.unwrap_or(0));
                 }
             }
             _ => {}
@@ -540,7 +576,8 @@ fn wide_tables(page: &RcDom) -> HashSet<*const u8> {
     let mut widths = 0_usize;
     let mut wide = |table: &Table| {
         let columns = table.most_cells + 2 * table.spans;
-        let needed = widths.saturating_add(table.rows.saturating_mul(columns));
+        let needed = table.rows.saturating_add(table.most_spanned);
+        let needed = widths.saturating_add(needed.saturating_mul(columns));
         let fits = needed <= MAX_WIDTHS;
         widths = if fits { needed } else { widths };
         !fits
@@ -568,7 +605,21 @@ fn bound_layout(page: &RcDom) {
     let wide = wide_tables(page);
     let mut nodes = vec![(page.document.clone(), 0, false, false)];
     while let Some((node, depth, in_list, in_wide)) = nodes.pop() {
+        let list = element_name(&node);
         for child in node.children.borrow_mut().iter_mut() {
+            // Of these lists the converter shows the items alone.
+            let entry = match list {
+                "ol" => Some(local_name!("li")),
+                "dl" => Some(local_name!("dd")),
+                _ => None,
+            };
+            let other = !["", "li", "dt", "dd"].contains(&element_name(child));
+            if let Some(entry) = entry.filter(|_| other) {
+                let entry = QualName::new(None, ns!(html), entry);
+                let entry = page.create_element(entry, Vec::new(), ElementFlags::default());
+                entry.children.borrow_mut().push(child.clone());
+                *child = entry;
+            }
             let name = element_name(child);
             let item = ITEMS.contains(&name);
             let lists = LISTS.contains(&name);
@@ -601,6 +652,9 @@ pub fn html_to_text(html: &str) -> Option<String> {
     let cleaned = without_open_tags(&cleaned)?;
     let cleaned = VML_STYLE.replace_all(&cleaned, "");
     let cleaned = HR.replace_all(&cleaned, "<p>---</p>");
+    let cleaned = CAPTION.replace_all(&cleaned, "<${1}p>");
+    let cleaned = LOOSE.replace_all(&cleaned, "$1<p>$2</p>");
+    let cleaned = TFOOT.replace_all(&cleaned, "<${1}tbody>");
     let cleaned = cleaned.into_owned();
     let width = TEXT_WIDTH.max(cleaned.len().saturating_add(1));
     let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -637,6 +691,42 @@ pub fn html_to_text(html: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_the_converter_leaves_out_is_kept() {
+        for html in [
+            "<table><caption>Kept</caption><tbody><tr><td>x</td></tr></tbody></table>",
+            "<table><tr><td>x</td></tr><tfoot class=f><tr><td>Kept</td></tr></tfoot></table>",
+            "<ol>Kept<li>x</li></ol>",
+            "<ol><p>Kept</p><li>x</li></ol>",
+            "<dl>Kept<dt>x</dt></dl>",
+            "<dl><div><dt>x</dt><dd>Kept</dd></div></dl>",
+            "x<!--a--!>Kept<!--b-->",
+            "x<!-->Kept<!--b-->",
+        ] {
+            let text = html_to_text(html).unwrap();
+            assert!(
+                text.contains("Kept") && text.contains('x'),
+                "{html}: {text}"
+            );
+            assert!(plain_text(html).contains("Kept"), "{html}");
+        }
+        assert_eq!(
+            html_to_text("<ol>\n<li>a</li>\n<li>b</li></ol>").unwrap(),
+            "1. a\n2. b"
+        );
+    }
+
+    #[test]
+    fn rows_spanned_past_a_tables_end_are_bounded() {
+        let cells: String = (2..20_000)
+            .map(|rows| format!("<td rowspan={rows}>x</td>"))
+            .collect();
+        let start = Instant::now();
+        let text = html_to_text(&format!("<table><tr>{cells}</tr></table>")).unwrap();
+        assert_eq!(text.matches('x').count(), 19_998);
+        assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    }
 
     #[test]
     fn link_targets_are_decoded_and_comments_left_out() {

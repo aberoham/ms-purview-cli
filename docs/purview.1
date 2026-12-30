@@ -2719,19 +2719,30 @@ from the report row, and adds
 .Pq from 1 ,
 .Li messages
 .Pq how many the file holds ,
+.Li fileNotUnderstood ,
 .Li messageLabel
 .Pq such as Dq Message edited ,
 .Li dateText
 .Pq the date as written ,
 .Li toCount
 .Pq how many recipients there are, as to lists at most ten ,
-.Li reactions
+.Li reactions ,
+.Li fileLinks
 and
-.Li fileLinks .
+.Li hasPicture .
+One with a file link or a picture and no text has the error
+.Li attachmentOnly .
 A message without the known form has the error
 .Li transcriptUnreadable .
 A file with text or a picture outside its messages, or a card that cannot be
-read, counts as not understood.
+read, counts as not understood, and its records have
+.Li fileNotUnderstood
+true.
+A message whose author has no address passes
+.Fl -sender
+and
+.Fl -sender-domain ,
+unless the report row gives the sender.
 .Pp
 An entry of any other kind has the same record with
 .Li kind notUnderstood ,

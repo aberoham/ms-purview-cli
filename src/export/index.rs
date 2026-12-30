@@ -324,6 +324,7 @@ pub fn run(
                 tally.stray += usize::from(stray);
                 record["kind"] = json!(TRANSCRIPT);
                 record["messages"] = json!(read.messages.len());
+                record["fileNotUnderstood"] = json!(stray);
             }
             write(env, &mut tally, &mut buffered, record)?;
         }
@@ -832,7 +833,8 @@ pub(crate) fn unread_reasons(
             "code": "ContentNotUnderstood",
             "message": format!(
                 "{stray} Teams {} text or a picture outside {} messages, or a card that this tool \
-                 does not read, so look at {}: {} kind is transcript",
+                 does not read, so look at {}: {} records have \
+                 fileNotUnderstood true",
                 plural(stray, "transcript holds", "transcripts hold"),
                 plural(stray, "its", "their"),
                 plural(stray, "it", "each"),

@@ -388,6 +388,16 @@ enum Content {
     Chat(Option<Box<transcript::Message>>),
 }
 
+/// Where a message is in its transcript.
+#[derive(Debug, Clone, Copy)]
+struct InFile {
+    /// From 1.
+    position: usize,
+    messages: usize,
+    /// `Transcript::stray`.
+    stray: bool,
+}
+
 /// Where an item is, and its place in the report.
 struct Source {
     entry: String,
@@ -396,7 +406,7 @@ struct Source {
     item: Option<PstItem>,
     /// Which message of the transcript `entry` it is, from 1, and how many
     /// that holds.
-    message: Option<(usize, usize)>,
+    message: Option<InFile>,
     row: Row,
 }
 
@@ -1222,17 +1232,26 @@ impl<'a> Walk<'a> {
         self.walked.transcripts += 1;
         self.walked.stray += usize::from(read.stray);
         let count = read.messages.len();
+        // For a message whose author has no address.
+        let any_sender = request.filters.for_any_sender();
         let mut joined = source.row.joined;
         for (position, message) in (1..).zip(read.messages) {
             self.going()?;
-            let filters = &request.filters;
+            let mut filters = &request.filters;
             if let (Some(row), false) = (&source.row.shown, filters.is_empty()) {
                 let mut row = (**row).clone();
                 // Whose and when an unreadable one is, is not known.
                 if let Some(message) = &message {
                     row.item.date = message.sent();
                     row.date_unreadable = message.sent().is_none();
-                    row.item.sender = message.from_address().map(str::to_owned);
+                    // The row's sender is the first message's.
+                    let address = message.from_address().map(str::to_owned);
+                    if position > 1 || address.is_some() {
+                        row.item.sender = address;
+                    }
+                    if row.item.sender.is_none() {
+                        filters = &any_sender;
+                    }
                 }
                 if message.is_some() && !filters.may_match(&row) {
                     self.walked.filtered += 1;
@@ -1251,7 +1270,11 @@ impl<'a> Walk<'a> {
                 entry: source.entry.clone(),
                 part: source.part.clone(),
                 item: None,
-                message: Some((position, count)),
+                message: Some(InFile {
+                    position,
+                    messages: count,
+                    stray: read.stray,
+                }),
                 row: Row {
                     joined: source.row.joined,
                     shown: source.row.shown.clone(),
@@ -1259,7 +1282,7 @@ impl<'a> Walk<'a> {
                 },
             };
             self.was_read();
-            self.job(at + 1, source, Content::Chat(message.map(Box::new)))?;
+            self.job(at + 1, source, Content::Chat(message))?;
         }
         Ok(Ok(()))
     }
@@ -1889,9 +1912,10 @@ fn base_record(source: &Source) -> Map<String, Value> {
     ] {
         record.insert(key.into(), value);
     }
-    if let Some((position, messages)) = source.message {
-        record.insert("position".into(), json!(position));
-        record.insert("messages".into(), json!(messages));
+    if let Some(file) = source.message {
+        record.insert("position".into(), json!(file.position));
+        record.insert("messages".into(), json!(file.messages));
+        record.insert("fileNotUnderstood".into(), json!(file.stray));
     }
     // Set by `mark` when matching; a record that could not be read is
     // marked `unchecked` by the writer.
@@ -2094,11 +2118,17 @@ fn parse_item(
     let mut marked = None;
     if let Some(matcher) = &request.matcher {
         let mut rows = Cow::Borrowed(job.source.row.all());
-        if let Some((position, _)) = job.source.message {
-            // Its own author is known; the title is the first message's.
+        if let Some(InFile { position, .. }) = job.source.message {
+            // The row's title and sender are the first message's. An author's
+            // own address comes before the row's.
+            let own = item
+                .from
+                .as_ref()
+                .is_some_and(|from| from.address.is_some());
             for row in rows.to_mut() {
-                row.item.sender = None;
-                row.item.title = row.item.title.take().filter(|_| position == 1);
+                let first = |_: &String| position == 1;
+                row.item.sender = row.item.sender.take().filter(first).filter(|_| !own);
+                row.item.title = row.item.title.take().filter(first);
             }
         }
         let cut = request.cut_quoted;
@@ -2392,7 +2422,16 @@ const TRANSCRIPT_UNREADABLE: (&str, &str) = (
 
 /// The fields that only a transcript's message has.
 fn chat_fields(record: &mut Map<String, Value>, chat: &Chat, redactor: &Redactor) {
-    let url = |url: &str| crate::redact::urls_in_free_text(url, redactor);
+    // The whole text is the address, spaces and all, so its query is cut here.
+    let url = |url: &str| {
+        let end = url.find(['?', '#']).unwrap_or(url.len());
+        let query = if url[end..].starts_with('?') {
+            "?REDACTED"
+        } else {
+            ""
+        };
+        crate::redact::urls_in_free_text(&url[..end], redactor) + query
+    };
     let files = chat.files.iter();
     let files = files.map(|file| json!({"name": file.name, "url": url(&file.url)}));
     let reactions = chat.reactions.iter().map(|reaction| {
@@ -2409,6 +2448,7 @@ fn chat_fields(record: &mut Map<String, Value>, chat: &Chat, redactor: &Redactor
         ("toCount", json!(chat.to_count)),
         ("reactions", reactions.collect()),
         ("fileLinks", files.collect()),
+        ("hasPicture", json!(chat.pictures)),
     ] {
         record.insert(key.into(), value);
     }

@@ -297,7 +297,8 @@ async fn a_file_that_is_large_for_its_pictures_is_read() {
     let shown = format!("Before<img src=\"data:image/png;base64,{picture}\">After");
     let written = "&lt;img src=\"data:image/png;base64,QUJD\" \
                    <textarea><img src=\"data:image/png;base64,REVG\"></textarea>\
-                   <img alt='src=\"data:image/png;base64,R0hJ\"' src=\"cid:x\">";
+                   <img alt='src=\"data:image/png;base64,R0hJ\"' src=\"cid:x\">\
+                   <img alt=a\u{a0}src=data:image/png;base64,SktM src=cid:x>";
     let large =
         page(&(message(ALEX, "8:07 AM", &shown, "") + &message(ALEX, "8:08 AM", written, "")));
     let long = page(&message(
@@ -313,7 +314,7 @@ async fn a_file_that_is_large_for_its_pictures_is_read() {
     let body = records[0]["body"].as_str().unwrap();
     assert!(body.contains("Before") && body.contains("After"), "{body}");
     let body = records[1]["body"].as_str().unwrap();
-    for kept in ["base64,QUJD", "base64,REVG", "base64,R0hJ"] {
+    for kept in ["base64,QUJD", "base64,REVG", "base64,R0hJ", "base64,SktM"] {
         assert!(body.contains(kept), "{kept}: {body}");
     }
     assert_eq!(records[2]["error"], "entryTooLarge");
@@ -539,6 +540,7 @@ async fn hostile_transcripts_end() {
         "<div class=\"message__header\">",
         "<swift b64=\"\">",
         "\"RecipientsPreview\":",
+        "<i class=file__link>x</i>",
     ]
     .iter()
     .flat_map(|tag| {

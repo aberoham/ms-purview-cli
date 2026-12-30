@@ -2300,7 +2300,7 @@ size limit; otherwise exits 4 with
 and prints the
 .Cm download
 command to fetch them after review.
-The item limit counts report rows, one per file to download; the unique items,
+The item limit counts report rows, one per item to download; the unique items,
 keyed as
 .Cm parse items
 keys them and without Copilot conversations, are shown beside the rows on
@@ -2421,8 +2421,10 @@ the size compared adds the estimate's
 .Li unindexedItemsSize ,
 and an estimate without it, or with a 0 because it did not count these items,
 as the estimates of this tool do not, fails with
-.Li VolumeUnchecked
-unless
+.Li VolumeUnchecked ,
+or
+.Li TooLarge
+when the indexed items alone pass the limit, unless
 .Fl -allow-large .
 The items need not match the query or its dates.
 The plan shows the criteria, the

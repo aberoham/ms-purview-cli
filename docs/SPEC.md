@@ -1025,12 +1025,11 @@ Settled in PR 3.2:
 
 Required: exactly one of `--teams-context` and `--no-teams-context` (section 6.6).
 Further flags: `--name`, `--no-download`, `--strict`, `--max-items N`, `--max-size SIZE`,
-`--format msg|pst` (built in PR 9.1; `--max-items` and `--max-size` are refused with
-`pst`), `--include-partially-indexed` and `--advanced-indexing` (built in PR 9.8, pending
-its live check; partially indexed items, below), and `--html-transcripts`,
+`--format msg|pst` (built in PR 9.1), `--include-partially-indexed` and
+`--advanced-indexing` (built in PR 9.8; partially indexed items, below), and `--html-transcripts`,
 `--cloud-attachments`, `--folder-paths`, `--condense-paths`, `--friendly-names` and
-`--split-by-location` (built in PR 9.15, pending its live check; section 4.13, "Making such
-an export").
+`--split-by-location` (built in PR 9.15; section 4.13, "Making such an export"). With `pst`
+and one of these six, `--max-items` and `--max-size` are refused.
 
 Body: `exportCriteria: searchHits`, `exportLocation: responsiveLocations`,
 `exportFormat: msg` (or `pst` with `--format pst`), `additionalOptions:
@@ -1255,8 +1254,7 @@ for `--format pst` together with one of the options of section 4.13.
 - **Readers.** Section 4.12: `export index`, `export read` and `export attachment` read
   PST parts.
 - **Out of scope here.** `--include-partially-indexed` and `--advanced-indexing` (issue #60)
-  are a separate item, PR 9.8 (partially indexed items, below), built pending its live
-  check, since what partially indexed items add to a report's rows is not observed.
+  are a separate item, PR 9.8 (partially indexed items, below).
   Further `additionalOptions` values come only as each is observed, but for those of section
   4.13, "Making such an export".
 
@@ -1271,10 +1269,8 @@ Settled in PR 9.1:
 - The report-only gate's plan line names `purview download <case> <op>`; the
   `ItemsNotDownloaded` reason after the export names the full command, as for a `.msg`
   export over its limit. `result.items.maxItems` is `null`.
-- `export attachment` refuses an `--entry` ending in `.pst` before it opens the zip, then
-  opens the zip through `export::index::Parts` and refuses a PST export's part, both before
-  it reads an entry. A `manifest.json` beside the zip that cannot be read is a warning on
-  stderr, as in `export index`.
+- A `manifest.json` beside the zip that `export attachment` reads, and that cannot be read,
+  is a warning on stderr, as in `export index`.
 
 Partially indexed items (issue #60, PR 9.8; built and checked live: `docs/api-notes.md`, "PR
 9.8").
@@ -1721,18 +1717,10 @@ Settled in PR 4.2:
   holds `Items_N_*.csv` or `Items_N-*.csv`, `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv` (in any ASCII case; `N` is
   digits), or a
   `.zip`, is refused: it is a report, an estimate or a whole export package.
-- Neither `export index` nor `export read` reads PST, and each refuses a PST export's
-  inputs with `PstPart` before any record is written. A PST export's mail is in a part named
-  `PSTs.001.<export name>.zip`, holding `Exchange/<mailbox>.001.pst` files; the same
-  export's `Items.1.001.<export name>.zip` part held only a Teams transcript,
-  `Exchange/<mailbox>/TeamsMessagesData/item.html`; and the report's `Target path` puts
-  each mail item inside a `.pst` in the `PSTs.` part (Observed, one export). So a zip is
-  refused when it has no `.msg` entry and an entry whose name ends in `.pst` (any ASCII
-  case; only the names are read), or when it has no `.msg` entry and the `manifest.json`
-  beside it lists a `PSTs.*.zip` file of the same case and operation; and a report is
-  refused when a row's `Target path` is in a `PSTs.*.zip` part. A zip with a `.msg` entry
-  is never refused for its manifest. An items part given alone, with no manifest beside it and no report,
-  cannot be told from an export's part that holds no items, and is listed as before.
+- Both read a PST export's parts since PR 9.5 and 9.6 (section 4.12), which lists the
+  refusals that stay with `PstPart`. An items part given alone, with no manifest beside it
+  and no report, cannot be told from an export's part that holds no items, and is listed as
+  before.
 - A part's name is the `serverFileName` that the `manifest.json` beside the zip gives its
   file, under the name given or another name for the same file (as `download` finds it),
   when the entry's `size` is the file's; else the file's own name, with a warning when the
@@ -1935,8 +1923,8 @@ Settled in PR 5.2a (the pipeline of section 4.11):
 
 Settled in PR 5.2b (the join, the selection and the thread options):
 - Every items zip is opened, named and checked, and the report read whole, before anything
-  is written, as in `export index`: a zip that cannot be opened, that holds report files, or
-  that is a part of a PST export (`PstPart`), writes no record: its error goes to stderr,
+  is written, as in `export index`: a zip that cannot be opened, or that holds report files,
+  writes no record: its error goes to stderr,
   or as the one document on stdout under `--json`. Parts are named as `export index` names them,
   from the `manifest.json` beside the file; one file given twice, or two with one part name,
   are refused. Each zip's file stays open for the run.

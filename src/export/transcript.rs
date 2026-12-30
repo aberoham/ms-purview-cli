@@ -24,7 +24,7 @@ use crate::msg::{Bodies, Mailbox, MsgItem, ParseOptions};
 /// observed are above 8 MiB, with under 1 MiB of anything else.
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The most of a file that is read beside its pictures.
+/// The most of a file, as UTF-8, that is read beside its pictures.
 const MAX_TEXT: usize = 8 * 1024 * 1024;
 
 /// Reads a file. One above `MAX_TEXT` is read without the data of its
@@ -505,11 +505,15 @@ impl<'a> Page<'a> {
         }
         // One anywhere else, such as in the message's own text: its address
         // still goes out as a file's alone.
+        // None of these is in another, so only the last one that starts before
+        // a link can hold it.
+        known.sort_by_key(|known| known.start);
+        let parts = known.len();
         for link in self.find((container + 1, end), "file__link") {
             let range = self.tags[link.0].start..self.tags[link.1].end;
-            let inside =
-                |known: &Range<usize>| known.start <= range.start && range.end <= known.end;
-            if !known.iter().any(inside) {
+            let before = known[..parts].partition_point(|known| known.start <= range.start);
+            let holder = before.checked_sub(1).map(|at| &known[at]);
+            if holder.is_none_or(|known| known.end < range.end) {
                 whole_cards = false;
                 message.chat.files.push(FileLink {
                     name: None,
@@ -722,11 +726,16 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let mut rest = tag.get(1..tag.len() - 1)?;
     loop {
         let (before, after) = rest.split_once('=')?;
-        let given = before.split_whitespace().next_back().unwrap_or_default();
+        let given = before
+            .split_ascii_whitespace()
+            .next_back()
+            .unwrap_or_default();
         let after = after.trim_start();
         let (value, next) = match after.chars().next() {
             Some(quote @ ('"' | '\'')) => after[1..].split_once(quote)?,
-            _ => after.split_once(char::is_whitespace).unwrap_or((after, "")),
+            _ => after
+                .split_once(|c: char| c.is_ascii_whitespace())
+                .unwrap_or((after, "")),
         };
         if given.eq_ignore_ascii_case(name) {
             return Some(value);

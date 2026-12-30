@@ -26,7 +26,7 @@ pub const DEFAULT_MAX_UNIQUE: usize = 2_000_000;
 /// The columns read, by their header names (Observed). The last two,
 /// `EXPORT_COLUMNS`, are read for `export index` and are not reported
 /// missing from an item report.
-const COLUMNS: [&str; 14] = [
+pub const COLUMNS: [&str; 14] = [
     "Internet message ID",
     "Immutable ID",
     "Item class",

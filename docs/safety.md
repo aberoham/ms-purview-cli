@@ -507,9 +507,9 @@ counts the rows left out). `uniqueHashKeyed` counts the items keyed by a
 hash of their fields, for rows with no Internet message ID or Immutable ID;
 when it is above zero the stderr line says the count is approximate. When that count cannot be completed it is `null`
 with `uniqueItemsReason`, never a partial number. The items limit still
-counts rows, not unique items: a row is one file in the items parts, so rows
+counts rows, not unique items: a row is one item in the items parts, so rows
 measure what is downloaded, and several mailbox copies of one item are
-several files. A unique count that fails (more than 2,000,000 unique items)
+several rows. A unique count that fails (more than 2,000,000 unique items)
 does not change the limit's decision, and neither does a report part with no
 `Item class` column, which leaves `uniqueItems` `null` because Copilot rows
 cannot be told apart. Once every file the operation lists is named and downloaded,
@@ -542,7 +542,7 @@ unchanged. With the flag the size limit compares the latest estimate's
 after approval, and an estimate without `unindexedItemsSize` refuses with
 `VolumeUnchecked` unless `--allow-large`. So does an estimate that gives 0
 without having been asked to count these items, as the tool's own estimates
-do. These items need not match the query or its dates, and the plan says
+do (`TooLarge` when the indexed items alone pass the limit). These items need not match the query or its dates, and the plan says
 so: in a live check without `--advanced-indexing` the export held many from
 outside the query's dates (Observed). The default item limit counts indexed items only, so the plan warns that
 it may be low and names `--max-items`. After an export that succeeded, in full or in part, and

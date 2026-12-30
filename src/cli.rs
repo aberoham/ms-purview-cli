@@ -2627,7 +2627,7 @@ the items parts are downloaded only if the report lists at most --max-items \
 items, else volume.export_items_per_estimated_item (10) times the latest \
 estimate's count, and they total at most --max-size when given; otherwise \
 the command exits 4 with ItemsNotDownloaded and names the 'download' \
-command that fetches them. The limit counts report rows, one per file to \
+command that fetches them. The limit counts report rows, one per item to \
 download; the unique items, keyed as 'parse items' keys them and without \
 Copilot conversations, are shown beside them in result.items. With Teams \
 context on, exports held about 4 and 52 times the estimated count. Once \
@@ -2641,7 +2641,7 @@ which export index, export read and export attachment read. \
 (exportCriteria searchHits,partiallyIndexed), and the size compared then \
 adds the estimate's unindexedItemsSize. This tool's estimates do not count \
 these items, so without --allow-large the plan is refused with \
-VolumeUnchecked. They need not match the query or its dates; \
+VolumeUnchecked, or TooLarge when the indexed items alone pass the limit. They need not match the query or its dates; \
 --advanced-indexing asks Purview to index them further first. The default item limit counts indexed items only, so it may be \
 low then; --max-items replaces it. --advanced-indexing, valid only with \
 --include-partially-indexed, adds advancedIndexing to additionalOptions. \

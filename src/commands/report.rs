@@ -821,14 +821,14 @@ fn unknown_verdict(
 /// the size of a partial success, or of one that did not count the
 /// partially indexed items asked for, is a lower bound.
 fn export_size(basis: &Basis, factor: SizeFactor, complete: bool, files: &[Value]) -> Value {
-    let (estimated, partial) = match basis {
+    let (estimated, partial, uncounted) = match basis {
         Basis::Sized {
             size,
             partial,
             uncounted,
             ..
-        } => (Some(*size), *partial || *uncounted),
-        Basis::Unknown { .. } => (None, false),
+        } => (Some(*size), *partial, *uncounted),
+        Basis::Unknown { .. } => (None, false, false),
     };
     let downloaded = complete.then(|| {
         files
@@ -842,7 +842,7 @@ fn export_size(basis: &Basis, factor: SizeFactor, complete: bool, files: &[Value
             .fold(0u64, u64::saturating_add)
     });
     let ratio = match (downloaded, estimated) {
-        (Some(downloaded), Some(estimated)) if estimated > 0 && !partial => {
+        (Some(downloaded), Some(estimated)) if estimated > 0 && !partial && !uncounted => {
             Some(hundredths(downloaded, estimated) as f64 / 100.0)
         }
         _ => None,
@@ -893,9 +893,15 @@ fn every_file_downloaded(record: &OperationRecord, files: &[Value]) -> bool {
 
 /// The stderr line for `size`, once the items parts were downloaded.
 /// `unindexed` says that the estimate's size includes its partially
-/// indexed items (`--include-partially-indexed`).
-fn size_line(operation: &OperationId, size: &Value, unindexed: bool) -> Option<String> {
-    let what = if unindexed {
+/// indexed items (`--include-partially-indexed`), and `uncounted` that it
+/// did not count them.
+fn size_line(
+    operation: &OperationId,
+    size: &Value,
+    unindexed: bool,
+    uncounted: bool,
+) -> Option<String> {
+    let what = if unindexed && !uncounted {
         "indexed and partially indexed size"
     } else {
         "indexed size"
@@ -911,6 +917,11 @@ fn size_line(operation: &OperationId, size: &Value, unindexed: bool) -> Option<S
         (Some(estimated), None) if size["estimatePartial"] == true => format!(
             "; the latest estimate only partly succeeded, so its {what} ({}) is a lower bound \
              and no ratio is given",
+            size_text(estimated)
+        ),
+        (Some(estimated), None) if uncounted => format!(
+            "; the latest estimate did not count partially indexed items, so its {what} ({}) is \
+             a lower bound and no ratio is given",
             size_text(estimated)
         ),
         _ => "; the latest estimate gave no size above zero to compare it with".into(),
@@ -1248,7 +1259,7 @@ impl WriteCommand for Report {
             None => {
                 let (active, listed) =
                     list_operations(preflight.graph, case, &EXPORT_ACTIONS, preflight.log).await?;
-                self.existed = listed;
+                self.existed.extend(listed);
                 active
             }
         };
@@ -1647,7 +1658,7 @@ impl WriteCommand for Report {
                              nothing was sent"
                         ))
                     })?;
-            self.existed = listed;
+            self.existed.extend(listed);
             if !active.is_empty() {
                 return Err(PurviewError::ConcurrentOperation(format!(
                     "an item report or export of case {case} was started after the plan was \
@@ -1772,9 +1783,9 @@ impl WriteCommand for Report {
                 complete,
                 &finished.files,
             );
-            let counted = !matches!(shown.basis, Basis::Sized { uncounted, .. } if uncounted);
-            let unindexed = self.unindexed() && counted;
-            if let Some(line) = size_line(&finished.operation, &size, unindexed) {
+            let uncounted = matches!(shown.basis, Basis::Sized { uncounted, .. } if uncounted);
+            let line = size_line(&finished.operation, &size, self.unindexed(), uncounted);
+            if let Some(line) = line {
                 let _ = writeln!(after.session.env.stderr, "{line}");
             }
             result["items"] = items;
@@ -1914,6 +1925,34 @@ mod tests {
         );
         assert!(blocked.is_none() && warning.is_none(), "{blocked:?}");
         assert!(line.contains("within"), "{line}");
+    }
+
+    #[test]
+    fn a_size_without_the_partially_indexed_items_is_a_lower_bound() {
+        let basis = Basis::Sized {
+            operation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001".into(),
+            items: Some(120),
+            size: GIB,
+            partial: false,
+            uncounted: true,
+        };
+        for (limit, too_large) in [(10 * GIB, false), (GIB / 2, true)] {
+            let (blocked, _, _) = size_check(&basis, limit, SizeFactor::NONE, false, search());
+            let blocked = blocked.unwrap();
+            assert_eq!(matches!(blocked, Blocked::TooLarge(_)), too_large);
+            assert_eq!(matches!(blocked, Blocked::VolumeUnchecked(_)), !too_large);
+        }
+        let files = [json!({"fileName": "Items.1.001.zip", "size": 7 * GIB})];
+        let size = export_size(&basis, SizeFactor::NONE, true, &files);
+        assert_eq!(size["estimatePartial"], false);
+        assert_eq!(size["ratio"], Value::Null);
+        let operation = OperationId::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001").unwrap();
+        let line = size_line(&operation, &size, true, true).unwrap();
+        assert!(
+            line.contains("did not count partially indexed items"),
+            "{line}"
+        );
+        assert!(!line.contains("partly succeeded"), "{line}");
     }
 
     #[test]
@@ -2062,6 +2101,7 @@ mod tests {
         let line = size_line(
             &OperationId::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001").unwrap(),
             &size,
+            false,
             false,
         )
         .unwrap();

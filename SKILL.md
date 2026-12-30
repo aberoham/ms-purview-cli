@@ -488,7 +488,7 @@ count (`volume.export_items_per_estimated_item`), or at most `--max-items
 N` when given. `--max-size SIZE` also limits their total size. The plan's
 preflight shows the limit.
 
-The limit counts report rows, one per file to download. The stderr line
+The limit counts report rows, one per item to download. The stderr line
 and `items.uniqueItems` also give the unique items, keyed as `parse items`
 keys them, with Copilot conversations left out. Give the requester the
 unique count as the number of distinct items. When `items.uniqueHashKeyed`
@@ -535,7 +535,8 @@ unless the requester wants the others too, and say which you used.
 
 This tool's estimates do not count partially indexed items, and say 0 for
 them. Their size is therefore not known before the export, and the plan is
-refused with `VolumeUnchecked` until you pass `--allow-large --reason`: tell
+refused with `VolumeUnchecked` (or `TooLarge`, when the indexed items alone
+pass the limit) until you pass `--allow-large --reason`: tell
 the requester that the export can be many times its estimate first. The
 default item limit counts indexed items only, so pass `--max-items` when the
 plan warns that it may be low.

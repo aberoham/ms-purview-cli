@@ -1689,7 +1689,7 @@ impl ExportCount {
     /// (`TooManyUnique` past `max_unique`) leaves the rows counted, so
     /// that it never changes what the items gate decides.
     fn count_parts(&mut self, paths: &[&std::path::Path], limits: ReportLimits, max_unique: usize) {
-        use crate::report::items::{Dedup, Filters};
+        use crate::report::items::{Dedup, Filters, COLUMNS};
         // Copilot rows are counted apart and kept out of the unique count,
         // as `parse items` does by default; every row still counts.
         let filters = Filters::default();
@@ -1711,6 +1711,14 @@ impl ExportCount {
                 Ok(())
             });
             match read {
+                // An items file without a header, so with no rows to count.
+                Ok(tally)
+                    if tally.missing_columns.len() + tally.missing_export_columns.len()
+                        == COLUMNS.len() =>
+                {
+                    self.set_unknown("a report part's items file has none of its columns");
+                    return;
+                }
                 Ok(tally) => {
                     items = items.saturating_add(tally.rows);
                     copilot = copilot.saturating_add(tally.copilot);

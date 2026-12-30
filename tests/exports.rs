@@ -1666,6 +1666,26 @@ async fn a_report_part_with_statistics_and_items_files_stops_the_items() {
     assert!(!setup.downloaded_keys().await.contains(&"items1".to_owned()));
 }
 
+/// An items file without a header has no count, not a count of 0.
+#[tokio::test]
+async fn an_empty_items_file_stops_the_items() {
+    let mut setup = Setup::new().await;
+    setup.parts.insert(
+        1,
+        Part {
+            name: "Reports-empty.zip",
+            key: "report2",
+            bytes: zip_of(&[("Items_0_2026-01-05_09-00-00.csv", b"")]),
+        },
+    );
+    setup.ready_with(2, 1, 0).await;
+    let run = setup.run(&["--json", "--yes", "--max-items", "500"]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let codes = run.json()["outcome"]["reasons"].to_string();
+    assert!(codes.contains("ItemsNotDownloaded"), "{codes}");
+    assert!(!setup.downloaded_keys().await.contains(&"items1".to_owned()));
+}
+
 #[tokio::test]
 async fn the_resume_check_prints_the_export_s_counts_before_any_items_part() {
     let mut setup = Setup::new().await;

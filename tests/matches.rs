@@ -651,7 +651,7 @@ async fn a_row_with_an_attachment_makes_a_miss_unchecked() {
 }
 
 /// The report's `Has attachment` on a message that lists none is a reason and
-/// a field of its record, with a match and without one, and for a repeat.
+/// a field of its record, with a match and without one.
 #[tokio::test]
 async fn an_attachment_only_the_report_knows_is_never_silent() {
     let harness = Harness::new().await;
@@ -687,6 +687,16 @@ async fn an_attachment_only_the_report_knows_is_never_silent() {
             .collect();
         assert_eq!(missing, [json!(true), json!(false), json!(false)]);
     }
+    // A row that does not say leaves it open.
+    let blank = |n| row(n, "IPM.Note", "").replace(",False,", ",,");
+    let report = self::report(&harness, &[blank(1), row(2, "IPM.Note", ""), blank(3)]);
+    let run = harness.run(&[&base[..4], &[&report]].concat()).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let missing: Vec<Value> = lines(&run)
+        .iter()
+        .map(|record| record["attachmentsMissing"].clone())
+        .collect();
+    assert_eq!(missing, [json!(null), json!(false), json!(false)]);
     // Without a report nothing says so.
     let run = harness.run(&base[..3]).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
@@ -717,6 +727,7 @@ async fn a_record_replaced_for_a_secret_keeps_its_mark() {
     let record = &lines(&run)[0];
     assert_eq!(record["error"], "redactionFailed", "{record}");
     assert_eq!(record["localMatch"], "matched", "{record}");
+    assert!(record.get("attachmentsMissing").is_some(), "{record}");
     assert_eq!(record["matchedTerms"], json!(["orders-api"]), "{record}");
     assert_eq!(record["matchedFields"], json!(["body"]), "{record}");
     assert_eq!(record["matchCategory"], "bodyMatched", "{record}");

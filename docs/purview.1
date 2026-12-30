@@ -2711,11 +2711,14 @@ and
 in every other record.
 .Li attachmentsMissing
 is true for a message that has an attachment according to its report row and
-lists none, or that stands for such a copy under
-.Fl -dedup ,
-and
+lists none, and
 .Li null
-for one with no row.
+when the report does not say.
+In a
+.Pa .pst
+file, a copy can be named for the attachment of another copy with the same
+Internet message ID.
+Such a message is never dropped as a copy or a repeat.
 By default converts HyperText Markup Language (HTML) bodies to plain text
 .Pq stripping link targets and URL queries ,
 falling back to plain-text bodies and then to Rich Text Format (RTF) ones

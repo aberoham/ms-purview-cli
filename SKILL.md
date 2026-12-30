@@ -830,7 +830,8 @@ stderr ends with one line per reason, `incomplete: <code>: <message>`:
   their records have `kind: "notExported"`, no `entry`, and the reason in
   `exportError`;
 - `AttachmentsMissing`: the report says a message has an attachment, and the
-  message lists none. Why is not known, so look at each in the Purview portal:
+  message lists none. Why is not known (in a `.pst` file, the attachment can
+  be another copy's), so look at each in the Purview portal:
   their records have `attachmentsMissing` true;
 - `RowsUnjoined` and `PartMissing`: report rows whose item is not in its
   part, or is in a part you did not give: give every part;

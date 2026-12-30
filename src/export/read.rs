@@ -764,17 +764,13 @@ type Compared = (Value, Option<[u8; 32]>);
 type Shared = HashSet<Arc<str>>;
 
 /// Where a copy of a message is.
-struct Held {
-    texts: [Option<Arc<str>>; 5],
-    /// The record's `attachmentsMissing`, which the one written for it takes.
-    missing: bool,
-}
+struct Held([Option<Arc<str>>; 5]);
 
 impl Held {
     const KEYS: [&str; 5] = ["part", "entry", "item", "folder", "locationId"];
 
     fn of(record: &Value, shared: &mut Shared) -> Self {
-        let texts = Self::KEYS.map(|key| {
+        Self(Self::KEYS.map(|key| {
             let text = record[key].as_str()?;
             if let Some(text) = shared.get(text) {
                 return Some(text.clone());
@@ -782,15 +778,11 @@ impl Held {
             let text: Arc<str> = text.into();
             shared.insert(text.clone());
             Some(text)
-        });
-        Self {
-            texts,
-            missing: attachments_missing(record),
-        }
+        }))
     }
 
     fn json(&self) -> Value {
-        let texts = self.texts.iter().map(|text| json!(text.as_deref()));
+        let texts = self.0.iter().map(|text| json!(text.as_deref()));
         Value::Object(
             Self::KEYS
                 .map(str::to_owned)
@@ -807,13 +799,14 @@ fn attachments_missing(record: &Value) -> bool {
 }
 
 /// A digest of what names one record of the run, and of its error, or that of
-/// a message attached to it.
+/// a message attached to it, and of whether an attachment is missing.
 fn place(record: &Value) -> u64 {
     let mut hash = Sha256::new();
     for key in ["kind", "part", "entry", "item", "position"] {
         hash.update(record[key].to_string());
         hash.update([0]);
     }
+    hash.update([u8::from(attachments_missing(record))]);
     hash.update(error_of(record).unwrap_or_default().as_bytes());
     let digest: [u8; 32] = hash.finalize().into();
     u64::from_le_bytes(*digest.first_chunk().expect("a digest has 32 bytes"))
@@ -919,7 +912,9 @@ fn count_copies(
                 // code is about is never dropped.
                 let compared = digest.filter(|_| {
                     let id = text(&record["internetMessageId"]).is_some();
-                    id && error_of(&record).is_none() && record["joined"] != Value::Bool(false)
+                    id && error_of(&record).is_none()
+                        && record["joined"] != Value::Bool(false)
+                        && !attachments_missing(&record)
                 });
                 let mut dropped = false;
                 let message = request.dedup && record["kind"] == "message";
@@ -1815,7 +1810,6 @@ fn write_in_order(
             let counts = tally.by_class.entry(class).or_default();
             counts.0 += 1;
             tally.read += 1;
-            // Counted for a repeat too: its own row says so.
             tally.attachments_missing += usize::from(attachments_missing(&record));
             let seen = match request.dedup {
                 true => Seen::default(),
@@ -1831,9 +1825,6 @@ fn write_in_order(
             if request.dedup && record["kind"] == "message" {
                 let own = Held::of(&record, &mut Shared::new());
                 let others = copies.held.get(&next).into_iter().flatten();
-                if others.clone().any(|held| held.missing) {
-                    record["attachmentsMissing"] = json!(true);
-                }
                 record["heldIn"] = std::iter::once(&own)
                     .chain(others)
                     .map(Held::json)
@@ -1912,20 +1903,21 @@ impl Threads {
     /// record with an Internet message ID repeats only a record kept with
     /// the same ID, so that two messages are never taken for one whatever
     /// their order; one without an ID repeats any record kept with its
-    /// thread key. A record with an error, or with no row in the report
-    /// given, is never dropped: it is what the exit code is about.
+    /// thread key. A record with an error, with no row in the report given,
+    /// or without an attachment its row gives it is never dropped: it is
+    /// what the exit code is about.
     fn see(&mut self, record: &Value) -> Seen {
         // It has no identifier of its own: an ID on its row is the file's.
         if record["kind"] == TRANSCRIPT {
             return Seen::default();
         }
-        // An unjoined copy is kept whatever it repeats, and noted, so that a
+        // An unjoined copy, or one whose attachment is missing, is kept whatever it repeats, and noted, so that a
         // later copy is a repeat of it. A copy with an error is kept and not
         // noted, so that a later readable copy is not lost.
         if error_of(record).is_some() {
             return Seen::default();
         }
-        let kept = record["joined"] == Value::Bool(false);
+        let kept = record["joined"] == Value::Bool(false) || attachments_missing(record);
         let key = thread_key(record);
         let id = text(&record["internetMessageId"]).map(|id| digest(id.trim()));
         let repeats = match (id, key) {
@@ -2335,7 +2327,13 @@ fn parse_item(
     // A transcript's files and pictures have fields of their own.
     let rows = job.source.row.all();
     if chat.is_none() && !rows.is_empty() {
-        let missing = item.attachments.is_empty() && row_has_attachment(rows);
+        let unknown = || rows.iter().any(|row| row.item.has_attachment.is_none());
+        let missing = match item.attachments.is_empty() {
+            false => Some(false),
+            true if row_has_attachment(rows) => Some(true),
+            true if unknown() => None,
+            true => Some(false),
+        };
         record.insert("attachmentsMissing".into(), json!(missing));
     }
     let mut marked = None;
@@ -2874,6 +2872,7 @@ fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool
             "matchCategory",
             "nearMatched",
             "heldIn",
+            "attachmentsMissing",
         ],
     )
 }
@@ -3195,7 +3194,7 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
             let _ = writeln!(
                 log,
                 "  messages not compared, each written: {} (no Internet message ID or report row, \
-                 or not all of it could be read)",
+                 not all of it could be read, or its attachment is missing)",
                 tally.uncompared
             );
         }

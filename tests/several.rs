@@ -348,10 +348,10 @@ async fn a_second_pass_that_differs_stops_the_run() {
     }
 }
 
-/// A copy whose own row gives it an attachment that it does not list is
-/// counted, and the one record written says so.
+/// A copy whose own row gives it an attachment that it does not list is never
+/// dropped, so that the record the exit code is about is there.
 #[tokio::test]
-async fn a_dropped_copy_keeps_its_missing_attachment() {
+async fn a_copy_without_its_attachment_is_written() {
     let harness = Harness::new().await;
     let bare = Message::note("Orders")
         .with(0x1000, P::Unicode("The order".into()))
@@ -375,15 +375,17 @@ async fn a_dropped_copy_keeps_its_missing_attachment() {
         write(&harness, &format!("Reports-{name}"), zip)
     };
     let (first, second) = (report(ONE, "False"), report(TWO, "True"));
-    let run = harness
-        .run(&[
-            "export", "read", &one, &two, "--report", &first, "--report", &second, "--dedup",
-        ])
-        .await;
-    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
-    assert!(run.stderr().contains("AttachmentsMissing: 1 message"));
-    let records = lines(&run);
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0]["attachmentsMissing"], true);
-    assert_eq!(records[0]["heldIn"].as_array().unwrap().len(), 2);
+    let base = [
+        "export", "read", &one, &two, "--report", &first, "--report", &second,
+    ];
+    for flag in ["--dedup", "--thread-dedup"] {
+        let run = harness.run(&[&base[..], &[flag]].concat()).await;
+        assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+        assert!(run.stderr().contains("AttachmentsMissing: 1 message"));
+        let missing: Vec<_> = lines(&run)
+            .iter()
+            .map(|record| record["attachmentsMissing"].clone())
+            .collect();
+        assert_eq!(missing, [false, true], "{flag}");
+    }
 }

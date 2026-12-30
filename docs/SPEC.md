@@ -7466,6 +7466,7 @@ The `aberoham/homebrew-tap` formula `purview` reads releases, as it does for `en
 | `encoding_rs` | | 5.2 |
 | `html2text` | | 5.2 |
 | `unicode-normalization` | | hit marking (`export read --match`) |
+| `unicode-width` | | which characters of an HTML body take up room, by the table `html2text` uses |
 | `markup5ever` | (the version `html2text` uses) | hit marking: HTML's named character references |
 
 Dev-dependencies: `wiremock`, `assert_cmd`, `predicates`, `tempfile`, and `libc` for the

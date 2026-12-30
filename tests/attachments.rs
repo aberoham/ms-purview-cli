@@ -1072,6 +1072,48 @@ async fn an_attached_message_is_read_and_its_files_are_written_in_both_formats()
     assert_eq!(messages[0], messages[1]);
 }
 
+/// 8-bit text of an attached message that names no code page is in that of
+/// the message it is in, in both formats, when read and when written out.
+#[tokio::test]
+async fn an_attached_message_takes_the_code_page_of_the_one_it_is_in() {
+    let harness = Harness::new().await;
+    let out = out_dir(&harness);
+    let mut inner = Message::note("Inner").with(0x0037, P::String8(vec![0xC4, 0xE0]));
+    inner.attachments = vec![Props::default()
+        .with(0x3705, P::Long(1))
+        .with(0x3707, P::String8(vec![0xC4, 0xE0]))
+        .with(0x3701, P::Binary(b"a".to_vec()))];
+    let outer = embedding("Outer", embedding("Middle", inner)).with(0x3FFD, P::Long(1251));
+    for (zip, flags) in both(&harness, &outer) {
+        let run = harness.run(&["export", "read", &zip]).await;
+        let middle = &lines(&run)[0]["attachments"][0]["message"];
+        let inner = &middle["attachments"][0]["message"];
+        assert_eq!(inner["subject"], "Да");
+        assert_eq!(inner["attachments"][0]["name"], "Да");
+        let flags = [&flags[..], &["--index".into(), "0.0.0".into()]].concat();
+        let run = attach(&harness, &zip, &flags, &out).await;
+        assert_eq!(run.json()["results"]["attachmentName"], "Да");
+    }
+}
+
+/// A path through a message that is not in the item says so.
+#[tokio::test]
+async fn a_path_through_a_missing_message_is_refused_alike() {
+    let harness = Harness::new().await;
+    let out = out_dir(&harness);
+    let mut missing = Message::note("Outer").with(0x1000, P::Unicode("Text".into()));
+    missing.attachments = vec![embedded_message("Gone")];
+    for (zip, flags) in both(&harness, &missing) {
+        let flags = [&flags[..], &["--index".into(), "0.0".into()]].concat();
+        let run = attach(&harness, &zip, &flags, &out).await;
+        let error = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(
+            error.contains("a message that is not in the item"),
+            "{error}"
+        );
+    }
+}
+
 /// An attached message that is missing or too deep is an error of its own:
 /// the item that holds it is read, and counted as one with an error.
 #[tokio::test]

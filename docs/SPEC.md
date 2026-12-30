@@ -1838,7 +1838,7 @@ Reads headers and body text from each `.msg` and writes one JSONL record per ite
 | `--body text\|html\|none` | default `text` |
 | `--max-body-chars N` | default 200,000; longer bodies are cut and `bodyTruncated` set |
 | `--cut-quoted` | cut at the first quoted-reply marker |
-| `--thread-dedup` | drop an item with the same Internet message ID as an earlier kept item, or, for an item without one, the same conversation (the report's, else the normalised subject), date (the report's, else the sent time) and sender; an item with no Internet message ID and missing any of the three is kept. An item with an error, or one that did not join a row of `--report`, is always kept, and an item with an error is not remembered, so a later readable copy is kept too; applied after reordering. Each kept record without an error has `copies`, and the items are read twice to count them |
+| `--thread-dedup` | drop an item with the same Internet message ID as an earlier kept item, or, for an item without one, the same conversation (the report's, else the normalised subject), date (the report's, else the sent time) and sender; an item with no Internet message ID and missing any of the three is kept. An item with an error, its own or that of a message attached to it, or one that did not join a row of `--report`, is always kept, and an item with an error is not remembered, so a later readable copy is kept too; applied after reordering. Each kept record without an error has `copies`, and the items are read twice to count them |
 | `--headers` | include transport headers when present |
 | `--max-entry-bytes SIZE` | default 64 MiB per `.msg` |
 | `--jobs N` | parse threads, 1 to 16, default 4 |
@@ -2012,7 +2012,7 @@ Settled in PR 5.2b (the join, the selection and the thread options):
   repeats any record kept with its key. The key is the
   record's `conversationName`, else its subject with any `RE:`, `FW:` and `FWD:` prefixes
   removed, white space collapsed and lowercased; its `date`, else `sent`; and its `from`
-  address, else `sender`, lowercased, all three required. A record with an error, one with
+  address, else `sender`, lowercased, all three required. A record with an error, its own or that of a message attached to it, one with
   `joined: false`, and one without an ID or a whole key, are never dropped: the first two
   are what exit 4 is about. An unjoined record's ID and key still count as seen; a record
   with an error's do not, so that a later readable copy is kept. Dropped records are counted in the
@@ -5301,7 +5301,9 @@ the export is complete.
 `bodyTruncated`, `quotedCut`, `error`, `errorDetail` and `attachments`), to eight levels, all
 under the item's one byte budget; one deeper has the `error` `attachedTooDeep`. It is `null`
 for a file, unless the attachment in a `.pst` cannot be read in full, when it holds the error;
-what was read of it, such as its name, is kept.
+what was read of it, such as its name, is kept. Its 8-bit text is in its own code page or,
+when it gives none, in that of the message it is in. `--wrap-untrusted` wraps every string
+below `attachments`, the attached message's `error` and times among them.
 An error there counts the item under `ItemsFailed`; the item's own `error` and content stay as
 they are. A Copilot conversation is left out by its own class or its row's; one attached to a
 mail item is read with the item, as its other attached messages are.

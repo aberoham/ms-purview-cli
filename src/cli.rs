@@ -2702,7 +2702,7 @@ that names a .pst file, only those items of it. --cut-quoted cuts each text body
 at the first line that starts quoted reply history, and --thread-dedup drops \
 an item that repeats an earlier one: the same Internet message ID, or for an \
 item without one, the same conversation, date and sender. Each message it \
-keeps without an error has copies, the number of records it stands for; to count them the \
+keeps without an error, its own or an attached message's, has copies, the number of records it stands for; to count them the \
 items are read twice, so the run takes about twice as long. Without the \
 flag, the summary on stderr says how many records it would drop.
 

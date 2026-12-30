@@ -399,8 +399,8 @@ impl<R: Read + Seek> Pst<R> {
         max: u64,
     ) -> Result<RawItem, AttachmentError> {
         let budget = &mut Budget::new(max);
-        let node = self.message_at(nid, path, budget)?;
-        Ok(self.message(node, options, path.len(), budget)?)
+        let (node, codepage) = self.message_at(nid, path, budget)?;
+        Ok(self.message(node, options, (path.len(), codepage), budget)?)
     }
 
     /// How many attachments the message at `path` in item `nid` has.
@@ -411,7 +411,7 @@ impl<R: Read + Seek> Pst<R> {
         max: u64,
     ) -> Result<usize, AttachmentError> {
         let budget = &mut Budget::new(max);
-        let node = self.message_at(nid, path, budget)?;
+        let (node, _) = self.message_at(nid, path, budget)?;
         let message = Properties::open(&mut self.ndb, node, budget)?;
         Ok(self.attachments(&message.sub, budget)?.len())
     }
@@ -426,8 +426,8 @@ impl<R: Read + Seek> Pst<R> {
         max: u64,
     ) -> Result<AttachmentData, AttachmentError> {
         let budget = &mut Budget::new(max);
-        let node = self.message_at(nid, path, budget)?;
-        let (mut attachment, info) = self.attachment_at(node, index, budget)?;
+        let (node, mut codepage) = self.message_at(nid, path, budget)?;
+        let (mut attachment, info) = self.attachment_at(node, index, &mut codepage, budget)?;
         if info.embedded {
             return Err(AttachmentError::Embedded);
         }
@@ -436,41 +436,44 @@ impl<R: Read + Seek> Pst<R> {
         Ok(AttachmentData { info, data })
     }
 
+    /// The message at `path`, and the code page of the one that holds it.
     fn message_at(
         &mut self,
         nid: u32,
         path: &[usize],
         budget: &mut Budget,
-    ) -> Result<Node, AttachmentError> {
+    ) -> Result<(Node, Option<u32>), AttachmentError> {
         if kind(nid) != MESSAGE {
             return Err(PstError::Unreadable("the number is not an item's").into());
         }
         let mut node = self.node(nid)?;
+        let mut codepage = None;
         for index in path {
-            let (mut attachment, info) = self.attachment_at(node, *index, budget)?;
+            let (mut attachment, info) = self.attachment_at(node, *index, &mut codepage, budget)?;
             if !info.embedded {
                 return Err(AttachmentError::NotAMessage);
             }
             let inner = attachment.object(&mut self.ndb, id::ATTACH_DATA, budget)?;
-            node = inner.ok_or(AttachmentError::NoData)?;
+            node = inner.ok_or(AttachmentError::NotAMessage)?;
         }
-        Ok(node)
+        Ok((node, codepage))
     }
 
     fn attachment_at(
         &mut self,
         message: Node,
         index: usize,
+        codepage: &mut Option<u32>,
         budget: &mut Budget,
     ) -> Result<(Properties, AttachmentInfo), AttachmentError> {
         let message = Properties::open(&mut self.ndb, message, budget)?;
-        let codepage = message.long(id::MESSAGE_CODEPAGE);
+        *codepage = message.long(id::MESSAGE_CODEPAGE).or(*codepage);
         let nodes = self.attachments(&message.sub, budget)?;
         let node = nodes
             .get(index)
             .ok_or(AttachmentError::NoSuchAttachment(nodes.len()))?;
         let mut info = AttachmentInfo::default();
-        let attachment = self.attachment_info(*node, codepage, &mut info, budget)?;
+        let attachment = self.attachment_info(*node, *codepage, &mut info, budget)?;
         Ok((attachment, info))
     }
 
@@ -525,17 +528,18 @@ impl<R: Read + Seek> Pst<R> {
         Ok(attachment)
     }
 
-    /// The message at `node`, `level` messages below the item.
+    /// The message at `node`, `level` messages below the item, in one with
+    /// the code page `outer`, which is its own when it gives none.
     fn message(
         &mut self,
         node: Node,
         options: ParseOptions,
-        level: usize,
+        (level, outer): (usize, Option<u32>),
         budget: &mut Budget,
     ) -> Result<RawItem, PstError> {
         let ndb = &mut self.ndb;
         let mut message = Properties::open(ndb, node, budget)?;
-        let codepage = message.long(id::MESSAGE_CODEPAGE);
+        let codepage = message.long(id::MESSAGE_CODEPAGE).or(outer);
         message.set_codepage(codepage);
         let sender = mailbox(
             ndb,
@@ -631,7 +635,7 @@ impl<R: Read + Seek> Pst<R> {
         // Last, so that a message that cannot be read, or that takes what is
         // left of the item's budget, costs nothing of the one that holds it.
         for (index, attachment) in embedded {
-            let attached = self.attached(attachment, options, level, budget);
+            let attached = self.attached(attachment, options, (level, codepage), budget);
             raw.attached.push((index, attached));
         }
         Ok(raw)
@@ -642,7 +646,7 @@ impl<R: Read + Seek> Pst<R> {
         &mut self,
         mut attachment: Properties,
         options: ParseOptions,
-        level: usize,
+        (level, codepage): (usize, Option<u32>),
         budget: &mut Budget,
     ) -> Result<Box<RawItem>, Attached> {
         if level >= ATTACHED_LEVELS {
@@ -656,7 +660,7 @@ impl<R: Read + Seek> Pst<R> {
             .object(&mut self.ndb, id::ATTACH_DATA, budget)
             .and_then(|node| {
                 let node = node.ok_or(PstError::Unreadable("the attached message has no data"))?;
-                self.message(node, options, level + 1, budget)
+                self.message(node, options, (level + 1, codepage), budget)
             });
         read.map(Box::new).map_err(unread)
     }

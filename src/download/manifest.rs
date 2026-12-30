@@ -124,14 +124,14 @@ impl Manifest {
         // The tool records only names of the directory's own files, in
         // the form `names::local_name` gives them. A manifest written by someone else could
         // name any path, and looking for an entry's file reads that path's
-        // metadata: on Windows, a network path there would send the
+        // metadata: on Windows, a network path there could send the
         // operator's sign-in to its server.
         if manifest
             .files
             .iter()
             .any(|entry| !super::names::is_local_file_name(&entry.file_name))
         {
-            return Err(refused("names a file outside its own directory"));
+            return Err(refused("holds a file name that this tool does not write"));
         }
         Ok(manifest)
     }
@@ -217,10 +217,7 @@ mod tests {
             )
             .unwrap();
             let error = Manifest::load(dir.path()).unwrap_err().to_string();
-            assert!(
-                error.contains("outside its own directory"),
-                "{name}: {error}"
-            );
+            assert!(error.contains("does not write"), "{name}: {error}");
         }
     }
 

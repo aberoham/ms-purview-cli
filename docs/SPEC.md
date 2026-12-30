@@ -1694,7 +1694,7 @@ Joins items zips to the report CSV through `Target path` (section 4.8), without 
 message but those of Teams transcripts (section 4.13). One JSONL record per entry: entry name, part, compressed and uncompressed size,
 `joined`, and the CSV fields of section 7.6.
 - Without `--report` it lists entries only. Records carry `joined: null`, and the command
-  exits 0 when no entry is `notUnderstood`.
+  exits 0 when no entry is `notUnderstood` and every `.pst` could be read.
 - With `--report`, it exits 4 too if any item was not exported, any entry or row stays
   unjoined, or a part is missing.
 
@@ -1717,10 +1717,8 @@ Settled in PR 4.2:
   holds `Items_N_*.csv` or `Items_N-*.csv`, `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv` (in any ASCII case; `N` is
   digits), or a
   `.zip`, is refused: it is a report, an estimate or a whole export package.
-- Both read a PST export's parts since PR 9.5 and 9.6 (section 4.12), which lists the
-  refusals that stay with `PstPart`. An items part given alone, with no manifest beside it
-  and no report, cannot be told from an export's part that holds no items, and is listed as
-  before.
+- Both read a PST export's parts since PR 9.4 and 9.5 (section 4.12). Only `export document`
+  still refuses one, with `PstPart`, when it does not hold the entry asked for.
 - A part's name is the `serverFileName` that the `manifest.json` beside the zip gives its
   file, under the name given or another name for the same file (as `download` finds it),
   when the entry's `size` is the file's; else the file's own name, with a warning when the
@@ -1741,7 +1739,8 @@ Settled in PR 4.2:
   written, so that a failure leaves stdout and stderr to its error alone; `--json` past
   10,000 entries without `--force-buffer` is refused then too.
 - Exit 4 reasons are `ContentNotUnderstood`, `ItemsNotExported`, `EntriesUnjoined`,
-  `RowsUnjoined`, `PartMissing` and `RedactionFailed`, with counts only, never a name. They go to stderr as `incomplete:
+  `RowsUnjoined`, `PartMissing`, `RedactionFailed` and, for a PST export, those of section
+  4.12, with counts only, never a name. They go to stderr as `incomplete:
   <code>: <message>`, after the summary; under `--json` the document also gains
   `outcome`, and is printed whole even under `--results-only`.
 - `limits.export_zip_entries` caps an items zip's entries, directories included. `export
@@ -4656,7 +4655,8 @@ of any text below in this section that differs:
   `Location ID`, `Immutable ID` and size in every repeat seen, and in some also in the
   received time or `Has attachment` (Observed), so the agreement rule of question 4, which
   exempted `immutableId` alone, would have joined none of them. Rows now disagree
-  (`JoinAmbiguous`) only when they differ in `class`, `sender`, `date` or `title`. A row
+  (`JoinAmbiguous`) only when they differ in `class`, `sender`, `date` or `title`, or when
+  the date of one cannot be read. A row
   field on which the rows of a key differ is `null` in the records of that key: nothing pairs
   one of its rows with one of its items, so none is given a location or an Immutable ID that
   may be another's. `immutableId` and `locationId` name one copy, so they are `null` whenever
@@ -4690,13 +4690,13 @@ of any text below in this section that differs:
 - **libpff takes the place of `outlook-pst`** in every development check, questions 1 and 7 and
   PR 9.3 included. No PST crate is a dependency of any kind.
 - **What PR 9.2 was to measure** is replaced by those exports for the format and by the
-  budgets and tests of PR 9.3 on generated files. PR 9.0 gates only what `export create`
-  downloads, not the readers.
+  budgets and tests of PR 9.3 on generated files. PR 9.0 gated only what `export create`
+  downloads, not the readers, and has passed.
 
 This section first answered issue #165: what it would take for `export index`, `export read` and
 `export attachment` to read the parts of an `export create --format pst` export, as they
-read `.msg` exports today. Until phase 9's reading PRs land, the
-readers keep refusing PST parts with `PstPart`, as section 3.5 describes. No crate was
+read `.msg` exports. They read them now, and only
+`export document` still gives `PstPart`, for a part without the entry asked for. No crate was
 built or run for this design: every claim about a crate below comes from reading its
 published source (crate files read 13 December 2026, treated as untrusted and never
 compiled), so none is Observed; they are Derived, from that source. Facts about a crate's
@@ -4706,8 +4706,8 @@ labels of this document describe the service. Docs claims about the PST format c
 MS-PST revision 11.2 (18 February 2025) on Microsoft Learn. Claims about Graph's PST export
 are Observed only where section 3.5 records the PST export first seen, which this tool did
 not make, or where they name the PST export of a review set (`docs/api-notes.md`, "PR 10.0:
-two exports of a review set"). That one is not a search's export, so what it showed stays an
-Assumption for a search's until PR 9.0. Upstream issue and pull request numbers below are
+two exports of a review set"). What a search's export holds was observed later ("PR 9.0 and
+PR 9.15" there). Upstream issue and pull request numbers below are
 those of the `microsoft/outlook-pst-rs` repository, written `outlook-pst-rs#N` so that they
 are not read as this repository's.
 
@@ -5208,6 +5208,12 @@ counted on stderr.**
 | part not given | its row names a part that was not given | 4 |
 | unjoined | a row whose item its part does not hold, or an entry with no row | 4 |
 | not understood | content that no reader reads | 4 |
+| not readable | a `.pst`, or a part of one, that is damaged, of another format, compressed in the zip, too large to list or hidden (`PstUnreadable`) | 4 |
+
+The rows of a `.pst` that cannot be read are then `unjoined`, since nothing shows whether it
+holds their items. A run that stops at its item limit (`TooManyItems`, exit 4) gives no state to
+what comes after. Without `--include-copilot`, an entry that is left of a Copilot conversation
+Purview did not export is counted by its row alone.
 
 So a run of `export read` that exits 0 has read every message it was asked for, and its summary
 says how many documents are listed and not opened and how many Copilot conversations were left
@@ -5240,7 +5246,7 @@ of the entry's SHA-256, `document-<digits>` and `item-<digits>-attachment-<index
 A review set's PST export skips the rows of an email's native attachments (`Status`
 `Skipped`, `Error detail` `Skipped email native attachment`), since each is inside its email
 (Observed, one export; `docs/api-notes.md`, "PR 10.0"). These count under `ItemsNotExported`
-like any other row Purview skipped, and the message says how many of them there are and that
+like any other row Purview skipped, and its message says how many of them there are and that
 Purview leaves such files inside their email. The tool does not check that they are there: a row
 can name a member of an attached archive, and one name can stand for two files.
 

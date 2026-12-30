@@ -120,6 +120,8 @@ struct Tally {
     stray: usize,
     /// Rows listed whose items Purview did not export.
     not_exported: usize,
+    /// Those of them that Purview leaves inside their email.
+    in_email: usize,
     /// Documents listed, of `listed`.
     documents: usize,
     unprinted: usize,
@@ -341,6 +343,7 @@ pub fn run(
     tally.copilot += left.as_ref().map_or(0, |left| left.copilot);
     for row in left.iter().flat_map(|left| &left.not_exported) {
         tally.not_exported += 1;
+        tally.in_email += usize::from(is_in_email(row.export_error.as_deref()));
         write(env, &mut tally, &mut buffered, not_exported_record(row))?;
     }
     let reasons = reasons(&tally, left.as_ref());
@@ -854,6 +857,16 @@ fn item_fields(record: &mut Value, item: &Listed, copies: Option<usize>) {
     }
 }
 
+/// Whether the reason Purview gives for not exporting an item is that it is
+/// an attachment inside its email (Observed, one export).
+pub(crate) fn is_in_email(reason: Option<&str>) -> bool {
+    reason.is_some_and(|reason| {
+        reason
+            .trim()
+            .eq_ignore_ascii_case("Skipped email native attachment")
+    })
+}
+
 /// The record of a row whose item Purview did not export: no entry, part or
 /// size, the row's fields, and `document`, since it can be a file.
 fn not_exported_record(row: &ItemRow) -> Value {
@@ -871,6 +884,7 @@ pub(crate) fn unread_reasons(
     not_understood: usize,
     stray: usize,
     not_exported: usize,
+    in_email: usize,
 ) -> Vec<Value> {
     let mut reasons = Vec::new();
     if not_understood > 0 {
@@ -900,15 +914,20 @@ pub(crate) fn unread_reasons(
         }));
     }
     if not_exported > 0 {
-        reasons.push(json!({
-            "code": "ItemsNotExported",
-            "message": format!(
-                "{not_exported} {} not exported by Purview, as its report says: {} kind is \
-                 notExported, and exportError gives the reason",
-                plural(not_exported, "item was", "items were"),
-                plural(not_exported, "its", "their"),
-            ),
-        }));
+        let mut message = format!(
+            "{not_exported} {} not exported by Purview, as its report says: {} kind is \
+             notExported, and exportError gives the reason",
+            plural(not_exported, "item was", "items were"),
+            plural(not_exported, "its", "their"),
+        );
+        if in_email > 0 {
+            message += &format!(
+                ". {in_email} of them {} of an email, which Purview leaves inside the email; \
+                 whether it is there was not checked",
+                plural(in_email, "is an attachment", "are attachments"),
+            );
+        }
+        reasons.push(json!({"code": "ItemsNotExported", "message": message}));
     }
     reasons
 }
@@ -921,7 +940,12 @@ pub(crate) fn document_fields(row: Option<&ItemRow>) -> Value {
 
 /// The exit-4 reasons, as `{"code", "message"}`, with counts only.
 fn reasons(tally: &Tally, left: Option<&Left>) -> Vec<Value> {
-    let mut reasons = unread_reasons(tally.not_understood, tally.stray, tally.not_exported);
+    let mut reasons = unread_reasons(
+        tally.not_understood,
+        tally.stray,
+        tally.not_exported,
+        tally.in_email,
+    );
     let mut add = |code: &str, message: String| {
         reasons.push(json!({"code": code, "message": message}));
     };

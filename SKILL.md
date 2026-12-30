@@ -1039,8 +1039,11 @@ an item out for one of these reasons.
 
    ```sh
    jq -c 'def n(f): [.. | objects | select(f)] | length; {line: input_line_number, kind, part, entry, item, position, immutableId, errors: [.. | .error? | strings], cut: n(.bodyTruncated == true), files: n(.embedded == false), links: ((.fileLinks // []) | length), picture: .hasPicture, rtf: n(.bodySource == "rtf"), partly: .fileNotUnderstood} | select((.kind != "message" and .kind != "transcript") or (.errors | length) > 0 or .cut + .files + .links + .rtf > 0 or .picture or .partly)' items.jsonl > unread.jsonl
-   jq -nc --slurpfile index index.jsonl 'def key: [.part, .entry, .item]; (reduce ($index[] | select(.hasAttachment == true)) as $r ({}; .[$r | key | tojson] = true)) as $has | inputs | select(.kind == "message" and ((.attachments // []) | length) == 0) | select(any((., (.heldIn // [])[]); $has[key | tojson])) | {line: input_line_number, part, entry, item}' items.jsonl > unlisted.jsonl
+   jq -nc --slurpfile index index.jsonl 'def key: [.part, .entry, .item | tostring | gsub("\\[/?UNTRUSTED:[0-9a-f]+\\]"; "")]; (reduce ($index[] | select(.hasAttachment == true)) as $r ({}; .[$r | key | tojson] = true)) as $has | inputs | select(.kind == "message" and ((.attachments // []) | length) == 0) | select(any((., (.heldIn // [])[]); $has[key | tojson])) | {line: input_line_number, part, entry, item}' items.jsonl > unlisted.jsonl
    ```
+
+   `--wrap-untrusted` marks text differently in each run, so the second
+   command leaves the marks out when it compares.
 
    These lists hold no body, but an entry's name can hold a subject or a file
    name, so keep them with the records and give the requester counts and lines.

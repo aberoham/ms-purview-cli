@@ -1,14 +1,16 @@
 //! Replays a sequence of exchanges from `tests/fixtures/exchanges/`
 //! (`docs/SPEC.md` section 8.2). The mock Graph and the mock download
-//! origin answer one shared script, strictly in order: a request that is
-//! not the next one expected, a body that differs from the script's, and an
-//! exchange that is never requested each fail the test.
+//! origin answer one shared script, in order: a request that is not the next
+//! one expected, a body that differs from the script's, and an exchange that
+//! is never requested each fail the test. Only requests that the command
+//! sends at the same time, marked `together`, may come in any order.
 //!
 //! A flow file holds `bodies`, the answers used more than once, by name, and
 //! `exchanges`, each with `method`, `url`, an optional `request` body,
 //! `status`, optional `headers`, an answer (`body`, inline or the name of an
-//! entry of `bodies`, or `zip`, a map of entry name to text) and an optional
-//! `repeat`. The files are written by hand from the shapes of real traces,
+//! entry of `bodies`, or `zip`, a map of entry name to text), an optional
+//! `repeat`, and an optional `together`, `true` when the command sends the
+//! request at the same time as the one before it. The files are written by hand from the shapes of real traces,
 //! with synthetic values only; `tests/scripts/trace-shape.py` compares the
 //! two.
 
@@ -34,6 +36,8 @@ struct Exchange {
     target: String,
     request: Option<Value>,
     response: ResponseTemplate,
+    /// Whether it may come before the exchange ahead of it.
+    together: bool,
 }
 
 #[derive(Default)]
@@ -41,6 +45,19 @@ struct Script {
     waiting: VecDeque<Exchange>,
     answered: usize,
     problems: Vec<String>,
+}
+
+impl Script {
+    /// The place in `waiting` of the exchange that `got` asks for, when it is
+    /// the next one or one sent together with it.
+    fn position(&self, got: &str) -> Option<usize> {
+        self.waiting
+            .iter()
+            .enumerate()
+            .take_while(|(at, exchange)| *at == 0 || exchange.together)
+            .find(|(_, exchange)| format!("{} {}", exchange.method, exchange.target) == got)
+            .map(|(at, _)| at)
+    }
 }
 
 struct Player {
@@ -58,19 +75,18 @@ impl Respond for Player {
         }
         let got = format!("{} {target}", request.method);
         let at = script.answered + 1;
-        let expected = script
-            .waiting
-            .front()
-            .map(|next| format!("{} {}", next.method, next.target));
-        if expected.as_deref() != Some(got.as_str()) {
-            let expected = expected.unwrap_or_else(|| "no more requests".to_owned());
+        let Some(place) = script.position(&got) else {
+            let expected = script.waiting.front().map_or_else(
+                || "no more requests".to_owned(),
+                |next| format!("{} {}", next.method, next.target),
+            );
             script
                 .problems
                 .push(format!("request {at}: expected {expected}, got {got}"));
             // Not retried, unlike a 5xx.
             return ResponseTemplate::new(418);
-        }
-        let next = script.waiting.pop_front().unwrap();
+        };
+        let next = script.waiting.remove(place).unwrap();
         script.answered = at;
         let sent = if request.body.is_empty() {
             None
@@ -164,7 +180,7 @@ impl Replay {
             .await
     }
 
-    /// Runs a command that must use the whole script, in order.
+    /// Runs a command that must use the whole script, in its order.
     pub async fn run(&self, args: &[&str]) -> Run {
         let run = self.run_unfinished(args).await;
         let problems = self.problems();
@@ -240,6 +256,9 @@ fn exchanges(flow: &Value, graph: &str, download: &str) -> VecDeque<Exchange> {
                 target: target.clone(),
                 request: entry.get("request").cloned(),
                 response: response.clone(),
+                together: entry
+                    .get("together")
+                    .is_some_and(|value| value.as_bool().expect("together is true or false")),
             });
         }
     }

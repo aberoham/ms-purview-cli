@@ -444,3 +444,66 @@ async fn the_replay_reports_a_body_that_differs_and_a_request_too_many() {
         "{problems:?}"
     );
 }
+
+/// The flow of `hold get`, whose last two exchanges are the source lists it
+/// reads at the same time.
+fn hold_get_flow() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/exchanges/hold-get-sync-timeout.json"
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+const HOLD_GET: [&str; 6] = [
+    "hold",
+    "get",
+    CASE,
+    "--hold-id",
+    "00000000-0000-4000-8000-000000000061",
+    "--json",
+];
+
+/// The mock servers answer in the order the requests arrive, which for two
+/// sent at the same time can be either one.
+#[tokio::test]
+async fn requests_sent_together_replay_in_either_order() {
+    for swapped in [false, true] {
+        let mut flow = hold_get_flow();
+        let exchanges = flow["exchanges"].as_array_mut().unwrap();
+        let last = exchanges.len() - 1;
+        if swapped {
+            exchanges.swap(last - 1, last);
+        }
+        exchanges[last - 1]["together"] = json!(false);
+        exchanges[last]["together"] = json!(true);
+        let run = Replay::from_text(&flow.to_string())
+            .await
+            .run(&HOLD_GET)
+            .await;
+        let result = &run.json()["results"];
+        assert_eq!(result["userSources"][0]["includedSources"], "mailbox");
+        assert!(result["siteSources"][0]["site"]["webUrl"].is_string());
+    }
+}
+
+/// `together` reaches back to the exchange before it and no further.
+#[tokio::test]
+async fn a_request_sent_together_does_not_pass_one_that_is_not() {
+    let mut flow = hold_get_flow();
+    let exchanges = flow["exchanges"].as_array_mut().unwrap();
+    let last = exchanges.len() - 1;
+    let other = exchanges[0].clone();
+    // Two, so that the first cannot be the one it was sent together with.
+    exchanges.insert(last, other.clone());
+    exchanges.insert(last, other);
+    let replay = Replay::from_text(&flow.to_string()).await;
+    replay.run_unfinished(&HOLD_GET).await;
+    let problems = replay.problems();
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.starts_with("request ") && problem.ends_with("/siteSources")),
+        "{problems:?}"
+    );
+}

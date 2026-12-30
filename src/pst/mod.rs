@@ -582,22 +582,12 @@ impl<R: Read + Seek> Pst<R> {
                 None
             }
         };
-        let wanted = options.wants_text(decoded.as_deref());
+        let wanted = options.wants_text(decoded.as_deref(), raw.has_rtf);
         if let Some(decoded) = decoded {
             raw.html = Some(Html::Text(decoded));
         }
         if wanted {
             raw.text = message.string(ndb, id::BODY, budget)?;
-        }
-        if raw.has_rtf && options.wants_rtf(None, raw.text.as_deref()) {
-            let html = raw.html.take().map(|html| decode_html(html, raw.codepage));
-            if options.wants_rtf(html.as_deref(), None) {
-                // One that cannot be read is `rtfOnly`, as one that cannot be
-                // decoded is.
-                let rtf = message.binary(ndb, id::RTF_COMPRESSED, budget);
-                raw.rtf = rtf.unwrap_or_default();
-            }
-            raw.html = html.map(Html::Text);
         }
         raw.item = MsgItem {
             class: message.string(ndb, id::MESSAGE_CLASS, budget)?,
@@ -629,6 +619,17 @@ impl<R: Read + Seek> Pst<R> {
                 let kind = table.long(&row, id::RECIPIENT_TYPE);
                 raw.item.add_recipient(kind, Mailbox { name, address });
             }
+        }
+        if raw.has_rtf && options.wants_rtf(None, raw.text.as_deref()) {
+            let html = raw.html.take().map(|html| decode_html(html, raw.codepage));
+            if options.wants_rtf(html.as_deref(), None) {
+                // One that cannot be read is `rtfOnly`, as one that cannot be
+                // decoded is. What it cost is spent, so that it is read
+                // after the item's other properties.
+                let rtf = message.binary(ndb, id::RTF_COMPRESSED, budget);
+                raw.rtf = rtf.unwrap_or_default();
+            }
+            raw.html = html.map(Html::Text);
         }
         let mut embedded = Vec::new();
         let nodes = self.attachments(&message.sub, budget)?;

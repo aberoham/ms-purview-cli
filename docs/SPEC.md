@@ -4359,11 +4359,11 @@ message, `PidTagAttachMethod` 5) and `message`, that message as section 4.13 giv
    out. The targets of its links are read for matching, as those of HTML are. RTF that cannot
    be read is `error: "rtfOnly"`. The reader is our own (`src/msg/rtf.rs`).
 
-   Before HTML is converted, its tags are bounded, since the converter's parser and output can
-   grow with the square of what a sender nests: the tags of quotes and lists more than 64 deep
-   are dropped, formatting tags are dropped when more than 64 are open at once, and HTML with
-   more than 8,192 elements open at once is `bodyDecode` unless there is plain text.
-   No text is dropped.
+   HTML is bounded when it is converted, since the parser's time and the converter's output can
+   grow with the square of what a sender nests: quotes, lists and headings more than 64 deep
+   become plain blocks, formatting tags are dropped when more than 64 are open at once, and
+   HTML with more than 8,192 elements open at once, or that takes more than 30 seconds to
+   parse, is `bodyDecode` unless there is plain text. No text is dropped from what is read.
 4. Else, when the item has an attachment: `error: "attachmentOnly"`. In the v0.5.0 field
    test such items were Teams posts of a screenshot or an attached text file, and the
    search's terms were inside them (Observed), so Purview's index reads text in images and

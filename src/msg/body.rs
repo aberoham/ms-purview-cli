@@ -6,8 +6,12 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use encoding_rs::Encoding;
+use html2text::{Element, Handle, RcDom};
+use markup5ever::interface::{ElementFlags, TreeSink};
+use markup5ever::{local_name, ns, QualName};
 use regex::Regex;
 
 /// The least width the HTML is converted at. The width used is also more
@@ -18,6 +22,10 @@ use regex::Regex;
 /// table borders), so a large width costs nothing for short lines (Derived
 /// from its source).
 const TEXT_WIDTH: usize = 10_000;
+
+/// The longest that HTML is parsed for; ordinary HTML of the largest size
+/// read takes a second or two.
+const MAX_PARSE: Duration = Duration::from_secs(30);
 
 /// The HTML property as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -333,12 +341,7 @@ pub(super) fn percent_decoded(text: &str) -> String {
 
 /// Whether HTML shows no text, so that a body in another form is read.
 pub(crate) fn shows_nothing(html: &str) -> bool {
-    static MARKUP: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?s)<!--.*?(?:-->|\z)|<[^>]*>").expect("a valid pattern"));
-    let shown = REMOVED_HTML.replace_all(html, "");
-    references_decoded(&MARKUP.replace_all(&shown, ""))
-        .trim()
-        .is_empty()
+    html_to_text(html).is_some_and(|text| text.is_empty())
 }
 
 /// `html` with what its parser would do again for each element taken out:
@@ -346,19 +349,23 @@ pub(crate) fn shows_nothing(html: &str) -> bool {
 /// every formatting tag left open is opened again in each paragraph. `None`
 /// with more tags open at once than any message has.
 pub(crate) fn without_open_tags(html: &str) -> Option<Cow<'_, str>> {
+    /// A `>` in a quoted value does not end the tag.
+    const ATTRIBUTES: &str = r#"(?:=\s*(?:"[^"]*"|'[^']*')|[^>])*"#;
     const MAX_OPEN: usize = 8192;
     const MAX_FORMATS: usize = 64;
-    static TAG: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"<(/?)([A-Za-z][^\s/>]*)[^>]*").expect("a valid pattern"));
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        let pattern = format!(r"(?s)<!--.*?(?:-->|\z)|<(/?)([A-Za-z][^\s/>]*){ATTRIBUTES}>");
+        Regex::new(&pattern).expect("a valid pattern")
+    });
     static FORMAT: LazyLock<Regex> = LazyLock::new(|| {
         let names = "b|big|code|em|font|i|nobr|s|small|strike|strong|tt|u";
-        Regex::new(&format!(r"(?i)</?(?:{names})(?:[\s/][^>]*)?>")).expect("a valid pattern")
+        Regex::new(&format!(r"(?i)</?(?:{names})(?:[\s/]{ATTRIBUTES})?>")).expect("a valid pattern")
     });
     // The elements with no end tag, or whose end is often left out: another
     // of the kind ends them.
     const ENDED: &[&str] = &[
         "area", "base", "br", "col", "dd", "dt", "embed", "hr", "img", "input", "li", "link",
-        "meta", "option", "p", "param", "source", "td", "th", "tr", "wbr",
+        "meta", "option", "p", "param", "source", "td", "th", "tr", "track", "wbr",
     ];
     const FORMATS: &[&str] = &[
         "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
@@ -366,11 +373,14 @@ pub(crate) fn without_open_tags(html: &str) -> Option<Cow<'_, str>> {
     let mut open: HashMap<String, usize> = HashMap::new();
     let (mut all, mut formats, mut most_formats) = (0_usize, 0_usize, 0_usize);
     for tag in TAG.captures_iter(html) {
-        let name = tag[2].to_ascii_lowercase();
-        if tag[0].ends_with('/') && name.contains(':') || ENDED.contains(&&*name) {
+        let Some(name) = tag.get(2) else { continue };
+        let name = name.as_str().to_ascii_lowercase();
+        let format = usize::from(FORMATS.contains(&&*name));
+        // One that ends itself does so in a drawing, and as Office writes
+        // it; where it does not, `Timed` bounds what it costs.
+        if ENDED.contains(&&*name) || tag[0].ends_with("/>") && format == 0 {
             continue;
         }
-        let format = usize::from(FORMATS.contains(&&*name));
         if tag[1].is_empty() {
             *open.entry(name).or_default() += 1;
             all += 1;
@@ -391,37 +401,57 @@ pub(crate) fn without_open_tags(html: &str) -> Option<Cow<'_, str>> {
     })
 }
 
-/// `html` without the tags of quotes and lists more than `MAX_QUOTES` deep.
-/// The converter starts each line with a mark for every one it is in, so
-/// that without a limit the text would grow with the square of the HTML.
-fn without_deep_quotes(html: &str) -> Cow<'_, str> {
-    const MAX_QUOTES: usize = 64;
-    static QUOTES: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)<(/?)(?:blockquote|[uod]l|li|d[dt]|h[1-6])\b[^>]*>")
-            .expect("a valid pattern")
-    });
-    let mut depth = 0_usize;
-    QUOTES.replace_all(html, |tag: &regex::Captures<'_>| {
-        let ends = !tag[1].is_empty();
-        let kept = depth < MAX_QUOTES + usize::from(ends);
-        depth = match ends {
-            true => depth.saturating_sub(1),
-            false => depth + 1,
-        };
-        match kept {
-            true => tag[0].to_owned(),
-            // Items whose ends are left out are not deep, only many, and
-            // stay on lines of their own.
-            false if ends => String::new(),
-            false => "<br>".to_owned(),
+/// HTML as its parser reads it, up to a time: whatever a sender writes to
+/// make each tag cost more than the one before, reading it ends.
+struct Timed<'a> {
+    html: &'a [u8],
+    until: Instant,
+}
+
+impl std::io::Read for Timed<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() > self.until {
+            return Err(std::io::ErrorKind::TimedOut.into());
         }
-    })
+        self.html.read(into)
+    }
+}
+
+/// Makes plain blocks of the quotes, lists and headings more than
+/// `MAX_QUOTES` deep. The converter starts each line with a mark for every
+/// one it is in, so that without a limit the text would grow with the square
+/// of the HTML.
+fn limit_quotes(page: &RcDom) {
+    const MAX_QUOTES: usize = 64;
+    const LISTS: [&str; 3] = ["ol", "ul", "dl"];
+    const ITEMS: [&str; 3] = ["li", "dt", "dd"];
+    const OTHERS: [&str; 7] = ["blockquote", "h1", "h2", "h3", "h4", "h5", "h6"];
+    let name = |node: &Handle| match &node.data {
+        Element { name, .. } => name.local.to_string(),
+        _ => String::new(),
+    };
+    let mut nodes = vec![(page.document.clone(), 0)];
+    while let Some((node, depth)) = nodes.pop() {
+        let in_list = LISTS.contains(&&*name(&node));
+        for child in node.children.borrow_mut().iter_mut() {
+            let name = name(child);
+            let item = ITEMS.contains(&&*name);
+            let marks = item || LISTS.contains(&&*name) || OTHERS.contains(&&*name);
+            // A list shows its items alone, so they stay items.
+            if marks && depth >= MAX_QUOTES && !(item && in_list) {
+                let div = QualName::new(None, ns!(html), local_name!("div"));
+                let block = page.create_element(div, Vec::new(), ElementFlags::default());
+                block.children.swap(&child.children);
+                *child = block;
+            }
+            nodes.push((child.clone(), depth + usize::from(marks)));
+        }
+    }
 }
 
 pub fn html_to_text(html: &str) -> Option<String> {
     let cleaned = REMOVED_HTML.replace_all(html, "");
     let cleaned = without_open_tags(&cleaned)?;
-    let cleaned = without_deep_quotes(&cleaned);
     let cleaned = VML_STYLE.replace_all(&cleaned, "");
     let cleaned = HR.replace_all(&cleaned, "<p>---</p>");
     let cleaned = cleaned.into_owned();
@@ -435,13 +465,18 @@ pub fn html_to_text(html: &str) -> Option<String> {
         // bracket runs on to a URL, hiding its host from the redaction.
         // Its annotations are dropped by `string_from_read`. The link's
         // target is never shown.
-        html2text::config::rich()
+        let config = html2text::config::rich()
             .raw_mode(true)
             // Struck-through text stays plain: a combining stroke after each
             // character would hide a URL from the redaction after.
             .unicode_strikeout(false)
-            .allow_width_overflow()
-            .string_from_read(cleaned.as_bytes(), width)
+            .allow_width_overflow();
+        let page = config.parse_html(Timed {
+            html: cleaned.as_bytes(),
+            until: Instant::now() + MAX_PARSE,
+        })?;
+        limit_quotes(&page);
+        config.render_to_string(config.dom_to_render_tree(&page)?, width)
     }))
     .ok()?
     .ok()?;
@@ -505,6 +540,24 @@ mod tests {
             html_to_text(&"<o:p/>x<br>".repeat(9000)).unwrap().len(),
             17_999
         );
+        // What is in a comment or a quoted value is not a tag.
+        for tag in [
+            "<!--</blockquote>-->",
+            "",
+            "<i title='> </blockquote>'></i>",
+        ] {
+            let html = format!("<blockquote>{tag}").repeat(3000) + &"x<br>".repeat(3000);
+            let text = html_to_text(&html).unwrap();
+            assert!(text.len() < 70 * 3000 * 2, "{tag}: {}", text.len());
+        }
+        let drawn = format!("<p>Kept</p><svg>{}</svg>", "<path/>".repeat(9000));
+        assert_eq!(html_to_text(&drawn).unwrap(), "Kept");
+        assert_eq!(
+            html_to_text(&"<!--<x>-->a".repeat(9000)).unwrap().len(),
+            9000
+        );
+        let lists = format!("<ol>{}</ol><ol><li>needle</li></ol>", "<li>x".repeat(63));
+        assert!(html_to_text(&lists).unwrap().contains("1. needle"));
         let list: String = (0..200).map(|item| format!("<li>item{item}")).collect();
         let text = html_to_text(&format!("<ul>{list}</ul>")).unwrap();
         let lines: Vec<&str> = text
@@ -513,7 +566,9 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 200, "{text}");
         assert!(shows_nothing("<p>&nbsp;<!-- a --></p><style>p {}</style>"));
+        assert!(shows_nothing("<p title=\"1 > 0\"></p>"));
         assert!(!shows_nothing("<p>a</p>"));
+        assert!(!shows_nothing("<img src=\"cid:x\" alt=\"Brindlewick\">"));
     }
 
     #[test]

@@ -7,6 +7,10 @@
 //! read in one pass, with a bound on open groups, and nothing it links to or
 //! holds is opened.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use super::body::{decode_codepage, percent_decoded};
 
 /// The most bytes a stream is decompressed to.
@@ -438,11 +442,14 @@ impl<'a> Reader<'a> {
         self.pending.clear();
     }
 
-    /// What a link's instruction gives, `HYPERLINK "address"` and any
-    /// switches, whose text a match may find too.
+    /// What a link's instruction gives, `HYPERLINK "address"`, and the text
+    /// of its switches (`\o "tip"`), which a match may find too.
     fn link(&mut self) {
         let instruction = std::mem::take(&mut self.instruction);
         if let Some(rest) = instruction.trim().strip_prefix("HYPERLINK") {
+            static SWITCH: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"(^|\s)\\[a-z]\b").expect("a valid pattern"));
+            let rest = SWITCH.replace_all(rest, " ");
             self.links.push(percent_decoded(rest.trim()));
         }
     }
@@ -587,7 +594,7 @@ mod tests {
         let rtf = r#"{\rtf1 See {\field{\*\fldinst{HYPERLINK }{"https://contoso.example/a%20b" \\o "tip"}}{\fldrslt{the plan}}}.}"#;
         let expected = Rtf::Text {
             text: "See the plan.".into(),
-            links: vec![r#""https://contoso.example/a b" \o "tip""#.into()],
+            links: vec![r#""https://contoso.example/a b"  "tip""#.into()],
         };
         assert_eq!(read(&stored(rtf)), Some(expected));
     }

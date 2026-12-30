@@ -65,10 +65,12 @@ impl ParseOptions {
     }
 
     /// Whether the plain-text body is needed beside `html`.
-    pub(crate) fn wants_text(&self, html: Option<&str>) -> bool {
+    /// With an RTF body too, HTML that shows nothing is as good as none.
+    pub(crate) fn wants_text(&self, html: Option<&str>, has_rtf: bool) -> bool {
+        let blank = |html: &str| is_blank(html) || has_rtf && body::shows_nothing(html);
         match self.body {
             BodyWanted::Text => true,
-            BodyWanted::Html => self.match_text || html.is_none_or(|html| html.trim().is_empty()),
+            BodyWanted::Html => self.match_text || html.is_none_or(blank),
             BodyWanted::None => self.match_text,
         }
     }
@@ -386,7 +388,7 @@ fn read_message(
         .flatten()
         .map(|html| body::decode_html(html, internet_codepage));
     let text = options
-        .wants_text(html.as_deref())
+        .wants_text(html.as_deref(), message.exists(id::RTF_COMPRESSED))
         .then(|| message.string(id::BODY))
         .flatten();
     let wants_rtf = options.wants_rtf(html.as_deref(), text.as_deref());

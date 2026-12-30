@@ -10,7 +10,6 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use sha2::{Digest, Sha256};
 
-use crate::export::join::normalise_target_path;
 use crate::pst::{Listed, Pst, PstError};
 use crate::report::items::ItemRow;
 use crate::zipread::ZipReader;
@@ -46,19 +45,6 @@ impl PstRows {
             Vec::new()
         });
         rows.push(row);
-    }
-
-    /// Takes out the row whose own path is `entry`: an entry of the zip in a
-    /// folder with a name like a `.pst` file's.
-    pub fn take_path(&mut self, entry: &str) -> Option<ItemRow> {
-        let is_it = |row: &ItemRow| {
-            let path = row.target_path.as_deref().and_then(normalise_target_path);
-            path.is_some_and(|(_, path)| path == entry)
-        };
-        let lists = self.keyed.values_mut().chain([&mut self.keyless]);
-        lists
-            .filter_map(|rows| Some(rows.remove(rows.iter().position(is_it)?)))
-            .next()
     }
 
     /// Every row, in the report's order for each ID.
@@ -99,8 +85,9 @@ impl RowsLeft {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ItemKey {
     Read(Key),
-    /// It has none, or it could not be read.
     Missing,
+    /// It could not be read.
+    Unreadable,
     /// Reading it would pass the item's byte budget.
     TooLarge,
 }
@@ -125,6 +112,8 @@ pub enum Joined<'a> {
     /// Its ID's rows differ, so none can be given to it.
     Ambiguous,
     NoKey,
+    /// Its ID could not be read, so `copies` may leave it out.
+    Unreadable,
     TooLarge,
 }
 
@@ -172,7 +161,10 @@ impl Scan {
                     scan.keys.push(ItemKey::TooLarge);
                     continue;
                 }
-                Err(_) => None,
+                Err(_) => {
+                    scan.keys.push(ItemKey::Unreadable);
+                    continue;
+                }
             };
             scan.keys.push(key.map_or(ItemKey::Missing, ItemKey::Read));
             if let Some(key) = key {
@@ -199,6 +191,7 @@ impl Scan {
         let key = match self.keys.get(at)? {
             ItemKey::Read(key) => key,
             ItemKey::Missing => return Some(Joined::NoKey),
+            ItemKey::Unreadable => return Some(Joined::Unreadable),
             ItemKey::TooLarge => return Some(Joined::TooLarge),
         };
         let Some(agreed) = self.keyed.get(key) else {
@@ -257,6 +250,8 @@ pub struct Faults {
     folders: usize,
     hidden: usize,
     repeated: usize,
+    /// Items listed whose Internet message ID could not be read.
+    items: usize,
 }
 
 impl Faults {
@@ -264,6 +259,11 @@ impl Faults {
         self.folders += other.folders;
         self.hidden += other.hidden;
         self.repeated += other.repeated;
+    }
+
+    /// Counts an item whose Internet message ID could not be read.
+    pub fn item(&mut self) {
+        self.items += 1;
     }
 
     fn note(&mut self, error: PstError) {
@@ -310,6 +310,11 @@ impl Faults {
                 self.repeated,
                 "folder row that repeats an item or names none",
                 "folder rows that repeat an item or name none",
+            ),
+            (
+                self.items,
+                "item whose Internet message ID could not be read, so keyCopies may leave it out",
+                "items whose Internet message ID could not be read, so keyCopies may leave them out",
             ),
         ] {
             if count > 0 {

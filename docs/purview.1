@@ -2388,8 +2388,9 @@ whose request body is unchanged by the flag.
 .Cm pst
 asks for mail as Personal Storage Table (PST) files in
 .Pa PSTs.*.zip
-parts, which
-.Cm export index ,
+parts, whose items
+.Cm export index
+lists and
 .Cm export read
 and
 .Cm export attachment
@@ -2622,9 +2623,7 @@ with a summary on standard error.
 Refuses to write when standard output is a terminal; redirect output to a file
 in the data directory.
 A part of a PST export is refused with
-.Li PstPart ,
-as by
-.Cm export index .
+.Li PstPart .
 By default converts HyperText Markup Language (HTML) bodies to plain text
 .Pq stripping link targets and URL queries ,
 falling back to plain-text bodies, and marks unread items with
@@ -3067,8 +3066,6 @@ into an existing directory that is not a symbolic link so an unread
 item can be inspected.
 A part of a PST export is refused with
 .Li PstPart ,
-as by
-.Cm export index ,
 and so is an
 .Fl -entry
 whose name ends in

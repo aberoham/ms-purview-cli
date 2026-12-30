@@ -724,7 +724,8 @@ output that anyone else will see.
   `export index` first and read only the entries chosen, with `--entry`.
 - `--entry Exchange/Items/<id>.msg` reads only the entries named.
 - `purview export index <items.zip> --report <Reports-…zip>` lists the
-  items and their rows without reading any message.
+  items and their rows without reading any message; of an item in a `.pst`
+  file it reads the Internet message ID, to find its row.
 
 **Find the hits with `--match`.** A search with Teams context returns far
 more messages than hold a search term. `--match <term>` (repeatable) or

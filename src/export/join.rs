@@ -174,20 +174,6 @@ fn ends_in_pst(name: &str) -> bool {
     tail.is_some_and(|tail| tail.eq_ignore_ascii_case(".pst"))
 }
 
-/// The `.pst` file that an entry lies in, when its path goes on below one:
-/// `Exchange/<mailbox>.001.pst` of `Exchange/<mailbox>.001.pst/Inbox/<name>`
-/// (Observed). A folder of a mailbox can have such a name too, so an entry
-/// that is in the zip itself is looked for there as well (`Join::take`).
-fn pst_of(entry: &str) -> Option<&str> {
-    if entry.starts_with("SharePoint/") {
-        return None;
-    }
-    entry
-        .match_indices('/')
-        .map(|(at, _)| &entry[..at])
-        .find(|file| ends_in_pst(file))
-}
-
 /// What a run asks of a report row that no entry took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -215,7 +201,8 @@ pub struct Join {
     /// Rows with no `Target path`, or one that `normalise_target_path`
     /// cannot split.
     unusable: Vec<ItemRow>,
-    /// The rows that lie in a `.pst` file, by part and file.
+    /// The rows that lie in each `.pst` file of the parts given, by part and
+    /// file.
     psts: BTreeMap<(String, String), PstRows>,
     /// Rows of the `.pst` files read that no item joined.
     psts_left: Vec<RowsLeft>,
@@ -300,6 +287,30 @@ impl Left {
 }
 
 impl Join {
+    /// A join for zips that hold the `.pst` files `psts`, each by its part
+    /// and entry. A row of any other file is a row with no entry.
+    pub fn new(psts: impl IntoIterator<Item = (String, String)>) -> Self {
+        let psts = psts.into_iter().map(|file| (file, PstRows::default()));
+        Self {
+            psts: psts.collect(),
+            ..Self::default()
+        }
+    }
+
+    /// The `.pst` file given that the entry at `key` lies in: a row's path
+    /// goes on below the file, `Exchange/<mailbox>.001.pst/Inbox/<name>`
+    /// (Observed).
+    fn pst_of(&self, (part, entry): &(String, String)) -> Option<(String, String)> {
+        if self.psts.is_empty() {
+            return None;
+        }
+        let mut folders = entry.match_indices('/').map(|(at, _)| &entry[..at]);
+        folders.find_map(|file| {
+            let file = (part.clone(), file.to_owned());
+            self.psts.contains_key(&file).then_some(file)
+        })
+    }
+
     pub fn add(&mut self, row: ItemRow) {
         let key = row.target_path.as_deref().and_then(normalise_target_path);
         let part = key.as_ref().map(|(part, _)| part.as_str());
@@ -317,8 +328,7 @@ impl Join {
             self.unusable.push(row);
             return;
         };
-        if let Some(file) = pst_of(&key.1) {
-            let file = (key.0, file.to_owned());
+        if let Some(file) = self.pst_of(&key) {
             self.psts.entry(file).or_default().add(row);
             return;
         }
@@ -354,12 +364,7 @@ impl Join {
     /// The row for `entry` of `part`, taken out of the join so that it is
     /// counted as joined.
     pub fn take(&mut self, part: &str, entry: &str) -> Option<ItemRow> {
-        let row = self.rows.remove(&(part.to_owned(), entry.to_owned()));
-        row.or_else(|| {
-            let file = pst_of(entry)?;
-            let rows = self.psts.get_mut(&(part.to_owned(), file.to_owned()))?;
-            rows.take_path(entry)
-        })
+        self.rows.remove(&(part.to_owned(), entry.to_owned()))
     }
 
     /// The rows of the `.pst` file at `entry` of `part`, taken out of the
@@ -397,21 +402,17 @@ impl Join {
                 left.unjoined += 1;
             }
         }
-        // A file that no part holds, or in a part not given.
-        for ((part, _), rows) in &self.psts {
-            for row in rows.rows() {
-                if !left.wants(verdict(row), 1) {
-                    continue;
-                }
-                if parts.contains(part) {
-                    left.unjoined += 1;
-                } else {
-                    left.part_missing += 1;
-                    missing.insert(part);
-                }
-            }
+        // The files that the run had no need to open.
+        for row in self.psts.values().flat_map(PstRows::rows) {
+            left.unjoined += usize::from(left.wants(verdict(row), 1));
         }
         for RowsLeft { rows, count } in &self.psts_left {
+            if *count == rows.len() {
+                for row in rows {
+                    left.unjoined += usize::from(left.wants(verdict(row), 1));
+                }
+                continue;
+            }
             // Which of the rows has no item cannot be told, so they count
             // when any of them is asked for.
             let mut verdicts: Vec<Verdict> = rows.iter().map(&mut verdict).collect();

@@ -124,6 +124,7 @@ struct Tally {
     ambiguous: usize,
     no_key: usize,
     too_large: usize,
+    items_unread: usize,
     faults: Faults,
 }
 
@@ -143,7 +144,15 @@ pub fn run(
     let (mut listings, parts) = open_parts(&request.zips, items_limits, &mut warnings)?;
     let mut join = match &request.report {
         None => None,
-        Some(path) => Some(read_report(path, report_limits, true, &mut warnings)?),
+        Some(path) => {
+            let files = listings.iter().zip(&parts).flat_map(|(listing, part)| {
+                let names = listing.entries.iter().map(|entry| &entry.name);
+                let psts = names.filter(|name| is_pst_file(name));
+                psts.map(|name| (part.clone(), name.clone()))
+            });
+            let psts = Some(files.collect());
+            Some(read_report(path, report_limits, psts, &mut warnings)?)
+        }
     };
     // A document past the limit is certain to be refused: refuse it now. How
     // many items a `.pst` holds is known only once it is listed.
@@ -211,31 +220,23 @@ pub fn run(
                             let joined = scan.joined(at);
                             let (row, copies) = match &joined {
                                 Some(Joined::Rows { shown, copies, .. }) => {
-                                    tally.joined += 1;
                                     (Some(shown.as_ref()), Some(*copies))
                                 }
-                                Some(Joined::NoRow) => {
-                                    tally.unjoined += 1;
-                                    (None, None)
-                                }
-                                Some(Joined::Ambiguous) => {
-                                    tally.ambiguous += 1;
-                                    (None, None)
-                                }
-                                Some(Joined::NoKey) => {
-                                    tally.no_key += 1;
-                                    (None, None)
-                                }
-                                Some(Joined::TooLarge) => {
-                                    tally.too_large += 1;
-                                    (None, None)
-                                }
-                                None => (None, None),
+                                _ => (None, None),
                             };
                             let class = row.and_then(|row| row.item.class.as_deref());
                             if copilot_class(class) || copilot_class(item.class.as_deref()) {
                                 tally.copilot += 1;
                                 continue;
+                            }
+                            match &joined {
+                                None => {}
+                                Some(Joined::Rows { .. }) => tally.joined += 1,
+                                Some(Joined::NoRow) => tally.unjoined += 1,
+                                Some(Joined::Ambiguous) => tally.ambiguous += 1,
+                                Some(Joined::NoKey) => tally.no_key += 1,
+                                Some(Joined::Unreadable) => tally.items_unread += 1,
+                                Some(Joined::TooLarge) => tally.too_large += 1,
                             }
                             tally.listed += 1;
                             tally.pst_items += 1;
@@ -248,6 +249,9 @@ pub fn run(
                         Ok::<(), PurviewError>(())
                     },
                 );
+                for _ in 0..std::mem::take(&mut tally.items_unread) {
+                    faults.item();
+                }
                 tally.faults = faults;
                 if let Some(listed) = listed {
                     tally.psts += 1;
@@ -650,15 +654,17 @@ fn every_row() -> Filters {
     }
 }
 
-/// `reads_pst` says whether the command reads the `.pst` files of an export;
-/// one that does not refuses their export's report.
+/// `psts` are the `.pst` files of the parts given, each by its part and
+/// entry; `None` for a command that does not read them, which refuses their
+/// export's report.
 pub(crate) fn read_report(
     path: &Path,
     limits: ReportLimits,
-    reads_pst: bool,
+    psts: Option<Vec<(String, String)>>,
     warnings: &mut Vec<String>,
 ) -> Result<Join> {
-    let mut join = Join::default();
+    let reads_pst = psts.is_some();
+    let mut join = Join::new(psts.unwrap_or_default());
     let is_zip = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
@@ -881,7 +887,7 @@ pub(crate) fn pst_reasons(
         reasons.push((
             "JoinKeyMissing",
             format!(
-                "{no_key} PST {} no Internet message ID that can be read, so no report row is \
+                "{no_key} PST {} no Internet message ID, so no report row is \
                  found for {}",
                 plural(no_key, "item has", "items have"),
                 plural(no_key, "it", "them")

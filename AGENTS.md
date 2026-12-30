@@ -707,7 +707,9 @@ run with `python3`.
   opens it in place and gives a `Scan`, the reader's `Listing` with each
   item's Internet message ID when there is a report, `Scan::joined` an
   item's rows (one message's rows, agreed by `ItemRow::merged`) and
-  `Scan::left` the rows no item joins, which `Join::put_back` counts;
+  `Scan::left` the rows no item joins, which `Join::put_back` counts
+  (`Join::new` is given the `.pst` files the zips hold, so that a row's path
+  is split only at one of them);
   what could not be read is a `Faults`, whose reason is `PstUnreadable`;
   exit 4 when an entry is not understood, a
   row's item was not exported, an entry or row is unjoined or a part is
@@ -829,7 +831,7 @@ run with `python3`.
   counts the marks, categories and `--near` counts after the Copilot exclusion and before
   `--thread-dedup`, with `matchSummary` in the `--json` envelope.
 - `src/pst/` reads Unicode `.pst` files (MS-PST; `docs/SPEC.md` section
-  4.12) over any `Read + Seek`, and no command uses it yet: `crypt.rs` the
+  4.12) over any `Read + Seek`, for `src/export/pst.rs`: `crypt.rs` the
   block encodings and checksums, `ndb.rs` the header, B-trees, blocks and
   sub-nodes (each page and block checked for place, checksum, signature and
   id; levels fall by one; a block used twice in one tree is refused),

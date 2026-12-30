@@ -2751,8 +2751,8 @@ items of the .pst file have the ID; when more than one does, immutableId and \
 locationId are null, since which copy each is cannot be told. Without \
 --report, joined is null and those fields are null.
 
-Writes one JSON record per entry (JSON Lines), or one document with --json, \
-and a summary to stderr. Exits 4 when an entry is not understood and, with \
+Writes one JSON record per entry or .pst item (JSON Lines), or one document \
+with --json, and a summary to stderr. Exits 4 when an entry is not understood and, with \
 --report, when an item was not exported, an entry has no row, a row has no \
 entry, or a row names a part that was not given; and when a .pst file or a \
 folder in it cannot be read.",
@@ -2912,7 +2912,7 @@ struct ExportIndexArgs {
     #[arg(
         value_name = "ITEMS_ZIP",
         required = true,
-        help = "An export's Items.*.zip part"
+        help = "An export's Items.*.zip or PSTs.*.zip part"
     )]
     zips: Vec<PathBuf>,
     #[arg(

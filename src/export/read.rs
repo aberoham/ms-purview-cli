@@ -708,7 +708,7 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
         None => None,
         Some(path) => {
             let limits = ReportLimits::from_config(&BTreeMap::new())?;
-            Some(read_report(path, limits, false, &mut warnings)?)
+            Some(read_report(path, limits, None, &mut warnings)?)
         }
     };
     Ok(Inputs {

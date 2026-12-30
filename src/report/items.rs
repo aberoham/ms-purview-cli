@@ -334,7 +334,9 @@ impl ItemRow {
             let (into, item) = (&mut merged.item, &row.item);
             if (&into.class, &into.sender, into.date, &into.title)
                 != (&item.class, &item.sender, item.date, &item.title)
-                || first.date_unreadable != row.date_unreadable
+                // Two dates that cannot be read are not shown to be one.
+                || first.date_unreadable
+                || row.date_unreadable
             {
                 return None;
             }

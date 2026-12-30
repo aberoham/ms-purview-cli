@@ -372,3 +372,98 @@ async fn index_wraps_a_pst_item_s_text_and_leaves_copilot_items_out() {
     let run = index(&harness, &[&zip], None, &["--include-copilot"]).await;
     assert_eq!(lines(&run).len(), 2);
 }
+
+/// A row's path is split only at a `.pst` file that the part holds.
+#[tokio::test]
+async fn a_row_is_of_the_pst_file_that_the_part_holds() {
+    let harness = Harness::new().await;
+    let nested = format!("Exchange/archive.pst/{}", file(1).replace('/', "-"));
+    let pst = Pst::new(&[Folder::new("Inbox").message(mail(1, 1))]);
+    let zip = part(&harness, &[(&nested, pst.build())]);
+    let rows = [row(
+        &id(1),
+        1,
+        "Orders 1",
+        PART,
+        &format!("{nested}/Inbox/x"),
+    )];
+    let run = index(&harness, &[&zip], Some(&report(&harness, &rows)), &[]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(all(&lines(&run), "immutableId"), ["IMM1"]);
+
+    // In a folder with such a name an entry joins by its path, the first row
+    // of it first, as in any other.
+    let entry = "Exchange/archive.pst/a.msg";
+    let items = items_zip(&[(entry, mail(1, 1).build())]);
+    let items = write(&harness, ITEMS_PART, &items);
+    let rows = [
+        row("", 2, "First", ITEMS_PART, entry),
+        row(&id(1), 3, "Second", ITEMS_PART, entry),
+    ];
+    let run = index(&harness, &[&items], Some(&report(&harness, &rows)), &[]).await;
+    assert_eq!(all(&lines(&run), "title"), ["First"]);
+    assert_eq!(codes(&run), ["RowsUnjoined: 1"]);
+}
+
+#[tokio::test]
+async fn rows_whose_dates_cannot_be_read_are_not_taken_for_one_message() {
+    let harness = Harness::new().await;
+    let inbox = Folder::new("Inbox").message(mail(1, 1)).message(mail(1, 1));
+    let zip = part(&harness, &[(&file(1), Pst::new(&[inbox]).build())]);
+    let path = format!("{}/Inbox/x", file(1));
+    let rows = ["01/07/2026 08:00", "02/07/2026 08:00"]
+        .map(|date| row(&id(1), 1, "Orders 1", PART, &path).replace("2026-07-01 08:00:00Z", date));
+    let run = index(&harness, &[&zip], Some(&report(&harness, &rows)), &[]).await;
+    assert_eq!(codes(&run), ["JoinAmbiguous: 2", "RowsUnjoined: 2"]);
+}
+
+#[tokio::test]
+async fn an_id_that_cannot_be_read_is_not_one_the_item_lacks() {
+    let harness = Harness::new().await;
+    let damaged = mail(2, 2).with(0x1035, P::Long(1));
+    let inbox = Folder::new("Inbox").message(mail(1, 1)).message(damaged);
+    let zip = part(&harness, &[(&file(1), Pst::new(&[inbox]).build())]);
+    let rows = [row(
+        &id(1),
+        1,
+        "Orders 1",
+        PART,
+        &format!("{}/Inbox/x", file(1)),
+    )];
+    let run = index(&harness, &[&zip], Some(&report(&harness, &rows)), &[]).await;
+    assert_eq!(all(&lines(&run), "joined"), [true, false]);
+    assert_eq!(
+        reasons(&run),
+        [
+            "PstUnreadable: 1 item whose Internet message ID could not be read, so keyCopies may \
+          leave it out"
+        ]
+    );
+}
+
+/// A Copilot conversation left out is not also an item with no row.
+#[tokio::test]
+async fn a_copilot_item_left_out_is_counted_once() {
+    let harness = Harness::new().await;
+    let copilot = keyless(2).with(0x001A, P::Unicode(COPILOT.into()));
+    let inbox = Folder::new("Inbox").message(mail(1, 1)).message(copilot);
+    let zip = part(&harness, &[(&file(1), Pst::new(&[inbox]).build())]);
+    let path = format!("{}/Inbox/x", file(1));
+    let orders = row(&id(1), 1, "Orders 1", PART, &path);
+    let run = index(
+        &harness,
+        &[&zip],
+        Some(&report(&harness, std::slice::from_ref(&orders))),
+        &[],
+    )
+    .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    // Two rows of one ID with no item, one of them a Copilot conversation's.
+    let rows = [
+        orders,
+        row(&id(3), 2, "x", PART, &path),
+        row(&id(3), 3, "x", PART, &path).replace("IPM.Note", COPILOT),
+    ];
+    let run = index(&harness, &[&zip], Some(&report(&harness, &rows)), &[]).await;
+    assert_eq!(codes(&run), ["RowsUnjoined: 1"]);
+}

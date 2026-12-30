@@ -113,17 +113,6 @@ mod tests {
 
     type Hook = Arc<dyn Fn(&PanicHookInfo<'_>) + Send + Sync>;
 
-    /// Puts the hook that was set before the test back, however it ends.
-    struct Restore(Option<Hook>);
-
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if let Some(before) = self.0.take() {
-                std::panic::set_hook(Box::new(move |info| before(info)));
-            }
-        }
-    }
-
     thread_local! {
         /// Set on the one thread whose panics the test records.
         static RECORDED: Cell<bool> = const { Cell::new(false) };
@@ -140,7 +129,7 @@ mod tests {
         let lines: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
         let seen = Arc::clone(&lines);
         let before: Hook = Arc::from(std::panic::take_hook());
-        let _restore = Restore(Some(Arc::clone(&before)));
+        let restored = Arc::clone(&before);
         std::panic::set_hook(Box::new(move |info| {
             if RECORDED.with(Cell::get) {
                 seen.lock().unwrap().push(line(info));
@@ -160,6 +149,9 @@ mod tests {
             panic!("{SECRET}");
         })
         .join();
+        // Before any assertion: a hook cannot be set while this thread
+        // unwinds.
+        std::panic::set_hook(Box::new(move |info| restored(info)));
         assert!(run.is_err());
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 4, "{lines:?}");

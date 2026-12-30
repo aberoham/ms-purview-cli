@@ -732,7 +732,7 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
             .split_ascii_whitespace()
             .next_back()
             .unwrap_or_default();
-        let after = after.trim_start();
+        let after = after.trim_ascii_start();
         let (value, next) = match after.chars().next() {
             Some(quote @ ('"' | '\'')) => after[1..].split_once(quote)?,
             _ => after

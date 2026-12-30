@@ -1256,7 +1256,8 @@ made by the tool, and the rule that lifts report-only mode is still designed.
   `VolumeUse::ExportSize` in report-only mode, as it does today with `--max-items`, so an
   invalid `volume.export_items_per_estimated_item` does not refuse a report-only PST
   export before its gate; today it returns `VolumeUse::Export` for any downloading export
-  without `--max-items`. PR 9.0 lifts this if the rows hold.
+  without `--max-items`. PRs 9.0 and 9.15 lift this together, if the rows hold and the options
+  do what they say (decided 29 December 2026; every "until PR 9.0" about this rule means both).
 - **Readers.** `export index` and `export read` keep refusing a PST export's parts and report
   with `PstPart` (exit 1, before any record is written; shipped in #119 and #123). Its
   message (`export::index::pst_export`) names `export attachment` beside `export index` and
@@ -1278,7 +1279,8 @@ made by the tool, and the rule that lifts report-only mode is still designed.
 - **Out of scope here.** `--include-partially-indexed` and `--advanced-indexing` (issue #60)
   are a separate item, PR 9.8 (partially indexed items, below), built pending its live
   check, since what partially indexed items add to a report's rows is not observed.
-  Further `additionalOptions` values come only as each is observed.
+  Further `additionalOptions` values come only as each is observed, but for those of section
+  4.13, "Making such an export".
 
 Settled in PR 9.1:
 - Without `--format`, or with `--format msg`, the body, the plan and its digest are as
@@ -1964,7 +1966,8 @@ Settled in PR 5.2b (the join, the selection and the thread options):
   document also gains `outcome`, and is printed whole even under `--results-only`, as for
   `export index`. Report rows with no item in the parts given, rows for parts not given,
   and rows whose `Target path` repeats an earlier one's or cannot be read are counted in the
-  summary and do not change the exit code: a run may read one part on purpose.
+  summary and do not change the exit code: a run may read one part on purpose. (PR 9.10
+  changes this: section 4.13, "Rows".)
 - The filters of `parse items` and `--immutable-id` need `--report`; they apply to the row
   before the item is read. An item with no row is still read, so that it is reported as
   unjoined. `--entry` names an entry as the zip writes it; `--entry` and `--immutable-id`
@@ -3958,9 +3961,8 @@ are never extracted to disk, with two exceptions. `export attachment` and `expor
 (PR 7.2) each write one thing the person names into `--out`: an attachment's data, or one
 document entry's bytes, read under the per-entry limit and the ratio, and written to a
 file named from the entry, never from the zip's or the tenant's names (section 4.11). The
-second is designed (section 4.12, question 2, not built): a deflated `.pst` is
-decompressed into a temporary file under these limits, with the built-in cap on one `.pst`
-in place of the per-entry byte limit. Report
+second, a temporary file for a deflated `.pst`, was designed and is not built (section 4.12,
+"Status"). Report
 zips are recognised by `Locations-*.csv`,
 `Statistics-*.csv`, `Summary-*.csv`, `Settings-*.csv` and `Items_(\d+)[_-].*\.csv` (the `-`
 form an add to a review set's report uses, Observed, PR 10.2). Items files are read in
@@ -4614,11 +4616,63 @@ A record with no text body read has `nearMatched` `null`: what its text says is 
 `nearMatched` how many of those are `true`; their ratio is what a proximity rule of `N`
 words would keep of the body matches, for these terms and this text.
 
-### 4.12 Reading PST exports (phase 9, issue #165; designed, not built)
+### 4.12 Reading PST exports (phase 9, issue #212; being built)
 
-This section answers issue #165: what it would take for `export index`, `export read` and
+**Status.** The maintainer decided on 29 December 2026 to build this, with the reader of our
+own (section 12.5, question 13), after past exports made in the Purview portal were read with
+libpff (`docs/api-notes.md`, "Past exports made in the portal"). They stand in for PR 9.2's
+prototype. This list and section 4.13 say what those observations changed, and take the place
+of any text below in this section that differs:
+- **A compressed `.pst` is not decompressed.** Every `.pst` seen was stored (Observed), so a
+  stored entry is read in place and a compressed one is `PstUnreadable`, which says why.
+  Question 2's temporary file, its `scratch/` directory and its size cap are not built:
+  they would write people's mail to disk for a case no export has shown. A stored entry
+  needs no cap, since its window cannot pass the end of the zip. PR 9.0 still records the
+  method of a search's export made by the tool.
+- **Copies agree when they are the same message.** Rows of one key in one `.pst` differ in
+  `Location ID`, `Immutable ID` and size in every repeat seen, and in some also in the
+  received time or `Has attachment` (Observed), so the agreement rule of question 4, which
+  exempted `immutableId` alone, would have joined none of them. Rows now disagree
+  (`JoinAmbiguous`) only when they differ in `class`, `sender`, `date` or `title`. A row
+  field on which the rows of a key differ is `null` in the records of that key: nothing pairs
+  one of its rows with one of its items, so none is given a location or an Immutable ID that
+  may be another's. `immutableId` and `locationId` name one copy, so they are `null` whenever
+  the key has more than one item, even when it has one row. A filter set selects the key when
+  one of its rows passes the whole set, and `--immutable-id` when one has the ID. All rows of
+  the key take part, whether or not there are items enough for them. The `null` is for what is
+  written: `--match` reads every row's title, sender and conversation name, and an item has an
+  attachment when any row says so.
+- **A key's rows join only as many items as there are.** When the report has more rows of a
+  key than the `.pst` has items, a copy Purview says it exported is missing: the excess,
+  counted once, is `RowsUnjoined`. Nothing says which row's item is missing, so the excess
+  counts in full when a filter, `--immutable-id`, or an `--entry` naming the `.pst` without
+  `--item` selects the key. When it has fewer, every item still joins, as question 4 says.
+- **The walk starts at the root folder and ends with the file's own index.** Every message
+  node that no readable folder lists is listed too, with `folder` `null`, so a damaged
+  folder loses a path and never an item. A folder that cannot be read, or an item kept
+  hidden by the program that wrote it (an associated message), is counted under
+  `PstUnreadable`.
+- **Attached messages are read** (section 4.13), where question 5 and "`export attachment`
+  on a PST" refuse them.
+- **No part given is skipped.** Section 4.13 takes the place of the transcript rules of
+  questions 4 and 6 and of "Refusals that stay": an `Items.` part is read whether or not a
+  `PSTs.` part is given with it, its rows stay in the join, and what no reader reads exits 4.
+- **A `.pst` is any `.pst` entry outside `SharePoint`**, at the top of the part too, as in a
+  review set's export (`Exchange.001.pst`, Observed).
+- **One node is one item.** A message node listed twice, in one folder or in two, is listed
+  once, so it cannot stand in for a missing copy of its key; the repeat is counted under
+  `PstUnreadable`.
+- **`export read` counts rows too.** Rows with no key, or of an ambiguous key, that no item
+  joins are `RowsUnjoined` there as in `export index` (it counted items alone).
+- **libpff takes the place of `outlook-pst`** in every development check, questions 1 and 7 and
+  PR 9.3 included. No PST crate is a dependency of any kind.
+- **What PR 9.2 was to measure** is replaced by those exports for the format and by the
+  budgets and tests of PR 9.3 on generated files. PR 9.0 gates only what `export create`
+  downloads, not the readers.
+
+This section first answered issue #165: what it would take for `export index`, `export read` and
 `export attachment` to read the parts of an `export create --format pst` export, as they
-read `.msg` exports today. Nothing here is built. Until phase 9's reading PRs land, the
+read `.msg` exports today. Until phase 9's reading PRs land, the
 readers keep refusing PST parts with `PstPart`, as section 3.5 describes. No crate was
 built or run for this design: every claim about a crate below comes from reading its
 published source (crate files read 13 December 2026, treated as untrusted and never
@@ -4635,7 +4689,8 @@ those of the `microsoft/outlook-pst-rs` repository, written `outlook-pst-rs#N` s
 are not read as this repository's.
 
 **Recommendation.**
-1. **Build it, in stages, behind PR 9.0's live check and a prototype (Derived).** The
+1. **Build it, in stages (Derived); "Status" above says what replaced the live check and the
+   prototype it was to wait for.** The
    record shape, the body selection and the matching of section 4.11 carry over to PST
    items with small additions (question 5 below), so the value is high. What PST adds is a
    new container format, larger inputs and a different join.
@@ -5127,6 +5182,159 @@ it is skipped with a warning that names no file and counted in the summary. Its 
 rows are taken out of the join with it: `Join::left` counts any row of a given part not
 taken as unjoined (`src/export/join.rs`), so the skipped part's rows are counted
 separately, as rows of a skipped part, and never make `RowsUnjoined` or exit 4.
+
+### 4.13 Accounting for everything in an export (issue #212; being built)
+
+People answer data subject access requests with these exports, so a reader that leaves
+something out without saying so does harm. The rule: **every entry of every part given, and
+every row of the report given, ends in exactly one of these states, and each state is
+counted on stderr.**
+
+| State | Meaning | Exit code |
+|---|---|---|
+| read | the item's content is in its record | 0, or 4 if it has an error |
+| listed | described by its row and size, not opened: a document, and in `export index` every item | 0 |
+| left out | not written because the person asked, by a filter or a selection, or because it is a Copilot conversation without `--include-copilot` | 0 |
+| not exported | Purview's report says it did not export it | 4 |
+| part not given | its row names a part that was not given | 4 |
+| unjoined | a row whose item its part does not hold, or an entry with no row | 4 |
+| not understood | content that no reader reads | 4 |
+
+So a run of `export read` that exits 0 has read every message it was asked for, and its summary
+says how many documents are listed and not opened and how many Copilot conversations were left
+out. Documents keep exit 0 because an export with files would otherwise never exit 0, whatever
+the person did; `export document` writes each one out. What the exports hold is in
+`docs/api-notes.md`, "Past exports made in the portal".
+
+**Recognising entries.** An export made with friendly names has no 32-digit entry names:
+an item keeps its folder path and a name made from its subject, title or file name
+(Observed). So an entry is recognised by where it lies and, when a report is given, by its
+row, not by its name's form:
+
+| `kind` | Entry | What the readers do |
+|---|---|---|
+| `message` | an item of a `.pst`, or a `.msg`, anywhere outside `SharePoint` | read |
+| `document` | any file below `SharePoint`, a `.zip`, `.csv`, `.msg` or `.pst` a person stored there among them | listed with its row's fields; `export document` writes it |
+| `transcript` | an HTML file outside `SharePoint` that is a Teams transcript | read, one record per message |
+| `notUnderstood` | anything else: an HTML fragment, a picture, `IPM.File.TeamsConversation` JSON | listed, exit 4 `ContentNotUnderstood` |
+| `notExported` | none: a row with a `Status` other than `Successful` | listed with `entry` `null`, `exportStatus` and `exportError` (`Error detail`), exit 4 `ItemsNotExported` |
+
+`kind` is a new field of every record of `export index` and `export read`. A nested file is
+never taken for the export's own report or `.pst`: `refuse_report_files` and the PST tests
+look only outside `SharePoint`. `export document` takes any entry the table calls a document,
+in an `Items.` part of a PST export too, where it refused that part before. A friendly name
+is a person's text, so stderr shows an item or a file only by its part's place and its place
+in the part, and gives the entry only when it has the 32-digit form, as today. For the same reason
+`export document` and `export attachment` name the local file of a friendly entry from 32 digits
+of the entry's SHA-256, `document-<digits>` and `item-<digits>-attachment-<index>`.
+
+A review set's PST export skips the rows of an email's native attachments (`Status`
+`Skipped`, `Error detail` `Skipped email native attachment`), since each is inside its email
+(Observed, one export; `docs/api-notes.md`, "PR 10.0"). These count under `ItemsNotExported`
+like any other row Purview skipped, and the message says how many of them there are and that
+Purview leaves such files inside their email. The tool does not check that they are there: a row
+can name a member of an attached archive, and one name can stand for two files.
+
+A folder entry, one whose name ends in `/` and that is empty, holds nothing and is only counted;
+one that is not empty is `notUnderstood`. `export index` opens no message, but it reads each HTML
+file, under the item budget, to tell a transcript from a fragment, and lists the file once, with
+`messages`, how many it holds. A file with text outside its messages has the one state
+`not understood`, though the messages in it are written. `unjoined` applies only when a report is
+given.
+
+`exportError`, `dateText`, `reactions` and `fileLinks` hold tenant text and join
+`output::UNTRUSTED_KEYS`, with what is nested in them; so do `folder` and `itemClass`
+(section 4.12).
+
+**Rows.** `export read` with `--report` adds the exit-4 reasons `RowsUnjoined` and
+`PartMissing`, as `export index` has them. Before, it counted those rows on stderr alone and
+exited 0. Filters apply to a row before it is counted, so with a filter the reasons count the
+rows that pass it: a missing message that the filter asks for is never hidden by the filter.
+The same holds for `ItemsNotExported`. With `--entry`, `--item` or `--immutable-id` the run
+asks for named items, and `SelectionUnmatched` reports each one not found, so the rows outside
+the selection are left out. A row of the selection still counts: a second row naming a selected
+entry, a row with a selected ID in a part not given, and, for an `--entry` that names a `.pst`
+without `--item`, every row in that `.pst`. An `--immutable-id` that Purview did not export gives that row's
+`notExported` record. A row with no date that can be read passes `--since` and `--until` here,
+since nothing shows that it falls outside them. With no report, both readers say on stderr that nothing shows whether
+the export is complete.
+
+**Attached messages.** An attachment that is itself a message has `message` in its entry of
+`attachments`: `class`, `subject`, the people, `sent`, `received`, `body`, `bodySource`,
+`error`, `errorDetail` and `attachments`, to eight levels, all under the item's one byte
+budget; past eight, `error` says so. An error there counts the item under `ItemsFailed`.
+`--match` searches its subject, people, body and attachments' names as one field,
+`attachedMessage`, in `matchedFields` and, for a weak term, `weakFields`. A record whose only
+strong hit outside the address fields is there has the new `matchCategory` `attachedOnly`, which
+is tried after `subjectOnly` and before `weakOnly`, since such a message can say as much about a
+person as a body does. An attached message whose text could not be read leaves a record without a
+hit `unchecked`, as an unread attachment does, and so does a file attached to it at any level; one
+read whole, with no file, does not. A weak term there counts for `weakOnly` as one in `body` does. `--near`
+stays a measure of the item's own body. This is the one exception to "an attachment's content is
+not read" (sections 1 and 4.11). `export attachment --index` takes a
+path, `2.1`: attachment 1 of the message attached at 2. A `.msg` holds an attached message as
+a storage (Docs, MS-OXMSG 2.2.2.1), a `.pst` as a sub-node (Docs, MS-PST 2.4.6.2.2).
+
+**Teams transcripts.** One HTML file holds one or more messages of one conversation. Each
+gives one record, with `entry`, `part` and the file's row as for any item, and:
+- `position`, from 1, and `messages`, how many the file has;
+- `from` (name and address) and `to`, as the transcript gives them;
+- `sent`, and `dateText`, the text it was read from. The dates are month first and in UTC
+  (Derived: they match the row's `Date` to the minute); a text that does not read so gives
+  `sent` `null` and keeps `dateText`;
+- `body`, `reactions` and `fileLinks` (`name` and `url`, the address without its query).
+
+A file with no message in the form known is `notUnderstood`, never an empty record. The
+messages are counted by their containers before any is parsed, so one that does not have the
+form known still has its `position`, as a record with `error` `transcriptUnreadable` that counts
+under `ItemsFailed`, and `messages` counts it. Text in the file outside every container, other
+than its title, counts the file under `ContentNotUnderstood`, and its messages are still
+written. The HTML
+is parsed under the item budget, never run, and nothing it links to is fetched. Fragments and
+pictures are the parts of messages the export split off; whether a transcript in the same
+export repeats them is not known, so they are counted and named by position.
+
+**Several exports.** `--report` may be given more than once, with the parts of each export.
+A part is matched to its report by name; one name in two exports is refused.
+
+`--dedup`, of `export read`, writes a message once for the whole run when a copy is shown to be
+the same: the Internet message ID, the class, the people, the subject and the times sent; the
+body as the message holds it, HTML and text, before it is converted, redacted or cut, and read
+for this even under `--body none`; and for each attachment its name and the SHA-256 of its
+content, an attached message compared the same way at every level. Names and sizes alone would
+let two different files of one size pass as one, and converted text would let two links pass as
+one. A copy is written too when it differs, such as the sender's own with its Bcc; when it has no
+Internet message ID; when it or an attachment of it could not be read whole; when it has no row
+in the report given; and when its match fields differ. Transcript messages are never dropped, by
+`--dedup` or by `--thread-dedup`: they have no identifier of their own, and an ID on the file's row
+is the file's.
+
+Each record written has `heldIn`: for each copy its `part`, `entry`, `item`, `folder` and
+`locationId`, the last `null` when its row does not settle it. Without the flag `heldIn` is
+`null`. The run reads the items twice, as `--thread-dedup` does: the first pass keeps one SHA-256
+per item, and the places of the copies of items that repeat. `--dedup` and `--thread-dedup`
+exclude each other. Reading attachments' content costs time, so only `--dedup` does it.
+`export index` takes several reports too, and has no `--dedup`.
+
+**Making such an export.** `export create` gains `--html-transcripts`, `--cloud-attachments`,
+`--folder-paths`, `--condense-paths`, `--friendly-names` and `--split-by-location`, which add
+`htmlTranscripts`, `cloudAttachments`, `includeFolderAndPath`, `condensePaths`,
+`friendlyName` and `splitSource` to `additionalOptions` (Docs). Without them the body is byte
+for byte as before. What Graph makes of them is Not checked until the live check of PR 9.15; they
+are built before it, an exception to "only as each is observed" (section 3.5), because the check
+needs them. Until it passes, an export with any of them downloads its report part only, through
+the gate of `--format pst`, whatever its format. The echo
+check is the one of section 3.5 (`action::ExportEcho`), which knows these values already:
+`additionalOptions` is `verified` as sent, or with its one hidden value read back as
+`unknownFutureValue` or left out; `unverified` when that stands for two or more hidden values
+sent, or all of them are left out; and `mismatch` for anything else. `unverified` and `mismatch`
+keep the report-only gate after the live check passes too.
+Linked files are not in Graph's estimate, so with `--cloud-attachments` the plan
+says that the size compared with `max_export_size` leaves them out, and that one user's exports
+came out 1.2 to 2.5 times their estimate (issue #15).
+Graph's reference lists no option to decrypt (Docs); the exports seen had it off (Observed).
+
+**What the tool does not do.** It makes no decision on relevance, exemption or redaction.
 
 ---
 
@@ -7134,11 +7342,9 @@ The `aberoham/homebrew-tap` formula `purview` reads releases, as it does for `en
 Dev-dependencies: `wiremock`, `assert_cmd`, `predicates`, `tempfile`, and `libc` for the
 memory test's peak resident memory (PR 5.2a).
 
-Designed for phase 9's PST reading (section 4.12), not added: `tempfile` moves to the
-dependencies in PR 9.4 for the temporary file of a deflated `.pst` (section 4.12,
-question 2), and `outlook-pst`, pinned exactly,
-becomes a dev-dependency in PR 9.3 to check generated PSTs. No PST crate is a runtime
-dependency.
+Phase 9's PST reading (section 4.12) adds no dependency: `tempfile` stays a dev-dependency,
+since no temporary file is written, and libpff, through Python, checks the reader in place
+of `outlook-pst`. No PST crate is a runtime dependency.
 
 The release profile is `lto = true`, `codegen-units = 1`, `strip = true`. `Cargo.toml` declares the
 minimum Rust version; local rustup builds and CI use the release pinned in
@@ -7698,7 +7904,7 @@ without it was not sent.
 
 **Release:** the next minor version after the PR that completes the phase.
 
-### Phase 9: PST export (PR 9.1 and PR 9.8 built; PR 9.0 not done; PRs 9.2 to 9.7 designed)
+### Phase 9: PST export (PR 9.1 and PR 9.8 built; PR 9.0 not done; the reading PRs being built)
 
 Issue #60. The maintainer approved writing this design, which was written on 13 December
 2026 for review: `export create --format pst`. Section 3.5 (`export create`) and section
@@ -7715,7 +7921,7 @@ not been done; sections 3.5 and 7.5 describe it as built.
     `Locations` file gives `collection` as for `.msg`.
   - Where Teams items go (the observed PST export not made by this tool put a transcript in the `Items.`
     part).
-  - For the reading design of section 4.12 (issue #165), from the downloaded parts and
+  - For the reading design of section 4.12 (issue #212), from the downloaded parts and
     without parsing any message in the tool: the compression method of each `.pst` entry
     (stored or deflated), each `.pst`'s header version (Unicode or ANSI) and crypt method,
     how many `.pst` files each mailbox fills, the folder layout, whether items carry
@@ -7755,12 +7961,11 @@ not been done; sections 3.5 and 7.5 describe it as built.
   report part; `export attachment` refuses a PST part before reading an entry; `export index` and
   `export read` still refuse a PST-shaped zip with `PstPart`, with the new message.
 
-Reading PST parts (issue #165, section 4.12; designed 13 December 2026, not built). Each PR
-needs PR 9.0's observations, and PR 9.3 onwards needs the maintainer's decision to build,
-taken after PR 9.0 and PR 9.2 (section 12.5, question 13; the interface of question 14 is
-settled).
+Reading PST parts (issue #212, section 4.12; designed 13 December 2026, building decided 29
+December 2026, section 12.5, question 13). The changes listed at the top of section 4.12 and
+section 4.13 take the place of any line below that differs.
 
-**PR 9.2: Prototype, outside the published tree.**
+**PR 9.2: Prototype, outside the published tree (done with past exports; `docs/api-notes.md`).**
 - Scope: a private prototype reads the PR 9.0 export's `.pst` files with `outlook-pst`
   1.2.0 (through `read_from`, patched locally for the deadlocks of section 4.12) and with
   libpff, and compares item counts, keys and properties. It measures, on that export and
@@ -7874,6 +8079,19 @@ pending its live check).**
   get --check`.
 - Live check, not done: the list under "Live check" in section 3.5, recorded in
   `docs/api-notes.md` as ratios and shapes only.
+
+The PRs of section 4.13, each with tests of every state it adds:
+- **PR 9.9: entries by layout.** `kind`, documents and items with friendly names, nested files
+  below `SharePoint`; `export document` writes them under a name of the tool's own.
+- **PR 9.10: accounting.** `ContentNotUnderstood`, `ItemsNotExported`, and `RowsUnjoined` and
+  `PartMissing` in `export read`, with and without a filter.
+- **PR 9.11: attached messages**, in `.pst` and `.msg`.
+- **PR 9.12: Teams transcripts.**
+- **PR 9.13: several exports**, `--dedup` and `heldIn`.
+- **PR 9.14: the procedure for a data subject access request** in `SKILL.md`.
+- **PR 9.15: `export create`'s options**, built with the plan's Not checked warning. Live
+  check: a small named search exported with them, beside PR 9.0's. `--format pst` stays
+  report-only until both pass.
 
 ### Phase 10: review sets (designed; PR 10.1 built)
 
@@ -8310,7 +8528,8 @@ answers.
    export useful to the operator without the tool downloading its mail, or should phase 9
    wait for PR 9.0?
    Settled (maintainer, 14 December 2026): keep the report-only rule, as shipped in v0.9.0,
-   until PR 9.0. The report alone gives counts and locations.
+   until PR 9.0. The report alone gives counts and locations. Since 29 December 2026 the rule
+   waits for PR 9.15's live check too.
 10. `PstPart` stays an error (exit 1, before any record is written), as shipped in #119 and #123. A
     comment on #60 asked for exit 4. Keep exit 1?
     Settled (maintainer, 14 December 2026): keep exit 1. Nothing was read, so exit 4, which
@@ -8331,13 +8550,16 @@ answers.
     hold and its searches in one case (section 6.10). PR 8.0a observed `0`, not `applied`,
     on a search source over a mailbox the case's hold had applied, and an estimate over it
     succeeded (Observed), so the preflight needs no change and refuses nothing new.
-13. Reading PST parts (section 4.12, issue #165): build it at all, and with which reader?
+13. Reading PST parts (section 4.12, issue #212): build it at all, and with which reader?
     The design recommends a read-only reader of our own (`src/pst/`), with `outlook-pst` as
     a development-only check, because `outlook-pst` 1.2.0 can deadlock, overflow its stack
     or exhaust memory on hostile input, which `catch_unwind` cannot contain (Derived, from
     its source). The alternative is to wait for a release that fixes those faults and pin
     it. Not building keeps `PstPart` and its advice to export again with `--format msg`.
     PR 9.2's prototype informs the choice.
+    Decided (maintainer, 29 December 2026): build it, with the reader of our own. Teams that
+    answer data subject access requests export PST files, and past ones were available to
+    measure. The settlement below is the earlier one.
     Settled (maintainer, 14 December 2026): run PR 9.0 and the PR 9.2 prototype first, then
     decide whether to build. A `.msg` export is already read by every local reader, so PST
     reading pays off only if those show a reason to prefer PST. If it is built, it uses the
@@ -8364,6 +8586,8 @@ answers.
     `export attachment` read no `config.json`. Is that the right place,
     or should it be beside the zip, or the system's temporary directory? And what built-in
     limit on one PST's size should apply? No value is proposed: none has been measured.
+    Not built (29 December 2026): a compressed `.pst` is `PstUnreadable` until an export
+    shows one (section 4.12, "Status"). The settlement below holds if it is ever needed.
     Settled (maintainer, 14 December 2026): `scratch/` under `Env`'s data directory root,
     as designed. The size limit stays open: PR 9.2 measures one and proposes a value; until
     then it is an Assumption.
@@ -8378,15 +8602,19 @@ answers.
     exits 4 only for such items, and counts such rows in its summary, as it does for rows
     without an item (section 3.5). Is the copies rule acceptable, and should items
     without a key be reported without making the run incomplete?
+    Changed on 29 December 2026 by what past exports showed (section 4.12, "Status").
     Settled (maintainer, 14 December 2026): accept the copies rule, Assumption until PR
     9.0. `export index` keeps exiting 4 for items and rows without a key, as for any
     unjoined entry or row.
 17. ANSI PSTs are refused as `pstUnsupported`, on the Assumption that Graph writes Unicode
     PSTs. Accept that unless PR 9.0 finds an ANSI file?
+    Every `.pst` in the past exports was Unicode (Observed).
     Settled (maintainer, 14 December 2026): accept, unless PR 9.0 finds an ANSI file.
 18. In the PST export first observed, a Teams transcript came as HTML in the `Items.` part,
     outside any `.pst`. Reading those transcripts is outside section 4.12. Should it be a
     separate issue?
+    Decided (maintainer, 29 December 2026): transcripts matter, so read them (section 4.13).
+    The settlement below is the earlier one.
     Settled (maintainer, 14 December 2026): a separate issue, raised only if PR 9.0 shows
     that transcripts matter.
 
@@ -8445,9 +8673,8 @@ settled for PR 10.3, which is built report-only.
   still records `access: read-only` and refuses every write before sign-in, and
   `contrib/create-purview-app.sh` with `READ_ONLY=1` still makes a registration whose Graph
   permission is `eDiscovery.Read.All` alone.
-- **Reading PST exports in the local readers** (issue #165, PRs 9.2 to 9.7). Left past
-  v1.0 by the maintainer on 15 December 2026, when the scope of section 12.8 was set.
-  `export create --format pst` stays report-only until PR 9.0's live check.
+- Reading PST exports was listed here on 15 December 2026 and is being built since 29
+  December 2026 (issue #212, sections 4.12 and 4.13). It is not a condition of v1.0.
 
 ### 12.8 Scope of v1.0
 

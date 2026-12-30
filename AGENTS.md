@@ -68,8 +68,10 @@ read-only), PR 10.2 (`review-set create` and `review-set add`, with
 its live acceptance check) and PR 10.3 (`review-set export`, not yet run
 against a tenant) are
 built; the live checks PR 8.0b and 8.0c, PR 9.0 (the
-live check of a PST export made by the tool, which would lift the
-report-only rule) and PR 10.4 are not. Until a pull request
+live check of a PST export made by the tool, which with PR 9.15's
+would lift the report-only rule) and PR 10.4 are not. Reading PST exports, and
+accounting for everything an export holds (`docs/SPEC.md` sections 4.12 and
+4.13, issue #212), are being built, one pull request at a time. Until a pull request
 implements one, the rules in this file describe the tool. When the live
 checks PR 8.0b and 8.0c pass or change a rule, change this paragraph, the
 write allow list below and `SKILL.md`'s "Holds".

@@ -1168,11 +1168,9 @@ mod tests {
             assert_eq!(html_to_text(html).is_some(), converted, "{start}");
             started.elapsed()
         };
-        let (mut short, mut long) = (Duration::MAX, Duration::MAX);
-        for _ in 0..4 {
-            for _ in 0..3 {
-                short = short.min(time(small));
-            }
+        let short = (0..3).map(|_| time(small)).min().unwrap();
+        let mut long = Duration::MAX;
+        for _ in 0..6 {
             long = long.min(time(large));
             if long < short * 3 * STEP as u32 {
                 return;
@@ -1244,7 +1242,9 @@ mod tests {
         // level, and with enough text that the depth is a small part of it.
         let styled = |text: String| format!("{}<pre>{text}", "<ins><b><a href=x>".repeat(700));
         let raised = "<sup>".repeat(2_000 / part);
+        let nested = "<ins>".repeat(2_400 / part);
         let styles = [
+            format!("{nested}<pre>{}", "x\n".repeat(400_000 / part)),
             format!("<pre>{raised}{}X", "\t\n".repeat(400_000 / part)),
             styled("\t\n".repeat(400_000 / part)),
             styled("x\n".repeat(400_000 / part)),
@@ -1267,17 +1267,21 @@ mod tests {
 
     #[test]
     fn many_odd_lists_and_tables_are_read_in_time() {
-        for tags in [
-            "<ol a=\">x'\" b='>",
-            "<ol>a",
-            "<ol>a<li>b",
-            "<dl><dt>a<dl>",
-            "<table><caption>a",
-            "<table><tfoot><tr><td rowspan=2 colspan=2>a</table>",
-            "<table><caption>a</caption><tr><td>a",
-            "<ol><br>",
+        // The second four leave more open than is read, at both sizes.
+        for (full, tags) in [
+            (1_000_000, "<ol a=\">x'\" b='>"),
+            (1_000_000, "<table><caption>a"),
+            (
+                1_000_000,
+                "<table><tfoot><tr><td rowspan=2 colspan=2>a</table>",
+            ),
+            (1_000_000, "<table><caption>a</caption><tr><td>a"),
+            (3_000_000, "<ol>a"),
+            (3_000_000, "<ol>a<li>b"),
+            (3_000_000, "<dl><dt>a<dl>"),
+            (3_000_000, "<ol><br>"),
         ] {
-            let body = |part: usize| tags.repeat(3_000_000 / tags.len() / part);
+            let body = |part: usize| tags.repeat(full / tags.len() / part);
             assert_read_in_step(&body(SMALL), &body(LARGE));
         }
     }

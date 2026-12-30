@@ -414,8 +414,9 @@ impl AccountLocks {
         let wait = self.wait;
         tokio::task::spawn_blocking(move || CredentialLock::acquire(&path, wait))
             .await
-            .map_err(|error| {
-                PurviewError::message(format!("waiting for the account lock: {error}"))
+            // Fixed text: a join error can repeat a panic's message.
+            .map_err(|_| {
+                PurviewError::message("waiting for the account lock stopped unexpectedly")
             })?
     }
 }

@@ -362,7 +362,10 @@ fn a_tree_of_blocks_that_repeats_or_lies_is_refused() {
     // Levels that do not fall, and one too many.
     refused(|file, old, _| file.add_tree(1, 20_000, &[old]));
     refused(|file, old, _| file.add_tree(3, 20_000, &[old]));
-    // A size that is not the blocks'.
+    // A size that is not the blocks', which the item itself finds too, so
+    // that no wrong size is reported.
+    let (file, nid) = with_tree(|file, _, ids| file.add_tree(1, 19_999, &ids));
+    unreadable(read(&mut list(&file).0, nid));
     refused(|file, _, ids| file.add_tree(1, 19_999, &ids));
     refused(|file, _, ids| file.add_tree(1, 20_001, &ids));
     refused(|file, _, ids| file.add_tree(1, u32::MAX as usize, &ids));
@@ -476,6 +479,60 @@ fn a_folder_that_contains_itself_is_walked_once() {
 }
 
 #[test]
+fn a_table_whose_rows_and_index_disagree_is_not_read_as_whole() {
+    let (good, _) = one(note("One"));
+    let children = 0x12D;
+    let folder = good
+        .nodes
+        .iter()
+        .map(|node| node.nid)
+        .find(|nid| nid & 0x1F == 2 && *nid != 0x122)
+        .unwrap();
+    for (rows, indexed) in [
+        // A row the index leaves out, and an indexed row that is not there.
+        (vec![folder, 0x9002], vec![folder]),
+        (vec![], vec![folder]),
+        (vec![folder], vec![folder, 0x9002]),
+        // A row under another id.
+        (vec![0x9002], vec![folder]),
+    ] {
+        let mut file = good.clone();
+        file.replace_table(children, &rows, &indexed);
+        let listing = list(&file).1;
+        // The item is still found, with no folder.
+        assert_eq!(
+            (listing.items.len(), listing.folders_unread),
+            (1, 1),
+            "{rows:X?} {indexed:X?}"
+        );
+        assert_eq!(listing.items[0].folder, None);
+    }
+    let mut file = good.clone();
+    file.replace_table(children, &[folder], &[folder]);
+    assert_eq!(list(&file).1, list(&good).1);
+}
+
+#[test]
+fn a_folder_with_no_name_is_counted_and_its_items_kept() {
+    let file = File::new(&[Folder::new("").message(note("One"))]);
+    let listing = list(&file).1;
+    assert_eq!((listing.items.len(), listing.folders_unread), (1, 1));
+    assert_eq!(listing.items[0].folder, None);
+}
+
+#[test]
+fn the_message_id_is_the_same_alone_and_in_the_item() {
+    let message = Message::note("One")
+        .with(0x3FFD, Value::Long(65001))
+        .with(0x1035, Value::String8("<é@contoso.example>".into()));
+    let (file, nid) = one(message);
+    let mut pst = list(&file).0;
+    let id = pst.message_id(nid, MAX).unwrap();
+    assert_eq!(id.as_deref(), Some("<é@contoso.example>"));
+    assert_eq!(read(&mut pst, nid).unwrap().internet_message_id, id);
+}
+
+#[test]
 fn an_item_missing_from_the_file_is_listed_and_unreadable() {
     let (mut file, nid) = one(note("One"));
     file.nodes.retain(|node| node.nid != nid);
@@ -484,10 +541,11 @@ fn an_item_missing_from_the_file_is_listed_and_unreadable() {
     unreadable(read(&mut pst, nid));
 }
 
-/// Every byte of every block, changed in turn, then written with checksums
-/// that match: the walk and each item must end, whatever they find.
+/// Bytes spread over every block, up to some 400 in each, changed in turn,
+/// then written with checksums that match: the walk and each item must end,
+/// whatever they find. A hang would show as a test that never ends.
 #[test]
-fn no_changed_byte_panics_or_hangs() {
+fn changed_bytes_do_not_panic_or_hang() {
     let mut message = note("Fuzz").with(0x1013, Value::Binary(b"<p>x</p>".to_vec()));
     message
         .attachments
@@ -514,7 +572,9 @@ fn no_changed_byte_panics_or_hangs() {
                 1 => 0xFF,
                 _ => random() as u8,
             };
-            file.blocks[block].data[at] = byte;
+            // Always another value than the one there.
+            let old = file.blocks[block].data[at];
+            file.blocks[block].data[at] = if byte == old { !old } else { byte };
             let Ok(mut pst) = open(file.build()) else {
                 continue;
             };
@@ -534,7 +594,7 @@ fn no_changed_byte_panics_or_hangs() {
 }
 
 #[test]
-fn a_file_cut_short_anywhere_never_panics() {
+fn a_file_cut_short_at_many_places_never_panics() {
     let good = one(note("One")).0.build();
     for len in (0..good.len()).step_by(97) {
         // The header is made to agree, so that the walk is what fails.

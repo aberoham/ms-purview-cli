@@ -228,7 +228,7 @@ impl ZipReader {
     /// A seekable view of entry `index` where the zip stores its bytes as
     /// they are, or `None` for a compressed one. The size is the central
     /// directory's, and the bytes must lie inside the zip.
-    pub fn window(&mut self, index: usize) -> Result<Option<Window>> {
+    pub fn window(&mut self, index: usize) -> Result<Option<Window<'_>>> {
         let unreadable =
             || PurviewError::HostileZip(format!("entry {} of the zip cannot be read", index + 1));
         let entry = self.archive.by_index_raw(index).map_err(|_| unreadable())?;
@@ -248,9 +248,8 @@ impl ZipReader {
         if !whole || !inside {
             return Err(unreadable());
         }
-        let file = self.file.try_clone()?;
         Ok(Some(Window {
-            file,
+            file: &self.file,
             start,
             len,
             at: 0,
@@ -441,23 +440,24 @@ impl io::Seek for Bounded {
 }
 
 /// One stored entry of a zip, read and sought as a file of its own; a seek
-/// outside it is refused. It keeps its own place, since the file's is shared
-/// with the zip it came from, so the two may be read in turn.
-pub struct Window {
-    file: File,
+/// outside it is refused. It keeps its own place, and borrows the zip it came
+/// from, because the two share the file's: no entry can be read while it is
+/// in use.
+pub struct Window<'a> {
+    file: &'a File,
     start: u64,
     len: u64,
     at: u64,
 }
 
-impl Window {
+impl Window<'_> {
     /// The entry's size in bytes.
     pub fn size(&self) -> u64 {
         self.len
     }
 }
 
-impl Read for Window {
+impl Read for Window<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         use std::io::Seek;
         let left = usize::try_from(self.len - self.at).unwrap_or(usize::MAX);
@@ -472,7 +472,7 @@ impl Read for Window {
     }
 }
 
-impl io::Seek for Window {
+impl io::Seek for Window<'_> {
     fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
         let target = match position {
             io::SeekFrom::Start(at) => i128::from(at),
@@ -636,13 +636,6 @@ mod tests {
         window.seek(SeekFrom::Start(3)).unwrap();
         window.read_exact(&mut four).unwrap();
         assert_eq!(&four, b"3456");
-        // Reading the zip in between moves the shared file, not the window.
-        let whole = zip.read_entry(1, |reader| {
-            let mut text = String::new();
-            reader.read_to_string(&mut text)?;
-            Ok(text)
-        });
-        assert_eq!(whole.unwrap(), "0123456789");
         let mut rest = String::new();
         window.read_to_string(&mut rest).unwrap();
         assert_eq!(rest, "789");
@@ -657,6 +650,13 @@ mod tests {
         ] {
             assert!(window.seek(outside).is_err(), "{outside:?}");
         }
+        // The zip can be read again once the window is done with.
+        let whole = zip.read_entry(1, |reader| {
+            let mut text = String::new();
+            reader.read_to_string(&mut text)?;
+            Ok(text)
+        });
+        assert_eq!(whole.unwrap(), "0123456789");
     }
 
     #[test]
@@ -671,9 +671,12 @@ mod tests {
             bytes[at..at + 4].copy_from_slice(&sizes[0].to_le_bytes());
             bytes[at + 4..at + 8].copy_from_slice(&sizes[1].to_le_bytes());
             std::fs::write(&path, &bytes).unwrap();
-            let window = ZipReader::open(&path, any_limits()).and_then(|mut zip| zip.window(0));
+            let refused = match ZipReader::open(&path, any_limits()) {
+                Ok(mut zip) => zip.window(0).err(),
+                Err(error) => Some(error),
+            };
             assert!(
-                matches!(window, Err(PurviewError::HostileZip(_))),
+                matches!(refused, Some(PurviewError::HostileZip(_))),
                 "{sizes:?}"
             );
         }

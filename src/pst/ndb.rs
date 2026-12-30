@@ -306,15 +306,10 @@ impl<R: Read + Seek> Ndb<R> {
         Ok(())
     }
 
-    /// The bytes of block `bid`, checked and decoded.
-    pub fn block(&mut self, bid: u64, budget: &mut Budget) -> Result<Arc<[u8]>, PstError> {
-        let bid = plain(bid);
-        if let Some(data) = self.data.get(&bid) {
-            budget.charge(data.len() as u64)?;
-            return Ok(data.clone());
-        }
+    /// Where block `bid` is and its size, from the file's index.
+    fn place(&mut self, bid: u64) -> Result<(u64, usize), PstError> {
         let entry = self
-            .find::<24>(self.blocks, BLOCK_TREE, bid)?
+            .find::<24>(self.blocks, BLOCK_TREE, plain(bid))?
             .ok_or(PstError::Unreadable("a block is not in the file's index"))?;
         let at = u64_at(&entry, 8).unwrap_or_default();
         let size = usize::from(u16_at(&entry, 16).unwrap_or_default());
@@ -323,6 +318,22 @@ impl<R: Read + Seek> Ndb<R> {
                 "a block is larger than a block can be",
             ));
         }
+        Ok((at, size))
+    }
+
+    /// The size of block `bid`, without reading it.
+    pub fn size(&mut self, bid: u64) -> Result<usize, PstError> {
+        Ok(self.place(bid)?.1)
+    }
+
+    /// The bytes of block `bid`, checked and decoded.
+    pub fn block(&mut self, bid: u64, budget: &mut Budget) -> Result<Arc<[u8]>, PstError> {
+        let bid = plain(bid);
+        if let Some(data) = self.data.get(&bid) {
+            budget.charge(data.len() as u64)?;
+            return Ok(data.clone());
+        }
+        let (at, size) = self.place(bid)?;
         budget.charge(size as u64)?;
         let whole = (size + TRAILER).next_multiple_of(64);
         let mut bytes = self.read(at, whole)?;
@@ -361,17 +372,17 @@ impl<R: Read + Seek> Ndb<R> {
     }
 
     /// The data blocks of `bid`, which is one block of data or the root of a
-    /// tree of them. The tree's own blocks are charged to `budget`; the
-    /// data's are charged when they are read.
+    /// tree of them. The tree's own blocks are charged to `budget`; no block
+    /// of data is read, and their sizes in the file's index must add up to
+    /// the size the tree declares.
     pub fn tree(&mut self, bid: u64, budget: &mut Budget) -> Result<DataTree, PstError> {
         if plain(bid) == 0 {
             return Ok(DataTree::default());
         }
         if !is_internal(bid) {
-            let data = self.block(bid, &mut Budget::new(BLOCK_DATA as u64))?;
             return Ok(DataTree {
                 blocks: vec![bid],
-                total: data.len() as u64,
+                total: self.place(bid)?.1 as u64,
             });
         }
         let root = self.block(bid, budget)?;
@@ -402,9 +413,11 @@ impl<R: Read + Seek> Ndb<R> {
         {
             return Err(PstError::Unreadable("a block tree uses a block twice"));
         }
-        // Every block of a tree but the last is full or nearly so, and none
-        // holds more than `BLOCK_DATA`.
-        if total > blocks.len() as u64 * BLOCK_DATA as u64 {
+        let mut sum = 0;
+        for block in &blocks {
+            sum += self.place(*block)?.1 as u64;
+        }
+        if sum != total {
             return Err(PstError::Unreadable("a block tree declares the wrong size"));
         }
         Ok(DataTree { blocks, total })

@@ -253,7 +253,9 @@ impl<R: Read + Seek> Pst<R> {
         }
         let mut folder = Properties::open(&mut self.ndb, node, budget)?;
         let name = folder.string(&mut self.ndb, id::DISPLAY_NAME, budget)?;
-        let name = name.unwrap_or_default();
+        // Every folder has a name (MS-PST 2.4.4.1.1); a path without it
+        // would name another folder.
+        let name = name.ok_or(PstError::Unreadable("a folder has no name"))?;
         let parent = parent.unwrap_or_default();
         // A deep chain of long names is charged for the text it makes.
         budget.charge((parent.len() + name.len()) as u64)?;
@@ -271,7 +273,7 @@ impl<R: Read + Seek> Pst<R> {
 
     fn children(&mut self, nid: u32, budget: &mut Budget) -> Result<Vec<u32>, PstError> {
         let node = self.node(sibling(nid, HIERARCHY_TABLE))?;
-        Ok(Table::open(&mut self.ndb, node, budget)?.ids().to_vec())
+        Table::open(&mut self.ndb, node, budget)?.checked_ids(&mut self.ndb, budget)
     }
 
     /// The items the folder's table lists, all of them or none.
@@ -322,6 +324,7 @@ impl<R: Read + Seek> Pst<R> {
         let budget = &mut Budget::new(max);
         let node = self.node(nid)?;
         let mut message = Properties::open(&mut self.ndb, node, budget)?;
+        message.set_codepage(message.long(id::MESSAGE_CODEPAGE));
         message.string(&mut self.ndb, id::INTERNET_MESSAGE_ID, budget)
     }
 
@@ -397,7 +400,10 @@ impl<R: Read + Seek> Pst<R> {
     /// the table leaves out.
     fn attachments(&mut self, sub: &SubNodes, budget: &mut Budget) -> Result<Vec<Node>, PstError> {
         let mut ids = match sub.get(&ATTACHMENT_TABLE) {
-            Some(node) => Table::open(&mut self.ndb, *node, budget)?.ids().to_vec(),
+            Some(node) => {
+                let table = Table::open(&mut self.ndb, *node, budget)?;
+                table.checked_ids(&mut self.ndb, budget)?
+            }
             None => Vec::new(),
         };
         let mut seen: HashSet<u32> = ids.iter().copied().collect();

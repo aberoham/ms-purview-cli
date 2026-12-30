@@ -190,15 +190,17 @@ fn value<R: Read + Seek>(
     }
 }
 
-/// A string value as text: no trailing NUL, and `None` when empty.
-fn text(kind: u16, bytes: &[u8], codepage: Option<u32>) -> Option<String> {
+/// A string value as text: no trailing NUL, and `None` when empty. Half a
+/// UTF-16 unit means that some of the text is lost.
+fn text(kind: u16, bytes: &[u8], codepage: Option<u32>) -> Result<Option<String>, PstError> {
     let text = match kind {
-        PT_UNICODE => utf16le(bytes),
+        PT_UNICODE if bytes.len().is_multiple_of(2) => utf16le(bytes),
+        PT_UNICODE => return Err(bad("a string's size is not a whole number of characters")),
         PT_STRING8 => decode_codepage(bytes, codepage.or(Some(1252))),
-        _ => return None,
+        _ => return Ok(None),
     };
     let text = text.trim_end_matches('\0');
-    (!text.is_empty()).then(|| text.to_owned())
+    Ok((!text.is_empty()).then(|| text.to_owned()))
 }
 
 /// The properties of one object, each read when asked for.
@@ -268,7 +270,10 @@ impl Properties {
         budget: &mut Budget,
     ) -> Result<Option<String>, PstError> {
         let found = self.bytes(ndb, id, &[PT_UNICODE, PT_STRING8], budget)?;
-        Ok(found.and_then(|(kind, bytes)| text(kind, &bytes, self.codepage)))
+        match found {
+            Some((kind, bytes)) => text(kind, &bytes, self.codepage),
+            None => Ok(None),
+        }
     }
 
     pub fn binary<R: Read + Seek>(
@@ -308,7 +313,11 @@ impl Properties {
         budget: &mut Budget,
     ) -> Result<Option<DateTime<Utc>>, PstError> {
         let found = self.bytes(ndb, id, &[PT_SYSTIME], budget)?;
-        Ok(found.and_then(|(_, bytes)| u64_at(&bytes, 0).and_then(filetime)))
+        let Some((_, bytes)) = found else {
+            return Ok(None);
+        };
+        let ticks = <[u8; 8]>::try_from(bytes).map_err(|_| bad("a time is not 8 bytes"))?;
+        Ok(filetime(u64::from_le_bytes(ticks)))
     }
 
     /// The node an object property names, such as an attached message.
@@ -416,7 +425,16 @@ impl Table {
                 size: usize::from(column[6]),
                 bit: usize::from(column[7]),
             };
-            if column.at + column.size > bits_at
+            // A cell holds the value itself, or the id of a longer one.
+            let size = match kind {
+                PT_SYSTIME => 8,
+                PT_SHORT => 2,
+                PT_BOOLEAN => 1,
+                PT_LONG | PT_STRING8 | PT_UNICODE | PT_BINARY => 4,
+                _ => column.size,
+            };
+            if column.size != size
+                || column.at + column.size > bits_at
                 || column.bit >= (row_size - bits_at) * 8
                 || columns.insert(id, column).is_some()
             {
@@ -450,6 +468,20 @@ impl Table {
                 Rows::Tree(ndb.tree(node.data, budget)?)
             }
         };
+        // Rows that the index leaves out would be lost without a word.
+        let (count, each) = (order.len(), BLOCK_DATA / row_size);
+        let whole = match &rows {
+            Rows::None => true,
+            Rows::Heap(bytes) => bytes.len() == count * row_size,
+            Rows::Tree(tree) => {
+                let full = tree.blocks.len().saturating_sub(1);
+                let last = tree.blocks.last().map_or(Ok(0), |last| ndb.size(*last))?;
+                full * each + last / row_size == count
+            }
+        };
+        if !whole {
+            return Err(bad("a table's rows are not those its index names"));
+        }
         Ok(Self {
             heap,
             sub,
@@ -470,6 +502,19 @@ impl Table {
     /// Each row's id, in the order the rows are stored.
     pub fn ids(&self) -> &[u32] {
         &self.ids
+    }
+
+    /// The ids of a table whose cells are not needed, once each row has been
+    /// read and is the one its id names.
+    pub fn checked_ids<R: Read + Seek>(
+        mut self,
+        ndb: &mut Ndb<R>,
+        budget: &mut Budget,
+    ) -> Result<Vec<u32>, PstError> {
+        for index in 0..self.ids.len() {
+            self.row(ndb, index, budget)?;
+        }
+        Ok(self.ids)
     }
 
     /// Row `index`, whose own id must be the index's.
@@ -526,7 +571,7 @@ impl Table {
             Some((kind @ (PT_UNICODE | PT_STRING8), cell)) => {
                 let at = u32_at(cell, 0).ok_or(bad("a table is malformed"))?;
                 let bytes = value(ndb, &mut self.heap, &self.sub, at, budget)?;
-                Ok(text(kind, &bytes, self.codepage))
+                text(kind, &bytes, self.codepage)
             }
             _ => Ok(None),
         }
@@ -546,5 +591,17 @@ impl Table {
             (PT_SYSTIME, cell) => u64_at(cell, 0).and_then(filetime),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_a_character_is_an_error_and_not_lost() {
+        assert!(text(PT_UNICODE, &[0x41, 0, 0x42], None).is_err());
+        assert_eq!(text(PT_UNICODE, &[0x41, 0], None).unwrap().unwrap(), "A");
+        assert_eq!(text(PT_UNICODE, &[], None).unwrap(), None);
     }
 }

@@ -390,6 +390,26 @@ impl Pst {
 
     /// A table of `rows`, each an id and its properties.
     fn table(&mut self, nid: u32, columns: &[Column], rows: &[(u32, &Props)]) -> Node {
+        let ids: Vec<u32> = rows.iter().map(|(id, _)| *id).collect();
+        self.table_with(nid, columns, rows, &ids)
+    }
+
+    /// Replaces the table `nid` by one of `rows` with no cells, whose index
+    /// names the rows `indexed` instead.
+    pub fn replace_table(&mut self, nid: u32, rows: &[u32], indexed: &[u32]) {
+        let empty = Props::default();
+        let rows: Vec<(u32, &Props)> = rows.iter().map(|id| (*id, &empty)).collect();
+        let node = self.table_with(nid, &[], &rows, indexed);
+        *self.node_mut(nid) = node;
+    }
+
+    fn table_with(
+        &mut self,
+        nid: u32,
+        columns: &[Column],
+        rows: &[(u32, &Props)],
+        indexed: &[u32],
+    ) -> Node {
         let mut heap = Heap::new(0x7C);
         let mut sub = Vec::new();
         // The id and version, then wide cells, then the rest, then the bits.
@@ -427,10 +447,10 @@ impl Pst {
             }
             matrix.push(row);
         }
-        let mut index: Vec<Vec<u8>> = rows
+        let mut index: Vec<Vec<u8>> = indexed
             .iter()
             .enumerate()
-            .map(|(place, (id, _))| [id.to_le_bytes(), (place as u32).to_le_bytes()].concat())
+            .map(|(place, id)| [id.to_le_bytes(), (place as u32).to_le_bytes()].concat())
             .collect();
         index.sort_by_key(|record| u32::from_le_bytes(record[..4].try_into().unwrap()));
         let index = heap.tree(4, 4, &index);

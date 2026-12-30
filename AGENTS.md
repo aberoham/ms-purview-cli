@@ -1288,6 +1288,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   a change to a smoke-tested command's exit code or output needs a change
   there. The Homebrew formula lives in the separate
   `aberoham/homebrew-tap` repository, which reads new releases by itself.
+- `.github/workflows/audit.yml` runs `cargo audit` on `Cargo.lock` each
+  day, and on a pull request or push to `main` that changes `Cargo.toml`,
+  `Cargo.lock` or the workflow. It fails on a RustSec vulnerability; one
+  it ignores is named there with the reason it does not apply. A yanked
+  or unmaintained crate is a warning in its log.
 
 `docs/SPEC.md` section 4.1 lists the modules later pull requests add. Put new
 code where that layout says.
@@ -1589,6 +1594,8 @@ fails until you do), and run one file with `cargo test --test suite reads::`.
 
 The public-data lint alone is `cargo test --test fixture_lint`. For workflow
 changes, also run `actionlint` and `zizmor --offline .github/workflows`. For
+changes to `Cargo.toml` or `Cargo.lock`, run `cargo audit` with the flags in
+`.github/workflows/audit.yml`. For
 shell changes, run `bash -n` and ShellCheck. For changes to
 `contrib/create-purview-app.sh` or its fake, run
 `tests/scripts/create-purview-app-test.sh`, and on macOS also

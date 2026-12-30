@@ -12,6 +12,8 @@ use super::cfbread::Container;
 use super::MsgError;
 
 /// Property types (MS-OXCDATA 2.11.1).
+/// A property that could not be had when the item was written.
+const PT_ERROR: u16 = 0x000A;
 const PT_LONG: u16 = 0x0003;
 const PT_SYSTIME: u16 = 0x0040;
 const PT_STRING8: u16 = 0x001E;
@@ -134,6 +136,19 @@ impl<'c, 'a> Props<'c, 'a> {
         self.variable(id, PT_BINARY)
     }
 
+    /// Whether every property that the storage lists is in it: none is an
+    /// error, and each string or binary one has its stream.
+    pub fn whole(&self) -> bool {
+        self.fixed.iter().all(|(id, (kind, _))| match *kind {
+            PT_ERROR => false,
+            PT_STRING8 | PT_UNICODE | PT_BINARY => {
+                let name = format!("__substg1.0_{id:04X}{kind:04X}");
+                self.container.has_stream(&self.storage, &name)
+            }
+            _ => true,
+        })
+    }
+
     /// Whether any stream holds property `id`, of any type.
     pub fn exists(&self, id: u16) -> bool {
         [PT_BINARY, PT_UNICODE, PT_STRING8].iter().any(|kind| {
@@ -162,7 +177,7 @@ impl<'c, 'a> Props<'c, 'a> {
     }
 }
 
-/// UTF-16LE, with unpaired surrogates replaced.
+/// UTF-16LE, with unpaired surrogates, and half a unit at the end, replaced.
 pub fn utf16le(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes
         .as_chunks::<2>()
@@ -170,7 +185,11 @@ pub fn utf16le(bytes: &[u8]) -> String {
         .iter()
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
-    String::from_utf16_lossy(&units)
+    let mut text = String::from_utf16_lossy(&units);
+    if bytes.as_chunks::<2>().1.iter().any(|byte| *byte != 0) {
+        text.push(char::REPLACEMENT_CHARACTER);
+    }
+    text
 }
 
 /// A FILETIME as a UTC time.

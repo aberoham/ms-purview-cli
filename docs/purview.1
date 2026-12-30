@@ -2902,13 +2902,15 @@ Each message kept without an error carries
 itself plus every record dropped as a repeat of it, counted on the first kept
 record with that key.
 Counting repeats reads the items twice, so a run takes about twice as long.
-Without this option, the summary on standard error reports how many records
-repeat an earlier one and names this option.
+Without this option or
+.Fl -dedup ,
+the summary on standard error reports how many records repeat an earlier one and
+names this option.
 .It Fl -dedup
 Write a message once when several mailboxes or exports hold the same copy of it.
 Copies are the same when their Internet message ID, class, people, subject,
-time sent, bodies as stored, and attachments with their content are, at every
-level of attached messages, and
+conversation topic, time sent, bodies as stored, and attachments with their
+content are, at every level of attached messages, and
 .Fl -match
 marks them alike.
 A copy that differs is written, and so are a message with an error, one with no
@@ -2916,9 +2918,11 @@ Internet message ID, one of which some part could not be read, one that did not
 join a row of the given
 .Fl -report ,
 and each message of a Teams transcript.
-Every message written has
+Transport headers and the time received are not compared, since they are each
+mailbox's own.
+Each message written from an item has
 .Li heldIn :
-for each copy its
+itself first, and for each copy its
 .Li part ,
 .Li entry ,
 .Li item ,
@@ -2928,8 +2932,10 @@ and
 the mailbox when its report row gives it.
 Without this option
 .Li heldIn
-is null.
-Comparing reads the items twice, with their attachments.
+is null, as it is in every other kind of record.
+Comparing reads the items twice, with their bodies and attachments, whatever
+.Fl -body
+says.
 Not with
 .Fl -thread-dedup .
 .It Fl -match Ar TERM

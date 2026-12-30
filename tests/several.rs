@@ -34,7 +34,7 @@ fn export(harness: &Harness, name: &str, location: &str, messages: &[Message]) -
         .map(|entry| {
             let path = entry.replace('/', "\\");
             format!(
-                ",IMM,IPM.Note,2026-01-05 09:00:00Z,alex@contoso.example,Orders,{location},\
+                ",IMM,IPM.Note,2026-01-05 09:00:00Z,alex@contoso.example,Row {location},{location},\
                  {name}\\{path},Successful\n"
             )
         })
@@ -151,6 +151,12 @@ async fn copies_that_differ_are_all_written() {
     let lost = base
         .clone()
         .with(0x1000, P::Unicode("The \u{fffd}rder".into()));
+    // Half a character more, a type of its own, an error in place of HTML,
+    // and RTF that cannot be decoded.
+    let odd = base.clone().with(0x1000, P::String8(b"x".to_vec()));
+    let mut typed = base.clone();
+    typed.attachments[0] = attachment("orders.txt", b"one").with(0x370E, P::Unicode("a/b".into()));
+    let rich = base.clone().with(0x1009, P::Binary(b"not RTF".to_vec()));
     let no_id = base.clone().without(0x1035);
     let link = |to: &str| {
         let html = format!("<p>See <a href=\"https://contoso.example/{to}\">this</a></p>");
@@ -168,6 +174,10 @@ async fn copies_that_differ_are_all_written() {
         lost,
         no_id.clone(),
         no_id,
+        odd,
+        typed,
+        rich.clone(),
+        rich,
     ];
     let [part, report] = export(&harness, ONE, "L1", &messages);
     let args = [
@@ -178,7 +188,7 @@ async fn copies_that_differ_are_all_written() {
     assert_eq!(lines(&run).len(), messages.len());
     assert!(
         run.stderr()
-            .contains("messages not compared, each written: 4 "),
+            .contains("messages not compared, each written: 6 "),
         "{}",
         run.stderr()
     );
@@ -231,6 +241,21 @@ async fn marks_are_compared_and_reports_must_differ() {
         )
         .await;
     assert_eq!(lines(&run).len(), 1);
+    let args = ["export", "read", &one, &two, "--dedup", "--match", "L2"];
+    let run = harness
+        .run(
+            &[
+                &args[..],
+                &["--report", &report_one, "--report", &report_two],
+            ]
+            .concat(),
+        )
+        .await;
+    let marks: Vec<Value> = lines(&run)
+        .iter()
+        .map(|r| r["localMatch"].clone())
+        .collect();
+    assert_eq!(marks.len(), 2, "{marks:?}");
     let twice = [
         &base[..],
         &["--report", &report_one, "--report", &report_one],
@@ -239,6 +264,18 @@ async fn marks_are_compared_and_reports_must_differ() {
     let run = harness.run(&twice).await;
     assert_eq!(run.outcome.exit_code, 1);
     assert_eq!(run.stdout(), "");
+    assert!(
+        run.stderr().contains("give each report once"),
+        "{}",
+        run.stderr()
+    );
+    let copy = write(
+        &harness,
+        "Reports-copy.zip",
+        std::fs::read(&report_one).unwrap(),
+    );
+    let twice = [&base[..], &["--report", &report_one, "--report", &copy]].concat();
+    let run = harness.run(&twice).await;
     assert!(
         run.stderr().contains("name the same part"),
         "{}",

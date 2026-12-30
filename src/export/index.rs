@@ -10,7 +10,7 @@
 //! on stderr.
 
 use std::collections::BTreeSet;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
@@ -706,6 +706,8 @@ pub(crate) fn read_report(
     let mut join = Join::new(psts);
     // Whose rows name each part: two exports can use one name.
     let mut parts: HashMap<String, usize> = HashMap::new();
+    // A report that names no part would not show that it is given twice.
+    let mut files = HashSet::new();
     for (number, path) in (1..).zip(paths) {
         let mut shared = false;
         let mut each = |row: ItemRow| {
@@ -722,6 +724,18 @@ pub(crate) fn read_report(
             1 => THE_REPORT.to_owned(),
             _ => format!("--report number {number}"),
         };
+        if paths.len() > 1 {
+            let file = std::fs::canonicalize(path).and_then(|real| {
+                let metadata = std::fs::metadata(&real)?;
+                Ok(identity(&real, &metadata))
+            });
+            // One that cannot be read is refused below.
+            if file.is_ok_and(|file| !files.insert(file)) {
+                return Err(PurviewError::message(format!(
+                    "{given} is an earlier --report again; give each report once"
+                )));
+            }
+        }
         read_one_report(path, limits, &given, &mut each, warnings)?;
         if shared {
             return Err(PurviewError::message(format!(

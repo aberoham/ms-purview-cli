@@ -143,7 +143,8 @@ impl Bodies {
             digest.text(self.html.as_deref());
             digest.text(self.text.as_deref());
             digest.bytes(self.rtf.as_deref());
-            digest.whole &= self.has_rtf == self.rtf.is_some();
+            let read = |rtf: &Vec<u8>| rtf::read(rtf).is_some();
+            digest.whole &= self.has_rtf == self.rtf.as_ref().is_some_and(read);
             item.bodies = digest.finish();
             return;
         }
@@ -254,11 +255,16 @@ impl MsgItem {
     /// A digest of the message, the same only for two copies that hold the
     /// same: its ID, class, people, subject, time sent, bodies and
     /// attachments with their content, at every level. The time received
-    /// is each mailbox's own and is left out. `None` when some of it could
+    /// and the transport headers are each mailbox's own and are left out. `None` when some of it could
     /// not be read whole. The item must be read with `ParseOptions::DIGEST`.
     pub fn digest(&self) -> Option<[u8; 32]> {
         let mut digest = Digest::default();
-        for text in [&self.class, &self.internet_message_id, &self.subject] {
+        for text in [
+            &self.class,
+            &self.internet_message_id,
+            &self.subject,
+            &self.conversation_topic,
+        ] {
             digest.text(text.as_deref());
         }
         let sent = self.sent.map(|sent| sent.to_rfc3339());
@@ -275,6 +281,7 @@ impl MsgItem {
         digest.bytes(Some(&(self.attachments.len() as u64).to_le_bytes()));
         for attachment in &self.attachments {
             digest.text(attachment.name.as_deref());
+            digest.text(attachment.content_type.as_deref());
             digest.bytes(Some(&[u8::from(attachment.embedded)]));
             digest.part(match attachment.message.as_deref() {
                 Some(Attached::Read(message)) => message.digest(),
@@ -532,6 +539,7 @@ fn read_message(
         class,
         ..MsgItem::default()
     };
+    let mut whole = !options.digest || message.whole();
     drop(message);
 
     for name in container.children(storage, "__recip_version1.0_#") {
@@ -544,6 +552,7 @@ fn read_message(
                 .or_else(|| recipient.string(id::EMAIL_ADDRESS)),
         };
         item.add_recipient(recipient.long(id::RECIPIENT_TYPE), mailbox);
+        whole &= !options.digest || recipient.whole();
     }
     let attachments: Vec<String> = container
         .children(storage, ATTACHMENT_PREFIX)
@@ -552,6 +561,9 @@ fn read_message(
         .collect();
     for attachment in &attachments {
         let mut info = attachment_info(container, attachment, string_codepage)?;
+        if options.digest {
+            whole &= Props::open(container, attachment, Header::Attachment)?.whole();
+        }
         if options.digest && !info.embedded {
             let data = container.stream(attachment, ATTACHMENT_DATA);
             info.content = data.map(|data| Sha256::digest(data).into());
@@ -570,6 +582,9 @@ fn read_message(
         bodies.rtf = message.optional_binary(id::RTF_COMPRESSED);
     }
     bodies.choose(options, &mut item);
+    if !whole {
+        item.bodies = None;
+    }
     // Last, so that a message that cannot be read, or that takes what is
     // left of the item's budget, costs nothing of the one that holds it.
     let attached = item.attachments.iter_mut().zip(&attachments);

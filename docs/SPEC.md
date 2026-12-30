@@ -2028,13 +2028,13 @@ Settled in PR 5.2b (the join, the selection and the thread options):
   cannot be read in the first pass ends the run before anything is written, since counts
   from a part of the items would be wrong, and so does a `--json` document that the first
   pass finds past 10,000 records. The first pass takes a second handle on each part only
-  when it reaches it. Without `--thread-dedup` there is one pass
+  when it reaches it. Without `--thread-dedup` or `--dedup` there is one pass
   and no `copies`, stdout is unchanged, and the summary says how many records the flag
   would drop and names it. On the private export it kept 10 of 31 items, one for each distinct
   Internet message ID (Observed); with `--body html` every body there kept its markup to the
   closing `</html>` (Observed).
 - `--json` past 10,000 items is refused before anything is read when no selection, filter
-  or `--thread-dedup` is given; with one, when the document would pass 10,000.
+  `--thread-dedup` or `--dedup` is given; with one, when the document would pass 10,000.
   `--force-buffer` lifts it. Under `--json` the warnings (the report's missing columns, a
   manifest that cannot be used) wait until the document is ready, so that a failure leaves
   stderr empty.
@@ -5382,12 +5382,14 @@ pictures are the parts of messages the export split off; whether a transcript in
 export repeats them is not known, so they are counted and named by position.
 
 **Several exports.** `--report` may be given more than once, with the parts of each export.
-A part is matched to its report by name; one name in two exports, or in two reports, is refused.
+A part is matched to its report by name; one name in two exports or two reports, and one report
+given twice, are refused.
 
 `--dedup`, of `export read`, writes a message once for the whole run when a copy is shown to be
-the same: the Internet message ID, the class, the people, the subject and the times sent; the
+the same: the Internet message ID, the class, the people, the subject, the conversation topic
+and the time sent; the
 body as the message holds it, HTML and text, before it is converted, redacted or cut, and read
-for this even under `--body none`; and for each attachment its name and the SHA-256 of its
+for this even under `--body none`; and for each attachment its name, declared type and the SHA-256 of its
 content, an attached message compared the same way at every level. Names and sizes alone would
 let two different files of one size pass as one, and converted text would let two links pass as
 one. A copy is written too when it differs, such as the sender's own with its Bcc; when it has no
@@ -5396,10 +5398,16 @@ in the report given; and when its match fields differ. Transcript messages are n
 `--dedup` or by `--thread-dedup`: they have no identifier of their own, and an ID on the file's row
 is the file's.
 
-Each record written has `heldIn`: for each copy its `part`, `entry`, `item`, `folder` and
-`locationId`, the last `null` when its row does not settle it. Without the flag `heldIn` is
-`null`. The run reads the items twice, as `--thread-dedup` does: the first pass keeps one SHA-256
-per item, and the places of the copies of items that repeat. `--dedup` and `--thread-dedup`
+Not compared are the time received and the transport headers, which are each mailbox's own.
+A message is not compared when a property of it is an error in place of a value (Docs:
+`PT_ERROR`) or its RTF body cannot be decoded.
+
+Each message written has `heldIn`: itself first, and for each copy its `part`, `entry`, `item`, `folder` and
+`locationId`, the last `null` when its row does not settle it. `heldIn` is `null` without
+the flag, and in the record of a transcript message, a document or a row not exported. The run reads the items twice, as `--thread-dedup` does: the first pass keeps one SHA-256
+per item, and the places of the copies of items that repeat. Should the second pass not read
+a copy or its kept message as the first did, the run stops with exit 1. `--json`'s limit of
+10,000 counts the records written, so a run can pass it with `--dedup` that would not without. `--dedup` and `--thread-dedup`
 exclude each other. The summary counts the copies left out and the messages that could not
 be compared. Reading attachments' content costs time, so only `--dedup` does it.
 `export index` takes several reports too, and has no `--dedup`.

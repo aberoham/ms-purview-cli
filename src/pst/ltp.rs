@@ -257,6 +257,11 @@ impl Properties {
         self.codepage = codepage;
     }
 
+    /// Whether no property is an error in place of a value.
+    pub fn whole(&self) -> bool {
+        self.entries.values().all(|(kind, _)| *kind != PT_ERROR)
+    }
+
     pub fn exists(&self, id: u16) -> bool {
         self.entries.contains_key(&id)
     }
@@ -409,6 +414,11 @@ pub struct Table {
 pub struct Row(Vec<u8>);
 
 impl Table {
+    /// Whether no column holds errors in place of values.
+    pub fn whole(&self) -> bool {
+        self.columns.values().all(|column| column.kind != PT_ERROR)
+    }
+
     pub fn open<R: Read + Seek>(
         ndb: &mut Ndb<R>,
         node: Node,

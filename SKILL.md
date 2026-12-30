@@ -715,7 +715,8 @@ output that anyone else will see.
 - `--thread-dedup` drops an item that repeats an earlier one.
 - `--dedup` writes a message once when several mailboxes or exports hold the
   same copy, compared by its ID, people, subject, time sent, bodies and
-  attachments' content; `heldIn` names every place it is in. Copies that
+  attachments' content, not by its transport headers or the time it arrived;
+  `heldIn` names every place it is in. Copies that
   differ are all written.
 - Several exports go into one run: give every part, and `--report` once for
   each export.

@@ -746,9 +746,9 @@ fn pipeline<T>(
 struct Copies {
     ids: HashMap<[u8; 32], u64>,
     keys: HashMap<[u8; 32], u64>,
-    /// Under `--dedup`, the records dropped, and where the copies are of each
-    /// record that has any, by index.
-    dropped: HashSet<usize>,
+    /// Under `--dedup`, the records dropped, each with its place, and where
+    /// the other copies are of each record that has any, by index.
+    dropped: HashMap<usize, [u8; 32]>,
     held: HashMap<usize, Vec<Held>>,
     /// Messages of which too little could be read to compare them.
     uncompared: usize,
@@ -757,35 +757,46 @@ struct Copies {
 /// A record, and the digest that only a copy of its message shares.
 type Compared = (Value, Option<[u8; 32]>);
 
+/// Texts that many copies share, each held once.
+type Shared = HashSet<Arc<str>>;
+
 /// Where a copy of a message is.
-struct Held {
-    part: Box<str>,
-    entry: Box<str>,
-    item: Option<Box<str>>,
-    folder: Option<Box<str>>,
-    location: Option<Box<str>>,
-}
+struct Held([Option<Arc<str>>; 5]);
 
 impl Held {
-    fn of(record: &Value) -> Self {
-        let text = |key: &str| record[key].as_str().map(Box::from);
-        Self {
-            part: text("part").unwrap_or_default(),
-            entry: text("entry").unwrap_or_default(),
-            item: text("item"),
-            folder: text("folder"),
-            location: text("locationId"),
+    const KEYS: [&str; 5] = ["part", "entry", "item", "folder", "locationId"];
+
+    fn of(record: &Value, shared: &mut Shared) -> Self {
+        Self(Self::KEYS.map(|key| {
+            let text = record[key].as_str()?;
+            if let Some(text) = shared.get(text) {
+                return Some(text.clone());
+            }
+            let text: Arc<str> = text.into();
+            shared.insert(text.clone());
+            Some(text)
+        }))
+    }
+
+    /// A digest of the first three, which name one item of the run.
+    fn place(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        for text in self.0[..3].iter().map(Option::as_deref) {
+            hash.update(text.unwrap_or_default());
+            hash.update([0]);
         }
+        hash.finalize().into()
     }
 
     fn json(&self) -> Value {
-        json!({
-            "part": self.part,
-            "entry": self.entry,
-            "item": self.item,
-            "folder": self.folder,
-            "locationId": self.location,
-        })
+        let texts = self.0.iter().map(|text| json!(text.as_deref()));
+        Value::Object(
+            Self::KEYS
+                .map(str::to_owned)
+                .into_iter()
+                .zip(texts)
+                .collect(),
+        )
     }
 }
 
@@ -847,7 +858,8 @@ fn count_copies(
     let mut kept = 0usize;
     let mut waiting = BTreeMap::<usize, Result<Compared>>::new();
     let mut threads = Threads::default();
-    let mut firsts: HashMap<[u8; 32], (usize, Option<Held>)> = HashMap::new();
+    let mut firsts: HashMap<[u8; 32], usize> = HashMap::new();
+    let mut shared = Shared::new();
     for event in events.iter() {
         match event {
             Event::Walked(_) => {}
@@ -880,19 +892,15 @@ fn count_copies(
                 if let Some(digest) = compared {
                     match firsts.entry(same_marks(digest, &record)) {
                         Entry::Vacant(first) => {
-                            first.insert((next, Some(Held::of(&record))));
+                            first.insert(next);
                         }
-                        Entry::Occupied(mut first) => {
-                            let (index, held) = first.get_mut();
-                            let copies = copies.held.entry(*index).or_default();
-                            copies.extend(held.take());
-                            copies.push(Held::of(&record));
+                        Entry::Occupied(first) => {
+                            let held = Held::of(&record, &mut shared);
+                            copies.dropped.insert(next, held.place());
+                            copies.held.entry(*first.get()).or_default().push(held);
                             dropped = true;
                         }
                     }
-                }
-                if dropped {
-                    copies.dropped.insert(next);
                 }
                 let seen = match request.dedup {
                     true => Seen::default(),
@@ -1764,15 +1772,27 @@ fn write_in_order(
             if seen.dropped.is_some() {
                 tally.repeats += 1;
             }
-            let copy = request.dedup && copies.dropped.contains(&next);
+            let own = Held::of(&record, &mut Shared::new());
+            let copy = copies.dropped.get(&next);
+            // The passes read the same open files. Should the second fail
+            // where the first did not, dropping a copy could lose the message.
+            let changed = copy.is_some_and(|place| failed || *place != own.place());
+            if changed || failed && copies.held.contains_key(&next) {
+                return Err(PurviewError::message(
+                    "an item with copies was not read the same way twice, so --dedup stopped; \
+                     run it again",
+                ));
+            }
+            let copy = copy.is_some();
             tally.copies += usize::from(copy);
             let repeat = copy || request.thread_dedup && seen.dropped.is_some();
-            // Each record written names every place its message is in.
+            // Each message written names every place it is in.
             if request.dedup && record["kind"] == "message" {
-                record["heldIn"] = match copies.held.get(&next) {
-                    Some(held) => held.iter().map(Held::json).collect(),
-                    None => json!([Held::of(&record).json()]),
-                };
+                let others = copies.held.get(&next).into_iter().flatten();
+                record["heldIn"] = std::iter::once(&own)
+                    .chain(others)
+                    .map(Held::json)
+                    .collect();
             }
             // A record with an error keeps its few fields and has no count.
             if request.thread_dedup && !repeat && !failed {

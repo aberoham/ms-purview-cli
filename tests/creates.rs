@@ -2136,7 +2136,18 @@ async fn team_by_id_or_mail_plans_mailbox_sources_and_redacts_directory_urls() {
             .chain(preflight)
             .filter_map(Value::as_str)
             .collect();
-        assert!(plain.iter().all(|line| !line.contains('@')), "{plain:?}");
+        assert!(
+            plain
+                .iter()
+                .all(|line| !line.contains('@') && !line.contains("https://")),
+            "{plain:?}"
+        );
+        if key != TEAM_MAIL {
+            assert!(preflight.contains(&json!({
+                "source": "site #1",
+                "namedSource": "https://contoso.sharepoint.example/sites/orders",
+            })));
+        }
         let team_index = if key == TEAM_MAIL {
             assert!(description.contains(&format!("mailbox {person_id} {person}; team")));
             assert!(preflight.contains(

@@ -785,8 +785,8 @@ each person's messages look like a conversation of their own.
   `quotedOnly` and `unchecked`. Do not select by `localMatch` or by the fields: a
   `weakOnly` or `unchecked` record need not be `matched`, and an
   `unchecked` record can have the same fields as an `addressOnly` one.
-  Leave out `--thread-dedup` when selecting records for review: it writes
-  only the first copy of an item, and copies of one item can fall in
+  Leave out `--thread-dedup` when selecting records for review: it drops
+  repeats of an item, and copies of one item can fall in
   different categories when their report rows disagree.
   Run once
   with `--cut-quoted` and once without: `addressOnly` is an upper bound

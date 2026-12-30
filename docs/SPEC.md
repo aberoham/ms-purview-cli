@@ -5309,7 +5309,7 @@ true for about one message in seventy that lists no attachment, and libpff found
 (Observed). Their bodies hold no link or picture that explains it, so the cause is Not checked.
 `export read` gives each such message `attachmentsMissing` true and exits 4 with
 `AttachmentsMissing`. The field is false for a message that lists an attachment or whose row says
-it has none, and `null` with no row, with a row that does not say, for a transcript, whose files
+it has none, and `null` with no row, with a row that does not say when it lists none, for a transcript, whose files
 and pictures have fields of their own, for a record that is not a message and for a message that
 could not be read. Where several rows can be the message's, as for a repeated ID in a `.pst`, one
 is enough: a bare copy can be named for the attachment of another copy, because the report does

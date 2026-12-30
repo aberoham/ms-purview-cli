@@ -29,6 +29,10 @@ const MAX_LEVEL: u8 = 8;
 /// is emptied.
 const CACHED_PAGES: usize = 4096;
 const CACHED_BLOCKS: usize = 256;
+/// What finding a block in the file's index is charged: a page. It can take
+/// one page a level, and the same whether or not they are in the cache, so
+/// that what an item costs does not depend on what was read before it.
+const LOOKUP: u64 = PAGE as u64;
 const BLOCK_TREE: u8 = 0x80;
 const NODE_TREE: u8 = 0x81;
 
@@ -280,27 +284,35 @@ impl<R: Read + Seek> Ndb<R> {
         }))
     }
 
-    /// Calls `each` with the id of every node of the file, in no promised
-    /// order.
+    /// Calls `each` with the id of every node of the file, in order. The ids
+    /// must rise from first to last, so no node is listed twice, and a page
+    /// met twice ends the walk at once.
     pub fn every_node(&mut self, mut each: impl FnMut(u32)) -> Result<(), PstError> {
-        let mut seen = HashSet::from([self.nodes.at]);
+        let mut last = None;
         let mut left = vec![(self.nodes, None)];
         while let Some((from, parent)) = left.pop() {
             let page = self.page(from, NODE_TREE)?;
             let (level, count, size) = Self::entries(&page, parent, 32)?;
+            if count == 0 && parent.is_some() {
+                return Err(PstError::Unreadable("an index page is empty"));
+            }
+            if level > 0 {
+                left.extend((0..count).rev().map(|index| {
+                    let child = Bref {
+                        bid: u64_at(&page, index * size + 8).unwrap_or_default(),
+                        at: u64_at(&page, index * size + 16).unwrap_or_default(),
+                    };
+                    (child, Some(level))
+                }));
+                continue;
+            }
             for at in (0..count).map(|index| index * size) {
-                if level == 0 {
-                    each(u32_at(&page, at).unwrap_or_default());
-                    continue;
+                let nid = u32_at(&page, at).unwrap_or_default();
+                if last.is_some_and(|last| nid <= last) {
+                    return Err(PstError::Unreadable("the index of nodes is out of order"));
                 }
-                let child = Bref {
-                    bid: u64_at(&page, at + 8).unwrap_or_default(),
-                    at: u64_at(&page, at + 16).unwrap_or_default(),
-                };
-                if !seen.insert(child.at) {
-                    return Err(PstError::Unreadable("an index page is listed twice"));
-                }
-                left.push((child, Some(level)));
+                last = Some(nid);
+                each(nid);
             }
         }
         Ok(())
@@ -318,6 +330,11 @@ impl<R: Read + Seek> Ndb<R> {
                 "a block is larger than a block can be",
             ));
         }
+        if at.saturating_add((size + TRAILER) as u64) > self.len {
+            return Err(PstError::Unreadable(
+                "a part of the PST lies outside the file",
+            ));
+        }
         Ok((at, size))
     }
 
@@ -326,15 +343,16 @@ impl<R: Read + Seek> Ndb<R> {
         Ok(self.place(bid)?.1)
     }
 
-    /// The bytes of block `bid`, checked and decoded.
+    /// The bytes of block `bid`, checked and decoded. A small block is charged
+    /// as `LOOKUP`, for finding it.
     pub fn block(&mut self, bid: u64, budget: &mut Budget) -> Result<Arc<[u8]>, PstError> {
         let bid = plain(bid);
         if let Some(data) = self.data.get(&bid) {
-            budget.charge(data.len() as u64)?;
+            budget.charge(LOOKUP.max(data.len() as u64))?;
             return Ok(data.clone());
         }
         let (at, size) = self.place(bid)?;
-        budget.charge(size as u64)?;
+        budget.charge(LOOKUP.max(size as u64))?;
         let whole = (size + TRAILER).next_multiple_of(64);
         let mut bytes = self.read(at, whole)?;
         let trailer = whole - TRAILER;
@@ -380,6 +398,7 @@ impl<R: Read + Seek> Ndb<R> {
             return Ok(DataTree::default());
         }
         if !is_internal(bid) {
+            budget.charge(LOOKUP)?;
             return Ok(DataTree {
                 blocks: vec![bid],
                 total: self.place(bid)?.1 as u64,
@@ -414,6 +433,7 @@ impl<R: Read + Seek> Ndb<R> {
             return Err(PstError::Unreadable("a block tree uses a block twice"));
         }
         let mut sum = 0;
+        budget.charge(LOOKUP * blocks.len() as u64)?;
         for block in &blocks {
             sum += self.place(*block)?.1 as u64;
         }

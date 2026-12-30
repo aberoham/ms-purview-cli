@@ -22,6 +22,9 @@ const PROPERTIES: u8 = 0xBC;
 const TABLE: u8 = 0x7C;
 /// The deepest tree in a heap; three levels hold more than a heap can.
 const MAX_LEVELS: u8 = 8;
+/// The most records of one tree, such as a table's rows: with their ids and
+/// places, some 100 MiB.
+const MAX_RECORDS: usize = 5_000_000;
 /// The heap blocks kept for one node.
 const HEAP_BLOCKS: usize = 64;
 
@@ -148,15 +151,22 @@ impl Heap {
         if root == 0 {
             return Ok(records);
         }
-        let mut seen = HashSet::from([root]);
+        // The header is not one of the tree's own items.
+        let mut seen = HashSet::from([hid]);
+        if !seen.insert(root) {
+            return Err(malformed);
+        }
         let mut left = vec![(root, levels)];
         while let Some((hid, level)) = left.pop() {
             let item = self.item(ndb, hid, budget)?;
             let size = usize::from(key) + if level == 0 { usize::from(value) } else { 4 };
-            if !item.len().is_multiple_of(size) {
+            if item.is_empty() || !item.len().is_multiple_of(size) {
                 return Err(malformed);
             }
             if level == 0 {
+                if records.len() / size >= MAX_RECORDS {
+                    return Err(PstError::TooLarge);
+                }
                 records.extend_from_slice(&item);
                 continue;
             }
@@ -383,6 +393,8 @@ pub struct Table {
     rows: Rows,
     /// Each row's id, in the order the rows are stored.
     ids: Vec<u32>,
+    /// The block of rows read last, by its index in the tree.
+    current: Option<(usize, Arc<[u8]>)>,
     codepage: Option<u32>,
 }
 
@@ -490,6 +502,7 @@ impl Table {
             bits_at,
             rows,
             ids: order.into_iter().map(|(_, id)| id).collect(),
+            current: None,
             codepage: None,
         })
     }
@@ -528,16 +541,24 @@ impl Table {
         let id = *self.ids.get(index).ok_or(missing)?;
         // No row crosses from one block to the next.
         let each = BLOCK_DATA / self.row_size;
-        budget.charge(self.row_size as u64)?;
         let bytes = match &self.rows {
             Rows::None => None,
             Rows::Heap(rows) => rows
                 .get(index * self.row_size..(index + 1) * self.row_size)
                 .map(<[u8]>::to_vec),
             Rows::Tree(tree) => {
-                let bid = *tree.blocks.get(index / each).ok_or(missing)?;
-                // The rows of a block come one after another, from the cache.
-                let block = ndb.block(bid, &mut Budget::new(BLOCK_DATA as u64))?;
+                // The rows of a block come one after another, so it is read,
+                // and charged, once.
+                let part = index / each;
+                let block = match &self.current {
+                    Some((at, block)) if *at == part => block.clone(),
+                    _ => {
+                        let bid = *tree.blocks.get(part).ok_or(missing)?;
+                        let block = ndb.block(bid, budget)?;
+                        self.current = Some((part, block.clone()));
+                        block
+                    }
+                };
                 let at = (index % each) * self.row_size;
                 block.get(at..at + self.row_size).map(<[u8]>::to_vec)
             }

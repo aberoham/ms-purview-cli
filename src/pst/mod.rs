@@ -54,10 +54,10 @@ const ATTACHMENT: u32 = 0x05;
 const HIDDEN_MESSAGE: u32 = 0x08;
 const HIERARCHY_TABLE: u32 = 0x0D;
 const CONTENTS_TABLE: u32 = 0x0E;
-/// The root folder, and a message's two tables.
+const ATTACHMENT_TABLE: u32 = 0x11;
+const RECIPIENT_TABLE: u32 = 0x12;
+/// The root folder.
 const ROOT_FOLDER: u32 = 0x122;
-const ATTACHMENT_TABLE: u32 = 0x671;
-const RECIPIENT_TABLE: u32 = 0x692;
 
 fn kind(nid: u32) -> u32 {
     nid & 0x1F
@@ -227,8 +227,6 @@ impl<R: Read + Seek> Pst<R> {
         if listing.items.len() + nodes > MAX_ITEMS {
             return Err(PstError::TooLarge);
         }
-        loose.sort_unstable();
-        loose.dedup();
         listing.items.extend(loose.into_iter().map(|nid| Listed {
             nid,
             folder: None,
@@ -399,9 +397,9 @@ impl<R: Read + Seek> Pst<R> {
     /// A message's attachments, in the order its table lists them, then any
     /// the table leaves out.
     fn attachments(&mut self, sub: &SubNodes, budget: &mut Budget) -> Result<Vec<Node>, PstError> {
-        let mut ids = match sub.get(&ATTACHMENT_TABLE) {
+        let mut ids = match only(sub, ATTACHMENT_TABLE)? {
             Some(node) => {
-                let table = Table::open(&mut self.ndb, *node, budget)?;
+                let table = Table::open(&mut self.ndb, node, budget)?;
                 table.checked_ids(&mut self.ndb, budget)?
             }
             None => Vec::new(),
@@ -509,10 +507,11 @@ impl<R: Read + Seek> Pst<R> {
         if options.headers {
             raw.item.headers = message.string(ndb, id::TRANSPORT_MESSAGE_HEADERS, budget)?;
         }
-        if let Some(node) = message.sub.get(&RECIPIENT_TABLE).copied() {
+        if let Some(node) = only(&message.sub, RECIPIENT_TABLE)? {
             let mut table = Table::open(ndb, node, budget)?;
             table.set_codepage(codepage);
             for index in 0..table.ids().len() {
+                budget.charge(size_of::<Mailbox>() as u64)?;
                 let row = table.row(ndb, index, budget)?;
                 let name = table.string(ndb, &row, id::DISPLAY_NAME, budget)?;
                 let address = match table.string(ndb, &row, id::SMTP_ADDRESS, budget)? {
@@ -528,6 +527,16 @@ impl<R: Read + Seek> Pst<R> {
             raw.item.attachments.push(info);
         }
         Ok(raw)
+    }
+}
+
+/// The one sub-node of `kind`, which names a message's table of recipients
+/// or of attachments (MS-PST 2.4.5); two would leave one unread.
+fn only(sub: &SubNodes, wanted: u32) -> Result<Option<Node>, PstError> {
+    let mut found = sub.iter().filter(|(nid, _)| kind(**nid) == wanted);
+    match (found.next(), found.next()) {
+        (found, None) => Ok(found.map(|(_, node)| *node)),
+        _ => Err(PstError::Unreadable("an item has two tables of one kind")),
     }
 }
 

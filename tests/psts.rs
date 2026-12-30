@@ -512,6 +512,62 @@ fn a_table_whose_rows_and_index_disagree_is_not_read_as_whole() {
     assert_eq!(list(&file).1, list(&good).1);
 }
 
+/// Replaces the 8-byte id `from` by `to` in every sub-node tree.
+fn rename_sub_node(file: &mut File, from: u64, to: u64) {
+    let trees = file.blocks.iter_mut().filter(|block| block.bid & 2 != 0);
+    let mut renamed = 0;
+    for tree in trees.filter(|block| block.data[..2] == [2, 0]) {
+        for entry in tree.data[8..].as_chunks_mut::<24>().0 {
+            if entry[..8] == from.to_le_bytes() {
+                entry[..8].copy_from_slice(&to.to_le_bytes());
+                renamed += 1;
+            }
+        }
+    }
+    assert!(renamed > 0);
+}
+
+#[test]
+fn a_message_s_tables_are_found_by_their_kind_and_never_two() {
+    let mut message = note("One");
+    message.attachments.push(attachment("a.bin", &[7; 9]));
+    let (good, nid) = one(message);
+    let whole = read(&mut list(&good).0, nid).unwrap();
+    assert_eq!((whole.to.len(), whole.attachments.len()), (1, 1));
+    let mut file = good.clone();
+    rename_sub_node(&mut file, 0x692, 0x6B2);
+    assert_eq!(read(&mut list(&file).0, nid).unwrap(), whole);
+    // Two tables of recipients: nothing says which is the message's.
+    let mut file = good.clone();
+    rename_sub_node(&mut file, 0x671, 0x6B2);
+    unreadable(read(&mut list(&file).0, nid));
+}
+
+#[test]
+fn a_file_that_lists_two_messages_under_one_id_is_refused() {
+    let mut file = File::new(&[Folder::new("Inbox")
+        .message(note("One"))
+        .message(note("Two"))]);
+    let ids = file.messages();
+    file.node_mut(ids[1]).nid = ids[0];
+    let mut pst = open(file.build()).unwrap();
+    assert!(matches!(pst.list(), Err(PstError::Unreadable(_))));
+}
+
+#[test]
+fn a_property_tree_whose_root_is_its_own_header_is_refused() {
+    let (mut file, nid) = one(note("One"));
+    let data = file.node_mut(nid).data;
+    let block = file.block_mut(data);
+    let root = u32::from_le_bytes(block[4..8].try_into().unwrap());
+    let at = block
+        .windows(4)
+        .position(|bytes| bytes == [0xB5, 2, 6, 0])
+        .unwrap();
+    block[at + 4..at + 8].copy_from_slice(&root.to_le_bytes());
+    unreadable(read(&mut list(&file).0, nid));
+}
+
 #[test]
 fn a_folder_with_no_name_is_counted_and_its_items_kept() {
     let file = File::new(&[Folder::new("").message(note("One"))]);

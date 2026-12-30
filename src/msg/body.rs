@@ -1156,24 +1156,29 @@ mod tests {
     /// Checks that the time to read a body grows with its size, and not with
     /// the square of it. `large` is `STEP` times as large as `small`, so it
     /// takes about `STEP` times as long, or `STEP` times `STEP`: the limit
-    /// lies between. A limit in seconds would fail on a slow machine. One that
-    /// is busy for a moment gets more tries.
+    /// lies between. A limit in seconds would fail on a slow machine. The
+    /// least time of each is compared, since a busy machine only adds to it,
+    /// and both must be converted or both refused, or the times are of
+    /// different work.
     fn assert_read_in_step(small: &str, large: &str) {
+        let start: String = large.chars().take(60).collect();
+        let converted = html_to_text(small).is_some();
         let time = |html: &str| {
-            let start = Instant::now();
-            html_to_text(html);
-            start.elapsed()
+            let started = Instant::now();
+            assert_eq!(html_to_text(html).is_some(), converted, "{start}");
+            started.elapsed()
         };
-        let mut tried = Vec::new();
+        let (mut short, mut long) = (Duration::MAX, Duration::MAX);
         for _ in 0..4 {
-            let (short, long) = (time(small), time(large));
+            for _ in 0..3 {
+                short = short.min(time(small));
+            }
+            long = long.min(time(large));
             if long < short * 3 * STEP as u32 {
                 return;
             }
-            tried.push((short, long));
         }
-        let start: String = large.chars().take(60).collect();
-        panic!("{start}: {tried:?}");
+        panic!("{start}: {short:?}, then {long:?}");
     }
 
     /// Bodies that a converter could need the square of their size for, each
@@ -1204,7 +1209,6 @@ mod tests {
             "<br>&#8205;",
             "<br>&nbsp;",
             "<br><svg>x</svg>",
-            "<br><script>x",
             "<img src=x alt='&#10;'>",
             "<ol><li><br></li></ol>",
             "<ol><li>\n</li></ol>",
@@ -1223,6 +1227,8 @@ mod tests {
             "<math><script>&#10;</script></math>",
         ]
         .map(|tags| format!("<pre>{}{after}", tags.repeat(50_000 / part)));
+        // More than are read, at both sizes.
+        let unended = format!("<pre>{}{after}", "<br><script>x".repeat(240_000 / part));
         let source = "s".repeat(300_000 / part);
         let image = format!(
             "<img src=\"{source}\" alt=\"{}\">",
@@ -1234,8 +1240,8 @@ mod tests {
         let group = |shown: &str| group(shown).repeat(1_500 / part) + &after;
         let image = [image, group("<img src=x alt='&nbsp;'>"), group("&nbsp;")];
         let signs = format!("<pre>{}", "£".repeat(2_000_000 / part));
-        let styled =
-            |text: String| format!("{}<pre>{text}", "<ins><b><a href=x>".repeat(700 / part));
+        // As deep at both sizes: the parser itself needs more for each level.
+        let styled = |text: String| format!("{}<pre>{text}", "<ins><b><a href=x>".repeat(700));
         let raised = "<sup>".repeat(2_000 / part);
         let styles = [
             format!("<pre>{raised}{}X", "\t\n".repeat(100_000 / part)),
@@ -1246,7 +1252,7 @@ mod tests {
                 "x\n".repeat(100_000 / part)
             )),
         ];
-        let shown = [long, deep, loose, lines, inside, signs];
+        let shown = [long, deep, loose, lines, inside, signs, unended];
         let bodies = shown.into_iter().chain(styles).chain(image).chain(blank);
         bodies.collect()
     }
@@ -1270,7 +1276,7 @@ mod tests {
             "<table><caption>a</caption><tr><td>a",
             "<ol><br>",
         ] {
-            let body = |part: usize| tags.repeat(1_000_000 / tags.len() / part);
+            let body = |part: usize| tags.repeat(3_000_000 / tags.len() / part);
             assert_read_in_step(&body(SMALL), &body(LARGE));
         }
     }
@@ -1278,11 +1284,11 @@ mod tests {
     #[test]
     fn rows_spanned_past_a_tables_end_are_bounded() {
         let table = |part: usize| {
-            let cells = (2..20_000 / part).map(|rows| format!("<td rowspan={rows}>x</td>"));
+            let cells = (2..30_000 / part).map(|rows| format!("<td rowspan={rows}>x</td>"));
             format!("<table><tr>{}</tr></table>", cells.collect::<String>())
         };
         let text = html_to_text(&table(1)).unwrap();
-        assert_eq!(text.matches('x').count(), 19_998);
+        assert_eq!(text.matches('x').count(), 29_998);
         assert_read_in_step(&table(SMALL), &table(LARGE));
     }
 

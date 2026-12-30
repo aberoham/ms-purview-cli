@@ -2111,7 +2111,10 @@ async fn a_pst_export_downloads_the_report_part_only_whatever_the_limits_allow()
         warnings.contains("Mail is delivered as .pst files in PSTs.* parts"),
         "{warnings}"
     );
-    assert!(warnings.contains("--format msg"), "{warnings}");
+    assert!(
+        warnings.contains("export attachment writes an attachment out"),
+        "{warnings}"
+    );
     // The content download is a later `purview download`, not this run.
     assert!(
         warnings.contains("this run downloads the report part only; a later 'purview download'"),

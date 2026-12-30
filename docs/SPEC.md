@@ -2096,13 +2096,14 @@ the text for matching; the rest was settled in review:
   `subject:` value outside `NOT`. Each is refused before any zip is opened.
 - Under `--body none` and `--body html` the text body is read for matching in the same
   parse, as `--body text` would give it, and thrown away; the record is the same as
-  without matching apart from the two fields. A text that cannot be read makes the item
-  `unchecked` with the error `cfbInvalid` (section 4.11).
+  without matching apart from the fields that matching sets, unless the text cannot be
+  read. Then the item is `unchecked` with the error `cfbInvalid` (section 4.11).
 - The summary gains `marked by local match: N matched, N not matched, N unchecked (N with
   no text read, N with attachments not read, N where the query can match without a
   term)`, counting the records read after Copilot conversations are left out and before
   `--thread-dedup` drops repeats, and printed on every run with a match option, with
-  zeroes when nothing was read. The exit code does not change.
+  zeroes when nothing was read. The marks do not change the exit code; an item that fails
+  because its text was read for matching gives exit 4.
 - `matchedTerms` is in `UNTRUSTED_KEYS`: a query's terms are tenant text.
 - On the maintainer's private export (31 mail items), 14 items have attachments, 11 of
   them only image file names (by extension), so each of those 14 is `unchecked` unless it
@@ -4560,10 +4561,12 @@ does not show.
   "redactionFailed"}` alone, as before. A record for an item that could not be parsed
   has `localMatch` `unchecked` and `matchedTerms` `[]` on a matching run.
 - The text body is read only when a body made from it may be wanted: always under
-  `--body text`, under `--body html` when the HTML is only white space, and under either
-  of the others with a match option. A text stream that cannot be read fails the item as
+  `--body text`, under `--body html` when the HTML does not serve (there is none, it is
+  only white space, or it shows nothing and there is an RTF body), and under either of the
+  others with a match option. A text stream that cannot be read fails the item as
   `cfbInvalid`, so with a match option an item whose text stream ends before its length fails
-  under `--body none` and `--body html` too, where without one it does not (open item).
+  under `--body none` and `--body html` too, where without one it does not when the HTML
+  serves or no body is wanted (open item).
   Damage that is found on opening the container fails the item in every case. Link
   targets decode every named character reference of HTML's table (`&eacute;`), through
   `markup5ever`, which `html2text` already uses.

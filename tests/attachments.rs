@@ -1237,7 +1237,7 @@ async fn attachments_of_pst_items_are_named_by_place_and_never_replaced() {
 }
 
 /// Damage in the item's text, which the attachment does not need, still
-/// refuses the item: nothing is written, and nothing of the item is shown.
+/// refuses the item, with a fixed message, and nothing is written.
 #[tokio::test]
 async fn export_attachment_refuses_an_item_whose_container_is_damaged() {
     const BODY: u16 = 0x1000;
@@ -1272,11 +1272,19 @@ async fn export_attachment_refuses_an_item_whose_container_is_damaged() {
         "Items.1.001.export.zip",
         items_zip(&[(ENTRY, bytes)]),
     );
-    let run = harness.run(&args).await;
-    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
-    assert!(run.stderr().contains("cfbInvalid"), "{}", run.stderr());
-    assert!(!run.stderr().contains("substg"), "{}", run.stderr());
-    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    // Without an index the attachments are counted first; with one the
+    // attachment is read at once.
+    for index in [&[][..], &["--index", "0"]] {
+        let run = harness.run(&[&args[..], index].concat()).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        assert!(
+            run.stderr()
+                .contains("the item cannot be read as a .msg (cfbInvalid)"),
+            "{}",
+            run.stderr()
+        );
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    }
     // The same item undamaged gives its attachment.
     setup(&harness, message);
     let run = harness.run(&args).await;

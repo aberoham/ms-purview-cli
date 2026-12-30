@@ -116,7 +116,10 @@ impl Body {
 /// as it is.
 pub fn decode_html(html: Html, internet_codepage: Option<u32>) -> String {
     match html {
-        Html::Bytes(bytes) => decode_codepage(&bytes, internet_codepage),
+        Html::Bytes(bytes) => match Encoding::for_bom(&bytes) {
+            Some((encoding, _)) => encoding.decode(&bytes).0.into_owned(),
+            None => decode_codepage(&bytes, internet_codepage),
+        },
         Html::Text(text) => text,
     }
 }
@@ -170,14 +173,31 @@ pub fn select(
 
 /// `bytes` in Windows code page `codepage` (default UTF-8), with invalid
 /// sequences replaced. A code page this table does not know is read as
-/// UTF-8.
+/// UTF-8. No byte-order mark is looked for: in most code pages its bytes are
+/// letters.
 pub fn decode_codepage(bytes: &[u8], codepage: Option<u32>) -> String {
-    let encoding = codepage
-        .and_then(encoding_for)
-        .unwrap_or(encoding_rs::UTF_8);
-    let (text, _, _) = encoding.decode(bytes);
-    text.into_owned()
+    let dos = match codepage {
+        Some(437) => CP437,
+        Some(850) => CP850,
+        _ => {
+            let encoding = codepage.and_then(encoding_for);
+            let encoding = encoding.unwrap_or(encoding_rs::UTF_8);
+            let (text, _) = encoding.decode_without_bom_handling(bytes);
+            return text.into_owned();
+        }
+    };
+    let upper: Vec<char> = dos.chars().collect();
+    let decoded = bytes.iter().map(|&byte| match byte.checked_sub(0x80) {
+        Some(at) => upper[usize::from(at)],
+        None => char::from(byte),
+    });
+    decoded.collect()
 }
+
+/// The upper half of code page 437, which `encoding_rs` does not have.
+const CP437: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+/// The upper half of code page 850, which `encoding_rs` does not have.
+const CP850: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´\u{ad}±‗¾¶§÷¸°¨·¹³²■\u{a0}";
 
 /// The `encoding_rs` encoding of a Windows code page identifier
 /// (Docs: Microsoft's code page identifiers).
@@ -229,12 +249,41 @@ fn encoding_for(codepage: u32) -> Option<&'static Encoding> {
 /// the parser drops, and the markers of a downlevel-revealed one
 /// (`<!--[if !mso]><!-->`, `<![if …]>`) are comments around text that is
 /// kept.
-static REMOVED_HTML: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?is)<head(?:\s[^>]*)?>.*?</head\s*>|<style(?:\s[^>]*)?>.*?</style\s*>|<script(?:\s[^>]*)?>.*?</script\s*>",
-    )
-        .expect("a valid pattern")
-});
+fn without_hidden(html: &str) -> Cow<'_, str> {
+    static START: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)<(head|style|script)(?:\s[^>]*)?>").expect("a valid pattern")
+    });
+    static ENDS: LazyLock<[(&str, Regex); 3]> = LazyLock::new(|| {
+        ["head", "style", "script"].map(|name| {
+            let end = Regex::new(&format!(r"(?i)</{name}\s*>")).expect("a valid pattern");
+            (name, end)
+        })
+    });
+    // Those that no end tag follows any more, which are not looked for again.
+    let mut unended = [false; 3];
+    let mut shown = String::new();
+    let (mut from, mut at) = (0, 0);
+    while let Some(start) = START.captures_at(html, at) {
+        let whole = start.get(0).map_or(at..at, |tag| tag.range());
+        at = whole.end;
+        let named = |(name, _): &(&str, Regex)| start[1].eq_ignore_ascii_case(name);
+        let Some(kind) = ENDS.iter().position(named).filter(|kind| !unended[*kind]) else {
+            continue;
+        };
+        match ENDS[kind].1.find_at(html, at) {
+            Some(end) => {
+                shown.push_str(&html[from..whole.start]);
+                (from, at) = (end.end(), end.end());
+            }
+            None => unended[kind] = true,
+        }
+    }
+    if from == 0 {
+        return html.into();
+    }
+    shown.push_str(&html[from..]);
+    shown.into()
+}
 
 /// Style rules for VML and Office namespaces that naive tag stripping
 /// leaves behind as text: rules that set `behavior` (Observed for `v\:*`;
@@ -339,9 +388,9 @@ pub(super) fn percent_decoded(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Whether HTML shows no text, so that a body in another form is read.
+/// Whether HTML shows no text, or none that can be read, so that a body in another form is read.
 pub(crate) fn shows_nothing(html: &str) -> bool {
-    html_to_text(html).is_some_and(|text| text.is_empty())
+    html_to_text(html).is_none_or(|text| text.is_empty())
 }
 
 /// `html` with what its parser would do again for each element taken out:
@@ -375,10 +424,17 @@ pub(crate) fn without_open_tags(html: &str) -> Option<Cow<'_, str>> {
     ];
     let mut open: HashMap<String, usize> = HashMap::new();
     let (mut all, mut formats, mut most_formats) = (0_usize, 0_usize, 0_usize);
+    const CELLS: &[&str] = &["table", "td", "th", "tr"];
     for tag in TAG.captures_iter(html) {
         let Some(name) = tag.get(2) else { continue };
         let name = name.as_str().to_ascii_lowercase();
         let format = usize::from(FORMATS.contains(&&*name));
+        // What is left open in a cell ends with it. Formatting is counted on,
+        // since it is opened again after.
+        if CELLS.contains(&&*name) {
+            open.retain(|name, _| FORMATS.contains(&&**name));
+            all = 0;
+        }
         // One that ends itself does so in a drawing, and as Office writes
         // it; where it does not, `Timed` bounds what it costs.
         if ENDED.contains(&&*name) || tag[0].ends_with("/>") && format == 0 {
@@ -386,7 +442,7 @@ pub(crate) fn without_open_tags(html: &str) -> Option<Cow<'_, str>> {
         }
         if tag[1].is_empty() {
             *open.entry(name).or_default() += 1;
-            all += 1;
+            all += 1 - format;
             formats += format;
             most_formats = most_formats.max(formats);
             if all > MAX_OPEN {
@@ -394,7 +450,7 @@ pub(crate) fn without_open_tags(html: &str) -> Option<Cow<'_, str>> {
             }
         } else if let Some(count) = open.get_mut(&name).filter(|count| **count > 0) {
             *count -= 1;
-            all -= 1;
+            all -= 1 - format;
             formats -= format;
         }
     }
@@ -530,7 +586,7 @@ fn bound_layout(page: &RcDom) {
 }
 
 pub fn html_to_text(html: &str) -> Option<String> {
-    let cleaned = REMOVED_HTML.replace_all(html, "");
+    let cleaned = without_hidden(html);
     let cleaned = without_open_tags(&cleaned)?;
     let cleaned = VML_STYLE.replace_all(&cleaned, "");
     let cleaned = HR.replace_all(&cleaned, "<p>---</p>");
@@ -640,6 +696,11 @@ mod tests {
         );
         let lists = format!("<ol>{}</ol><ol><li>needle</li></ol>", "<li>x".repeat(63));
         assert!(html_to_text(&lists).unwrap().contains("1. needle"));
+        let cells = "<tr><td><font size=2><span>x</td></tr>".repeat(9000);
+        let text = html_to_text(&format!("<table>{cells}</table>")).unwrap();
+        assert_eq!(text.matches('x').count(), 9000);
+        let heads = "<head><style></style>".repeat(400_000);
+        assert_eq!(html_to_text(&(heads + "x")), None);
         let typed = format!("<textarea>{}needle</textarea>", "<b>".repeat(70));
         assert!(html_to_text(&typed).unwrap().contains("<b>needle"));
         // A table keeps its text, one line for each cell, however wide.

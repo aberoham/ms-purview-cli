@@ -634,12 +634,18 @@ impl<R: Read + Seek> Pst<R> {
             }
             raw.item.attachments.push(info);
         }
+        // After the rest, so that a message that cannot be read, or that takes what is
+        // left of the item's budget, costs nothing of the one that holds it.
+        for (index, attachment) in embedded {
+            let attached = self.attached(attachment, options, (level, codepage), budget);
+            raw.attached.push((index, attached));
+        }
         if options.wants_rtf(None, raw.text.as_deref(), raw.has_rtf) {
             let html = raw.html.take().map(|html| decode_html(html, raw.codepage));
             if options.wants_rtf(html.as_deref(), None, true) {
                 // One that cannot be read is `rtfOnly`, as one that cannot be
                 // decoded is. What it cost is spent, so that it is read
-                // after all else but the messages attached.
+                // after all else.
                 let rtf = message.binary(&mut self.ndb, id::RTF_COMPRESSED, budget);
                 raw.rtf = match rtf {
                     Err(PstError::Io(error)) => return Err(PstError::Io(error)),
@@ -647,12 +653,6 @@ impl<R: Read + Seek> Pst<R> {
                 };
             }
             raw.html = html.map(Html::Text);
-        }
-        // Last, so that a message that cannot be read, or that takes what is
-        // left of the item's budget, costs nothing of the one that holds it.
-        for (index, attachment) in embedded {
-            let attached = self.attached(attachment, options, (level, codepage), budget);
-            raw.attached.push((index, attached));
         }
         Ok(raw)
     }

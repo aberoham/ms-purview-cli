@@ -375,7 +375,8 @@ impl<'a> Reader<'a> {
             }
             b"cpg" if self.group.to == Destination::FontTable => {
                 let codepage = number.and_then(|number| u32::try_from(number).ok());
-                self.fonts.insert(self.font, codepage);
+                let named = codepage.filter(|codepage| *codepage != 0);
+                self.fonts.insert(self.font, named);
             }
             b"deff" => self.default_font = number.unwrap_or(0),
             b"plain" => self.group.font = None,
@@ -480,6 +481,7 @@ impl<'a> Reader<'a> {
 /// `\fcharset`); `None` for the document's own.
 fn charset_codepage(charset: Option<i32>) -> Option<u32> {
     Some(match charset? {
+        0 => 1252,
         77 => 10000,
         128 => 932,
         129 => 949,
@@ -611,6 +613,13 @@ mod tests {
             ),
             (r"{\rtf1 a{\*\do\dptxbx{\dptxbxtext box}}}", "a box "),
             (r"{\rtf1\ansi\ansicpg0 caf\'e9}", "café"),
+            (r"{\rtf1\ansi\ansicpg850 caf\'82}", "café"),
+            (
+                r"{\rtf1\ansicpg1251{\fonttbl{\f0\fcharset0 A;}{\f1\cpg0 B;}}\f0 \'e9\f1 \'e9}",
+                "éй",
+            ),
+            // Letters that are also the bytes of a byte-order mark.
+            (r"{\rtf1\ansicpg1251 \'e8{\b \'ff\'fe\'f2 ok}}", "ияют ok"),
             (r"{\rtf1{\fonttbl{\f1\cpg1251\fcharset0 A;}}\f1 \'c4}", "Д"),
             (r"{\rtf1 {\info{\title \u-10179?}}a\u8364?}", "a€"),
         ];

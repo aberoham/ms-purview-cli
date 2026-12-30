@@ -976,7 +976,9 @@ an item out for one of these reasons.
      "<topic>") AND sent>=<date> AND sent<=<date>`;
    - files, when OneDrives or sites are in scope, with no `--since` or
      `--until`: these compare the date a message was sent, which a file does
-     not have. Name every OneDrive (`--with-onedrive`) and site (`--site`).
+     not have. Search the person's own OneDrive apart from every other
+     OneDrive and site, since step 9 tells the person's own items by their
+     export. Name every OneDrive (`--with-onedrive`) and site (`--site`).
      `--team` adds the team's mailbox, not its site. Such a search covers a
      person's or a team's mailbox too, so it also finds mail outside the
      period: agree that with the requester, or search the files in the portal.
@@ -1067,7 +1069,7 @@ an item out for one of these reasons.
 
 9. **Hand the records to the reviewers.** Give them every record from the
    person's own sources, with or without a match: those whose `part`, or that
-   of an entry in `heldIn`, is one of that export's parts. Sort the others by
+   of an entry in `heldIn`, is one of the parts of those exports. Sort the others by
    `matchCategory` ("Find the hits with `--match`"), with the messages around
    each hit in a Teams conversation.
 10. **Give the account with the answer.** Count the records by kind; this

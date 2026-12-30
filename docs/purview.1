@@ -2714,10 +2714,12 @@ file cannot be read in full, or the run stops at 2,000,000 items.
 Accepts:
 .Bl -tag -width Ds -compact
 .It Fl -max-entry-bytes Ar SIZE
-Maximum
+Largest
 .Pa .msg
-entry size to read
-.Pq larger entries get Li entryTooLarge .
+entry, or item of a
+.Pa .pst
+file, to read
+.Pq a larger one gets Li entryTooLarge .
 Default:
 .Li 64MiB .
 .It Fl -max-body-chars Ar N

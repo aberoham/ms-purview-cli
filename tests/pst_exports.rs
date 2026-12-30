@@ -689,6 +689,7 @@ async fn read_counts_pst_items_whose_row_cannot_be_told() {
         [
             "ItemsFailed: 1",
             "ItemsUnjoined: 1",
+            "PstUnreadable: 1",
             "JoinAmbiguous: 1",
             "JoinKeyMissing: 1",
             "RowsUnjoined: 2",
@@ -719,6 +720,68 @@ async fn read_matches_and_filters_by_every_row_of_a_message() {
     assert_eq!(
         all(&lines(&run), "conversationName"),
         [&Value::Null, &Value::Null]
+    );
+}
+
+/// The rows of one message are judged together, so that a missing copy is
+/// counted when one of them has the ID and another the title asked for.
+#[tokio::test]
+async fn read_counts_a_missing_copy_that_two_rows_name_between_them() {
+    let harness = Harness::new().await;
+    let inbox = Folder::new("Inbox").message(mail(1, 1));
+    let zip = part(&harness, &[(&file(1), Pst::new(&[inbox]).build())]);
+    let named =
+        |copy: u32, name: &str| orders(1, 1, copy).replace("Orders,,", &format!("Orders,{name},"));
+    let report = report(&harness, &[named(1, "Alpha"), named(2, "Beta")]);
+    let flags = ["--immutable-id", "IMM1", "--subject-regex", "Beta"];
+    let run = read(
+        &harness,
+        &[&zip],
+        &[&["--report", &report], &flags[..]].concat(),
+    )
+    .await;
+    assert_eq!(lines(&run).len(), 1);
+    assert_eq!(codes(&run), ["RowsUnjoined: 1"]);
+}
+
+/// What an `--entry` names is a file that a part holds: not a folder with
+/// such a name, nor one with no item.
+#[tokio::test]
+async fn read_takes_an_entry_for_a_pst_only_where_there_is_one() {
+    let harness = Harness::new().await;
+    let msg = items_zip(&[("Exchange/archive.pst/a.msg", mail(1, 1).build())]);
+    let msg = write(&harness, ITEMS_PART, &msg);
+    let skipped = row(
+        &id(2),
+        2,
+        "Skipped",
+        ITEMS_PART,
+        "Exchange/archive.pst/b.msg",
+    );
+    let report = report(&harness, &[skipped.replace("Successful", "Skipped")]);
+    let flags = ["--report", &report, "--entry", "Exchange/archive.pst"];
+    let run = read(&harness, &[&msg], &flags).await;
+    assert_eq!(lines(&run).len(), 0);
+    assert_eq!(codes(&run), ["SelectionUnmatched: 1"]);
+
+    let empty = Pst::new(&[Folder::new("Inbox")]);
+    let zip = part(&harness, &[(&file(1), empty.build())]);
+    let run = read(&harness, &[&zip], &["--entry", &file(1)]).await;
+    assert_eq!(codes(&run), ["SelectionUnmatched: 1"]);
+
+    // An item's number is its own in one file alone.
+    let pst = Pst::new(&[Folder::new("Inbox").message(mail(1, 1))]);
+    let item = format!("{:08x}", pst.messages()[0]);
+    let zip = part(&harness, &[(&file(1), pst.build())]);
+    let other = items_zip(&[(&file(1), pst.build())]);
+    let other = write(&harness, "PSTs.002.export.zip", &other);
+    let flags = ["--entry", &file(1), "--item", &item];
+    let run = read(&harness, &[&zip, &other], &flags).await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert!(
+        run.stderr().contains("--item needs one .pst file"),
+        "{}",
+        run.stderr()
     );
 }
 

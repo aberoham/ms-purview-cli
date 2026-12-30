@@ -304,8 +304,8 @@ pub fn run(
     }
     let given: BTreeSet<String> = parts.into_iter().collect();
     let left = join.map(|join| {
-        join.left(&given, |row| {
-            if copilot(row) {
+        join.left(&given, |rows| {
+            if rows.iter().all(copilot) {
                 Verdict::Copilot
             } else {
                 Verdict::Wanted

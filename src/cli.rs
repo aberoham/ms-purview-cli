@@ -2668,15 +2668,15 @@ class, attachment names and sizes, and the body. The body is the HTML body \
 converted to text when there is one, else the plain-text body. An item with \
 no body text gets error rtfOnly (only a compressed RTF body, not decoded), \
 attachmentOnly (its content is in its attachments, which 'export attachment' \
-writes out), emptyBody or noBody, and the summary lists each item with an \
+writes out of a .msg, not yet of a .pst file), emptyBody or noBody, and the summary lists each item with an \
 error by its place in its part, and by entry unless that is a readable name: it was not read, and may be what the search matched, since \
 Purview's index reads text in images and attached files. Each zip is read in \
 memory through limits on entries and sizes, and nothing is extracted.
 
 A body keeps a link's text but not where it points, and every web address in \
 it keeps only its scheme, host and path, because a query can hold a sign-in \
-code. When a link itself is the evidence, open the .msg that the record's \
-entry names in the zip.
+code. When a link itself is the evidence, open the .msg or .pst that the \
+record's entry names in the zip.
 
 Writes one JSON record per item (JSON Lines), or one document with --json, \
 and a summary to stderr. Bodies are colleagues' and outside senders' mail, \

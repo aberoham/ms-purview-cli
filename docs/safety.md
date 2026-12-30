@@ -570,15 +570,15 @@ what was sent under `sent`, and `operation get` on such an export shows
 
 `export index` and `export read` open each `.pst` file in place inside the
 zip and write nothing of it to disk. The files are untrusted: every walk, size and
-allocation is bounded, and a file, folder or item that cannot be read is
-counted under a reason that makes the run exit 4 (`PstUnreadable`), never a
-hang or the end of the run. `export index` reads each item's Internet message
+allocation is bounded. A file, a folder or an item's Internet message ID that
+cannot be read is counted under a reason that makes the run exit 4
+(`PstUnreadable`), never a hang or the end of the run. `export index` reads each item's Internet message
 ID when there is a `--report`, and no other part of a message. `export read`
 reads at most `--max-entry-bytes` of one item, and one that cannot be read has
 a record with the error `pstItemUnreadable`. A `.pst` file's name can hold a
 mailbox's address, so the summary on stderr names an item with an error by the
-file's place in its part. A run reads at most 2,000,000 items, then exits 4
-with `TooManyItems`.
+file's place in its part. A run that holds more than 2,000,000 items stops
+there and exits 4 with `TooManyItems`.
 
 `export attachment` refuses a part of a PST export with `PstPart`, from its
 entry names and the `manifest.json` beside the zip, and also refuses any `--entry` whose name ends in `.pst`, in any zip,

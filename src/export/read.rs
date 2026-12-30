@@ -432,7 +432,7 @@ enum Event {
     /// and the worker's mark when it marked the item.
     Record(usize, usize, Value, Option<Marked>),
     /// The reader's counts, sent once, when it has walked every zip.
-    Walked(Walked),
+    Walked(Box<Walked>),
     /// An items zip that could not be opened again; the items before
     /// `index` are written, then the run fails.
     Failed(usize, PurviewError),
@@ -794,6 +794,7 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
     let mut parts = Vec::with_capacity(request.zips.len());
     let mut items = 0;
     let mut psts = Vec::new();
+    let mut named_psts = 0;
     for given in &request.zips {
         let (file, part, _) = names.open(given)?;
         // The listing is read from a second handle on the same open file;
@@ -812,9 +813,20 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
                 !is_folder_entry(name, declared_size(&zip, *at)) && !is_pst_file(name)
             })
             .count();
-        let files = zip.names().iter().filter(|name| is_pst_file(name));
-        psts.extend(files.map(|name| (part.clone(), name.clone())));
+        for name in zip.names().iter().filter(|name| is_pst_file(name)) {
+            named_psts += usize::from(request.entries.contains(name));
+            if request.report.is_some() {
+                psts.push((part.clone(), name.clone()));
+            }
+        }
         parts.push((file, Arc::from(part)));
+    }
+    // An item's number is its own only within one file.
+    if !request.items.is_empty() && named_psts > 1 {
+        return Err(PurviewError::message(
+            "--item needs one .pst file, and more than one part given holds a file with the name \
+             given to --entry; give the part of the item alone",
+        ));
     }
     let mut warnings = names.warnings();
     let join = match &request.report {
@@ -874,6 +886,7 @@ fn read_zips(
         entries_seen: BTreeSet::new(),
         ids_seen: BTreeSet::new(),
         items_seen: BTreeSet::new(),
+        named_psts: BTreeSet::new(),
     };
     match walk.zips(limits, parts, join) {
         Ok(()) => {}
@@ -881,7 +894,7 @@ fn read_zips(
         Err(Halt::Stopped) => return,
     }
     let (_, _, events) = walk.channels;
-    let _ = events.send(Event::Walked(walk.walked));
+    let _ = events.send(Event::Walked(Box::new(walk.walked)));
 }
 
 /// The reader thread's state.
@@ -899,6 +912,8 @@ struct Walk<'a> {
     entries_seen: BTreeSet<&'a str>,
     ids_seen: BTreeSet<&'a str>,
     items_seen: BTreeSet<u32>,
+    /// The `.pst` files given that an `--entry` names, by part and entry.
+    named_psts: BTreeSet<(String, String)>,
 }
 
 impl<'a> Walk<'a> {
@@ -909,7 +924,7 @@ impl<'a> Walk<'a> {
         mut join: Option<Join>,
     ) -> Step {
         let given: BTreeSet<String> = parts.iter().map(|(_, part)| part.to_string()).collect();
-        for (file, part) in parts {
+        for (number, (file, part)) in (1..).zip(parts) {
             self.going()?;
             let opened = file.file().map_err(PurviewError::Io);
             let mut zip = match opened.and_then(|file| ZipReader::from_file(file, limits)) {
@@ -931,6 +946,11 @@ impl<'a> Walk<'a> {
                     self.walked.folders += 1;
                 } else if is_pst_file(&name) {
                     psts += 1;
+                    self.walked.faults.file(number, psts);
+                    if self.request.entries.contains(&name) {
+                        let file = (part.to_string(), name.clone());
+                        self.named_psts.insert(file);
+                    }
                     self.pst(&mut zip, at, psts, &name, &part, &mut join)?;
                 } else {
                     self.entry(&mut zip, at, name, &part, &mut join)?;
@@ -1073,6 +1093,9 @@ impl<'a> Walk<'a> {
         if !self.wants(&name, None, row.all()) {
             return Ok(());
         }
+        if !listed {
+            self.admit()?;
+        }
         match row.joined {
             Some(true) => self.walked.joined += 1,
             // What is not understood is a reason of its own.
@@ -1095,7 +1118,6 @@ impl<'a> Walk<'a> {
             let record = listed_record(&source, declared_size(zip, at));
             return self.record(at + 1, record);
         }
-        self.admit()?;
         let read = read_entry_bytes(zip, at, self.request.max_entry_bytes);
         self.was_read();
         match read {
@@ -1123,8 +1145,6 @@ impl<'a> Walk<'a> {
             self.walked.unselected += usize::from(join.is_none());
             return Ok(());
         }
-        self.entries_seen
-            .extend(request.entries.get(name).map(String::as_str));
         let rows = join.as_mut().map(|join| join.take_pst(part, name));
         let max = request.max_entry_bytes;
         let mut faults = std::mem::take(&mut self.walked.faults);
@@ -1148,17 +1168,18 @@ impl<'a> Walk<'a> {
                     self.walked.keys_skipped += usize::from(key_unread);
                     continue;
                 }
+                self.walked.keys_unread += usize::from(key_unread);
                 if request.leaves_out(item.class.as_deref()) {
                     self.walked.copilot += 1;
                     continue;
                 }
+                self.admit()?;
                 match row.joined {
                     Some(true) => self.walked.joined += 1,
                     Some(false) if ambiguous => self.walked.ambiguous += 1,
                     Some(false) if !no_key && !key_unread => self.walked.unjoined += 1,
                     _ => {}
                 }
-                self.admit()?;
                 self.walked.pst_items += 1;
                 let source = Source {
                     entry: name.to_owned(),
@@ -1181,7 +1202,6 @@ impl<'a> Walk<'a> {
                 let error = match read {
                     Ok(Ok(raw)) => {
                         self.walked.no_key += usize::from(no_key);
-                        self.walked.keys_unread += usize::from(key_unread);
                         self.job(position, source, Content::Pst(Box::new(raw)))?;
                         continue;
                     }
@@ -1209,18 +1229,23 @@ impl<'a> Walk<'a> {
     /// record, and the rest are counted.
     fn rows_left(&mut self, join: Join, given: &BTreeSet<String>) -> Step {
         let request = self.request;
-        let left = join.left(given, |row| {
+        let left = join.left(given, |rows| {
             // A message asked for by name is missed wherever its row says
             // it is; of the others nothing was asked.
-            let (entry, id) = selected(request, row);
-            if request.selects() && entry.is_none() && id.is_none() {
+            let named: Vec<_> = rows.iter().map(|row| self.selected(row, given)).collect();
+            let entry = named.iter().filter_map(|(entry, _)| *entry);
+            let id = named.iter().filter_map(|(_, id)| *id);
+            if request.selects() && entry.clone().chain(id.clone()).next().is_none() {
                 return Verdict::Unselected;
             }
-            let copilot = request.leaves_out(row.item.class.as_deref());
-            let filtered = !request.filters.is_empty() && !request.filters.may_match(row);
+            let copilot = rows
+                .iter()
+                .any(|row| request.leaves_out(row.item.class.as_deref()));
+            let filters = &request.filters;
+            let filtered = !filters.is_empty() && !rows.iter().any(|row| filters.may_match(row));
             // Left out, or given a record of its own, it is answered for; an
             // item that is missing is asked for and not found.
-            if copilot || filtered || row.not_exported() {
+            if copilot || filtered || rows.iter().any(ItemRow::not_exported) {
                 self.entries_seen.extend(entry);
                 self.ids_seen.extend(id);
             }
@@ -1240,6 +1265,35 @@ impl<'a> Walk<'a> {
         }
         self.walked.left = Some(left);
         Ok(())
+    }
+
+    /// The `--entry` and the `--immutable-id` that name a row. An `--entry`
+    /// that names a `.pst` file names every row in it, unless `--item` asks
+    /// for some of its items alone. Whether what the path calls a `.pst` is a
+    /// file or a folder of that name is not known in a part not given, whose
+    /// rows are counted.
+    fn selected(
+        &self,
+        row: &ItemRow,
+        given: &BTreeSet<String>,
+    ) -> (Option<&'a str>, Option<&'a str>) {
+        let request = self.request;
+        let path = row.target_path.as_deref().and_then(normalise_target_path);
+        let entry = path.and_then(|(part, entry)| {
+            let own = request.entries.get(&entry);
+            own.or_else(|| {
+                let mut folders = entry.match_indices('/').map(|(at, _)| &entry[..at]);
+                let file = folders.find_map(|file| request.entries.get(file))?;
+                let is_file = match given.contains(&part) {
+                    true => self.named_psts.contains(&(part, file.clone())),
+                    false => is_pst_file(file),
+                };
+                (request.items.is_empty() && is_file).then_some(file)
+            })
+        });
+        let id = row.item.immutable_id.as_deref();
+        let id = id.and_then(|id| request.immutable_ids.get(id));
+        (entry.map(String::as_str), id.map(String::as_str))
     }
 
     fn count_unmatched(&mut self) {
@@ -1269,27 +1323,6 @@ const PANICKED_PST: (&str, Cow<'static, str>) = (
     "pstItemUnreadable",
     Cow::Borrowed("the item could not be read: the reader failed on it"),
 );
-
-/// The `--entry` and the `--immutable-id` that name a row. An `--entry` that
-/// names a `.pst` file names every row in it, unless `--item` asks for some
-/// of its items alone.
-fn selected<'a>(request: &'a ReadRequest, row: &ItemRow) -> (Option<&'a str>, Option<&'a str>) {
-    let path = row.target_path.as_deref().and_then(normalise_target_path);
-    let id = row.item.immutable_id.as_deref();
-    let entry = path.and_then(|(_, entry)| {
-        let own = request.entries.get(&entry);
-        own.or_else(|| {
-            let mut folders = entry.match_indices('/').map(|(at, _)| &entry[..at]);
-            let file = folders.find_map(|file| request.entries.get(file))?;
-            (request.items.is_empty() && is_pst_file(file)).then_some(file)
-        })
-    });
-    (
-        entry.map(String::as_str),
-        id.and_then(|id| request.immutable_ids.get(id))
-            .map(String::as_str),
-    )
-}
 
 /// A worker thread: parses each item it is given. A panic while parsing
 /// becomes that item's error rather than ending the run.
@@ -1344,7 +1377,7 @@ fn write_in_order(
     let mut threads = Threads::default();
     for event in events.iter() {
         match event {
-            Event::Walked(walked) => tally.walked = walked,
+            Event::Walked(walked) => tally.walked = *walked,
             Event::Record(index, place, record, marked) => {
                 waiting.insert(index, Ok((place, record, marked)));
             }

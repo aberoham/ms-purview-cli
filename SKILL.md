@@ -805,7 +805,14 @@ stderr ends with one line per reason, `incomplete: <code>: <message>`:
   `exportError`;
 - `RowsUnjoined` and `PartMissing`: report rows whose item is not in its
   part, or is in a part you did not give: give every part;
-- `SelectionUnmatched`: an `--entry` or `--immutable-id` matched no item.
+- `SelectionUnmatched`: an `--entry`, `--item` or `--immutable-id` matched no
+  item;
+- `PstUnreadable`: a `.pst` file, a folder of one or an item's Internet
+  message ID could not be read; the message gives the file's place;
+- `JoinAmbiguous` and `JoinKeyMissing`: items of a `.pst` file whose report
+  row cannot be told, because the rows of their ID differ or they have none;
+- `TooManyItems`: the run stopped after 2,000,000 items; read fewer parts at
+  a time.
 
 With filters, `--entry` or `--immutable-id`, only the rows asked for count.
 Always give `--report`: without it, exit 0 does not show that the export is
@@ -821,8 +828,9 @@ has friendly names; `jq -c 'select(.error != null) | .entry'` on the output
 gives those. They were not read, and they may be the hits:
 Purview's index reads text inside images and attached files, and in one
 field test the search terms were in a screenshot and an attached text file
-that `export read` could not show. For an `attachmentOnly` item, write the
-attachment out and look at it:
+that `export read` could not show. For an `attachmentOnly` item of a `.msg`,
+write the attachment out and look at it (of a `.pst` item, open the file in a
+mail client):
 
 ```sh
 purview export attachment <Items.1.001.zip> --entry <entry> \

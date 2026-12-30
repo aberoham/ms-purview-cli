@@ -225,13 +225,13 @@ pub fn run(
                                 _ => (None, None),
                             };
                             let class = row.and_then(|row| row.item.class.as_deref());
+                            tally.joined += usize::from(row.is_some());
                             if copilot_class(class) || copilot_class(item.class.as_deref()) {
                                 tally.copilot += 1;
                                 continue;
                             }
                             match &joined {
-                                None => {}
-                                Some(Joined::Rows { .. }) => tally.joined += 1,
+                                None | Some(Joined::Rows { .. }) => {}
                                 Some(Joined::NoRow) => tally.unjoined += 1,
                                 Some(Joined::Ambiguous) => tally.ambiguous += 1,
                                 Some(Joined::NoKey) => tally.no_key += 1,
@@ -609,8 +609,8 @@ fn ends_with_ascii(name: &str, suffix: &str) -> bool {
 pub(crate) fn pst_export() -> PurviewError {
     PurviewError::PstPart(
         "an items zip or report given belongs to a PST export: export index lists its \
-         items, and export read, export attachment and export document read exports of .msg \
-         items only. Make one with purview export create --format msg, the default"
+         items, and export read and export attachment read exports of .msg items only, as \
+         export document does unless the zip holds the document asked for. Make one with purview export create --format msg, the default"
             .to_owned(),
     )
 }

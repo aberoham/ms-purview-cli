@@ -264,7 +264,7 @@ async fn unjoined_entries_and_rows_and_missing_parts_exit_4_with_their_counts() 
         run.stderr,
         "export index: 3 entries listed, 1 joined, 2 unjoined; 2 empty folders not listed\n\
          incomplete: EntriesUnjoined: 2 entries have no row in the report\n\
-         incomplete: RowsUnjoined: 3 report rows have no entry: 1 not in its part, 1 repeats \
+         incomplete: RowsUnjoined: 3 report rows have no entry: 1 not matched in its part, 1 repeats \
          an earlier row's Target path, 1 without a Target path that can be read\n\
          incomplete: PartMissing: 2 report rows are in 1 part not given\n"
     );
@@ -1034,8 +1034,8 @@ async fn the_pst_refusal_names_every_msg_reader_and_export_create_format_msg() {
         assert_eq!(
             error["message"],
             "an items zip or report given belongs to a PST export: export index lists its \
-             items, and export read, export attachment and export document read exports of .msg \
-             items only. Make one with purview export create --format msg, the default",
+             items, and export read and export attachment read exports of .msg items only, as \
+             export document does unless the zip holds the document asked for. Make one with purview export create --format msg, the default",
             "{command}"
         );
     }

@@ -136,7 +136,7 @@ async fn each_item_joins_its_row_and_an_item_without_one_exits_4() {
     );
     assert!(
         stderr.contains(
-            "incomplete: RowsUnjoined: 2 report rows have no entry: 1 not in its part, 1 repeats \
+            "incomplete: RowsUnjoined: 2 report rows have no entry: 1 not matched in its part, 1 repeats \
              an earlier row's Target path, 0 without"
         ),
         "{stderr}"

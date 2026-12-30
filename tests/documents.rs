@@ -364,9 +364,9 @@ async fn export_read_selects_filters_and_marks_documents_and_never_drops_them_as
         .await;
     // The report's other SharePoint rows pass the filter and are in no part.
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
-    assert!(run
-        .stderr()
-        .contains("incomplete: RowsUnjoined: 3 report rows have no entry: 3 not in their part"));
+    assert!(run.stderr().contains(
+        "incomplete: RowsUnjoined: 3 report rows have no entry: 3 not matched in their part"
+    ));
     let records = lines(&run);
     assert_eq!(records.len(), 2, "{}", run.stdout());
     for record in &records {

@@ -259,7 +259,7 @@ impl Left {
             reasons.push((
                 "RowsUnjoined",
                 format!(
-                    "{rows} report {} no entry: {} not in {} part, {} {} an earlier row's \
+                    "{rows} report {} no entry: {} not matched in {} part, {} {} an earlier row's \
                      Target path, {} without a Target path that can be read",
                     plural(rows, "row has", "rows have"),
                     self.unjoined,

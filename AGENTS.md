@@ -1215,9 +1215,9 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `tests/joins.rs` runs `export read` with `--report`, the selection,
   the filters and the thread options; `tests/matches.rs` runs `export
   read --match` and `--match-query`; `tests/generated.rs` (ignored)
-  writes into `$PURVIEW_FIXTURES_DIR` the items zip that the
-  `msg-crosscheck` CI job reads, with its report and an estimate zip for
-  the release smoke test;
+  writes into `$PURVIEW_FIXTURES_DIR` the items zips that the
+  `msg-crosscheck` and `pst-crosscheck` CI jobs read, with their reports and
+  an estimate zip for the release smoke test;
   `tests/indexes.rs` runs `export index` on items zips and reports it
   writes; `tests/documents.rs` runs `export index`, `export read` and
   `export document` on exports holding documents (a `.zip`, a `.csv` and a
@@ -1600,8 +1600,11 @@ CI's `msg-crosscheck` job runs it on generated items; to run that locally,
 `PURVIEW_FIXTURES_DIR=<dir> cargo test --test generated -- --ignored`,
 then `purview export read <dir>/Items.1.001.zip > <dir>/read.jsonl`
 (exit 4: two items have an error), then the script on both with
-the options in `.github/workflows/ci.yml`. A
-change to `msggen` or to what `export read` writes can need a change to
+the options in `.github/workflows/ci.yml`. For
+changes to `src/pst/`, do the same with `uv run tests/scripts/pst-crosscheck.py
+<PSTs.zip> <export-read.jsonl>`, which compares with libpff (`--strict` for
+the generated `PSTs.001.zip`; read with `--headers` to compare those too). A
+change to `msggen`, `pstgen` or to what `export read` writes can need a change to
 the fixture or the script; `docs/SPEC.md` section 3.5, "Settled in PR
 5.3", lists what each covers.
 

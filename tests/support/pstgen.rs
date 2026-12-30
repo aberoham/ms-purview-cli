@@ -11,6 +11,9 @@ const BLOCK_DATA: usize = 8176;
 /// The most bytes one heap item holds; a longer value gets its own node.
 const HEAP_ITEM: usize = 3580;
 
+/// The root folder's node.
+const ROOT: u32 = 0x122;
+
 /// How blocks are encoded: none, permute or cyclic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Crypt {
@@ -67,6 +70,8 @@ pub struct Pst {
     pub crypt: Crypt,
     pub blocks: Vec<Block>,
     pub nodes: Vec<Node>,
+    /// Each folder's and message's node, with the folder that holds it.
+    parents: Vec<(u32, u32)>,
     next_bid: u64,
     next_index: u32,
 }
@@ -212,6 +217,7 @@ impl Pst {
             crypt: Crypt::Permute,
             blocks: Vec::new(),
             nodes: Vec::new(),
+            parents: vec![(ROOT, ROOT)],
             next_bid: 4,
             next_index: 0x400,
         };
@@ -219,7 +225,12 @@ impl Pst {
             folders: folders.to_vec(),
             ..Folder::default()
         };
-        pst.folder(0x122, &root);
+        let store = Props::default()
+            .with(0x3001, Value::Unicode("Export".into()))
+            .with(0x0FF9, Value::Binary(vec![0x55; 16]));
+        let store = pst.properties(0x21, &store, Vec::new(), None);
+        pst.nodes.push(store);
+        pst.folder(ROOT, &root);
         pst
     }
 
@@ -542,9 +553,10 @@ impl Pst {
             .collect();
         let table = self.table((nid & !0x1F) | 0x0E, &CONTENTS_COLUMNS, &messages);
         self.nodes.push(table);
-        for ((nid, _), message) in messages.iter().zip(&folder.messages) {
-            let node = self.message(*nid, message);
+        for ((held, _), message) in messages.iter().zip(&folder.messages) {
+            let node = self.message(*held, message);
             self.nodes.push(node);
+            self.parents.push((*held, nid));
         }
         let none = Props::default();
         let folders: Vec<(u32, &Props)> = folder
@@ -554,8 +566,9 @@ impl Pst {
             .collect();
         let table = self.table((nid & !0x1F) | 0x0D, &[], &folders);
         self.nodes.push(table);
-        for ((nid, _), folder) in folders.iter().zip(&folder.folders) {
-            self.folder(*nid, folder);
+        for ((held, _), folder) in folders.iter().zip(&folder.folders) {
+            self.parents.push((*held, nid));
+            self.folder(*held, folder);
         }
     }
 
@@ -596,7 +609,9 @@ impl Pst {
                 let mut entry = u64::from(node.nid).to_le_bytes().to_vec();
                 entry.extend_from_slice(&node.data.to_le_bytes());
                 entry.extend_from_slice(&node.sub.to_le_bytes());
-                entry.extend_from_slice(&[0; 8]);
+                let holds = |(held, _): &&(u32, u32)| *held == node.nid;
+                let parent = self.parents.iter().find(holds).map_or(0, |found| found.1);
+                entry.extend_from_slice(&u64::from(parent).to_le_bytes());
                 entry
             })
             .collect();

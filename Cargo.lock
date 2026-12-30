@@ -1175,6 +1175,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "unicode-normalization",
+ "unicode-width",
  "url",
  "uuid",
  "wiremock",

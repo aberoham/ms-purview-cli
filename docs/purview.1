@@ -2816,7 +2816,7 @@ A message whose author has no address passes
 .Fl -sender
 and
 .Fl -sender-domain ,
-unless the report row gives the sender.
+unless it is the first of its file and the report row gives the sender.
 .Pp
 An entry of any other kind has the same record with
 .Li kind notUnderstood ,
@@ -2889,7 +2889,8 @@ or
 .Li Conversation name
 matches the regular expression
 .Ar RE .
-The messages of one Teams transcript are kept or left out together.
+The messages of one Teams transcript are kept or left out together, but one
+that cannot be read is always written.
 Requires
 .Fl -report .
 .It Fl -class Ar PREFIX

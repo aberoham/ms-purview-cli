@@ -13,6 +13,7 @@ use html2text::{Comment, Document, Element, Handle, RcDom};
 use markup5ever::interface::{ElementFlags, TreeSink};
 use markup5ever::{local_name, ns, QualName};
 use regex::Regex;
+use unicode_width::UnicodeWidthChar;
 
 /// The least width the HTML is converted at. The width used is also more
 /// than the HTML's length, so that no word, and so no URL, is ever broken
@@ -649,45 +650,79 @@ static BLANK_LINES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("(?:{line}){{{MAX_BLANK},}}")).expect("a valid pattern")
 });
 
-/// Whether the converter writes text for an image: it has a source and a text
-/// in its place that is not blank.
-fn shows_image_text(node: &Handle) -> bool {
+/// Whether the converter shows any character of `text`: one that is not white
+/// space and takes up room.
+fn shows(text: &str) -> bool {
+    let wide = |c: char| c.width().is_some_and(|width| width > 0);
+    text.chars().any(|c| !c.is_whitespace() && wide(c))
+}
+
+/// The text of a text node, whose type `html2text` keeps to itself: `None` for
+/// an element, a comment or the page.
+fn node_text(node: &Handle) -> Option<String> {
+    if matches!(&node.data, Element { .. } | Comment { .. } | Document) {
+        return None;
+    }
+    let mut text = Vec::new();
+    let _ = node.serialize(&mut text);
+    // The other characters written as entities all show.
+    Some(String::from_utf8_lossy(&text).replace("&nbsp;", "\u{a0}"))
+}
+
+/// The text that the converter writes for an image, in place of what it holds:
+/// its `alt`, if it has a `src`, or the title of an inline drawing.
+fn image_text(node: &Handle) -> Option<String> {
     let Element { attrs, .. } = &node.data else {
-        return false;
+        return None;
     };
-    let attrs = attrs.borrow();
-    let given = |name: &str| {
-        let mut named = attrs.iter().filter(|attr| &*attr.name.local == name);
-        named.any(|attr| !attr.value.trim().is_empty())
-    };
-    element_name(node) == "img" && given("src") && given("alt")
+    match element_name(node) {
+        "img" => {
+            let attrs = attrs.borrow();
+            let given = |name: &str| {
+                let mut named = attrs.iter().filter(|attr| &*attr.name.local == name);
+                named.find(|attr| !attr.value.is_empty())
+            };
+            let text = given("src").and_then(|_| given("alt"));
+            Some(text.map_or_else(String::new, |attr| attr.value.to_string()))
+        }
+        "svg" => {
+            let children = node.children.borrow();
+            let title = children.iter().find(|child| element_name(child) == "title");
+            let inside = title.map(|title| title.children.borrow().clone());
+            Some(inside.iter().flatten().filter_map(node_text).collect())
+        }
+        _ => None,
+    }
 }
 
 fn bound_blank_lines(page: &RcDom) {
+    /// What the converter passes over with all it holds.
+    const HIDDEN: [&str; 5] = ["head", "link", "meta", "script", "style"];
     let mut blank = 0;
     // Each with where it is, last first, to be seen in the page's order.
     let mut nodes = vec![(page.document.clone(), None)];
     while let Some((node, place)) = nodes.pop() {
-        blank += match &node.data {
-            Element { .. } if shows_image_text(&node) => {
+        let name = element_name(&node);
+        if HIDDEN.contains(&name) {
+            continue;
+        }
+        let image = image_text(&node);
+        if let Some(text) = image.clone().or_else(|| node_text(&node)) {
+            if shows(&text) {
+                // `BLANK_LINES` bounds those inside it.
                 blank = 0;
                 continue;
             }
-            Element { .. } => usize::from(element_name(&node) == "br"),
-            Document | Comment { .. } => 0,
-            _ => {
-                let mut text = Vec::new();
-                let _ = node.serialize(&mut text);
-                if !text.trim_ascii().is_empty() {
-                    // `BLANK_LINES` bounds those inside it.
-                    blank = 0;
-                    continue;
-                }
-                text.iter().filter(|byte| **byte == b'\n').count()
-            }
+            blank += text.bytes().filter(|byte| *byte == b'\n').count();
+        }
+        blank += usize::from(name == "br");
+        let children = match image {
+            Some(_) => Vec::new(),
+            None => node.children.borrow().clone(),
         };
-        let children = node.children.borrow().clone();
-        if let (Some((parent, at)), true, true) = (place, blank > MAX_BLANK, children.is_empty()) {
+        // An empty item of a list still has its number.
+        let gone = blank > MAX_BLANK && children.is_empty() && name != "li";
+        if let (Some((parent, at)), true) = (place, gone) {
             let parent: Handle = parent;
             parent.children.borrow_mut()[at] = block(page, local_name!("span"), Vec::new());
             continue;
@@ -701,7 +736,8 @@ fn bound_blank_lines(page: &RcDom) {
 /// HTML's size for: tables that are too wide for their length, and quotes,
 /// lists, headings and tables more than `MAX_QUOTES` deep, since it starts
 /// each line with a mark for every one it is in, or copies it out of each cell.
-/// A link loses its target, which the converter copies to each of its lines.
+/// A link loses its target and an image its source, which the converter copies
+/// to each of its lines.
 ///
 /// With `flat`, every table: the converter panics on some spans (Observed).
 fn bound_layout(page: &RcDom, flat: bool) {
@@ -720,7 +756,8 @@ fn bound_layout(page: &RcDom, flat: bool) {
             if let Element { attrs, .. } = &child.data {
                 for attribute in attrs.borrow_mut().iter_mut() {
                     // It stays a link, which the converter lays out as one.
-                    if &*attribute.name.local == "href" {
+                    let source = &*attribute.name.local == "src" && !attribute.value.is_empty();
+                    if &*attribute.name.local == "href" || source {
                         attribute.value = "#".into();
                     }
                 }
@@ -852,6 +889,15 @@ mod tests {
                 "{text}"
             );
         }
+        let gap = "<br>".repeat(150);
+        for (html, kept) in [
+            ("<img src=' ' alt=Kept>", "Kept"),
+            ("<svg><title>Kept</title></svg>", "Kept"),
+            ("<ol><li></li><li>Kept</li></ol>", "2. Kept"),
+        ] {
+            let text = html_to_text(&format!("x{gap}{html}")).unwrap();
+            assert!(text.contains(kept), "{html}: {text}");
+        }
     }
 
     #[test]
@@ -865,11 +911,24 @@ mod tests {
         let loose = format!("<ol>{}{}", "<br>".repeat(50_000), "<p>x</p>".repeat(50_000));
         let lines = format!("<pre>{}{}", "\n".repeat(50_000), "<p>x</p>".repeat(50_000));
         // Images that show nothing do not start the count again.
-        let bare = format!("<pre>{}", "\n<img src=x><img alt=x>".repeat(50_000));
-        for html in [long, deep, loose, lines, bare] {
+        let after = "<p>x</p>".repeat(50_000);
+        let blank = [
+            "<br><img src=x><img alt=x>",
+            "<br><img src=x alt='&#8203;'>",
+            "<br>&#8203;",
+            "<br>&#8205;",
+            "<br><svg>x</svg>",
+            "<br><script>x",
+            "<img src=x alt='&#10;'>",
+            "<ol><li><br></li></ol>",
+        ]
+        .map(|part| format!("<pre>{}{after}", part.repeat(50_000)));
+        let source = "s".repeat(300_000);
+        let image = format!("<img src=\"{source}\" alt=\"{}\">", "b ".repeat(100_000));
+        for html in [long, deep, loose, lines, image].into_iter().chain(blank) {
             let start = Instant::now();
             html_to_text(&html);
-            assert!(start.elapsed().as_secs() < 15, "{}", &html[..20]);
+            assert!(start.elapsed().as_secs() < 15, "{}", &html[..40]);
         }
     }
 

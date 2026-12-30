@@ -5,10 +5,11 @@
 //! Documents lie below `SharePoint/` beside them (Observed). With friendly
 //! names, both keep their folder path and a readable name (Observed).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use sha2::{Digest, Sha256};
 
+use crate::export::pst::{PstRows, RowsLeft};
 use crate::export::untrusted_file::{acts_when_shown_in_folder, last_extension};
 use crate::report::items::{is_copilot_class, ItemRow};
 
@@ -162,6 +163,43 @@ pub fn normalise_target_path(path: &str) -> Option<(String, String)> {
     (!part.is_empty() && !entry.is_empty()).then(|| (part.to_owned(), entry))
 }
 
+/// Whether an entry is a `.pst` file of the export, in any ASCII case: one
+/// below `SharePoint/` is a file someone kept there.
+pub fn is_pst_file(name: &str) -> bool {
+    ends_in_pst(name) && !is_document_entry(name)
+}
+
+fn ends_in_pst(name: &str) -> bool {
+    let tail = name.len().checked_sub(4).and_then(|at| name.get(at..));
+    tail.is_some_and(|tail| tail.eq_ignore_ascii_case(".pst"))
+}
+
+/// The `.pst` file that an entry lies in, when its path goes on below one:
+/// `Exchange/<mailbox>.001.pst` of `Exchange/<mailbox>.001.pst/Inbox/<name>`
+/// (Observed). A folder of a mailbox can have such a name too, so an entry
+/// that is in the zip itself is looked for there as well (`Join::take`).
+fn pst_of(entry: &str) -> Option<&str> {
+    if entry.starts_with("SharePoint/") {
+        return None;
+    }
+    entry
+        .match_indices('/')
+        .map(|(at, _)| &entry[..at])
+        .find(|file| ends_in_pst(file))
+}
+
+/// What a run asks of a report row that no entry took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Wanted,
+    /// Left out as a Copilot conversation.
+    Copilot,
+    /// Left out by a filter.
+    Filtered,
+    /// Not named by the run's selection.
+    Unselected,
+}
+
 /// The rows of an export's report, by part and entry.
 #[derive(Debug, Default, Clone)]
 pub struct Join {
@@ -177,6 +215,10 @@ pub struct Join {
     /// Rows with no `Target path`, or one that `normalise_target_path`
     /// cannot split.
     unusable: Vec<ItemRow>,
+    /// The rows that lie in a `.pst` file, by part and file.
+    psts: BTreeMap<(String, String), PstRows>,
+    /// Rows of the `.pst` files read that no item joined.
+    psts_left: Vec<RowsLeft>,
     /// Rows in a part of PST files (`is_pst_part_name`): the report is a
     /// PST export's.
     pub in_pst_part: usize,
@@ -198,9 +240,25 @@ pub struct Left {
     pub repeated: usize,
     /// Rows without a `Target path` that can be read.
     pub unusable: usize,
+    /// Rows the run left out, by why.
+    pub copilot: usize,
+    pub filtered: usize,
+    pub unselected: usize,
 }
 
 impl Left {
+    /// Counts `count` rows as `verdict` says, and says whether they count as
+    /// left over.
+    fn wants(&mut self, verdict: Verdict, count: usize) -> bool {
+        match verdict {
+            Verdict::Wanted => return true,
+            Verdict::Copilot => self.copilot += count,
+            Verdict::Filtered => self.filtered += count,
+            Verdict::Unselected => self.unselected += count,
+        }
+        false
+    }
+
     /// The exit-4 reasons for the rows with no entry, as codes and messages
     /// with counts only.
     pub fn reasons(&self) -> Vec<(&'static str, String)> {
@@ -259,6 +317,11 @@ impl Join {
             self.unusable.push(row);
             return;
         };
+        if let Some(file) = pst_of(&key.1) {
+            let file = (key.0, file.to_owned());
+            self.psts.entry(file).or_default().add(row);
+            return;
+        }
         if self.rows.contains_key(&key) {
             self.repeated.push((key.0, row));
             return;
@@ -279,30 +342,50 @@ impl Join {
         self.copilot_failed.contains(&key)
     }
 
-    /// The rows kept.
+    /// The keys kept: paths, and `.pst` files.
     pub fn len(&self) -> usize {
-        self.rows.len()
+        self.rows.len() + self.psts.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.len() == 0
     }
 
     /// The row for `entry` of `part`, taken out of the join so that it is
     /// counted as joined.
     pub fn take(&mut self, part: &str, entry: &str) -> Option<ItemRow> {
-        self.rows.remove(&(part.to_owned(), entry.to_owned()))
+        let row = self.rows.remove(&(part.to_owned(), entry.to_owned()));
+        row.or_else(|| {
+            let file = pst_of(entry)?;
+            let rows = self.psts.get_mut(&(part.to_owned(), file.to_owned()))?;
+            rows.take_path(entry)
+        })
+    }
+
+    /// The rows of the `.pst` file at `entry` of `part`, taken out of the
+    /// join. `put_back` takes those that no item joins.
+    pub fn take_pst(&mut self, part: &str, entry: &str) -> PstRows {
+        let file = (part.to_owned(), entry.to_owned());
+        self.psts.remove(&file).unwrap_or_default()
+    }
+
+    pub fn put_back(&mut self, rows: Vec<RowsLeft>) {
+        self.psts_left.extend(rows);
     }
 
     /// The rows not taken, against the parts that were given, of those that
-    /// `wanted` says the run asked for.
-    pub fn left(self, parts: &BTreeSet<String>, mut wanted: impl FnMut(&ItemRow) -> bool) -> Left {
+    /// `verdict` says the run asked for.
+    pub fn left(
+        self,
+        parts: &BTreeSet<String>,
+        mut verdict: impl FnMut(&ItemRow) -> Verdict,
+    ) -> Left {
         let mut left = Left::default();
         let mut missing: BTreeSet<&str> = BTreeSet::new();
         let rows = self.rows.iter().map(|((part, _), row)| (part, row, false));
         let repeated = self.repeated.iter().map(|(part, row)| (part, row, true));
         for (part, row, repeat) in rows.chain(repeated) {
-            if !wanted(row) {
+            if !left.wants(verdict(row), 1) {
                 continue;
             }
             if !parts.contains(part) {
@@ -314,10 +397,39 @@ impl Join {
                 left.unjoined += 1;
             }
         }
+        // A file that no part holds, or in a part not given.
+        for ((part, _), rows) in &self.psts {
+            for row in rows.rows() {
+                if !left.wants(verdict(row), 1) {
+                    continue;
+                }
+                if parts.contains(part) {
+                    left.unjoined += 1;
+                } else {
+                    left.part_missing += 1;
+                    missing.insert(part);
+                }
+            }
+        }
+        for RowsLeft { rows, count } in &self.psts_left {
+            // Which of the rows has no item cannot be told, so they count
+            // when any of them is asked for.
+            let mut verdicts: Vec<Verdict> = rows.iter().map(&mut verdict).collect();
+            verdicts.sort_by_key(|verdict| *verdict != Verdict::Wanted);
+            let first = verdicts.first().copied().unwrap_or(Verdict::Wanted);
+            if left.wants(first, *count) {
+                left.unjoined += count;
+            }
+        }
         left.parts_missing = missing.len();
-        left.unusable = self.unusable.iter().filter(|row| wanted(row)).count();
-        left.not_exported = self.not_exported;
-        left.not_exported.retain(wanted);
+        for row in &self.unusable {
+            left.unusable += usize::from(left.wants(verdict(row), 1));
+        }
+        for row in self.not_exported {
+            if left.wants(verdict(&row), 1) {
+                left.not_exported.push(row);
+            }
+        }
         left
     }
 }

@@ -1,0 +1,370 @@
+//! The `.pst` files of an export (`docs/SPEC.md` section 4.12): each one
+//! listed, and its items joined to the report's rows by Internet message
+//! ID. An item has no path of its own, so a row says only which `.pst` its
+//! item is in, and the rows and items of one ID in one `.pst` are taken
+//! together.
+
+use std::collections::HashMap;
+use std::io::{Read, Seek};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use sha2::{Digest, Sha256};
+
+use crate::export::join::normalise_target_path;
+use crate::pst::{Listed, Pst, PstError};
+use crate::report::items::ItemRow;
+use crate::zipread::ZipReader;
+
+/// The digest of an Internet message ID, which can be of any length.
+type Key = [u8; 32];
+
+fn key_of(id: &str) -> Option<Key> {
+    let id = id.trim();
+    (!id.is_empty()).then(|| Sha256::digest(id.as_bytes()).into())
+}
+
+/// The report's rows for one `.pst`.
+#[derive(Debug, Clone, Default)]
+pub struct PstRows {
+    keyed: HashMap<Key, Vec<ItemRow>>,
+    /// The keys in the report's order, so that a run's counts and records
+    /// never depend on the map's.
+    order: Vec<Key>,
+    /// Rows with no Internet message ID, which join nothing.
+    keyless: Vec<ItemRow>,
+}
+
+impl PstRows {
+    pub fn add(&mut self, row: ItemRow) {
+        let id = row.item.internet_message_id.as_deref();
+        let Some(key) = id.and_then(key_of) else {
+            self.keyless.push(row);
+            return;
+        };
+        let rows = self.keyed.entry(key).or_insert_with(|| {
+            self.order.push(key);
+            Vec::new()
+        });
+        rows.push(row);
+    }
+
+    /// Takes out the row whose own path is `entry`: an entry of the zip in a
+    /// folder with a name like a `.pst` file's.
+    pub fn take_path(&mut self, entry: &str) -> Option<ItemRow> {
+        let is_it = |row: &ItemRow| {
+            let path = row.target_path.as_deref().and_then(normalise_target_path);
+            path.is_some_and(|(_, path)| path == entry)
+        };
+        let lists = self.keyed.values_mut().chain([&mut self.keyless]);
+        lists
+            .filter_map(|rows| Some(rows.remove(rows.iter().position(is_it)?)))
+            .next()
+    }
+
+    /// Every row, in the report's order for each ID.
+    pub fn rows(&self) -> impl Iterator<Item = &ItemRow> {
+        let keyed = self.order.iter().filter_map(|key| self.keyed.get(key));
+        keyed.flatten().chain(&self.keyless)
+    }
+
+    /// Every row, each alone.
+    pub fn all(mut self) -> Vec<RowsLeft> {
+        let mut rows: Vec<ItemRow> = Vec::new();
+        for key in &self.order {
+            rows.extend(self.keyed.remove(key).unwrap_or_default());
+        }
+        rows.extend(self.keyless);
+        rows.into_iter().map(RowsLeft::one).collect()
+    }
+}
+
+/// Rows of one ID of which `count` have no item. Which of them it is cannot
+/// be told.
+#[derive(Debug, Clone)]
+pub struct RowsLeft {
+    pub rows: Vec<ItemRow>,
+    pub count: usize,
+}
+
+impl RowsLeft {
+    fn one(row: ItemRow) -> Self {
+        Self {
+            rows: vec![row],
+            count: 1,
+        }
+    }
+}
+
+/// What a `.pst` gave of an item's Internet message ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemKey {
+    Read(Key),
+    /// It has none, or it could not be read.
+    Missing,
+    /// Reading it would pass the item's byte budget.
+    TooLarge,
+}
+
+/// The rows of one ID that agree, as one row.
+struct Agreed {
+    rows: Vec<ItemRow>,
+    /// The fields the rows share; `None` when they are not the same message.
+    shown: Option<ItemRow>,
+}
+
+/// An item's place in the report.
+pub enum Joined<'a> {
+    /// The rows of its ID, all of which select it; the row to show; and how
+    /// many items of the `.pst` have the ID.
+    Rows {
+        rows: &'a [ItemRow],
+        shown: Box<ItemRow>,
+        copies: usize,
+    },
+    NoRow,
+    /// Its ID's rows differ, so none can be given to it.
+    Ambiguous,
+    NoKey,
+    TooLarge,
+}
+
+/// One `.pst`, listed.
+pub struct Scan {
+    pub items: Vec<Listed>,
+    /// Each item's ID, when there is a report.
+    keys: Vec<ItemKey>,
+    copies: HashMap<Key, usize>,
+    keyed: HashMap<Key, Agreed>,
+    order: Vec<Key>,
+    keyless: Vec<ItemRow>,
+}
+
+impl Scan {
+    /// Lists `pst`, and with the report's rows for it reads each item's ID,
+    /// at most `max` bytes for each. The rows are taken only once nothing
+    /// more is read, so that a file that fails leaves them.
+    fn read<R: Read + Seek>(
+        pst: &mut Pst<R>,
+        rows: &mut Option<PstRows>,
+        max: u64,
+        faults: &mut Faults,
+    ) -> Result<Self, PstError> {
+        let listing = pst.list()?;
+        faults.folders += listing.folders_unread;
+        faults.hidden += listing.hidden;
+        faults.repeated += listing.rows_skipped;
+        let mut scan = Self {
+            items: listing.items,
+            keys: Vec::new(),
+            copies: HashMap::new(),
+            keyed: HashMap::new(),
+            order: Vec::new(),
+            keyless: Vec::new(),
+        };
+        if rows.is_none() {
+            return Ok(scan);
+        }
+        scan.keys.reserve_exact(scan.items.len());
+        for item in &scan.items {
+            let key = match pst.message_id(item.nid, max) {
+                Ok(id) => id.as_deref().and_then(key_of),
+                Err(PstError::TooLarge) => {
+                    scan.keys.push(ItemKey::TooLarge);
+                    continue;
+                }
+                Err(_) => None,
+            };
+            scan.keys.push(key.map_or(ItemKey::Missing, ItemKey::Read));
+            if let Some(key) = key {
+                *scan.copies.entry(key).or_default() += 1;
+            }
+        }
+        let agreed = |rows: Vec<ItemRow>| Agreed {
+            shown: ItemRow::merged(&rows),
+            rows,
+        };
+        let rows = rows.take().unwrap_or_default();
+        scan.keyed = rows
+            .keyed
+            .into_iter()
+            .map(|(key, rows)| (key, agreed(rows)))
+            .collect();
+        scan.order = rows.order;
+        scan.keyless = rows.keyless;
+        Ok(scan)
+    }
+
+    /// The report's rows for item `at`; `None` when there is no report.
+    pub fn joined(&self, at: usize) -> Option<Joined<'_>> {
+        let key = match self.keys.get(at)? {
+            ItemKey::Read(key) => key,
+            ItemKey::Missing => return Some(Joined::NoKey),
+            ItemKey::TooLarge => return Some(Joined::TooLarge),
+        };
+        let Some(agreed) = self.keyed.get(key) else {
+            return Some(Joined::NoRow);
+        };
+        let Some(mut shown) = agreed.shown.clone() else {
+            return Some(Joined::Ambiguous);
+        };
+        let copies = self.copies.get(key).copied().unwrap_or(1);
+        if copies > 1 {
+            // Each names one copy, and which copy this is cannot be told.
+            shown.item.immutable_id = None;
+            shown.location = None;
+        }
+        Some(Joined::Rows {
+            rows: &agreed.rows,
+            shown: Box::new(shown),
+            copies,
+        })
+    }
+
+    /// The rows that no item joins, in the report's order: those past the
+    /// items of their ID, those of an ID whose rows differ, and those with
+    /// none.
+    pub fn left(mut self) -> Vec<RowsLeft> {
+        let mut left = Vec::new();
+        for key in &self.order {
+            let Some(agreed) = self.keyed.remove(key) else {
+                continue;
+            };
+            let items = match agreed.shown {
+                Some(_) => self.copies.get(key).copied().unwrap_or(0),
+                None => 0,
+            };
+            let count = agreed.rows.len().saturating_sub(items);
+            if count > 0 {
+                left.push(RowsLeft {
+                    rows: agreed.rows,
+                    count,
+                });
+            }
+        }
+        left.extend(self.keyless.into_iter().map(RowsLeft::one));
+        left
+    }
+}
+
+/// What stood in the way of a whole list of every `.pst`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Faults {
+    /// Files not read, by why.
+    compressed: usize,
+    unsupported: usize,
+    unreadable: usize,
+    too_large: usize,
+    folders: usize,
+    hidden: usize,
+    repeated: usize,
+}
+
+impl Faults {
+    fn add(&mut self, other: &Self) {
+        self.folders += other.folders;
+        self.hidden += other.hidden;
+        self.repeated += other.repeated;
+    }
+
+    fn note(&mut self, error: PstError) {
+        *match error {
+            PstError::Unsupported(_) => &mut self.unsupported,
+            PstError::TooLarge => &mut self.too_large,
+            PstError::Unreadable(_) | PstError::Io(_) => &mut self.unreadable,
+        } += 1;
+    }
+
+    /// The message of the exit-4 reason `PstUnreadable`, with counts only.
+    pub fn reason(&self) -> Option<String> {
+        let files = self.compressed + self.unsupported + self.unreadable + self.too_large;
+        let mut parts = Vec::new();
+        if files > 0 {
+            let causes: Vec<String> = [
+                (self.unreadable, "damaged"),
+                (self.unsupported, "of a kind this tool does not read"),
+                (self.compressed, "compressed in the zip"),
+                (self.too_large, "too large to list"),
+            ]
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, cause)| format!("{count} {cause}"))
+            .collect();
+            let noun = if files == 1 { "file" } else { "files" };
+            parts.push(format!(
+                "{files} PST {noun} not read ({})",
+                causes.join(", ")
+            ));
+        }
+        for (count, one, many) in [
+            (
+                self.folders,
+                "folder not read in full, whose items may be listed with no folder",
+                "folders not read in full, whose items may be listed with no folder",
+            ),
+            (
+                self.hidden,
+                "hidden item not listed",
+                "hidden items not listed",
+            ),
+            (
+                self.repeated,
+                "folder row that repeats an item or names none",
+                "folder rows that repeat an item or name none",
+            ),
+        ] {
+            if count > 0 {
+                parts.push(format!("{count} {}", if count == 1 { one } else { many }));
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
+}
+
+/// Opens and lists the `.pst` at entry `index` of `zip`, then gives it and
+/// its list to `each`. A file that cannot be read is a fault, and its rows
+/// come back with the rest that no item joins; it never ends the run.
+pub fn with_pst<T>(
+    zip: &mut ZipReader,
+    index: usize,
+    mut rows: Option<PstRows>,
+    max: u64,
+    faults: &mut Faults,
+    each: impl FnOnce(&mut Pst<crate::zipread::Window<'_>>, &Scan) -> T,
+) -> (Option<T>, Vec<RowsLeft>) {
+    let all = |rows: Option<PstRows>| rows.map(PstRows::all).unwrap_or_default();
+    let window = match zip.window(index) {
+        Ok(Some(window)) => window,
+        Ok(None) => {
+            faults.compressed += 1;
+            return (None, all(rows));
+        }
+        Err(_) => {
+            faults.unreadable += 1;
+            return (None, all(rows));
+        }
+    };
+    // The reader is written not to panic; if it does, the file is damaged
+    // in a way it did not foresee, and the other files are still read.
+    let mut found = Faults::default();
+    let opened = catch_unwind(AssertUnwindSafe(|| {
+        let size = window.size();
+        let mut pst = Pst::open(window, size)?;
+        let scan = Scan::read(&mut pst, &mut rows, max, &mut found)?;
+        Ok::<_, PstError>((pst, scan))
+    }));
+    match opened {
+        Ok(Ok((mut pst, scan))) => {
+            faults.add(&found);
+            let given = each(&mut pst, &scan);
+            (Some(given), scan.left())
+        }
+        Ok(Err(error)) => {
+            faults.note(error);
+            (None, all(rows))
+        }
+        Err(_) => {
+            faults.unreadable += 1;
+            (None, all(rows))
+        }
+    }
+}

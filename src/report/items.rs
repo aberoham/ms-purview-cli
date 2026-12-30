@@ -324,6 +324,39 @@ impl ItemRow {
         }
     }
 
+    /// The rows of one message's copies as one row: a field on which they
+    /// differ is `None`. `None` when they are not the same message, which
+    /// shows in the class, sender, date or title.
+    pub fn merged(rows: &[Self]) -> Option<Self> {
+        let (first, rest) = rows.split_first()?;
+        let mut merged = first.clone();
+        for row in rest {
+            let (into, item) = (&mut merged.item, &row.item);
+            if (&into.class, &into.sender, into.date, &into.title)
+                != (&item.class, &item.sender, item.date, &item.title)
+                || first.date_unreadable != row.date_unreadable
+            {
+                return None;
+            }
+            fn keep<T: PartialEq>(into: &mut Option<T>, other: &Option<T>) {
+                if into != other {
+                    *into = None;
+                }
+            }
+            keep(&mut into.conversation_name, &item.conversation_name);
+            keep(&mut into.conversation_type, &item.conversation_type);
+            keep(&mut into.recipient_count, &item.recipient_count);
+            keep(&mut into.workload, &item.workload);
+            keep(&mut into.has_attachment, &item.has_attachment);
+            keep(&mut into.immutable_id, &item.immutable_id);
+            keep(&mut merged.location, &row.location);
+            keep(&mut merged.target_path, &row.target_path);
+            keep(&mut merged.status, &row.status);
+            keep(&mut merged.export_error, &row.export_error);
+        }
+        Some(merged)
+    }
+
     /// Whether the report says that Purview did not export the item.
     pub fn not_exported(&self) -> bool {
         self.status

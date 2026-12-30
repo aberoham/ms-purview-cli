@@ -663,7 +663,7 @@ async fn a_whole_export_package_is_refused_as_an_items_zip() {
 }
 
 #[tokio::test]
-async fn a_part_of_a_pst_export_is_refused_as_pst() {
+async fn a_pst_that_cannot_be_read_is_a_reason_that_names_no_file() {
     let dir = tempfile::tempdir().unwrap();
     // A `.pst` entry, after a directory entry or alone, in any case.
     for (n, entries) in [
@@ -678,17 +678,14 @@ async fn a_part_of_a_pst_export_is_refused_as_pst() {
     {
         let part = zip_at(&dir.path().join(format!("pst{n}.zip")), &entries);
         let run = run(dir.path(), &["--json", "export", "index", path(&part)]).await;
-        assert_eq!(run.code, 1, "{n}");
-        assert!(run.stderr.is_empty(), "{n}");
-        let error = &run.document.unwrap()["error"];
-        assert_eq!(error["code"], "PstPart", "{n}");
-        let message = error["message"].as_str().unwrap();
-        assert!(message.contains("belongs to a PST export"), "{n}");
-        assert!(!message.contains(path(&part)), "{n}");
-        let run = run_human(dir.path(), &part).await;
+        assert_eq!(run.code, 4, "{n}");
+        let reasons = &run.document.unwrap()["outcome"]["reasons"];
+        assert_eq!(reasons.as_array().unwrap().len(), 1, "{reasons}");
+        assert_eq!(reasons[0]["code"], "PstUnreadable", "{n}");
         assert!(
-            run.starts_with("Error: an items zip or report given belongs to a PST export"),
-            "{run}"
+            !run.stderr.to_lowercase().contains("mailbox"),
+            "{}",
+            run.stderr
         );
     }
 }
@@ -697,14 +694,20 @@ async fn a_part_of_a_pst_export_is_refused_as_pst() {
 async fn a_zip_with_msg_items_or_without_pst_files_is_not_refused_as_pst() {
     let dir = tempfile::tempdir().unwrap();
     // A `.msg` item beside a `.pst` file is listed, and so is a zip with
-    // neither, even when a file starts with the PST signature. The other file
-    // is not understood.
-    for (n, entries) in [
-        vec![
-            (entry(1), b"x".to_vec()),
-            ("Exchange/mailbox.pst".to_owned(), b"!BDN".to_vec()),
-        ],
-        vec![("Exchange/mailbox".to_owned(), b"!BDN".to_vec())],
+    // neither, even when a file starts with the PST signature: that file is
+    // not understood.
+    for (n, (entries, code)) in [
+        (
+            vec![
+                (entry(1), b"x".to_vec()),
+                ("Exchange/mailbox.pst".to_owned(), b"!BDN".to_vec()),
+            ],
+            "PstUnreadable",
+        ),
+        (
+            vec![("Exchange/mailbox".to_owned(), b"!BDN".to_vec())],
+            "ContentNotUnderstood",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -714,7 +717,7 @@ async fn a_zip_with_msg_items_or_without_pst_files_is_not_refused_as_pst() {
         assert_eq!(run.code, 4, "{n}: {}", run.stderr);
         let reasons = &run.document.unwrap()["outcome"]["reasons"];
         assert_eq!(reasons.as_array().unwrap().len(), 1, "{reasons}");
-        assert_eq!(reasons[0]["code"], "ContentNotUnderstood");
+        assert_eq!(reasons[0]["code"], code);
     }
 }
 
@@ -768,7 +771,8 @@ async fn the_items_part_of_a_pst_export_is_refused_by_its_manifest_or_report() {
     const OTHER_CASE: &str = "00000000-0000-4000-8000-000000000002";
     const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
     const PST_PART: &str = "PSTs.001.export_2026_07_01_0900Z.zip";
-    let refused = vec![(1, Value::from("PstPart"), true); 2];
+    // `export index` reads a PST export and lists what is in the part.
+    let refused = [(4, Value::Null, false), (1, Value::from("PstPart"), true)];
     let transcript = (
         "Exchange/alex@contoso.example/TeamsMessagesData/item.html".to_owned(),
         b"<html></html>".to_vec(),
@@ -854,11 +858,6 @@ async fn the_items_part_of_a_pst_export_is_refused_by_its_manifest_or_report() {
     // Given alone, it cannot be told from another part with no items.
     let out = run(alone.path(), &["--json", "export", "index", path(&part)]).await;
     assert_eq!(out.code, 4, "{}", out.stderr);
-}
-
-/// The stderr of `export index` on `part` without `--json`.
-async fn run_human(dir: &Path, part: &Path) -> String {
-    run(dir, &["export", "index", path(part)]).await.stderr
 }
 
 #[tokio::test]
@@ -1027,16 +1026,16 @@ async fn the_pst_refusal_names_every_msg_reader_and_export_create_format_msg() {
         &dir.path().join("PSTs.001.export.zip"),
         &[("Exchange/mailbox.001.pst".to_owned(), b"!BDN".to_vec())],
     );
-    for command in ["index", "read"] {
+    for command in ["read"] {
         let run = run(dir.path(), &["--json", "export", command, path(&part)]).await;
         assert_eq!(run.code, 1, "{command}");
         let error = &run.document.unwrap()["error"];
         assert_eq!(error["code"], "PstPart", "{command}");
         assert_eq!(
             error["message"],
-            "an items zip or report given belongs to a PST export: export index, export read, \
-             export attachment and export document read exports of .msg items only. Make one \
-             with purview export create --format msg, the default",
+            "an items zip or report given belongs to a PST export: export index lists its \
+             items, and export read, export attachment and export document read exports of .msg \
+             items only. Make one with purview export create --format msg, the default",
             "{command}"
         );
     }
@@ -1083,7 +1082,8 @@ async fn an_untrusted_entry_still_refuses_the_items_part_of_a_pst_export() {
     const CASE: &str = "00000000-0000-4000-8000-000000000001";
     const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
     const PST_PART: &str = "PSTs.001.export_2026_07_01_0900Z.zip";
-    let refused = vec![(1, Value::from("PstPart"), true); 2];
+    // `export index` reads a PST export and lists what is in the part.
+    let refused = [(4, Value::Null, false), (1, Value::from("PstPart"), true)];
     let transcript = (
         "Exchange/alex@contoso.example/TeamsMessagesData/item.html".to_owned(),
         b"<html></html>".to_vec(),

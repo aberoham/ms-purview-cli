@@ -42,7 +42,7 @@ use crate::export::index::{
     unreadable_zip, Parts, CLASS_UNKNOWN, NO_REPORT,
 };
 use crate::export::join::{
-    is_folder_entry, kind, normalise_target_path, Join, Left, NOT_EXPORTED, NOT_UNDERSTOOD,
+    is_folder_entry, kind, normalise_target_path, Join, Left, Verdict, NOT_EXPORTED, NOT_UNDERSTOOD,
 };
 use crate::msg::body::Body;
 use crate::msg::{parse_msg_with, Mailbox, MsgItem, ParseOptions};
@@ -708,7 +708,7 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
         None => None,
         Some(path) => {
             let limits = ReportLimits::from_config(&BTreeMap::new())?;
-            Some(read_report(path, limits, &mut warnings)?)
+            Some(read_report(path, limits, false, &mut warnings)?)
         }
     };
     Ok(Inputs {
@@ -884,26 +884,29 @@ fn read_zips(
             // it is; of the others nothing was asked.
             let (entry, id) = selected(request, row);
             if selecting && entry.is_none() && id.is_none() {
-                walked.unselected += 1;
-                return false;
+                return Verdict::Unselected;
             }
             let class = row.item.class.as_deref();
             let copilot = !request.filters.include_copilot && class.is_some_and(is_copilot_class);
             let filtered = !request.filters.is_empty() && !request.filters.may_match(row);
-            if copilot {
-                walked.copilot += 1;
-            } else if filtered {
-                walked.filtered += 1;
-            }
             // Left out, or given a record of its own, it is answered for; an
             // item that is missing is asked for and not found.
             if copilot || filtered || row.not_exported() {
                 entries_seen.extend(entry);
                 ids_seen.extend(id);
             }
-            !copilot && !filtered
+            match (copilot, filtered) {
+                (true, _) => Verdict::Copilot,
+                (_, true) => Verdict::Filtered,
+                _ => Verdict::Wanted,
+            }
         })
     });
+    if let Some(left) = &left {
+        walked.copilot += left.copilot;
+        walked.filtered += left.filtered;
+        walked.unselected += left.unselected;
+    }
     for (at, row) in left.iter().flat_map(|left| &left.not_exported).enumerate() {
         if permits.recv().is_err() || stopped.load(Ordering::Relaxed) {
             return;

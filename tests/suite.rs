@@ -30,6 +30,7 @@ mod kql;
 mod matches;
 mod msgs;
 mod profiles;
+mod pst_exports;
 mod psts;
 mod reads;
 mod records;

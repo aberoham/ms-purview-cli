@@ -2497,9 +2497,12 @@ List every item, an entry ending in
 .Pa .msg ,
 and every document, any file below
 .Pa SharePoint/ ,
-whatever its name or kind, in one or more item
-export items zips from their central directories
-alone, without decompressing any entry, writing JSON Lines (JSONL) to standard
+whatever its name or kind, and every item of a Personal Storage Table (PST)
+file, in one or more of an export's
+.Pa Items.*.zip
+and
+.Pa PSTs.*.zip
+parts, reading no message, and writing JSON Lines (JSONL) to standard
 output and a summary to standard error.
 Each record has
 .Li kind :
@@ -2525,30 +2528,47 @@ whole export package, but a document's own entry, such as a user's
 or
 .Pa .csv ,
 is not judged.
-A part of a Personal Storage Table (PST) export, a zip with no
-.Pa .msg
-entry and an entry, other than a document's, whose name ends in
-.Pa .pst ,
-is refused with
-.Li PstPart
-before anything is written.
-So is a zip with no
-.Pa .msg
-entry whose adjacent
-.Pa manifest.json
-lists a
-.Pa PSTs.*.zip
-part of the same case and operation, and a report with rows in such a part:
-the other parts of a PST export hold no
-.Pa .msg
-items.
+An entry, other than a document's, whose name ends in
+.Pa .pst
+is opened in place, and each of its items has a record:
+.Li entry
+is the
+.Pa .pst
+file,
+.Li item
+the item in it, 8 hexadecimal digits,
+.Li folder
+its folder path, and
+.Li itemClass , itemSize
+and
+.Li itemDelivered
+what the folder's table says of it.
+All are
+.Li null
+in every other record.
+A
+.Pa .pst
+file that is compressed in the zip, damaged or of an older kind is not read,
+and the others are.
 Part names come from an adjacent
 .Pa manifest.json
 when present and matching file size, otherwise the file name.
 With
 .Fl -report ,
 joins each entry to its report row by
-.Li Target path .
+.Li Target path ,
+and each item of a
+.Pa .pst
+file by its Internet message ID, among the rows of that file.
+.Li keyCopies
+is the number of items in the file with that ID.
+When it is more than 1,
+.Li immutableId
+and
+.Li locationId
+are
+.Li null ,
+because the report does not say which copy is which.
 Each row whose item the report says Purview did not export gets a record after
 the rest, with
 .Li kind notExported ,
@@ -2560,7 +2580,9 @@ and
 and the reason in
 .Li exportError .
 Exits 4 if any entry is not understood, any item was not exported, any entry
-or row is unjoined, or a part is missing.
+or row is unjoined, a part is missing, or a
+.Pa .pst
+file cannot be read in full.
 Accepts:
 .Bl -tag -width Ds -compact
 .It Fl -report Ar REPORT
@@ -2581,7 +2603,9 @@ With
 .Fl -json ,
 allow buffering more than 10,000 records into one JSON document in memory.
 The limit is checked against every candidate item entry of the zips, before
-Copilot conversations are left out.
+Copilot conversations are left out, and against the items of
+.Pa .pst
+files as they are listed.
 .It Fl -include-copilot
 Include Microsoft 365 Copilot conversations
 .Pq Item class Li IPM.SkypeTeams.Message.Copilot.* , No known from Fl -report ,
@@ -5108,6 +5132,18 @@ unjoined rows
 .Pq Li RowsUnjoined ,
 or missing parts
 .Pq Li PartMissing ;
+of
+.Pa .pst
+files, a file or folder that could not be read, or an item the file hides
+.Pq Li PstUnreadable ,
+and with
+.Fl -report ,
+items whose Internet message ID has report rows that differ
+.Pq Li JoinAmbiguous ,
+is missing or cannot be read
+.Pq Li JoinKeyMissing ,
+or takes too many bytes to read
+.Pq Li ItemsTooLarge ;
 with or without it, a record holding a secret that could not be removed
 .Pq Li RedactionFailed .
 .It
@@ -5642,7 +5678,6 @@ A zip or folder lacks the CSV files expected by the
 .Cm parse
 subcommand; pass the report archive of the matching operation kind.
 .It Li PstPart
-.Cm export index ,
 .Cm export read ,
 .Cm export attachment
 or

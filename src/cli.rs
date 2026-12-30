@@ -2635,7 +2635,7 @@ ratio to the estimate's size. The report part's Locations file gives \
 collection: complete when every location was searched, incomplete when one \
 failed, and unchecked when the report was not read. Item content is never \
 printed. --format pst asks for mail as .pst files in PSTs.* parts instead, \
-which export index, export read and export attachment do not read; until a \
+which export index lists and export read and export attachment do not read; until a \
 PST export made by this tool has been observed, only its report part is \
 downloaded, the command exits 4 with ItemsNotDownloaded when there are other \
 parts, and --max-items and --max-size are refused with it. \
@@ -2721,33 +2721,41 @@ Examples:
     #[command(
         about = "List the items in an export's items zips and join them to its report, as JSON Lines",
         long_about = "\
-List each item in one or more Items.*.zip parts that 'purview download' or \
-'export create' wrote, from the zip's directory alone, with no sign-in and \
-no message read: its entry name (Exchange/Items/<32 hex digits>.msg, or its \
+List each item in one or more Items.*.zip and PSTs.*.zip parts that \
+'purview download' or 'export create' wrote, with no sign-in and no message \
+read: its entry name (Exchange/Items/<32 hex digits>.msg, or its \
 folder path and a readable name), its \
 part, its kind (message, document, or notUnderstood for what nothing here reads), and its compressed and uncompressed \
 size. Documents from OneDrive and \
 SharePoint (any file below SharePoint/) are listed too, \
 and their records add document: the file name, extension, original path, \
 link, authors, created and modified times and SHA-256 that the report row \
-gives. Empty folders are counted and not listed. A part's name is the name the \
+gives. Empty folders are counted and not listed. Each item of a .pst file \
+is listed from its folders: entry is the .pst file, item the item's place in \
+it (8 hex digits), folder its folder path, and itemClass, itemSize and \
+itemDelivered what the folder says of it; these are null for every other \
+record. A part's name is the name the \
 service gave the file, from the manifest.json beside it, else its file \
 name.
 
 With --report, the export's Reports-…zip part, or an Items_N_*.csv file \
 from it, each entry is joined to its report row through the row's Target \
-path, and the record gains the row's key, keyKind, class, date, sender, \
+path, an item of a .pst file by its Internet message ID among the rows of \
+that file, and the record gains the row's key, keyKind, class, date, sender, \
 senderDomain, recipientCount, title, conversationType, workload, \
 hasAttachment, immutableId, internetMessageId, locationId, exportStatus \
 (the row's Status) and exportError (its Error detail); joined is true or \
 false. Each item that the report says Purview did not export gets a record \
-after the rest, with kind notExported and no entry. Without --report, joined is \
-null and those fields are null.
+after the rest, with kind notExported and no entry. keyCopies says how many \
+items of the .pst file have the ID; when more than one does, immutableId and \
+locationId are null, since which copy each is cannot be told. Without \
+--report, joined is null and those fields are null.
 
 Writes one JSON record per entry (JSON Lines), or one document with --json, \
 and a summary to stderr. Exits 4 when an entry is not understood and, with \
 --report, when an item was not exported, an entry has no row, a row has no \
-entry, or a row names a part that was not given.",
+entry, or a row names a part that was not given; and when a .pst file or a \
+folder in it cannot be read.",
         after_help = "\
 Examples:
   purview export index <items.zip> > index.jsonl

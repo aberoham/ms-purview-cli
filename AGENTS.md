@@ -702,10 +702,17 @@ run with `python3`.
   its central directory, no entry decompressed, each part named by the
   server name `manifest.json` gives it, and the report (a zip, or one
   items CSV through `items::read_csv`) read whole through `items::read`
-  before any record is written; exit 4 when an entry is not understood, a
+  before any record is written; a `.pst` file (`join::is_pst_file`, any
+  outside `SharePoint/`) is listed through `src/export/pst.rs`: `with_pst`
+  opens it in place and gives a `Scan`, the reader's `Listing` with each
+  item's Internet message ID when there is a report, `Scan::joined` an
+  item's rows (one message's rows, agreed by `ItemRow::merged`) and
+  `Scan::left` the rows no item joins, which `Join::put_back` counts;
+  what could not be read is a `Faults`, whose reason is `PstUnreadable`;
+  exit 4 when an entry is not understood, a
   row's item was not exported, an entry or row is unjoined or a part is
   missing. `Join::left` gives each row that no entry took one state
-  (`Left`), of the rows its `wanted` test lets through; `export read` uses
+  (`Left`), by the `Verdict` the command gives of it; `export read` uses
   it with the filters (`Filters::may_match`) and the selection.
   `src/export/join.rs`'s `is_document_entry` is the one test of a
   document entry (any file below `SharePoint/`), and `is_item_entry` of an

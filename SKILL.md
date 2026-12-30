@@ -802,7 +802,8 @@ stderr ends with one line per reason, `incomplete: <code>: <message>`:
 - `ItemsUnjoined`: items read had no report row;
 - `ContentNotUnderstood`: entries that nothing here reads, such as HTML
   fragments; their records have `kind: "notUnderstood"`. It also counts
-  Teams transcripts with something outside their messages;
+  Teams transcripts with something outside their messages, or a message or
+  card that could not be read in full;
 - `ItemsNotExported`: items that Purview's report says it did not export;
   their records have `kind: "notExported"`, no `entry`, and the reason in
   `exportError`;

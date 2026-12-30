@@ -1732,8 +1732,8 @@ Settled in PR 4.2:
   `date`, `sender`, `senderDomain`, `recipientCount`, `title`, `conversationType`,
   `workload`, `hasAttachment`, `immutableId`, `internetMessageId` (as `parse items` gives
   them), `locationId` and `exportStatus` (the row's `Status`). Without a row they are
-  `null`, so every record has the same keys. No entry is decompressed; the sizes are kept
-  when the zip is opened.
+  `null`, so every record has the same keys. No entry but an HTML file is decompressed;
+  the sizes are kept when the zip is opened.
 - An item entry is a `.msg`, in any case, outside `SharePoint/`: `Exchange/Items/` and 32
   hexadecimal digits, or, with friendly names, its folder path and a name made from its
   subject (both Observed). Any other entry is listed with `kind` `notUnderstood` and makes the
@@ -4615,7 +4615,7 @@ gets one category, the first of these that fits:
    lists only attached messages `unchecked`. A match in an address field alone does not
    show what such an attachment says. An attached message read whole, with no file attached
    to it, does not make a record `unchecked`.
-6. `addressOnly`: a term is in `from`, `to`, `cc` or `bcc` alone.
+6. `addressOnly`: a term is in `from`, `to`, `cc`, `bcc` or a transcript's `reactions` alone.
 7. `quotedOnly`: a term was found only in text `body` leaves out, the item's or an attached
    message's, which is the quoted history `--cut-quoted` removed or the link targets of a body it cut. Without the cut it
    does not occur. It outranks a weak term in an address field.

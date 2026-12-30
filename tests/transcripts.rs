@@ -287,6 +287,30 @@ async fn what_is_not_understood_makes_the_run_exit_4() {
             "ContentNotUnderstood",
         ),
         (
+            page(&(known.clone() + "<textarea>Aside</textarea>")),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
+        // A card in the header, and recipients given twice.
+        (
+            page(&known.replace("</h1>", &(card(&shown) + "</h1>"))),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
+        (
+            page(&message(
+                "Alex",
+                "8:07 AM",
+                "Hello",
+                &(metadata(3) + &metadata(3).replace("<script", "<script id=x")),
+            )),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
+        (
             page(&(known.clone() + &card(&shown))),
             "transcript",
             0,
@@ -372,7 +396,8 @@ async fn nothing_beside_a_known_part_is_lost() {
 async fn hostile_transcripts_end() {
     let harness = Harness::new().await;
     let known = message(ALEX, "8:07 AM", "Known", "");
-    let pages: Vec<String> = [
+    let mut pages: Vec<String> = [
+        "<textarea>",
         "<div class=\"message\">",
         "<span>",
         "</div>",
@@ -390,6 +415,10 @@ async fn hostile_transcripts_end() {
         [page(&(known.clone() + &many)), page(&inside)]
     })
     .collect();
+    // One long key of many values.
+    let key = "a".repeat(1_000_000);
+    let large = json!({ key: vec![0; 1_000_000] });
+    pages.push(page(&message(ALEX, "8:07 AM", &card(&large), "")));
     let zip = part(&harness, &pages);
     let start = std::time::Instant::now();
     let run = harness.run(&["export", "read", &zip]).await;

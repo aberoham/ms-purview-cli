@@ -111,21 +111,22 @@ pub fn parse(bytes: &[u8]) -> Option<Transcript> {
         stray: page.cut_short,
         ..Transcript::default()
     };
-    let mut at = 0;
-    let mut text = 0;
+    let (mut at, mut text, mut title) = (0, 0, false);
     while let Some(tag) = page.tags.get(at) {
         read.stray |= page.shows(text..tag.start);
         text = tag.end;
-        let inside = tag.close.filter(|_| {
-            let head = ["head", "title"].contains(&&*tag.name);
-            head || page.has_class(at, "message")
-        });
+        let inside = tag.close.filter(|_| page.has_class(at, "message"));
         if page.has_class(at, "message") {
             let message = tag.close.and_then(|close| page.message(at, close));
             read.stray |= message.as_ref().is_some_and(|(_, whole)| !whole);
             read.messages.push(message.map(|(message, _)| message));
         }
         read.stray |= ["img", "swift"].contains(&&*tag.name);
+        // Its text is in the tag. The page's own title is not a message's.
+        if tag.starts && HIDING.contains(&&*tag.name) {
+            read.stray |= title || tag.name != "title";
+            title = true;
+        }
         if let Some(close) = inside {
             at = close;
             text = page.tags[close].end;
@@ -135,6 +136,10 @@ pub fn parse(bytes: &[u8]) -> Option<Transcript> {
     read.stray |= page.shows(text..html.len());
     read.messages.iter().any(Option::is_some).then_some(read)
 }
+
+/// The elements that hold text and no tags, whatever is in them, so that a
+/// sender's `</div>` in one ends nothing.
+const HIDING: [&str; 6] = ["iframe", "noembed", "noframes", "textarea", "title", "xmp"];
 
 /// A tag of the page.
 struct Tag {
@@ -147,8 +152,8 @@ struct Tag {
     close: Option<usize>,
 }
 
-/// The page's tags. Comments and what scripts and styles hold are tags of
-/// their own, with no text.
+/// The page's tags. A comment is one, and so is an element that holds no
+/// tags (a script, a style or one of `HIDING`), up to its end tag.
 struct Page<'a> {
     html: &'a str,
     tags: Vec<Tag>,
@@ -194,7 +199,7 @@ impl<'a> Page<'a> {
             let stop = name.find(|c: char| c.is_whitespace() || c == '/' || c == '>');
             let name = name[..stop.unwrap_or(name.len())].to_ascii_lowercase();
             let index = page.tags.len();
-            if starts && ["script", "style"].contains(&&*name) {
+            if starts && (["script", "style"].contains(&&*name) || HIDING.contains(&&*name)) {
                 // Its content goes with it, up to its end tag.
                 end = raw_end(html, end, &name);
             } else if starts {
@@ -221,10 +226,12 @@ impl<'a> Page<'a> {
 
     fn has_class(&self, tag: usize, class: &str) -> bool {
         let tag = &self.tags[tag];
-        if !tag.starts || tag.name == "script" || tag.name == "style" {
+        if !tag.starts {
             return false;
         }
         let source = &self.html[tag.start..tag.end];
+        // A tag that holds its element's text ends before it.
+        let source = tag_end(source.as_bytes()).map_or(source, |end| &source[..end]);
         attribute(source, "class")
             .is_some_and(|classes| classes.split_whitespace().any(|given| given == class))
     }
@@ -268,11 +275,12 @@ impl<'a> Page<'a> {
     }
 
     /// The message in the container that starts and ends at these tags, and
-    /// whether all its cards could be read.
+    /// whether all of it could be read.
     fn message(&self, container: usize, end: usize) -> Option<(Message, bool)> {
         let mut message = Message::default();
         let mut has_header = false;
         let mut preview = Vec::new();
+        let mut previews = 0;
         // The spans just before, which name a file when its link follows.
         let mut spans: Vec<(Range<usize>, String)> = Vec::new();
         // What is not the message's own text.
@@ -282,6 +290,9 @@ impl<'a> Page<'a> {
         for tag in &self.tags[container + 1..end] {
             let source = &self.html[tag.start..tag.end];
             message.chat.pictures |= tag.starts && tag.name == "img";
+            // One whose text a reader of the page does not see.
+            let unseen = tag.starts && HIDING.contains(&&*tag.name);
+            whole_cards &= !unseen || ["textarea", "title"].contains(&&*tag.name);
             if tag.starts && tag.name == "swift" {
                 let text = attribute(source, "b64").and_then(card);
                 whole_cards &= text.is_some();
@@ -298,7 +309,9 @@ impl<'a> Page<'a> {
             let whole = tag.start..self.tags[within.1].end;
             let is_span = tag.name == "span" && close.is_some();
             if tag.name == "script" {
-                preview.extend(recipients_preview(&self.html[whole.clone()]));
+                let source = &self.html[whole.clone()];
+                previews += source.matches(PREVIEW).count();
+                preview.extend(recipients_preview(source));
                 known.push(whole.clone());
             } else if self.has_class(at, "message__header") && !has_header {
                 has_header = true;
@@ -362,8 +375,10 @@ impl<'a> Page<'a> {
         changed.sort_by_key(|(range, _)| range.start);
         let mut from = self.tags[container].end;
         for (range, instead) in changed {
-            // A card in what is left out goes with it.
-            if range.start >= from {
+            if range.start < from {
+                // A card in what is left out is lost with it.
+                whole_cards = false;
+            } else {
                 message.html.push_str(&self.html[from..range.start]);
                 message.html.push_str(&instead);
                 from = range.end;
@@ -373,7 +388,10 @@ impl<'a> Page<'a> {
             .html
             .push_str(&self.html[from..self.tags[end].start]);
         message.item.sent = date(&message.chat.date_text);
-        // Twice, one of them can be the sender's own text.
+        // Twice, one of them can be text that someone wrote, such as a topic,
+        // so that neither is believed, and the file says so when it matters.
+        whole_cards &=
+            previews == 0 || previews == 1 && preview.len() == 1 || !message.item.to.is_empty();
         if let [(to, count)] = &mut preview[..] {
             message.chat.to_count = *count;
             if message.item.to.is_empty() {
@@ -424,29 +442,43 @@ fn card(encoded: &str) -> Option<(String, bool)> {
         "weight",
         "width",
     ];
+    const PICTURES: [&str; 5] = [
+        "activityImage",
+        "backgroundImage",
+        "heroImage",
+        "image",
+        "images",
+    ];
+    let is_address = |text: &str| {
+        let web = text.starts_with("https://") || text.starts_with("http://");
+        web && !text.contains(char::is_whitespace)
+    };
     let encoded: String = encoded.split_whitespace().collect();
     let bytes = STANDARD.decode(encoded).ok()?;
     let card: Value = serde_json::from_slice(&bytes).ok()?;
     let mut html = String::new();
     let (mut found, mut pictures) = (false, false);
-    let mut left = vec![(String::new(), &card)];
+    let mut left = vec![("", &card)];
     while let Some((key, value)) = left.pop() {
+        pictures |= PICTURES.contains(&key) && !value.is_null();
         match value {
             Value::String(kind) if key == "type" => pictures |= kind == "Image",
-            Value::String(text) if text.starts_with("https://") || text.starts_with("http://") => {
+            Value::String(_) if FORM.contains(&key) => {}
+            Value::String(text) if is_address(text) => {
                 let url = escaped(text);
                 html.push_str(&format!("<a href=\"{url}\"></a>"));
             }
-            Value::String(text) if !FORM.contains(&&*key) && !text.trim().is_empty() => {
+            Value::String(text) if !text.trim().is_empty() => {
                 found = true;
                 let text = escaped(text).replace('\n', "<br>");
                 html.push_str(&format!("<p>{text}</p>"));
             }
             Value::Array(values) => {
-                left.extend(values.iter().rev().map(|value| (key.clone(), value)));
+                left.extend(values.iter().rev().map(|value| (key, value)));
             }
             Value::Object(fields) => {
-                left.extend(fields.iter().rev().map(|(key, value)| (key.clone(), value)));
+                let fields = fields.iter().rev();
+                left.extend(fields.map(|(key, value)| (key.as_str(), value)));
             }
             _ => {}
         }
@@ -491,6 +523,9 @@ fn raw_end(html: &str, from: usize, name: &str) -> usize {
         if tail
             .get(..name.len())
             .is_some_and(|given| given.eq_ignore_ascii_case(name.as_bytes()))
+            && tail
+                .get(name.len())
+                .is_none_or(|next| next.is_ascii_whitespace() || b"/>".contains(next))
         {
             let end = html[found..].find('>');
             return end.map_or(html.len(), |end| found + end + 1);
@@ -558,13 +593,16 @@ fn date(text: &str) -> Option<DateTime<Utc>> {
         .map(|time| time.and_utc())
 }
 
+const PREVIEW: &str = "\"RecipientsPreview\"";
+
 /// The recipients in a message's metadata, a script of nearly-JSON that
 /// Purview writes with its quotes decoded (Observed), so that only this key
 /// is read of it; and how many it says there are.
 fn recipients_preview(script: &str) -> Vec<(Vec<Mailbox>, Option<u64>)> {
-    const KEY: &str = "\"RecipientsPreview\"";
     let parse = |(at, _): (usize, &str)| {
-        let value = script[at + KEY.len()..].trim_start().strip_prefix(':')?;
+        let value = script[at + PREVIEW.len()..]
+            .trim_start()
+            .strip_prefix(':')?;
         let mut values = serde_json::Deserializer::from_str(value).into_iter();
         let text: String = values.next()?.ok()?;
         let preview: Value = serde_json::from_str(&text).ok()?;
@@ -579,7 +617,7 @@ fn recipients_preview(script: &str) -> Vec<(Vec<Mailbox>, Option<u64>)> {
         });
         Some((recipients.collect(), preview["RecipientsCount"].as_u64()))
     };
-    let mut found = script.match_indices(KEY);
+    let mut found = script.match_indices(PREVIEW);
     match (found.next(), found.next()) {
         (Some(one), None) => parse(one).into_iter().collect(),
         _ => Vec::new(),

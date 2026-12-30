@@ -1157,7 +1157,8 @@ impl<'a> Walk<'a> {
             }
         }
         let Source { entry, row, .. } = &source;
-        if !self.wants(entry, None, row.all(), &[]) {
+        // The row says nothing of the messages of a file that was not read.
+        if unread.is_none() && !self.wants(entry, None, row.all(), &[]) {
             return Ok(());
         }
         let not_understood = kind(entry) == NOT_UNDERSTOOD;
@@ -1207,7 +1208,12 @@ impl<'a> Walk<'a> {
         }
         let max = request.max_entry_bytes.min(transcript::MAX_BYTES);
         let read = match read_entry_bytes(zip, at, max) {
-            Ok(bytes) => catch_unwind(|| transcript::parse(&bytes)).unwrap_or_default(),
+            Ok(bytes) => catch_unwind(|| transcript::parse(&bytes))
+                .map_err(|_| ("entryUnreadable", "the file could not be read".to_owned())),
+            Err(error) => Err(error),
+        };
+        let read = match read {
+            Ok(read) => read,
             Err(error) => return Ok(Err((source, Some(error)))),
         };
         let Some(read) = read else {
@@ -2024,8 +2030,17 @@ pub(crate) fn read_entry_bytes(
         return Err(("entryTooLarge", detail));
     }
     let bytes = zip.read_entry(index, |reader| {
+        use std::io::Read as _;
         let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).map_err(read_error)?;
+        let limit = max_entry_bytes.saturating_add(1);
+        reader
+            .take(limit)
+            .read_to_end(&mut bytes)
+            .map_err(read_error)?;
+        if bytes.len() as u64 > max_entry_bytes {
+            let detail = format!("an entry holds more than {max_entry_bytes} bytes");
+            return Err(PurviewError::HostileZip(detail));
+        }
         Ok(bytes)
     });
     bytes.map_err(|error| {

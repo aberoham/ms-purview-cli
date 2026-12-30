@@ -2763,6 +2763,7 @@ entry, or item of a
 .Pa .pst
 file, to read
 .Pq a larger one gets Li entryTooLarge .
+An HTML file of Teams messages is read to 8 MiB at most.
 Default:
 .Li 64MiB .
 .It Fl -max-body-chars Ar N
@@ -2907,7 +2908,8 @@ with the terms found in
 .Li notMatched ;
 or
 .Li unchecked
-when no text was read, the item has attached files, which are not read, or
+when no text was read, the item has attached files, or the Teams message has a
+file link or a picture, which are not read, or it has
 attached messages that could not be read, or the
 query could match an item holding none of its terms.
 No record is left out because of its mark, and the summary counts the marks.
@@ -2970,7 +2972,7 @@ is
 .Li True .
 .It
 .Li addressOnly :
-a term is in from, to, cc or bcc alone.
+a term is in from, to, cc, bcc or reactions alone.
 .It
 .Li quotedOnly :
 a term was found only in the quoted history

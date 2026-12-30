@@ -1009,6 +1009,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `MemoryStore` tests use.
 - `src/error.rs` defines `PurviewError` and `metadata()`, which gives the
   JSON error code and HTTP status.
+- `src/panics.rs` is what a panic may print. `main` calls `install`,
+  whose hook prints nothing for a panic inside `panics::caught` and, for
+  any other, one fixed line with the source location, never the panic's
+  message, which can quote text being read. Catch a panic only with
+  `panics::caught`; a test refuses any other catch in `src/`.
 - `src/output.rs` implements tables, `--plain` tab-separated values, the
   JSON envelopes and terminal sanitisation.
 - `src/config.rs` reads and writes `config.json` atomically, refuses
@@ -1400,7 +1405,9 @@ check whether the other repository needs the same fix.
 - Every sink writes through the Redactor: stdout and stderr through `Env`,
   and later trace files and the download manifest. Never write to
   `std::io::stdout()` or `std::io::stderr()`, or use `println!` and
-  `eprintln!`, in command code. Pass `Env`'s writers instead.
+  `eprintln!`, in command code. Pass `Env`'s writers instead. The one
+  exception is the panic hook of `src/panics.rs`, which has no `Env` and
+  writes fixed text.
 - JSON is redacted as a value (`Redactor::redact_value`) before it is
   serialised, because escaping can hide a secret from byte-level matching.
   The serialised bytes are then checked; a match left outside string

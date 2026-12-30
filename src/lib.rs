@@ -18,6 +18,7 @@ pub mod msg;
 pub mod naming;
 pub mod origin;
 pub mod output;
+pub mod panics;
 pub mod poll;
 pub mod pst;
 pub mod redact;

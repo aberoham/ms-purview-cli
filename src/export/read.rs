@@ -26,7 +26,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -53,6 +53,7 @@ use crate::export::transcript::{self, Chat};
 use crate::msg::body::Body;
 use crate::msg::{parse_msg_with, Attached, Mailbox, MsgItem, ParseOptions};
 use crate::output::OutputOptions;
+use crate::panics::caught;
 use crate::pst::{AttachmentError, PstError, RawItem};
 use crate::redact::Redactor;
 use crate::report::items::{is_copilot_class, Filters, ItemRow};
@@ -1376,7 +1377,7 @@ impl<'a> Walk<'a> {
         }
         let max = request.max_entry_bytes.min(transcript::MAX_BYTES);
         let read = match read_entry_bytes(zip, at, max) {
-            Ok(bytes) => catch_unwind(|| transcript::parse(&bytes))
+            Ok(bytes) => caught(|| transcript::parse(&bytes))
                 .map_err(|_| ("entryUnreadable", "the file could not be read".to_owned())),
             Err(error) => Err(error),
         };
@@ -1530,7 +1531,7 @@ impl<'a> Walk<'a> {
                     row,
                 };
                 // As the workers do, so that a panic costs one item.
-                let read = catch_unwind(AssertUnwindSafe(|| {
+                let read = caught(AssertUnwindSafe(|| {
                     if let Some(hook) = &self.probe.reading_pst {
                         hook(self.index);
                     }
@@ -1540,7 +1541,7 @@ impl<'a> Walk<'a> {
                 let whole = (compare && matches!(read, Ok(Ok(_))))
                     .then(|| {
                         let whole = || pst.item(item.nid, &[], ParseOptions::DIGEST, max).ok();
-                        catch_unwind(AssertUnwindSafe(whole)).unwrap_or_default()
+                        caught(AssertUnwindSafe(whole)).unwrap_or_default()
                     })
                     .flatten();
                 self.was_read();
@@ -1692,7 +1693,7 @@ fn parse_jobs(
     for mut job in jobs.iter() {
         // Read apart from the record, which is then the one the second pass
         // makes.
-        let digest = catch_unwind(AssertUnwindSafe(|| match &mut job.content {
+        let digest = caught(AssertUnwindSafe(|| match &mut job.content {
             Content::Msg(bytes) if compare => {
                 let item = parse_msg_with(bytes, ParseOptions::DIGEST);
                 item.ok().and_then(|item| item.digest())
@@ -1704,7 +1705,7 @@ fn parse_jobs(
             _ => None,
         }));
         let digest = digest.unwrap_or_default();
-        let parsed = catch_unwind(AssertUnwindSafe(|| {
+        let parsed = caught(AssertUnwindSafe(|| {
             if let Some(hook) = &probe.parsing {
                 hook(job.index);
             }

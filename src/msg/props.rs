@@ -208,7 +208,7 @@ impl<'c, 'a> Props<'c, 'a> {
                 .map(|size| u64::from(u32::from_le_bytes(*size)));
             let held = self.container.stream_len(&self.storage, &name);
             held.zip(size)
-                .is_some_and(|(held, size)| held == size || held + mark == size)
+                .is_some_and(|(held, size)| held == size || held.checked_add(mark) == Some(size))
         };
         self.listed && !self.repeated && self.fixed.iter().all(listed)
     }

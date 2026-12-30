@@ -1349,6 +1349,57 @@ In field use, one review set was exported twice through Graph, once with
 - Not checked: the content part of the `msg` export, and whether copies of one message share
   an Immutable ID, since no id repeated.
 
+### Past exports made in the portal
+
+Several exports that people made in the Purview portal for data subject access requests were
+read with libpff and the Python standard library, outside this repository.
+Each point is Observed on them unless labelled otherwise; none was made by this tool.
+
+**Packaging**
+- A `PSTs.NNN.<export>.zip` part holds the `.pst` files, an `Items.1.NNN.<export>.zip` part
+  what is not in one. Every `.pst` entry is stored, not deflated, and the largest is several
+  gigabytes. An export of several mailboxes, split by location, has a `.pst` per mailbox, and
+  a large mailbox more than one.
+- Every `.pst` has `wVer` 23 and `bCryptMethod` 1: Unicode and permute (Docs, MS-PST).
+- libpff read every item with no error, and found none outside the folders.
+- Folders keep the mailbox's tree, up to seven deep, `Recoverable-Items` included, with a
+  hyphen for each space. No Teams message was in any `.pst`.
+
+**Joining a `.pst` to the report**
+- By part, `.pst` entry and Internet message ID, every item joined a row and every row an
+  item. The rest of `Target path` is the item's folder path, for all but a few in ten
+  thousand, then a segment made from the subject, equal to it for about nine in ten.
+- Fewer than one ID in a hundred repeated in one `.pst`. Each repeat had as many rows as
+  items. The rows of a repeat always differed in `Location ID`, `Immutable ID` and size,
+  some also in the received time or `Has attachment`; most had one `Target path`.
+- Every recipient row has `PidTagSmtpAddress`. A few items have no recipient table.
+- Under one attachment in a hundred is an attached message (`PidTagAttachMethod` 5).
+- Nearly every item has an HTML body; one had plain text and compressed RTF alone.
+
+**The `Items.` part**
+- With friendly names, entries keep their folder path and a name made from the subject, title
+  or file name, with no 32-digit name. Documents lie below `SharePoint`, and can be `.zip`,
+  `.csv` or `.msg` files of a person's own.
+- Teams content lies below `Exchange/<mailbox>/TeamsMessagesData`, and some in
+  `Recoverable-Items/SubstrateHolds`: HTML files, pictures, and JSON with the class
+  `IPM.File.TeamsConversation`.
+- Fewer than half the HTML files of one export are transcripts; the others are fragments
+  with no message header. A transcript holds from one to about a dozen messages, each a
+  `div` of class `message` with the author as `Name <address>`, a date, a time, recipients,
+  paragraphs, reactions and file links.
+- A transcript's date is `M/D/YYYY` and its time `h:mm AM`. The first message's agree with
+  the row's `Date`, which is UTC, to the minute.
+- A transcript's row has the class `IPM.SkypeTeams.Message`, an `Immutable ID` and usually a
+  `Conversation name`, and seldom an Internet message ID.
+
+**The report**
+- `Status` is `Successful`, `Skipped` or `Retrieval error`. `Error detail` gives the reason,
+  such as `Failed to download item`, that the item no longer exists, that it is a folder,
+  `Internal error` or `File size is too large`. Such rows have no `Target path`.
+- The Settings files show the options people chose: PST, HTML transcripts, cloud attachments,
+  splitting by location, folder paths, condensed paths and friendly names, with decryption
+  off.
+
 ### PR 10.1: review-set reads
 
 In field use, before release:

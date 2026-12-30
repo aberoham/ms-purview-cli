@@ -648,6 +648,9 @@ const MAX_BLANK: usize = 100;
 /// in a row: lines of a non-breaking space, and what a link can go to.
 const MAX_FAINT: usize = 1_000;
 
+/// A character that the converter leaves out, but not what holds it.
+const UNSEEN: &str = "\u{200b}";
+
 /// What a page has had since the last text that shows.
 #[derive(Default)]
 struct Since {
@@ -822,9 +825,8 @@ fn bound_blank_lines(page: &RcDom) {
             // Line breaks are bounded as such.
             if since.targets > MAX_FAINT && &*name.local != "br" {
                 attrs.borrow_mut().retain(|attr| !target(attr));
-                // The converter leaves out this character, but not what holds it.
                 if node.children.borrow().is_empty() {
-                    node.children.replace(vec![text_node(page, "\u{200b}")]);
+                    node.children.replace(vec![text_node(page, UNSEEN)]);
                 }
             }
             let html = name.ns == ns!(html);
@@ -855,11 +857,18 @@ fn bound_blank_lines(page: &RcDom) {
                     let list = parent.as_ref().map(|(parent, _)| element_name(parent));
                     item = matches!(list, Some("ol" | "ul")).then_some(lines.len());
                     lines.extend(item.map(|_| false));
+                    as_written &= item.is_none();
                 }
                 plain if html && PLAIN.contains(&plain) => {}
                 other => {
                     item = None;
-                    as_written |= other == "pre";
+                    as_written = match other {
+                        "pre" => true,
+                        // Laid out apart, where line breaks are as elsewhere.
+                        "blockquote" | "dd" | "td" | "th" => false,
+                        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => false,
+                        _ => as_written,
+                    };
                 }
             }
         }
@@ -884,8 +893,8 @@ fn bound_blank_lines(page: &RcDom) {
 fn bound_layout(page: &RcDom, flat: bool) {
     const MAX_QUOTES: usize = 64;
     const MAX_STYLES: usize = 8;
-    const STYLES: [&str; 10] = [
-        "a", "b", "code", "del", "em", "i", "ins", "s", "strike", "strong",
+    const STYLES: [&str; 11] = [
+        "a", "b", "code", "del", "em", "i", "ins", "s", "strike", "strong", "sup",
     ];
     const LISTS: [&str; 3] = ["ol", "ul", "dl"];
     const ITEMS: [&str; 3] = ["li", "dt", "dd"];
@@ -912,7 +921,13 @@ fn bound_layout(page: &RcDom, flat: bool) {
             let lists = LISTS.contains(&name);
             let deeper = name == "table";
             let styles = styles + usize::from(STYLES.contains(&name));
-            let unstyled = styles > MAX_STYLES && STYLES.contains(&name);
+            // Raised text is marked as such.
+            let most = if name == "sup" {
+                MAX_QUOTES
+            } else {
+                MAX_STYLES
+            };
+            let unstyled = styles > most && STYLES.contains(&name);
             let marks = item || lists || OTHERS.contains(&name);
             let in_wide = match name {
                 "table" => flat || in_wide || depth >= MAX_QUOTES || wide.contains(&address(child)),
@@ -924,7 +939,9 @@ fn bound_layout(page: &RcDom, flat: bool) {
             if plain {
                 *child = block(page, local_name!("div"), child.children.take());
             } else if unstyled {
-                *child = block(page, local_name!("span"), child.children.take());
+                let mut inside = child.children.take();
+                inside.push(text_node(page, UNSEEN));
+                *child = block(page, local_name!("span"), inside);
             }
             nodes.push((
                 child.clone(),
@@ -1070,6 +1087,12 @@ mod tests {
         }
         let bold = format!("{}One<br>two", "<b><i>".repeat(100));
         assert_eq!(html_to_text(&bold).unwrap(), "One\ntwo");
+        for style in ["<a name=x></a>", "<b></b>", "<i><span id=x></span></i>"] {
+            let html = format!("{}One<div>{style}</div>two", "<b><i>".repeat(5));
+            assert!(html_to_text(&html).unwrap().starts_with("One\n"), "{style}");
+        }
+        let raised = format!("{}x<sup>2</sup>", "<b><i>".repeat(10));
+        assert_eq!(html_to_text(&raised).unwrap(), "x²");
         // What a link can go to keeps what holds it.
         let quote = "x<blockquote><a name=x></a></blockquote>y";
         assert_eq!(html_to_text(quote).unwrap().lines().count(), 4);
@@ -1094,6 +1117,14 @@ mod tests {
         // Line breaks that are laid out as one space are not lines.
         let html = format!("Thanks{}<br>From: Alex", "\n".repeat(1_000));
         assert_eq!(html_to_text(&html).unwrap(), "Thanks\nFrom: Alex");
+        for (start, text) in [
+            ("<blockquote>", "> Thanks\n> From: Alex"),
+            ("<ul><li>", "* Thanks\n  From: Alex"),
+            ("<table><tr><td>", "Thanks\nFrom: Alex"),
+        ] {
+            let html = format!("<pre>{start}{html}");
+            assert_eq!(html_to_text(&html).unwrap(), text);
+        }
         for name in [
             "b", "code", "del", "div", "em", "font", "ins", "s", "small", "u",
         ] {
@@ -1138,6 +1169,9 @@ mod tests {
             "<br><script>x",
             "<img src=x alt='&#10;'>",
             "<ol><li><br></li></ol>",
+            "<ol><li>\n</li></ol>",
+            "<blockquote>\n</blockquote>",
+            "<h1><pre>\n</pre></h1>",
             "<ol><li><a><br></a></li></ol><br>",
             "<br><svg><g/><title>x</title></svg>",
             "<br><a href=x><img src=x alt='&nbsp;'></a>",
@@ -1160,7 +1194,9 @@ mod tests {
         let image = [image, group("<img src=x alt='&nbsp;'>"), group("&nbsp;")];
         let signs = format!("<pre>{}", "£".repeat(2_000_000));
         let styled = |text: String| format!("{}<pre>{text}", "<ins><b><a href=x>".repeat(700));
+        let raised = "<sup>".repeat(2_000);
         let styles = [
+            format!("<pre>{raised}{}X", "\t\n".repeat(100_000)),
             styled("\t\n".repeat(100_000)),
             styled("x\n".repeat(100_000)),
             styled(format!("<img src=x alt='{}'>", "x\n".repeat(100_000))),

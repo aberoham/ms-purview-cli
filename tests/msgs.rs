@@ -234,6 +234,47 @@ fn bytes_that_are_not_a_container_are_cfb_invalid() {
     assert_eq!(error.code(), "cfbInvalid");
 }
 
+/// The offsets of a container's directory entries (MS-CFB), for a container
+/// small enough that the header lists every sector of its allocation table.
+fn directory_entries(bytes: &[u8]) -> Vec<usize> {
+    let long = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let size = 1 << bytes[30];
+    let (mut sector, mut entries) = (long(48), Vec::new());
+    while sector < 0xFFFF_FFFA {
+        let start = (sector + 1) * size;
+        entries.extend((start..start + size).step_by(128));
+        let table = long(76 + 4 * (sector / (size / 4)));
+        sector = long((table + 1) * size + 4 * (sector % (size / 4)));
+    }
+    entries.retain(|entry| bytes[entry + 66] != 0);
+    entries
+}
+
+#[test]
+fn a_broken_directory_link_is_an_error_and_not_a_message_with_parts_missing() {
+    let mut message = html_note();
+    message
+        .attachments
+        .push(attachment("plan.xlsx", &[7; 1234]));
+    let bytes = message.build();
+    assert!(parse_msg(&bytes).is_ok());
+    let mut broken = 0;
+    for entry in directory_entries(&bytes) {
+        // The left sibling, the right one and the child.
+        for link in [entry + 68, entry + 72, entry + 76] {
+            if bytes[link..link + 4] == [0xFF; 4] {
+                continue;
+            }
+            let mut bytes = bytes.clone();
+            bytes[link..link + 4].copy_from_slice(&0xFFFF_FFFE_u32.to_le_bytes());
+            let error = parse_msg(&bytes).unwrap_err();
+            assert_eq!(error.code(), "cfbInvalid");
+            broken += 1;
+        }
+    }
+    assert!(broken > 10, "{broken}");
+}
+
 /// Writes `zip` under the harness root and returns its path.
 fn write_zip(harness: &Harness, name: &str, zip: Vec<u8>) -> String {
     let path = harness.root.path().join(name);

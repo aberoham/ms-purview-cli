@@ -156,6 +156,9 @@ struct Reader<'a> {
     pending: Vec<u8>,
     /// The first half of a character given as two `\u`.
     high: Option<u16>,
+    /// The code page of the character set that the RTF names, `\ansi` when none.
+    charset: u32,
+    /// The code page of `\ansicpg`, which comes before that of the set.
     default_codepage: Option<u32>,
     default_font: i32,
     fonts: std::collections::HashMap<i32, Option<u32>>,
@@ -188,7 +191,8 @@ impl<'a> Reader<'a> {
             skip: 0,
             pending: Vec::new(),
             high: None,
-            default_codepage: Some(1252),
+            charset: 1252,
+            default_codepage: None,
             default_font: 0,
             fonts: std::collections::HashMap::new(),
             font: 0,
@@ -348,16 +352,19 @@ impl<'a> Reader<'a> {
             }
             return;
         }
+        let header = self.group.to == Destination::Body;
         match word {
-            b"fromhtml" if self.group.to == Destination::Body => self.is_html = number != Some(0),
+            b"fromhtml" if header => self.is_html = number != Some(0),
             b"htmlrtf" => self.group.not_html = number != Some(0),
-            b"ansicpg" => {
+            b"ansicpg" if header => {
                 // 0 is the writer's own, which it does not name.
                 let codepage = number.and_then(|number| u32::try_from(number).ok());
                 let named = codepage.filter(|codepage| *codepage != 0);
                 self.default_codepage = named.or(self.default_codepage);
             }
-            b"mac" => self.default_codepage = Some(10000),
+            b"mac" if header => self.charset = 10000,
+            b"pc" if header => self.charset = 437,
+            b"pca" if header => self.charset = 850,
             b"uc" => self.group.fallback = usize::try_from(number.unwrap_or(1)).unwrap_or(1),
             b"u" => self.unicode(number.unwrap_or(0)),
             b"f" => {
@@ -378,7 +385,7 @@ impl<'a> Reader<'a> {
                 let named = codepage.filter(|codepage| *codepage != 0);
                 self.fonts.insert(self.font, named);
             }
-            b"deff" => self.default_font = number.unwrap_or(0),
+            b"deff" if header => self.default_font = number.unwrap_or(0),
             b"plain" => self.group.font = None,
             b"par" | b"line" | b"sect" | b"page" | b"row" | b"nestrow" => self.push('\n'),
             b"tab" | b"cell" | b"nestcell" => self.push('\t'),
@@ -455,7 +462,7 @@ impl<'a> Reader<'a> {
         let bytes = std::mem::take(&mut self.pending);
         let font = self.group.font.unwrap_or(self.default_font);
         let codepage = self.fonts.get(&font).copied().flatten();
-        let codepage = codepage.or(self.default_codepage);
+        let codepage = codepage.or(self.default_codepage).or(Some(self.charset));
         if let Some(to) = self.target() {
             to.push_str(&decode_codepage(&bytes, codepage));
         }
@@ -572,6 +579,16 @@ mod tests {
                 r"{\rtf1\ansicpg1252 caf\'e9 \{a\\b\} \u8364?5 \'93q\'94}",
                 "café {a\\b} €5 “q”",
             ),
+            // The two character sets of DOS, and a code page named after one.
+            (r"{\rtf1\pc caf\'82 \'9b}", "café ¢"),
+            (r"{\rtf1\pca caf\'82 \'9b}", "café ø"),
+            (r"{\rtf1\pca\ansicpg1252 caf\'e9}", "café"),
+            (r"{\rtf1\ansicpg1252\pc caf\'e9}", "café"),
+            (
+                r"{\rtf1\pc{\fonttbl{\f1\cpg1252 A;}}{\*\x\deff1}caf\'82}",
+                "café",
+            ),
+            (r"{\rtf1{\*\x\pc\ansicpg1251}caf\'e9}", "café"),
             (r"{\rtf1\uc2 \u8364 xy\u-10179??\u-8704\'3f\'3f!}", "€😀!"),
             (r"{\rtf1{\uc0\u233}t\u233 e\~x\_y}", "ét\u{e9}\u{a0}x-y"),
             // A two-byte character whose second byte is plain text.

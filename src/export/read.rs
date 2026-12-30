@@ -1314,9 +1314,17 @@ impl<'a> Walk<'a> {
         };
         let mut unread = None;
         if transcript::is_html_entry(&source.entry) {
-            // The filters are asked of each message, since the row's date and
-            // sender are the first one's.
-            if !self.asked_for(&source.entry, None, source.row.all(), &[]) {
+            // The filters on who and when are asked of each message, since the
+            // row's date and sender are the first one's. One that the others
+            // leave out is not read, as any other item.
+            let rows = source.row.all();
+            let shared = self.request.filters.for_whole_file();
+            let kept = rows.is_empty() || rows.iter().any(|row| shared.may_match(row));
+            let kept = match kept {
+                true => self.asked_for(&source.entry, None, rows, &[]),
+                false => self.wants(&source.entry, None, rows, &[]),
+            };
+            if !kept {
                 return Ok(());
             }
             match self.transcript(zip, at, source)? {

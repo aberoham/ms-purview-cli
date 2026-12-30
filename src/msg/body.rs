@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use encoding_rs::Encoding;
 use html2text::{Comment, Document, Element, Handle, RcDom};
-use markup5ever::interface::{ElementFlags, TreeSink};
-use markup5ever::{local_name, ns, QualName};
+use markup5ever::interface::{ElementFlags, NodeOrText, TreeSink};
+use markup5ever::{local_name, ns, Attribute, QualName};
 use regex::Regex;
+use unicode_width::UnicodeWidthChar;
 
 /// The least width the HTML is converted at. The width used is also more
 /// than the HTML's length, so that no word, and so no URL, is ever broken
@@ -643,39 +644,239 @@ fn keep_all_text(page: &RcDom, node: &mut Handle) {
 /// each block in it.
 const MAX_BLANK: usize = 100;
 
-/// More of them in text that is laid out as it is written.
-static BLANK_LINES: LazyLock<Regex> = LazyLock::new(|| {
-    let line = r"(?:[ \t\r]|&#0*(?:9|13|32);)*(?:\n|&#(?:0*10|[xX]0*[aA]);?)";
-    Regex::new(&format!("(?:{line}){{{MAX_BLANK},}}")).expect("a valid pattern")
-});
+/// Most of what shows as nothing, but is no plain line break, that a page keeps
+/// in a row: lines of a non-breaking space, and what a link can go to.
+const MAX_FAINT: usize = 1_000;
 
-fn bound_blank_lines(page: &RcDom) {
-    let mut blank = 0;
-    // Each with where it is, last first, to be seen in the page's order.
-    let mut nodes = vec![(page.document.clone(), None)];
-    while let Some((node, place)) = nodes.pop() {
-        blank += match &node.data {
-            Element { .. } => usize::from(element_name(&node) == "br"),
-            Document | Comment { .. } => 0,
-            _ => {
-                let mut text = Vec::new();
-                let _ = node.serialize(&mut text);
-                if !text.trim_ascii().is_empty() {
-                    // `BLANK_LINES` bounds those inside it.
-                    blank = 0;
-                    continue;
-                }
-                text.iter().filter(|byte| **byte == b'\n').count()
+/// A character that the converter leaves out, but not what holds it.
+const UNSEEN: &str = "\u{200b}";
+
+/// What a page has had since the last text that shows.
+#[derive(Default)]
+struct Since {
+    /// Line breaks, since the last non-breaking space too.
+    blank: usize,
+    breaks: usize,
+    /// Elements that a link can go to.
+    targets: usize,
+    /// The element whose content is looked at, and the one that a space was
+    /// put in last for the breaks taken out of it.
+    parent: usize,
+    apart: usize,
+}
+
+impl Since {
+    fn line_break(&mut self) {
+        self.blank += 1;
+        self.breaks += 1;
+    }
+
+    /// What to put for a line break that is taken out: one space for all of an
+    /// element, since a link that shows nothing goes with the space in it.
+    fn separator(&mut self) -> &'static str {
+        let apart = std::mem::replace(&mut self.apart, self.parent);
+        if apart == self.parent {
+            ""
+        } else {
+            " "
+        }
+    }
+
+    /// A character that takes no room is not one that shows, since the
+    /// converter leaves some of them out. It leaves out some non-breaking
+    /// spaces too, so those keep only so many lines.
+    fn character(&mut self, c: char) {
+        if c == '\u{a0}' && self.breaks <= MAX_FAINT {
+            self.blank = 0;
+        } else if !c.is_whitespace() && c.width().is_some_and(|width| width > 0) {
+            *self = Self {
+                parent: self.parent,
+                ..Self::default()
+            };
+        }
+    }
+}
+
+/// `text` with a space for each run of line breaks that comes after
+/// `MAX_BLANK` others, those `since` text that shows included; `None` when it
+/// keeps them all. They are line breaks of the page only `as_written`, in a
+/// `pre`.
+fn fewer_breaks(text: &str, as_written: bool, since: &mut Since) -> Option<String> {
+    let mut kept = String::new();
+    // What is copied to `kept` ends here.
+    let mut copied = 0;
+    for (at, c) in text.char_indices() {
+        if c == '\n' && as_written {
+            since.line_break();
+            if since.blank > MAX_BLANK {
+                kept.push_str(&text[copied..at]);
+                kept.push_str(since.separator());
+                copied = at + 1;
             }
-        };
-        let children = node.children.borrow().clone();
-        if let (Some((parent, at)), true, true) = (place, blank > MAX_BLANK, children.is_empty()) {
-            let parent: Handle = parent;
-            parent.children.borrow_mut()[at] = block(page, local_name!("span"), Vec::new());
+        } else {
+            since.character(c);
+        }
+    }
+    kept.push_str(&text[copied..]);
+    (copied > 0).then_some(kept)
+}
+
+/// The text of a text node, whose type `html2text` keeps to itself: `None` for
+/// an element, a comment or the page.
+fn node_text(page: &RcDom, node: &Handle) -> Option<String> {
+    if matches!(&node.data, Element { .. } | Comment { .. } | Document) {
+        return None;
+    }
+    // Text in a style is written as it is. Elsewhere the serialiser looks at
+    // the rest of the text again for each character that it could escape.
+    let style = block(page, local_name!("style"), vec![node.clone()]);
+    let mut text = Vec::new();
+    let _ = style.serialize(&mut text);
+    let text = String::from_utf8_lossy(&text);
+    let text = text.strip_prefix("<style>")?.strip_suffix("</style>")?;
+    Some(text.to_owned())
+}
+
+/// A text node, or an element that shows nothing for no text.
+fn text_node(page: &RcDom, text: &str) -> Handle {
+    let holder = block(page, local_name!("span"), Vec::new());
+    page.append(&holder, NodeOrText::AppendText(text.into()));
+    let text = holder.children.borrow().first().cloned();
+    text.unwrap_or(holder)
+}
+
+/// Bounds the text that the converter writes for an image, in place of what it
+/// holds: its `alt`, if it has a `src`.
+fn bound_image(image: &Handle, as_written: bool, since: &mut Since) {
+    let Element { attrs, .. } = &image.data else {
+        return;
+    };
+    let mut attrs = attrs.borrow_mut();
+    let given = |name: &str| {
+        let mut named = attrs.iter().enumerate();
+        named.find(|(_, attr)| &*attr.name.local == name && !attr.value.is_empty())
+    };
+    let alt = given("src").and(given("alt")).map(|(at, _)| at);
+    if let Some(alt) = alt.map(|at| &mut attrs[at]) {
+        if let Some(fewer) = fewer_breaks(&alt.value, as_written, since) {
+            alt.value = fewer.as_str().into();
+        }
+    }
+}
+
+/// Bounds the text that the converter writes for an inline drawing: the last
+/// of the titles that it starts with.
+fn bound_drawing(page: &RcDom, drawing: &Handle, as_written: bool, since: &mut Since) {
+    let children = drawing.children.borrow();
+    let elements = children
+        .iter()
+        .filter(|child| !element_name(child).is_empty());
+    let Some(title) = elements
+        .take_while(|child| element_name(child) == "title")
+        .last()
+    else {
+        return;
+    };
+    let text: String = title
+        .children
+        .borrow()
+        .iter()
+        .filter_map(|child| node_text(page, child))
+        .collect();
+    if let Some(fewer) = fewer_breaks(&text, as_written, since) {
+        title.children.replace(vec![text_node(page, &fewer)]);
+    }
+}
+
+/// Bounds what the converter looks at again for each block after it: makes a
+/// space of the line breaks of a page past `MAX_BLANK` in a row, and takes away
+/// what a link can go to past `MAX_FAINT`. It changes nothing else.
+fn bound_blank_lines(page: &RcDom) {
+    /// What the converter passes over with all it holds.
+    const HIDDEN: [&str; 6] = ["head", "hr", "link", "meta", "script", "style"];
+    /// What the converter never drops a line break in.
+    const PLAIN: [&str; 16] = [
+        "b", "big", "center", "code", "del", "div", "em", "font", "i", "ins", "p", "s", "small",
+        "span", "strong", "u",
+    ];
+    let mut since = Since::default();
+    // Whether each item of a list has a line yet.
+    let mut lines: Vec<bool> = Vec::new();
+    // Each with its parent and its index there, last first, to be seen in the
+    // page's order, with the item of a list that its first line is the first
+    // of, and whether it is in a `pre`.
+    let mut nodes = vec![(page.document.clone(), None, None, false)];
+    while let Some((node, parent, mut item, mut as_written)) = nodes.pop() {
+        since.parent = parent
+            .as_ref()
+            .map_or(0, |(parent, _)| address(parent) as usize);
+        if let Some(text) = node_text(page, &node) {
+            let fewer = fewer_breaks(&text, as_written, &mut since);
+            let fewer = fewer.map(|text| text_node(page, &text));
+            if let (Some((parent, at)), Some(fewer)) = (parent, fewer) {
+                let parent: Handle = parent;
+                parent.children.borrow_mut()[at] = fewer;
+            }
             continue;
         }
+        if let Element { name, attrs, .. } = &node.data {
+            let target = |attr: &Attribute| ["id", "name"].contains(&&*attr.name.local);
+            since.targets += usize::from(attrs.borrow().iter().any(target));
+            // Line breaks are bounded as such.
+            if since.targets > MAX_FAINT && &*name.local != "br" {
+                attrs.borrow_mut().retain(|attr| !target(attr));
+                if node.children.borrow().is_empty() {
+                    node.children.replace(vec![text_node(page, UNSEEN)]);
+                }
+            }
+            let html = name.ns == ns!(html);
+            match &*name.local {
+                hidden if html && HIDDEN.contains(&hidden) => continue,
+                "img" if html => {
+                    bound_image(&node, as_written, &mut since);
+                    continue;
+                }
+                "svg" if name.ns == ns!(svg) => {
+                    bound_drawing(page, &node, as_written, &mut since);
+                    continue;
+                }
+                "br" if html => {
+                    let line = item.and_then(|item: usize| lines.get_mut(item));
+                    let first = line.is_some_and(|line| !std::mem::replace(line, true));
+                    // The item's mark or number is on its first line.
+                    since.blank = if first { 0 } else { since.blank };
+                    since.line_break();
+                    if let (Some((parent, at)), true) = (&parent, since.blank > MAX_BLANK) {
+                        let parent: &Handle = parent;
+                        let gone = text_node(page, since.separator());
+                        parent.children.borrow_mut()[*at] = gone;
+                    }
+                    continue;
+                }
+                "li" => {
+                    let list = parent.as_ref().map(|(parent, _)| element_name(parent));
+                    item = matches!(list, Some("ol" | "ul")).then_some(lines.len());
+                    lines.extend(item.map(|_| false));
+                    as_written &= item.is_none();
+                }
+                plain if html && PLAIN.contains(&plain) => {}
+                other => {
+                    item = None;
+                    as_written = match other {
+                        "pre" => true,
+                        // Laid out apart, where line breaks are as elsewhere.
+                        "blockquote" | "dd" | "td" | "th" => false,
+                        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => false,
+                        _ => as_written,
+                    };
+                }
+            }
+        }
+        let children = node.children.borrow().clone();
         let children = children.into_iter().enumerate().rev();
-        nodes.extend(children.map(|(at, child)| (child, Some((node.clone(), at)))));
+        nodes.extend(
+            children.map(|(at, child)| (child, Some((node.clone(), at)), item, as_written)),
+        );
     }
 }
 
@@ -683,11 +884,18 @@ fn bound_blank_lines(page: &RcDom) {
 /// HTML's size for: tables that are too wide for their length, and quotes,
 /// lists, headings and tables more than `MAX_QUOTES` deep, since it starts
 /// each line with a mark for every one it is in, or copies it out of each cell.
-/// A link loses its target, which the converter copies to each of its lines.
+/// A link loses its target and an image its source, which the converter copies
+/// to each of its lines. Text more than `MAX_STYLES` styles deep has no more of
+/// them, since the converter copies them all to each of its characters and
+/// writes nothing for one.
 ///
 /// With `flat`, every table: the converter panics on some spans (Observed).
 fn bound_layout(page: &RcDom, flat: bool) {
     const MAX_QUOTES: usize = 64;
+    const MAX_STYLES: usize = 8;
+    const STYLES: [&str; 11] = [
+        "a", "b", "code", "del", "em", "i", "ins", "s", "strike", "strong", "sup",
+    ];
     const LISTS: [&str; 3] = ["ol", "ul", "dl"];
     const ITEMS: [&str; 3] = ["li", "dt", "dd"];
     const OTHERS: [&str; 7] = ["blockquote", "h1", "h2", "h3", "h4", "h5", "h6"];
@@ -695,14 +903,15 @@ fn bound_layout(page: &RcDom, flat: bool) {
         "table", "caption", "thead", "tbody", "tfoot", "tr", "td", "th",
     ];
     let wide = wide_tables(page);
-    let mut nodes = vec![(page.document.clone(), 0, false, false)];
-    while let Some((node, depth, in_list, in_wide)) = nodes.pop() {
+    let mut nodes = vec![(page.document.clone(), 0, 0, false, false)];
+    while let Some((node, depth, styles, in_list, in_wide)) = nodes.pop() {
         for child in node.children.borrow_mut().iter_mut() {
             keep_all_text(page, child);
             if let Element { attrs, .. } = &child.data {
                 for attribute in attrs.borrow_mut().iter_mut() {
                     // It stays a link, which the converter lays out as one.
-                    if &*attribute.name.local == "href" {
+                    let source = &*attribute.name.local == "src" && !attribute.value.is_empty();
+                    if &*attribute.name.local == "href" || source {
                         attribute.value = "#".into();
                     }
                 }
@@ -711,6 +920,14 @@ fn bound_layout(page: &RcDom, flat: bool) {
             let item = ITEMS.contains(&name);
             let lists = LISTS.contains(&name);
             let deeper = name == "table";
+            let styles = styles + usize::from(STYLES.contains(&name));
+            // Raised text is marked as such.
+            let most = if name == "sup" {
+                MAX_QUOTES
+            } else {
+                MAX_STYLES
+            };
+            let unstyled = styles > most && STYLES.contains(&name);
             let marks = item || lists || OTHERS.contains(&name);
             let in_wide = match name {
                 "table" => flat || in_wide || depth >= MAX_QUOTES || wide.contains(&address(child)),
@@ -721,10 +938,15 @@ fn bound_layout(page: &RcDom, flat: bool) {
                 || in_wide && TABLE.contains(&name);
             if plain {
                 *child = block(page, local_name!("div"), child.children.take());
+            } else if unstyled {
+                let mut inside = child.children.take();
+                inside.push(text_node(page, UNSEEN));
+                *child = block(page, local_name!("span"), inside);
             }
             nodes.push((
                 child.clone(),
                 depth + usize::from(marks || deeper),
+                styles,
                 lists && !plain,
                 in_wide,
             ));
@@ -736,8 +958,6 @@ pub fn html_to_text(html: &str) -> Option<String> {
     let cleaned = without_hidden(html);
     let cleaned = without_open_tags(&cleaned)?;
     let cleaned = VML_STYLE.replace_all(&cleaned, "");
-    let blank = "\n".repeat(MAX_BLANK);
-    let cleaned = BLANK_LINES.replace_all(&cleaned, blank);
     let cleaned = HR.replace_all(&cleaned, "<p>---</p>");
     let cleaned = cleaned.into_owned();
     let width = TEXT_WIDTH.max(cleaned.len().saturating_add(1));
@@ -761,8 +981,8 @@ pub fn html_to_text(html: &str) -> Option<String> {
                 html: cleaned.as_bytes(),
                 until: Instant::now() + MAX_PARSE,
             })?;
-            bound_blank_lines(&page);
             bound_layout(&page, flat);
+            bound_blank_lines(&page);
             let tree = config.dom_to_render_tree(&page)?;
             drop(page);
             config.render_to_string(tree, width)
@@ -822,6 +1042,111 @@ mod tests {
         assert_eq!(html_to_text(&html).unwrap().matches("Kept").count(), 1_000);
     }
 
+    /// An image shows its alternative text, as the converter writes it.
+    #[test]
+    fn images_after_very_many_blank_lines_keep_their_text() {
+        for gap in ["\n", "<br>"] {
+            let image = |alt: &str| format!("{}<img src=\"cid:x\" alt=\"{alt}\">", gap.repeat(150));
+            let html = format!("<div>{}{}</div>", image("Order"), image("cancelled"));
+            let text = html_to_text(&html).unwrap();
+            assert!(
+                text.contains("Order") && text.contains("cancelled"),
+                "{text}"
+            );
+        }
+        let gap = "<br>".repeat(150);
+        for (html, kept) in [
+            ("<img src=' ' alt=Kept>", "Kept"),
+            ("<svg><title>Kept</title></svg>", "Kept"),
+            ("<ol><li></li><li>Kept</li></ol>", "2. Kept"),
+            ("<ol><li><br></li><li>Kept</li></ol>", "1.\n2. Kept"),
+            ("<svg><title></title><title>Kept</title></svg>", "Kept"),
+            (
+                "<ol><li><span><br></span></li><li>Kept</li></ol>",
+                "1.\n2. Kept",
+            ),
+            (
+                "<ol><li><p><b><br></b></p></li><li>Kept</li></ol>",
+                "1.\n2. Kept",
+            ),
+            ("caf<b>e<br></b>&#x301;", "cafe\n\u{301}"),
+            (
+                "<i>&#x301;</i>&lt;&amp;lt;&nbsp;&gt;",
+                "\u{301}<&lt;\u{a0}>",
+            ),
+        ] {
+            let text = html_to_text(&format!("x{gap}{html}")).unwrap();
+            assert!(text.contains(kept), "{html}: {text}");
+        }
+        // A link that shows nothing goes with its breaks, and what is after it
+        // stays apart from what is before.
+        for after in ["\nKept", "<br>Kept"] {
+            let html = format!("<pre>x?q=1<a href=x>{gap}</a>{after}");
+            let text = html_to_text(&html).unwrap();
+            assert_eq!(text.split_whitespace().last(), Some("Kept"), "{text}");
+        }
+        let bold = format!("{}One<br>two", "<b><i>".repeat(100));
+        assert_eq!(html_to_text(&bold).unwrap(), "One\ntwo");
+        for style in ["<a name=x></a>", "<b></b>", "<i><span id=x></span></i>"] {
+            let html = format!("{}One<div>{style}</div>two", "<b><i>".repeat(5));
+            assert!(html_to_text(&html).unwrap().starts_with("One\n"), "{style}");
+        }
+        let raised = format!("{}x<sup>2</sup>", "<b><i>".repeat(10));
+        assert_eq!(html_to_text(&raised).unwrap(), "x²");
+        // What a link can go to keeps what holds it.
+        let quote = "x<blockquote><a name=x></a></blockquote>y";
+        assert_eq!(html_to_text(quote).unwrap().lines().count(), 4);
+        let link = "x?q=1<a href=x><br id=y></a>Kept";
+        assert!(html_to_text(link).unwrap().contains("\nKept"));
+        let rows = "<tr id=r><td>Item</td></tr>".repeat(1_500);
+        let html = format!("One<div><span id=x></span></div>two<table>{rows}</table>");
+        assert!(html_to_text(&html).unwrap().starts_with("One\n"));
+        let targets = "<span id=x></span>".repeat(1_500);
+        for (html, start) in [
+            ("One{}<div><span id=x></span></div>two", "One\n"),
+            ("x?q=1{}<a href=x><br id=x></a>two", "x?q=1\n"),
+        ] {
+            let text = html_to_text(&html.replace("{}", &targets)).unwrap();
+            assert!(text.starts_with(start) && text.ends_with("two"), "{text}");
+        }
+        for part in ["<br>", "\n", "<br>\n"] {
+            let html = format!("<pre>x{}Kept", part.repeat(10_000));
+            let text = html_to_text(&html).unwrap();
+            assert!(text.contains("Kept") && text.len() < 200, "{part}");
+        }
+        // Line breaks that are laid out as one space are not lines.
+        let html = format!("Thanks{}<br>From: Alex", "\n".repeat(1_000));
+        assert_eq!(html_to_text(&html).unwrap(), "Thanks\nFrom: Alex");
+        for (start, text) in [
+            ("<blockquote>", "> Thanks\n> From: Alex"),
+            ("<ul><li>", "* Thanks\n  From: Alex"),
+            ("<table><tr><td>", "Thanks\nFrom: Alex"),
+        ] {
+            let html = format!("<pre>{start}{html}");
+            assert_eq!(html_to_text(&html).unwrap(), text);
+        }
+        for name in [
+            "b", "code", "del", "div", "em", "font", "ins", "s", "small", "u",
+        ] {
+            let item = format!("<ol><li><{name}><br></{name}></li><li>Kept</li></ol>");
+            let text = html_to_text(&format!("x{gap}{item}")).unwrap();
+            assert!(text.contains("1.\n2. Kept"), "{item}: {text}");
+        }
+        // Digits alone are raised, and others are marked.
+        let raised = |gap: &str| html_to_text(&format!("x{gap}<sup>\n123</sup>")).unwrap();
+        assert_eq!(raised(&gap).contains("123"), raised("").contains("123"));
+        // The converter writes a line of a non-breaking space as it is.
+        let html = format!("Intro{}Kept", "&nbsp;<br>".repeat(1_000));
+        assert_eq!(html_to_text(&html).unwrap().lines().count(), 1_001);
+        let breaks = "&#10;".repeat(150);
+        let html =
+            format!("<pre>x{breaks}&#100;one &lt;&amp;lt;<img src=x alt='{breaks}&#100;one'>");
+        let text = html_to_text(&html).unwrap();
+        assert_eq!(text.matches("done").count(), 2, "{text}");
+        assert!(text.contains("done <&lt;"), "{text}");
+        assert_eq!(text.matches('\n').count(), 2 * MAX_BLANK, "{text}");
+    }
+
     #[test]
     fn long_links_and_loose_lines_are_read_in_time() {
         let long = format!(
@@ -832,10 +1157,55 @@ mod tests {
         let deep = "<table><tr><td>".repeat(5_000) + &"x<br>".repeat(100_000);
         let loose = format!("<ol>{}{}", "<br>".repeat(50_000), "<p>x</p>".repeat(50_000));
         let lines = format!("<pre>{}{}", "\n".repeat(50_000), "<p>x</p>".repeat(50_000));
-        for html in [long, deep, loose, lines] {
+        // Images that show nothing do not start the count again.
+        let after = "<p>x</p>".repeat(50_000);
+        let blank = [
+            "<br><img src=x><img alt=x>",
+            "<br><img src=x alt='&#8203;'>",
+            "<br>&#8203;",
+            "<br>&#8205;",
+            "<br>&nbsp;",
+            "<br><svg>x</svg>",
+            "<br><script>x",
+            "<img src=x alt='&#10;'>",
+            "<ol><li><br></li></ol>",
+            "<ol><li>\n</li></ol>",
+            "<blockquote>\n</blockquote>",
+            "<h1><pre>\n</pre></h1>",
+            "<ol><li><a><br></a></li></ol><br>",
+            "<br><svg><g/><title>x</title></svg>",
+            "<br><a href=x><img src=x alt='&nbsp;'></a>",
+            "<br><a href=x>&nbsp;</a>",
+            "<br><a href=x><svg><title>&nbsp;</title></svg></a>",
+            "<ol><li><code><br></code></li></ol>",
+            "<span id=x></span>",
+            "<a name=x></a>",
+            "<ol><li><a href=x><br></a></li></ol><br>",
+            "<br><math><script>x</script></math>",
+            "<math><script>&#10;</script></math>",
+        ]
+        .map(|part| format!("<pre>{}{after}", part.repeat(50_000)));
+        let source = "s".repeat(300_000);
+        let image = format!("<img src=\"{source}\" alt=\"{}\">", "b ".repeat(100_000));
+        let breaks = "&NewLine;".repeat(50_000);
+        let inside = format!("<pre><img src=x alt='{breaks}X'>{after}");
+        let group = |shown: &str| format!("<p>{}</p>{shown}", "<br>".repeat(100));
+        let group = |shown: &str| group(shown).repeat(1_500) + &after;
+        let image = [image, group("<img src=x alt='&nbsp;'>"), group("&nbsp;")];
+        let signs = format!("<pre>{}", "£".repeat(2_000_000));
+        let styled = |text: String| format!("{}<pre>{text}", "<ins><b><a href=x>".repeat(700));
+        let raised = "<sup>".repeat(2_000);
+        let styles = [
+            format!("<pre>{raised}{}X", "\t\n".repeat(100_000)),
+            styled("\t\n".repeat(100_000)),
+            styled("x\n".repeat(100_000)),
+            styled(format!("<img src=x alt='{}'>", "x\n".repeat(100_000))),
+        ];
+        let shown = [long, deep, loose, lines, inside, signs];
+        for html in shown.into_iter().chain(styles).chain(image).chain(blank) {
             let start = Instant::now();
             html_to_text(&html);
-            assert!(start.elapsed().as_secs() < 15, "{}", &html[..20]);
+            assert!(start.elapsed().as_secs() < 15, "{}", &html[..40]);
         }
     }
 

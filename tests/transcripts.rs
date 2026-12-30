@@ -245,6 +245,13 @@ async fn the_messages_are_filtered_and_matched_one_by_one() {
     };
     // An app gives no address, so who sent the third is not known.
     assert_eq!(positions(&run), [json!(1), json!(2), json!(3), json!(1)]);
+    // The title is the file's, so its messages are kept or left out together.
+    for (pattern, count) in [("Tender", 4), ("General", 4), ("nosuchtitle", 0)] {
+        let run = harness
+            .run(&[&base[..], &["--subject-regex", pattern]].concat())
+            .await;
+        assert_eq!(lines(&run).len(), count, "{pattern}");
+    }
     // Two messages with one row are not repeats.
     let run = harness
         .run(&[&base[..], &["--thread-dedup"]].concat())
@@ -256,6 +263,29 @@ async fn the_messages_are_filtered_and_matched_one_by_one() {
     let whole = harness.run(&[&base[..], &["--jobs", "1"]].concat()).await;
     let many = harness.run(&[&base[..], &["--jobs", "8"]].concat()).await;
     assert_eq!(whole.stdout(), many.stdout());
+}
+
+/// A file that its row leaves out is not read, whatever is in it.
+#[tokio::test]
+async fn a_file_that_its_row_leaves_out_gives_no_error() {
+    let harness = Harness::new().await;
+    let odd = "<div class=\"message\"><h1 class=\"message__header\">Odd</h1>Text</div>";
+    let mixed = page(&(message(ALEX, "8:07 AM", "Known", "") + odd + "Stray"));
+    let zip = part(&harness, &[mixed]);
+    let report = report(&harness, 1);
+    let base = ["export", "read", &zip, "--report", &report];
+    for (filter, count, code) in [
+        (["--subject-regex", "nosuchtitle"], 0, 0),
+        (["--class", "IPM.Note"], 0, 0),
+        (["--workload", "SharePoint"], 0, 0),
+        (["--subject-regex", "Tender"], 2, 4),
+        // Who sent the one that cannot be read is not known.
+        (["--sender", "sam@contoso.example"], 1, 4),
+    ] {
+        let run = harness.run(&[&base[..], &filter].concat()).await;
+        assert_eq!(lines(&run).len(), count, "{filter:?}");
+        assert_eq!(run.outcome.exit_code, code, "{filter:?}");
+    }
 }
 
 /// What is not a transcript, or not all of one, is never passed over.

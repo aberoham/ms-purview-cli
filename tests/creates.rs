@@ -2124,16 +2124,35 @@ async fn team_by_id_or_mail_plans_mailbox_sources_and_redacts_directory_urls() {
         let plan = &run.json()["results"]["plan"];
         let description = plan["body"]["description"].as_str().unwrap();
         assert!(description.contains(&format!("team {TEAM_ID} {TEAM_MAIL}")));
-        let description_of_team =
-            format!("the group mailbox of team {TEAM_MAIL} (group {TEAM_ID})");
-        for field in ["effects", "preflight"] {
-            assert!(plan[field].to_string().contains(&description_of_team));
+        // Each source is an object of the preflight, its address under
+        // `namedSource`; no effect, and no plain line, repeats one.
+        let preflight = plan["preflight"].as_array().unwrap();
+        assert!(preflight
+            .contains(&json!({"source": "team #1", "id": TEAM_ID, "namedSource": TEAM_MAIL})));
+        let plain: Vec<&str> = plan["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(preflight)
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            plain
+                .iter()
+                .all(|line| !line.contains('@') && !line.contains("https://")),
+            "{plain:?}"
+        );
+        if key != TEAM_MAIL {
+            assert!(preflight.contains(&json!({
+                "source": "site #1",
+                "namedSource": "https://contoso.sharepoint.example/sites/orders",
+            })));
         }
         let team_index = if key == TEAM_MAIL {
             assert!(description.contains(&format!("mailbox {person_id} {person}; team")));
-            assert!(plan["effects"]
-                .to_string()
-                .contains(&format!("the mailbox of {person}")));
+            assert!(preflight.contains(
+                &json!({"source": "mailbox #1", "id": person_id, "namedSource": person})
+            ));
             2
         } else {
             1

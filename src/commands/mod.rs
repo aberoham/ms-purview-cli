@@ -229,6 +229,26 @@ pub(crate) fn matched_line(what: &str, id: impl std::fmt::Display) -> Value {
     Value::String(format!("{what} {id}: matched by its display name"))
 }
 
+/// A write plan's preflight line for one source of an intended list: an
+/// object, with the address or URL under `namedSource`, so that
+/// `--wrap-untrusted` wraps it. The list can come from a search's
+/// description, which tenant users can edit, and an address or a site's
+/// path can spell out a sentence. A plan's plain strings name a source by
+/// its label (`mailbox #2`) alone.
+pub(crate) fn named_source_line(list: &crate::sources::IntendedList, index: usize) -> Value {
+    use crate::sources::Intended;
+    let label = list.label(index);
+    match &list.sources()[index] {
+        Intended::Mailbox { id, mail } | Intended::Team { id, mail } => {
+            serde_json::json!({"source": label, "id": id, "namedSource": mail})
+        }
+        Intended::OneDrive { id, url } => {
+            serde_json::json!({"source": label, "id": id, "namedSource": url.as_str()})
+        }
+        Intended::Site { url } => serde_json::json!({"source": label, "namedSource": url.as_str()}),
+    }
+}
+
 /// The case a `<case>` argument names, read from Graph. A name is first
 /// matched exactly against every case, whatever its status, so the case
 /// list must reach its last page; several matches fail with

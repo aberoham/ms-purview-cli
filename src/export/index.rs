@@ -226,17 +226,22 @@ pub fn run(
                             };
                             let class = row.and_then(|row| row.item.class.as_deref());
                             tally.joined += usize::from(row.is_some());
+                            // Counted for a Copilot item left out too, since
+                            // other items' keyCopies may miss it.
+                            match &joined {
+                                Some(Joined::Unreadable) => tally.items_unread += 1,
+                                Some(Joined::TooLarge) => tally.too_large += 1,
+                                _ => {}
+                            }
                             if copilot_class(class) || copilot_class(item.class.as_deref()) {
                                 tally.copilot += 1;
                                 continue;
                             }
                             match &joined {
-                                None | Some(Joined::Rows { .. }) => {}
                                 Some(Joined::NoRow) => tally.unjoined += 1,
                                 Some(Joined::Ambiguous) => tally.ambiguous += 1,
                                 Some(Joined::NoKey) => tally.no_key += 1,
-                                Some(Joined::Unreadable) => tally.items_unread += 1,
-                                Some(Joined::TooLarge) => tally.too_large += 1,
+                                _ => {}
                             }
                             tally.listed += 1;
                             tally.pst_items += 1;

@@ -299,13 +299,13 @@ impl Join {
 
     /// The `.pst` file given that the entry at `key` lies in: a row's path
     /// goes on below the file, `Exchange/<mailbox>.001.pst/Inbox/<name>`
-    /// (Observed).
+    /// (Observed). A path that ends at the file itself is a row of it too.
     fn pst_of(&self, (part, entry): &(String, String)) -> Option<(String, String)> {
         if self.psts.is_empty() {
             return None;
         }
-        let mut folders = entry.match_indices('/').map(|(at, _)| &entry[..at]);
-        folders.find_map(|file| {
+        let folders = entry.match_indices('/').map(|(at, _)| &entry[..at]);
+        folders.chain([entry.as_str()]).find_map(|file| {
             let file = (part.clone(), file.to_owned());
             self.psts.contains_key(&file).then_some(file)
         })

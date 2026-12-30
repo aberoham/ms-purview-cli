@@ -441,6 +441,22 @@ async fn an_id_that_cannot_be_read_is_not_one_the_item_lacks() {
     );
 }
 
+/// The ID of an item left out may be another item's too, and a row's path
+/// may end at the `.pst` file.
+#[tokio::test]
+async fn a_copilot_item_whose_id_cannot_be_read_is_reported() {
+    let harness = Harness::new().await;
+    let damaged = mail(2, 2)
+        .with(0x001A, P::Unicode(COPILOT.into()))
+        .with(0x1035, P::Long(1));
+    let inbox = Folder::new("Inbox").message(mail(1, 1)).message(damaged);
+    let zip = part(&harness, &[(&file(1), Pst::new(&[inbox]).build())]);
+    let rows = [row(&id(1), 1, "Orders 1", PART, &file(1))];
+    let run = index(&harness, &[&zip], Some(&report(&harness, &rows)), &[]).await;
+    assert_eq!(all(&lines(&run), "joined"), [true]);
+    assert_eq!(codes(&run), ["PstUnreadable: 1"]);
+}
+
 /// A Copilot conversation left out is not also an item with no row.
 #[tokio::test]
 async fn a_copilot_item_left_out_is_counted_once() {

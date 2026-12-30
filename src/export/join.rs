@@ -206,9 +206,6 @@ pub struct Join {
     psts: BTreeMap<(String, String), PstRows>,
     /// Rows of the `.pst` files read that no item joined.
     psts_left: Vec<RowsLeft>,
-    /// Rows in a part of PST files (`is_pst_part_name`): the report is a
-    /// PST export's.
-    pub in_pst_part: usize,
 }
 
 /// What was left after every given part was listed. Each row left is counted
@@ -313,8 +310,6 @@ impl Join {
 
     pub fn add(&mut self, row: ItemRow) {
         let key = row.target_path.as_deref().and_then(normalise_target_path);
-        let part = key.as_ref().map(|(part, _)| part.as_str());
-        self.in_pst_part += usize::from(part.is_some_and(is_pst_part_name));
         if row.not_exported() {
             if let (Some(key), true) =
                 (key, row.item.class.as_deref().is_some_and(is_copilot_class))
@@ -379,18 +374,20 @@ impl Join {
     }
 
     /// The rows not taken, against the parts that were given, of those that
-    /// `verdict` says the run asked for.
+    /// `verdict` says the run asked for: it judges the rows of one message,
+    /// which are most often one row.
     pub fn left(
         self,
         parts: &BTreeSet<String>,
-        mut verdict: impl FnMut(&ItemRow) -> Verdict,
+        mut verdict: impl FnMut(&[ItemRow]) -> Verdict,
     ) -> Left {
         let mut left = Left::default();
         let mut missing: BTreeSet<&str> = BTreeSet::new();
+        let mut one = |row: &ItemRow| verdict(std::slice::from_ref(row));
         let rows = self.rows.iter().map(|((part, _), row)| (part, row, false));
         let repeated = self.repeated.iter().map(|(part, row)| (part, row, true));
         for (part, row, repeat) in rows.chain(repeated) {
-            if !left.wants(verdict(row), 1) {
+            if !left.wants(one(row), 1) {
                 continue;
             }
             if !parts.contains(part) {
@@ -404,33 +401,24 @@ impl Join {
         }
         // The files that the run had no need to open.
         for row in self.psts.values().flat_map(PstRows::rows) {
-            left.unjoined += usize::from(left.wants(verdict(row), 1));
+            left.unjoined += usize::from(left.wants(one(row), 1));
+        }
+        for row in &self.unusable {
+            left.unusable += usize::from(left.wants(one(row), 1));
+        }
+        for row in self.not_exported {
+            if left.wants(one(&row), 1) {
+                left.not_exported.push(row);
+            }
         }
         for RowsLeft { rows, count } in &self.psts_left {
-            if *count == rows.len() {
-                for row in rows {
-                    left.unjoined += usize::from(left.wants(verdict(row), 1));
-                }
-                continue;
-            }
-            // Which of the rows has no item cannot be told, so they count
-            // when any of them is asked for.
-            let mut verdicts: Vec<Verdict> = rows.iter().map(&mut verdict).collect();
-            verdicts.sort_by_key(|verdict| *verdict != Verdict::Wanted);
-            let first = verdicts.first().copied().unwrap_or(Verdict::Wanted);
-            if left.wants(first, *count) {
+            // Which of the rows has no item cannot be told, so they are
+            // judged together, as the message's items were.
+            if left.wants(verdict(rows), *count) {
                 left.unjoined += count;
             }
         }
         left.parts_missing = missing.len();
-        for row in &self.unusable {
-            left.unusable += usize::from(left.wants(verdict(row), 1));
-        }
-        for row in self.not_exported {
-            if left.wants(verdict(&row), 1) {
-                left.not_exported.push(row);
-            }
-        }
         left
     }
 }

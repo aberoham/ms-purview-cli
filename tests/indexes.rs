@@ -763,16 +763,15 @@ async fn both(dir: &Path, args: &[&str]) -> Vec<(i32, Value, bool)> {
 
 /// The items part of a PST export holds no `.pst` file (Observed: a Teams
 /// transcript), so it is known by the part of PST files that its manifest
-/// lists beside it, for the same case and operation, or by report rows in
-/// that part; a part with `.msg` items is never refused for its manifest.
+/// lists beside it, for the same case and operation. Whatever says so, the
+/// part is read like any other and its content reported as not understood.
 #[tokio::test]
-async fn the_items_part_of_a_pst_export_is_refused_by_its_manifest_or_report() {
+async fn the_items_part_of_a_pst_export_is_read_whatever_its_manifest_or_report() {
     const CASE: &str = "00000000-0000-4000-8000-000000000001";
     const OTHER_CASE: &str = "00000000-0000-4000-8000-000000000002";
     const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
     const PST_PART: &str = "PSTs.001.export_2026_07_01_0900Z.zip";
-    // `export index` reads a PST export and lists what is in the part.
-    let refused = [(4, Value::Null, false), (1, Value::from("PstPart"), true)];
+    let read = [(4, Value::Null, false), (4, Value::Null, false)];
     let transcript = (
         "Exchange/alex@contoso.example/TeamsMessagesData/item.html".to_owned(),
         b"<html></html>".to_vec(),
@@ -787,7 +786,7 @@ async fn the_items_part_of_a_pst_export_is_refused_by_its_manifest_or_report() {
             (CASE, OP, PST_PART, PST_PART, 10),
         ],
     );
-    assert_eq!(both(dir.path(), &[path(&part)]).await, refused);
+    assert_eq!(both(dir.path(), &[path(&part)]).await, read);
 
     // A part of PST files of another case, with the same operation id,
     // does not count.
@@ -853,7 +852,7 @@ async fn the_items_part_of_a_pst_export_is_refused_by_its_manifest_or_report() {
     let report = report_zip(alone.path(), &[pst_row]);
     assert_eq!(
         both(alone.path(), &[path(&part), "--report", path(&report)]).await,
-        refused
+        read
     );
     // Given alone, it cannot be told from another part with no items.
     let out = run(alone.path(), &["--json", "export", "index", path(&part)]).await;
@@ -1020,22 +1019,27 @@ async fn a_csv_that_is_not_an_items_file_is_listed_not_refused() {
 }
 
 #[tokio::test]
-async fn the_pst_refusal_names_every_msg_reader_and_export_create_format_msg() {
+async fn the_pst_refusal_names_the_readers_and_export_create_format_msg() {
     let dir = tempfile::tempdir().unwrap();
     let part = zip_at(
         &dir.path().join("PSTs.001.export.zip"),
         &[("Exchange/mailbox.001.pst".to_owned(), b"!BDN".to_vec())],
     );
-    for command in ["read"] {
-        let run = run(dir.path(), &["--json", "export", command, path(&part)]).await;
+    for (command, entry) in [("attachment", "a.msg"), ("document", "SharePoint/a.pdf")] {
+        let mut args = vec!["--json", "export", command, path(&part), "--entry", entry];
+        args.extend(["--out", path(dir.path())]);
+        if command == "attachment" {
+            args.extend(["--index", "1"]);
+        }
+        let run = run(dir.path(), &args).await;
         assert_eq!(run.code, 1, "{command}");
         let error = &run.document.unwrap()["error"];
         assert_eq!(error["code"], "PstPart", "{command}");
         assert_eq!(
             error["message"],
-            "an items zip or report given belongs to a PST export: export index lists its \
-             items, and export read and export attachment read exports of .msg items only, as \
-             export document does unless the zip holds the document asked for. Make one with purview export create --format msg, the default",
+            "the items zip given belongs to a PST export: export index and export read read its \
+             items, and export attachment reads exports of .msg items only, as export document does \
+             unless the zip holds the document asked for. Make one with purview export create --format msg, the default",
             "{command}"
         );
     }
@@ -1076,14 +1080,13 @@ async fn an_uncompared_recovered_entry_does_not_name_the_part() {
 
 /// An entry not trusted to name the part, because an earlier release
 /// recovered it without a check or its size differs, still ties the part
-/// to its operation's part of PST files, so the part is refused.
+/// to its operation's part of PST files, which refuses nothing here.
 #[tokio::test]
-async fn an_untrusted_entry_still_refuses_the_items_part_of_a_pst_export() {
+async fn an_untrusted_entry_does_not_refuse_the_items_part_of_a_pst_export() {
     const CASE: &str = "00000000-0000-4000-8000-000000000001";
     const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
     const PST_PART: &str = "PSTs.001.export_2026_07_01_0900Z.zip";
-    // `export index` reads a PST export and lists what is in the part.
-    let refused = [(4, Value::Null, false), (1, Value::from("PstPart"), true)];
+    let read = [(4, Value::Null, false), (4, Value::Null, false)];
     let transcript = (
         "Exchange/alex@contoso.example/TeamsMessagesData/item.html".to_owned(),
         b"<html></html>".to_vec(),
@@ -1110,7 +1113,7 @@ async fn an_untrusted_entry_still_refuses_the_items_part_of_a_pst_export() {
             .into_iter()
             .map(|(code, error, _)| (code, error))
             .collect();
-        let expected: Vec<(i32, Value)> = refused.iter().map(|(c, e, _)| (*c, e.clone())).collect();
+        let expected: Vec<(i32, Value)> = read.iter().map(|(c, e, _)| (*c, e.clone())).collect();
         assert_eq!(codes, expected, "recovered {recovered}");
     }
 }

@@ -4844,7 +4844,8 @@ development-only cross-checks (question 7).
   the recipient table, the attachment table and attachment objects. A message with no
   sub-node tree has no recipients and no attachments.
 - **Budgets, charged before allocation.** Each item has a byte budget: `--max-entry-bytes`
-  in `export read` and `export attachment`, and in `export index`, which has no such flag
+  in `export read` and `export attachment` (`export read` finds an item's row, before it
+  reads the item, under the default budget when that is larger), and in `export index`, which has no such flag
   and reads only `limits`, the same built-in default of 64 MiB (it gets no such flag:
   section 12.5, question 14): every byte read for the item (heap, sub-node, table and
   property data, recipients and attachment rows) counts against it, charged from the
@@ -8017,7 +8018,7 @@ section 4.13 take the place of any line below that differs.
   well-formed generated files in `outlook-pst`'s comparison subset read the same through
   it.
 
-**PR 9.4: `export index` on PST parts.**
+**PR 9.4: `export index` on PST parts (built).**
 - Scope: the stored-entry window and the temporary file, with its per-platform handling
   (question 2 of section 4.12), the walk that lists items without bodies, `item`,
   `folder`, `itemClass`,
@@ -8051,7 +8052,7 @@ section 4.13 take the place of any line below that differs.
   `--force-buffer` is refused with only the error document on stdout and nothing on
   stderr, from an input that also raises a warning.
 
-**PR 9.5: `export read` on PST parts.**
+**PR 9.5: `export read` on PST parts (built).**
 - Scope: PST items through the window, workers and reorder buffer of section 4.11, the
   record additions of section 4.12 (`keyCopies` among them, beside `copies`), `--item`,
   `catch_unwind` on the reader thread,

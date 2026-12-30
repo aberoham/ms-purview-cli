@@ -55,9 +55,9 @@ const RESOLVE_AT_MOST: usize = 10;
 /// The plan's warning for `export create --format pst` (`docs/SPEC.md`
 /// section 3.5).
 const PST_WARNING: &str = "Mail is delivered as .pst files in PSTs.* parts. export index \
-                           lists what they hold; export read and export attachment do not read \
-                           them, so open them in a mail client, or export again with --format msg to read items \
-                           here.";
+                           lists what they hold and export read reads it; export attachment does \
+                           not write their attachments out, so open them in a mail client for \
+                           those, or export again with --format msg.";
 /// The plan's warning for `export create --include-partially-indexed`
 /// (`docs/SPEC.md` section 3.5).
 const PARTIALLY_INDEXED_WARNING: &str =

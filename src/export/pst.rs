@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
@@ -53,14 +54,21 @@ impl PstRows {
         keyed.flatten().chain(&self.keyless)
     }
 
-    /// Every row, each alone.
+    /// Every row, those of one message together.
     pub fn all(mut self) -> Vec<RowsLeft> {
-        let mut rows: Vec<ItemRow> = Vec::new();
+        let mut left = Vec::new();
         for key in &self.order {
-            rows.extend(self.keyed.remove(key).unwrap_or_default());
+            let rows = self.keyed.remove(key).unwrap_or_default();
+            match ItemRow::merged(&rows) {
+                Some(_) => left.push(RowsLeft {
+                    count: rows.len(),
+                    rows: rows.into(),
+                }),
+                None => left.extend(rows.into_iter().map(RowsLeft::one)),
+            }
         }
-        rows.extend(self.keyless);
-        rows.into_iter().map(RowsLeft::one).collect()
+        left.extend(self.keyless.into_iter().map(RowsLeft::one));
+        left
     }
 }
 
@@ -68,14 +76,14 @@ impl PstRows {
 /// be told.
 #[derive(Debug, Clone)]
 pub struct RowsLeft {
-    pub rows: Vec<ItemRow>,
+    pub rows: Arc<[ItemRow]>,
     pub count: usize,
 }
 
 impl RowsLeft {
     fn one(row: ItemRow) -> Self {
         Self {
-            rows: vec![row],
+            rows: Arc::from([row]),
             count: 1,
         }
     }
@@ -94,7 +102,7 @@ enum ItemKey {
 
 /// The rows of one ID that agree, as one row.
 struct Agreed {
-    rows: Vec<ItemRow>,
+    rows: Arc<[ItemRow]>,
     /// The fields the rows share; `None` when they are not the same message.
     shown: Option<ItemRow>,
 }
@@ -104,13 +112,14 @@ pub enum Joined<'a> {
     /// The rows of its ID, all of which select it; the row to show; and how
     /// many items of the `.pst` have the ID.
     Rows {
-        rows: &'a [ItemRow],
+        rows: &'a Arc<[ItemRow]>,
         shown: Box<ItemRow>,
         copies: usize,
     },
     NoRow,
-    /// Its ID's rows differ, so none can be given to it.
-    Ambiguous,
+    /// Its ID's rows, which differ, so none can be given to it.
+    Ambiguous(&'a [ItemRow]),
+    /// It has no ID; any of the scan's `keyless` rows may be its own.
     NoKey,
     /// Its ID could not be read, so `copies` may leave it out.
     Unreadable,
@@ -125,7 +134,8 @@ pub struct Scan {
     copies: HashMap<Key, usize>,
     keyed: HashMap<Key, Agreed>,
     order: Vec<Key>,
-    keyless: Vec<ItemRow>,
+    /// The file's rows with no ID.
+    pub keyless: Vec<ItemRow>,
 }
 
 impl Scan {
@@ -173,7 +183,7 @@ impl Scan {
         }
         let agreed = |rows: Vec<ItemRow>| Agreed {
             shown: ItemRow::merged(&rows),
-            rows,
+            rows: rows.into(),
         };
         let rows = rows.take().unwrap_or_default();
         scan.keyed = rows
@@ -198,7 +208,7 @@ impl Scan {
             return Some(Joined::NoRow);
         };
         let Some(mut shown) = agreed.shown.clone() else {
-            return Some(Joined::Ambiguous);
+            return Some(Joined::Ambiguous(&agreed.rows));
         };
         let copies = self.copies.get(key).copied().unwrap_or(1);
         if copies > 1 {
@@ -222,10 +232,11 @@ impl Scan {
             let Some(agreed) = self.keyed.remove(key) else {
                 continue;
             };
-            let items = match agreed.shown {
-                Some(_) => self.copies.get(key).copied().unwrap_or(0),
-                None => 0,
-            };
+            if agreed.shown.is_none() {
+                left.extend(agreed.rows.iter().cloned().map(RowsLeft::one));
+                continue;
+            }
+            let items = self.copies.get(key).copied().unwrap_or(0);
             let count = agreed.rows.len().saturating_sub(items);
             if count > 0 {
                 left.push(RowsLeft {

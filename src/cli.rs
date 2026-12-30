@@ -2635,7 +2635,7 @@ ratio to the estimate's size. The report part's Locations file gives \
 collection: complete when every location was searched, incomplete when one \
 failed, and unchecked when the report was not read. Item content is never \
 printed. --format pst asks for mail as .pst files in PSTs.* parts instead, \
-which export index lists and export read and export attachment do not read; until a \
+which export index and export read read and export attachment does not; until a \
 PST export made by this tool has been observed, only its report part is \
 downloaded, the command exits 4 with ItemsNotDownloaded when there are other \
 parts, and --max-items and --max-size are refused with it. \
@@ -2661,26 +2661,33 @@ Examples:
     #[command(
         about = "Read the messages in an export's items zips on this computer, as JSON Lines",
         long_about = "\
-Read each .msg in one or more Items.*.zip parts that 'purview download' or \
-'export create' wrote, with no sign-in: from and sender, recipients, subject, dates, \
+Read each .msg in one or more Items.*.zip parts, and each item of the .pst \
+files in PSTs.*.zip parts, that 'purview download' or 'export create' wrote, \
+with no sign-in: from and sender, recipients, subject, dates, \
 class, attachment names and sizes, and the body. The body is the HTML body \
 converted to text when there is one, else the plain-text body. An item with \
 no body text gets error rtfOnly (only a compressed RTF body, not decoded), \
 attachmentOnly (its content is in its attachments, which 'export attachment' \
-writes out), emptyBody or noBody, and the summary lists each item with an \
+writes out of a .msg, not yet of a .pst file), emptyBody or noBody, and the summary lists each item with an \
 error by its place in its part, and by entry unless that is a readable name: it was not read, and may be what the search matched, since \
 Purview's index reads text in images and attached files. Each zip is read in \
 memory through limits on entries and sizes, and nothing is extracted.
 
 A body keeps a link's text but not where it points, and every web address in \
 it keeps only its scheme, host and path, because a query can hold a sign-in \
-code. When a link itself is the evidence, open the .msg that the record's \
-entry names in the zip.
+code. When a link itself is the evidence, open the .msg or .pst that the \
+record's entry names in the zip.
 
 Writes one JSON record per item (JSON Lines), or one document with --json, \
 and a summary to stderr. Bodies are colleagues' and outside senders' mail, \
 so the command refuses to write to a terminal: redirect standard output to \
 a file in the data directory.
+
+A .pst file is read in place. The record of an item in one gives the file as \
+entry, its item (8 hex digits), its folder and, with --report, keyCopies, the \
+number of items in the file with its Internet message ID; these three are null in \
+every other record. When keyCopies is more than one, immutableId and \
+locationId are null, since which copy each is cannot be told.
 
 With --report, each item is joined to its row in the export's report, which \
 adds the row's date, workload, conversation name, ids and status, and the \
@@ -2688,7 +2695,8 @@ filters of 'parse items' choose items by their rows. Without --report those \
 fields (date, workload, conversationName, immutableId, locationId and \
 exportStatus) are null in every record; sent and received are the message's \
 own times, read from the .msg. --entry and \
---immutable-id read only the items named. --cut-quoted cuts each text body \
+--immutable-id read only the items named, and --item, with the one --entry \
+that names a .pst file, only those items of it. --cut-quoted cuts each text body \
 at the first line that starts quoted reply history, and --thread-dedup drops \
 an item that repeats an earlier one: the same Internet message ID, or for an \
 item without one, the same conversation, date and sender. Each message it \
@@ -2706,7 +2714,8 @@ the rest, with kind notExported, no entry, and the reason in exportError.
 
 Exits 4 when an item has an error, an entry is not understood, an item was \
 not exported, an entry has no report row, a row has no entry or is in a \
-part not given, or an --entry or --immutable-id matched no item; the summary \
+part not given, an --entry, --item or --immutable-id matched no item, or a \
+.pst file could not be read in full; the summary \
 on stderr, and the document's outcome under --json, say which. With filters, \
 only the rows that pass them count. Exit 0 without --report does not show \
 that the export is complete.",
@@ -2717,7 +2726,7 @@ Examples:
   purview export read <items.zip> --report <Reports-…zip> --since 2026-03-01 --sender alex@contoso.example > items.jsonl
   purview export read <items.zip> --json --wrap-untrusted > items.json"
     )]
-    Read(ExportReadArgs),
+    Read(Box<ExportReadArgs>),
     #[command(
         about = "List the items in an export's items zips and join them to its report, as JSON Lines",
         long_about = "\
@@ -2945,13 +2954,13 @@ struct ExportReadArgs {
     #[arg(
         value_name = "ITEMS_ZIP",
         required = true,
-        help = "An export's Items.*.zip part"
+        help = "An export's Items.*.zip or PSTs.*.zip part"
     )]
     zips: Vec<PathBuf>,
     #[arg(
         long,
         value_name = "SIZE",
-        help = "Largest .msg to read, such as 64MiB (default); a larger one gets error entryTooLarge"
+        help = "Largest .msg or PST item to read, such as 64MiB (default); a larger one gets error entryTooLarge"
     )]
     max_entry_bytes: Option<String>,
     #[arg(
@@ -2998,9 +3007,15 @@ struct ExportReadArgs {
     #[arg(
         long = "entry",
         value_name = "NAME",
-        help = "Read only this entry, such as Exchange/Items/<id>.msg; may be repeated"
+        help = "Read only this entry, such as Exchange/Items/<id>.msg, or every item of a .pst file; may be repeated"
     )]
     entries: Vec<String>,
+    #[arg(
+        long = "item",
+        value_name = "ITEM",
+        help = "Of the one .pst file that --entry names, read only this item, by its record's item (8 hex digits); may be repeated"
+    )]
+    items: Vec<String>,
     #[arg(
         long = "immutable-id",
         value_name = "ID",
@@ -3178,7 +3193,7 @@ minutes, then 60s after 10)"
         value_enum,
         value_name = "FORMAT",
         default_value_t = FormatArg::Msg,
-        help = "msg (the default) for .msg files that export read reads, or pst for .pst files \
+        help = "msg (the default) for .msg files, or pst for .pst files \
 in PSTs.* parts, of which only the report part is downloaded"
     )]
     format: FormatArg,
@@ -4197,7 +4212,7 @@ async fn run(
         Command::Kql(query) => kql(env, output, query),
         Command::Export(ExportArgs {
             command: ExportCommand::Read(args),
-        }) => export_read(env, output, args),
+        }) => export_read(env, output, *args),
         Command::Export(ExportArgs {
             command: ExportCommand::Index(args),
         }) => export_index(env, output, args),
@@ -4705,8 +4720,23 @@ fn with_near(
     matcher.with_near(near, within).map(Some)
 }
 
+/// An item of a `.pst` file as a record's `item` gives it. The error does not
+/// repeat the value.
+fn pst_item(flag: &str, text: &str) -> Result<u32> {
+    let text = text.trim();
+    let hex = text.len() == 8 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    hex.then(|| u32::from_str_radix(text, 16).ok())
+        .flatten()
+        .ok_or_else(|| {
+            PurviewError::message(format!(
+                "{flag} must be 8 hexadecimal digits, as a record's item gives them"
+            ))
+        })
+}
+
 /// `purview export read`: local, no sign-in and no configuration read.
 fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> Result<Outcome> {
+    use crate::export::join::is_pst_file;
     use crate::export::read::{
         ReadRequest, DEFAULT_JOBS, DEFAULT_MAX_BODY_CHARS, DEFAULT_MAX_ENTRY_BYTES, MAX_JOBS,
     };
@@ -4772,6 +4802,17 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
         .into_iter()
         .map(|value| not_blank("--entry", value))
         .collect::<Result<std::collections::BTreeSet<String>>>()?;
+    let items = args
+        .items
+        .iter()
+        .map(|item| pst_item("--item", item))
+        .collect::<Result<std::collections::BTreeSet<u32>>>()?;
+    if !items.is_empty() && !(entries.len() == 1 && entries.iter().all(|entry| is_pst_file(entry)))
+    {
+        return Err(PurviewError::message(
+            "--item names an item of a .pst file; give that file, and no other entry, with --entry",
+        ));
+    }
     let immutable_ids = values("--immutable-id", args.immutable_ids)?;
     if args.report.is_none() && (!filters.is_empty() || !immutable_ids.is_empty()) {
         return Err(PurviewError::message(
@@ -4806,6 +4847,7 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
         thread_dedup: args.thread_dedup,
         filters,
         entries,
+        items,
         immutable_ids,
         matcher,
     };

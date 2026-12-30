@@ -1,7 +1,7 @@
 //! `purview export read <items.zip>... [--report <…>]` (`docs/SPEC.md`
 //! sections 3.5 and 4.11): local, no sign-in and no configuration read,
-//! one record per `.msg` in each items zip, read in memory in
-//! central-directory order and never extracted. Records are JSON Lines on
+//! one record per `.msg` in each items zip and per item of each `.pst`
+//! file, read in memory in central-directory order and never extracted. Records are JSON Lines on
 //! stdout, or one JSON document with `--json`; a terminal stdout is
 //! refused, because bodies are colleagues' and outside senders' mail.
 //! A document (`join::is_document_entry`), and an entry that no reader
@@ -12,7 +12,7 @@
 //! Every zip is opened and the report read whole before anything is
 //! written, so that an input that cannot be read leaves stdout and stderr
 //! to its error alone. Then the pipeline of section 4.11: one reader thread
-//! walks the zips, joins each `.msg` to its report row, applies the
+//! walks the zips, joins each item to its report row, applies the
 //! selection and the filters, and reads the item into memory once it holds
 //! one of `2 × jobs` permits; `jobs` worker threads parse the items; the
 //! calling thread puts the records back in zip order, drops repeats under
@@ -21,9 +21,11 @@
 //! written, however slow one of them is, and the output is the same for
 //! every `--jobs`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -38,15 +40,18 @@ use crate::env::Env;
 use crate::error::{PurviewError, Result};
 use crate::export::hits::{Category, Evidence, Field, Mark, Matcher, Unchecked};
 use crate::export::index::{
-    document_fields, read_report, refuse_pst_part, refuse_report_files, unread_reasons,
-    unreadable_zip, Parts, CLASS_UNKNOWN, NO_REPORT,
+    document_fields, pst_reasons, read_report, refuse_report_files, unread_reasons, unreadable_zip,
+    Parts, CLASS_UNKNOWN, NO_REPORT,
 };
 use crate::export::join::{
-    is_folder_entry, kind, normalise_target_path, Join, Left, Verdict, NOT_EXPORTED, NOT_UNDERSTOOD,
+    is_folder_entry, is_pst_file, kind, normalise_target_path, Join, Left, Verdict, NOT_EXPORTED,
+    NOT_UNDERSTOOD,
 };
+use crate::export::pst::{with_pst, Faults, Joined};
 use crate::msg::body::Body;
 use crate::msg::{parse_msg_with, Mailbox, MsgItem, ParseOptions};
 use crate::output::OutputOptions;
+use crate::pst::{AttachmentError, PstError, RawItem};
 use crate::redact::Redactor;
 use crate::report::items::{is_copilot_class, Filters, ItemRow};
 use crate::report::ReportLimits;
@@ -64,6 +69,9 @@ pub const DEFAULT_JOBS: usize = 4;
 /// The most `--jobs` allows: the window is twice this many items, each up
 /// to `--max-entry-bytes`.
 pub const MAX_JOBS: usize = 16;
+/// The most items one run reads: what is kept of each to find repeats grows
+/// with them, to a few hundred megabytes here.
+pub const MAX_RUN_ITEMS: usize = 2_000_000;
 
 /// The fields a record takes from its report row, `null` without one.
 const ROW_FIELDS: &[&str] = &[
@@ -104,10 +112,25 @@ pub struct ReadRequest {
     pub filters: Filters,
     /// `--entry`: read only these entries.
     pub entries: BTreeSet<String>,
+    /// `--item`: of the one `.pst` file that `entries` names, read only these
+    /// items.
+    pub items: BTreeSet<u32>,
     /// `--immutable-id`: read only the items whose row has one of these.
     pub immutable_ids: BTreeSet<String>,
     /// `--match` and `--match-query`: mark each record's local match.
     pub matcher: Option<Matcher>,
+}
+
+impl ReadRequest {
+    /// Whether the run asks for named items alone.
+    fn selects(&self) -> bool {
+        !self.entries.is_empty() || !self.immutable_ids.is_empty()
+    }
+
+    /// Whether an item of `class` is a Copilot conversation to leave out.
+    fn leaves_out(&self, class: Option<&str>) -> bool {
+        !self.filters.include_copilot && class.is_some_and(is_copilot_class)
+    }
 }
 
 /// A test's hook, called with an item's place in the output (its index
@@ -124,6 +147,9 @@ pub struct ReadProbe {
     /// Called on the reader thread once an item's bytes are in memory, or
     /// it has been refused unread.
     pub read: Option<ItemHook>,
+    /// Called on the reader thread just before an item of a `.pst` file is
+    /// read. A panic here is a panic while reading that item.
+    pub reading_pst: Option<ItemHook>,
     /// Called on a worker thread just before an item is parsed. A panic
     /// here is a panic while parsing that item.
     pub parsing: Option<ItemHook>,
@@ -133,6 +159,8 @@ pub struct ReadProbe {
     /// Stands in for `JSON_MAX_ITEMS`, so that a test can pass the limit
     /// with a few items.
     pub json_max_items: Option<usize>,
+    /// Stands in for `MAX_RUN_ITEMS`.
+    pub max_items: Option<usize>,
 }
 
 impl ReadProbe {
@@ -149,9 +177,11 @@ impl std::fmt::Debug for ReadProbe {
             .debug_struct("ReadProbe")
             .field("admitted", &self.admitted.is_some())
             .field("read", &self.read.is_some())
+            .field("reading_pst", &self.reading_pst.is_some())
             .field("parsing", &self.parsing.is_some())
             .field("written", &self.written.is_some())
             .field("json_max_items", &self.json_max_items)
+            .field("max_items", &self.max_items)
             .finish()
     }
 }
@@ -208,7 +238,7 @@ const UNREAD_SHOWN: usize = 20;
 struct UnreadList {
     shown: Vec<Unread>,
     total: usize,
-    /// Whether any of them has an attachment.
+    /// Whether any `.msg` among them has an attachment.
     attachments: bool,
     /// The part names in the order the zips were given, so that a part is
     /// shown by its number: its name embeds the export's name.
@@ -230,7 +260,7 @@ impl UnreadList {
 
     fn note(&mut self, item: Unread) {
         self.total += 1;
-        self.attachments |= item.attachments.is_some_and(|count| count > 0);
+        self.attachments |= item.nid.is_none() && item.attachments.is_some_and(|count| count > 0);
         if self.shown.len() < UNREAD_SHOWN {
             self.shown.push(item);
         }
@@ -240,8 +270,11 @@ impl UnreadList {
 /// An item with an error, as the summary shows it.
 #[derive(Debug)]
 struct Unread {
-    /// Its entry's place in its part, from 1.
+    /// Its entry's place in its part, from 1; for an item of a `.pst` file,
+    /// that file's place among the part's.
     item: usize,
+    /// The item in its `.pst` file.
+    nid: Option<String>,
     /// The entry, only when it has the form exports give (`Exchange/Items/`
     /// and 32 hexadecimal digits, Observed), which holds no tenant text.
     entry: Option<String>,
@@ -260,6 +293,7 @@ impl Unread {
         });
         Self {
             item,
+            nid: record["item"].as_str().map(str::to_owned),
             entry: record["entry"]
                 .as_str()
                 .filter(|entry| ENTRY.is_match(entry))
@@ -296,6 +330,21 @@ struct Walked {
     unmatched: usize,
     /// The report rows that no entry took, of those the run asks for.
     left: Option<Left>,
+    /// `.pst` files read, and the items read of them.
+    psts: usize,
+    pst_items: usize,
+    faults: Faults,
+    /// PST items read whose rows differ, and with no Internet message ID.
+    ambiguous: usize,
+    no_key: usize,
+    /// Items read of the `.pst` file being read whose Internet message ID
+    /// could not be.
+    keys_unread: usize,
+    /// PST items not asked for whose Internet message ID could not be read,
+    /// so that `keyCopies` may leave them out.
+    keys_skipped: usize,
+    /// The items read, when the run stopped at the most it reads.
+    full: Option<usize>,
 }
 
 /// A worker's mark of one item beyond its record: why it is `unchecked`,
@@ -306,28 +355,84 @@ struct Marked {
     evidence: Evidence,
 }
 
-/// A `.msg` read into memory, for a worker to parse.
+/// An item read into memory, for a worker to parse.
 struct Job {
     index: usize,
-    /// The entry's place in its zip, from 1.
+    /// As `Unread::item`.
     place: usize,
-    entry: String,
-    part: Arc<str>,
-    row: Row,
-    bytes: Vec<u8>,
+    source: Source,
+    content: Content,
 }
 
-/// An item's report row: `None` without `--report`, `Some(None)` when the
-/// report has no row for it.
-type Row = Option<Option<ItemRow>>;
+enum Content {
+    /// A `.msg` file.
+    Msg(Vec<u8>),
+    Pst(Box<RawItem>),
+}
+
+/// Where an item is, and its place in the report.
+struct Source {
+    entry: String,
+    part: Arc<str>,
+    /// Which item of the `.pst` file `entry` it is.
+    item: Option<PstItem>,
+    row: Row,
+}
+
+struct PstItem {
+    nid: u32,
+    folder: Option<Arc<str>>,
+    /// How many items of the file have its Internet message ID.
+    copies: Option<usize>,
+}
+
+/// An item's report row.
+#[derive(Default)]
+struct Row {
+    /// Whether it has one; `None` without `--report`.
+    joined: Option<bool>,
+    /// The row to show.
+    shown: Option<Box<ItemRow>>,
+    /// All the rows of its Internet message ID, for an item of a `.pst` file.
+    shared: Option<Arc<[ItemRow]>>,
+}
+
+impl Row {
+    /// What a join gave: `None` without `--report`, `Some(None)` when the
+    /// report has no row.
+    fn taken(row: Option<Option<ItemRow>>) -> Self {
+        Self {
+            joined: row.as_ref().map(Option::is_some),
+            shown: row.flatten().map(Box::new),
+            shared: None,
+        }
+    }
+
+    fn shared(rows: Arc<[ItemRow]>, shown: Box<ItemRow>) -> Self {
+        Self {
+            joined: Some(true),
+            shown: Some(shown),
+            shared: Some(rows),
+        }
+    }
+
+    /// Every row that can be the item's, for selecting and matching.
+    fn all(&self) -> &[ItemRow] {
+        match (&self.shared, &self.shown) {
+            (Some(rows), _) => rows,
+            (None, Some(row)) => std::slice::from_ref(row),
+            (None, None) => &[],
+        }
+    }
+}
 
 /// What reaches the output thread.
 enum Event {
-    /// The record of the item at `index`, its entry's place in its zip, from
-    /// 1, and the worker's mark when it marked the item.
+    /// The record of the item at `index`, its place as `Unread::item` has it,
+    /// and the worker's mark when it marked the item.
     Record(usize, usize, Value, Option<Marked>),
     /// The reader's counts, sent once, when it has walked every zip.
-    Walked(Walked),
+    Walked(Box<Walked>),
     /// An items zip that could not be opened again; the items before
     /// `index` are written, then the run fails.
     Failed(usize, PurviewError),
@@ -339,7 +444,8 @@ struct Inputs {
     parts: Vec<(File, Arc<str>)>,
     join: Option<Join>,
     warnings: Vec<String>,
-    /// The entries of every zip that are not folders.
+    /// The entries of every zip that are neither folders nor `.pst` files,
+    /// whose items are known only once read.
     items: usize,
 }
 
@@ -416,7 +522,10 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
             .map(|(file, part)| (Opened::Shared(file), part.clone()))
             .collect();
         let source = (limits, parts, inputs.join.clone());
-        let quiet = ReadProbe::default();
+        let quiet = ReadProbe {
+            max_items: probe.max_items,
+            ..ReadProbe::default()
+        };
         pipeline(
             request,
             source,
@@ -494,7 +603,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
 
 /// What a pass reads: the zip limits, each items zip's open file and part
 /// name, and the report's rows.
-type Source<'a> = (ZipLimits, Vec<(Opened<'a>, Arc<str>)>, Option<Join>);
+type Inputted<'a> = (ZipLimits, Vec<(Opened<'a>, Arc<str>)>, Option<Join>);
 
 /// An items zip's open file: the pass's own, or the one the next pass
 /// will read, which gets a second handle only when its part is reached,
@@ -518,7 +627,7 @@ impl Opened<'_> {
 /// permit. The window is `2 × jobs` items.
 fn pipeline<T>(
     request: &ReadRequest,
-    (limits, parts, join): Source<'_>,
+    (limits, parts, join): Inputted<'_>,
     redactor: &Redactor,
     probe: &ReadProbe,
     jobs: usize,
@@ -684,8 +793,10 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
     let mut names = Parts::default();
     let mut parts = Vec::with_capacity(request.zips.len());
     let mut items = 0;
+    let mut psts = Vec::new();
+    let mut named_psts = 0;
     for given in &request.zips {
-        let (file, part, in_pst_export) = names.open(given)?;
+        let (file, part, _) = names.open(given)?;
         // The listing is read from a second handle on the same open file;
         // the reader thread reads the entries through the first.
         let listing = file.try_clone().map_err(unreadable_zip)?;
@@ -694,21 +805,35 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
             other => other,
         })?;
         refuse_report_files(zip.names())?;
-        refuse_pst_part(zip.names(), in_pst_export)?;
         items += zip
             .names()
             .iter()
             .enumerate()
-            .filter(|(at, name)| !is_folder_entry(name, declared_size(&zip, *at)))
+            .filter(|(at, name)| {
+                !is_folder_entry(name, declared_size(&zip, *at)) && !is_pst_file(name)
+            })
             .count();
+        for name in zip.names().iter().filter(|name| is_pst_file(name)) {
+            named_psts += usize::from(request.entries.contains(name));
+            if request.report.is_some() {
+                psts.push((part.clone(), name.clone()));
+            }
+        }
         parts.push((file, Arc::from(part)));
+    }
+    // An item's number is its own only within one file.
+    if !request.items.is_empty() && named_psts > 1 {
+        return Err(PurviewError::message(
+            "--item needs one .pst file, and more than one part given holds a file with the name \
+             given to --entry; give the part of the item alone",
+        ));
     }
     let mut warnings = names.warnings();
     let join = match &request.report {
         None => None,
         Some(path) => {
             let limits = ReportLimits::from_config(&BTreeMap::new())?;
-            Some(read_report(path, limits, None, &mut warnings)?)
+            Some(read_report(path, limits, psts, &mut warnings)?)
         }
     };
     Ok(Inputs {
@@ -728,215 +853,508 @@ fn declared_size(zip: &ZipReader, at: usize) -> u64 {
 /// and the events for the output thread.
 type Channels<'a> = (&'a Receiver<()>, &'a Sender<Job>, &'a Sender<Event>);
 
-/// The reader thread: each zip in turn, each `.msg` entry joined to its
-/// row, selected, filtered, then read once it holds a permit. An entry
-/// refused before parsing gets its record here.
+/// Why the reader thread stops before the last item.
+enum Halt {
+    /// The output has stopped, so nothing more will be written.
+    Stopped,
+    /// The run has read as many items as one run may.
+    Full,
+}
+
+type Step = std::result::Result<(), Halt>;
+
+/// The reader thread: each zip in turn, each `.msg` entry and each item of a
+/// `.pst` file joined to its row, selected, filtered, then read once it holds
+/// a permit. An item refused before parsing gets its record here.
 fn read_zips(
     request: &ReadRequest,
     limits: ZipLimits,
     parts: Vec<(Opened<'_>, Arc<str>)>,
-    mut join: Option<Join>,
+    join: Option<Join>,
     probe: &ReadProbe,
     stopped: &AtomicBool,
-    (permits, jobs, events): Channels<'_>,
+    channels: Channels<'_>,
 ) {
-    let mut walked = Walked::default();
-    let mut index = 0;
-    let mut entries_seen: BTreeSet<&str> = BTreeSet::new();
-    let mut ids_seen: BTreeSet<&str> = BTreeSet::new();
-    let given: BTreeSet<String> = parts.iter().map(|(_, part)| part.to_string()).collect();
-    for (file, part) in parts {
-        if stopped.load(Ordering::Relaxed) {
-            return;
-        }
-        let opened = file.file().map_err(PurviewError::Io);
-        let mut zip = match opened.and_then(|file| ZipReader::from_file(file, limits)) {
-            Ok(zip) => zip,
-            Err(error) => {
-                let error = match error {
-                    PurviewError::Io(io) => unreadable_zip(io),
-                    other => other,
-                };
-                let _ = events.send(Event::Failed(index, error));
-                return;
-            }
-        };
-        let names: Vec<String> = zip.names().to_vec();
-        for (at, name) in names.into_iter().enumerate() {
-            if stopped.load(Ordering::Relaxed) {
-                return;
-            }
-            // Anything but a message is listed, from the zip's directory and
-            // its row alone.
-            let size = declared_size(&zip, at);
-            if is_folder_entry(&name, size) {
-                walked.folders += 1;
-                continue;
-            }
-            let listed = kind(&name) != "message";
-            // The row is taken whether or not the item is then read, so
-            // that it does not count as a row with no item.
-            let row: Row = join.as_mut().map(|join| join.take(&part, &name));
-            let partial = |join: &Join| join.is_failed_copilot(&part, &name);
-            if matches!(row, Some(None))
-                && !request.filters.include_copilot
-                && join.as_ref().is_some_and(partial)
-            {
-                continue;
-            }
-            if !request.entries.is_empty() || !request.immutable_ids.is_empty() {
-                let entry = request.entries.get(name.as_str());
-                let id = row
-                    .as_ref()
-                    .and_then(Option::as_ref)
-                    .and_then(|row| row.item.immutable_id.as_deref())
-                    .and_then(|id| request.immutable_ids.get(id));
-                if let Some(entry) = entry {
-                    entries_seen.insert(entry);
-                }
-                if let Some(id) = id {
-                    ids_seen.insert(id);
-                }
-                if entry.is_none() && id.is_none() {
-                    walked.unselected += 1;
-                    continue;
-                }
-            }
-            // An item with no row is read, so that it is reported as
-            // unjoined rather than left out unseen.
-            if let Some(Some(row)) = &row {
-                if !request.filters.include_copilot
-                    && row.item.class.as_deref().is_some_and(is_copilot_class)
-                {
-                    walked.copilot += 1;
-                    continue;
-                }
-                if !request.filters.is_empty() && !request.filters.may_match(row) {
-                    walked.filtered += 1;
-                    continue;
-                }
-            }
-            match &row {
-                Some(Some(_)) => walked.joined += 1,
-                // What is not understood is a reason of its own.
-                Some(None) if kind(&name) == NOT_UNDERSTOOD => {}
-                Some(None) => {
-                    walked.unjoined += 1;
-                    walked.unjoined_listed += usize::from(listed);
-                }
-                None => {}
-            }
-            // No permit, or one left over once the output has stopped,
-            // means nothing more will be written.
-            if permits.recv().is_err() || stopped.load(Ordering::Relaxed) {
-                return;
-            }
-            if let Some(hook) = &probe.admitted {
-                hook(index);
-            }
-            if listed {
-                if let Some(hook) = &probe.read {
-                    hook(index);
-                }
-                let record = listed_record(&name, &part, &row, size);
-                if events
-                    .send(Event::Record(index, at + 1, record, None))
-                    .is_err()
-                {
-                    return;
-                }
-                index += 1;
-                continue;
-            }
-            let entry = read_entry(&mut zip, at, request.max_entry_bytes, || {
-                if let Some(hook) = &probe.read {
-                    hook(index);
-                }
-            });
-            let sent = match entry {
-                Ok(bytes) => jobs
-                    .send(Job {
-                        index,
-                        place: at + 1,
-                        entry: name,
-                        part: part.clone(),
-                        row,
-                        bytes,
-                    })
-                    .is_ok(),
-                Err((code, detail)) => {
-                    let record = failed(base_record(&name, &part, &row), code, &detail);
-                    events
-                        .send(Event::Record(index, at + 1, record, None))
-                        .is_ok()
+    let mut walk = Walk {
+        request,
+        probe,
+        stopped,
+        channels,
+        walked: Walked::default(),
+        index: 0,
+        admitted: 0,
+        entries_seen: BTreeSet::new(),
+        ids_seen: BTreeSet::new(),
+        items_seen: BTreeSet::new(),
+        named_psts: BTreeSet::new(),
+    };
+    match walk.zips(limits, parts, join) {
+        Ok(()) => {}
+        Err(Halt::Full) => walk.walked.full = Some(walk.admitted),
+        Err(Halt::Stopped) => return,
+    }
+    let (_, _, events) = walk.channels;
+    let _ = events.send(Event::Walked(Box::new(walk.walked)));
+}
+
+/// The reader thread's state.
+struct Walk<'a> {
+    request: &'a ReadRequest,
+    probe: &'a ReadProbe,
+    stopped: &'a AtomicBool,
+    channels: Channels<'a>,
+    walked: Walked,
+    /// The next record's place in the output.
+    index: usize,
+    /// The items read.
+    admitted: usize,
+    /// The values of `--entry`, `--immutable-id` and `--item` that matched.
+    entries_seen: BTreeSet<&'a str>,
+    ids_seen: BTreeSet<&'a str>,
+    items_seen: BTreeSet<u32>,
+    /// The `.pst` files given that an `--entry` names, by part and entry.
+    named_psts: BTreeSet<(String, String)>,
+}
+
+impl<'a> Walk<'a> {
+    fn zips(
+        &mut self,
+        limits: ZipLimits,
+        parts: Vec<(Opened<'_>, Arc<str>)>,
+        mut join: Option<Join>,
+    ) -> Step {
+        let given: BTreeSet<String> = parts.iter().map(|(_, part)| part.to_string()).collect();
+        for (number, (file, part)) in (1..).zip(parts) {
+            self.going()?;
+            let opened = file.file().map_err(PurviewError::Io);
+            let mut zip = match opened.and_then(|file| ZipReader::from_file(file, limits)) {
+                Ok(zip) => zip,
+                Err(error) => {
+                    let error = match error {
+                        PurviewError::Io(io) => unreadable_zip(io),
+                        other => other,
+                    };
+                    let _ = self.channels.2.send(Event::Failed(self.index, error));
+                    return Err(Halt::Stopped);
                 }
             };
-            if !sent {
-                return;
+            let names: Vec<String> = zip.names().to_vec();
+            let mut psts = 0;
+            for (at, name) in names.into_iter().enumerate() {
+                self.going()?;
+                if is_folder_entry(&name, declared_size(&zip, at)) {
+                    self.walked.folders += 1;
+                } else if is_pst_file(&name) {
+                    psts += 1;
+                    self.walked.faults.file(number, psts);
+                    if self.request.entries.contains(&name) {
+                        let file = (part.to_string(), name.clone());
+                        self.named_psts.insert(file);
+                    }
+                    self.pst(&mut zip, at, psts, &name, &part, &mut join)?;
+                } else {
+                    self.entry(&mut zip, at, name, &part, &mut join)?;
+                }
             }
-            index += 1;
+        }
+        match join {
+            Some(join) => self.rows_left(join, &given)?,
+            None => self.count_unmatched(),
+        }
+        Ok(())
+    }
+
+    /// Whether the output still wants records.
+    fn going(&self) -> Step {
+        if self.stopped.load(Ordering::Relaxed) {
+            return Err(Halt::Stopped);
+        }
+        Ok(())
+    }
+
+    /// Waits for a permit. No permit, or one left over once the output has
+    /// stopped, means nothing more will be written.
+    fn permit(&mut self) -> Step {
+        let (permits, _, _) = self.channels;
+        permits.recv().map_err(|_| Halt::Stopped)?;
+        self.going()?;
+        if let Some(hook) = &self.probe.admitted {
+            hook(self.index);
+        }
+        Ok(())
+    }
+
+    /// Waits for a permit to read an item, unless the run has read all it
+    /// may.
+    fn admit(&mut self) -> Step {
+        if self.admitted == self.probe.max_items.unwrap_or(MAX_RUN_ITEMS) {
+            return Err(Halt::Full);
+        }
+        self.permit()?;
+        self.admitted += 1;
+        Ok(())
+    }
+
+    /// Calls the test hook for an item now in memory, or refused unread.
+    fn was_read(&self) {
+        if let Some(hook) = &self.probe.read {
+            hook(self.index);
         }
     }
-    let selecting = !request.entries.is_empty() || !request.immutable_ids.is_empty();
-    let left = join.map(|join| {
-        join.left(&given, |row| {
+
+    fn record(&mut self, place: usize, record: Value) -> Step {
+        let (_, _, events) = self.channels;
+        let event = Event::Record(self.index, place, record, None);
+        events.send(event).map_err(|_| Halt::Stopped)?;
+        self.index += 1;
+        Ok(())
+    }
+
+    fn job(&mut self, place: usize, source: Source, content: Content) -> Step {
+        let (_, jobs, _) = self.channels;
+        let job = Job {
+            index: self.index,
+            place,
+            source,
+            content,
+        };
+        jobs.send(job).map_err(|_| Halt::Stopped)?;
+        self.index += 1;
+        Ok(())
+    }
+
+    /// Whether the run asks for the item with these rows: `entry`, or item
+    /// `nid` of the `.pst` file `entry`. One left out is counted. An item
+    /// with no row passes every filter, so that it is reported as unjoined
+    /// rather than left out unseen; one with several passes when one of them
+    /// does. Any of the rows in `maybe` may be its own, so an Immutable ID in
+    /// them asks for it.
+    fn wants(
+        &mut self,
+        entry: &str,
+        nid: Option<u32>,
+        rows: &[ItemRow],
+        maybe: &[ItemRow],
+    ) -> bool {
+        let request = self.request;
+        if request.selects() {
+            let named = request.entries.get(entry);
+            self.entries_seen.extend(named.map(String::as_str));
+            let named = match nid {
+                Some(nid) if named.is_some() && !request.items.is_empty() => {
+                    let named = request.items.contains(&nid);
+                    self.items_seen.extend(named.then_some(nid));
+                    named
+                }
+                _ => named.is_some(),
+            };
+            let ids = rows
+                .iter()
+                .chain(maybe)
+                .filter_map(|row| row.item.immutable_id.as_deref());
+            let mut ids = ids
+                .filter_map(|id| request.immutable_ids.get(id))
+                .peekable();
+            if !named && ids.peek().is_none() {
+                self.walked.unselected += 1;
+                return false;
+            }
+            self.ids_seen.extend(ids.map(String::as_str));
+        }
+        if rows
+            .iter()
+            .any(|row| request.leaves_out(row.item.class.as_deref()))
+        {
+            self.walked.copilot += 1;
+            return false;
+        }
+        let filters = &request.filters;
+        if !rows.is_empty() && !filters.is_empty() && !rows.iter().any(|row| filters.may_match(row))
+        {
+            self.walked.filtered += 1;
+            return false;
+        }
+        true
+    }
+
+    /// One entry that is not a `.pst` file: a message, or what is listed from
+    /// the zip's directory and its row alone.
+    fn entry(
+        &mut self,
+        zip: &mut ZipReader,
+        at: usize,
+        name: String,
+        part: &Arc<str>,
+        join: &mut Option<Join>,
+    ) -> Step {
+        let listed = kind(&name) != "message";
+        // The row is taken whether or not the item is then read, so that it
+        // does not count as a row with no item.
+        let row = Row::taken(join.as_mut().map(|join| join.take(part, &name)));
+        let partial = |join: &Join| join.is_failed_copilot(part, &name);
+        if row.joined == Some(false)
+            && !self.request.filters.include_copilot
+            && join.as_ref().is_some_and(partial)
+        {
+            return Ok(());
+        }
+        if !self.wants(&name, None, row.all(), &[]) {
+            return Ok(());
+        }
+        if !listed {
+            self.admit()?;
+        }
+        match row.joined {
+            Some(true) => self.walked.joined += 1,
+            // What is not understood is a reason of its own.
+            Some(false) if kind(&name) == NOT_UNDERSTOOD => {}
+            Some(false) => {
+                self.walked.unjoined += 1;
+                self.walked.unjoined_listed += usize::from(listed);
+            }
+            None => {}
+        }
+        let source = Source {
+            entry: name,
+            part: part.clone(),
+            item: None,
+            row,
+        };
+        if listed {
+            self.permit()?;
+            self.was_read();
+            let record = listed_record(&source, declared_size(zip, at));
+            return self.record(at + 1, record);
+        }
+        let read = read_entry_bytes(zip, at, self.request.max_entry_bytes);
+        self.was_read();
+        match read {
+            Ok(bytes) => self.job(at + 1, source, Content::Msg(bytes)),
+            Err((code, detail)) => self.record(at + 1, failed(base_record(&source), code, &detail)),
+        }
+    }
+
+    /// The items of the `.pst` file at entry `at`, the `position`th of its
+    /// part. They are read here one at a time, as they share the file.
+    fn pst(
+        &mut self,
+        zip: &mut ZipReader,
+        at: usize,
+        position: usize,
+        name: &str,
+        part: &Arc<str>,
+        join: &mut Option<Join>,
+    ) -> Step {
+        let request = self.request;
+        // A file that holds nothing asked for is not opened, and its rows
+        // stay in the join, where the selection leaves them out.
+        if request.selects() && request.immutable_ids.is_empty() && !request.entries.contains(name)
+        {
+            self.walked.unselected += usize::from(join.is_none());
+            return Ok(());
+        }
+        let rows = join.as_mut().map(|join| join.take_pst(part, name));
+        let max = request.max_entry_bytes;
+        // An item that is too large to read still has its row.
+        let scan_max = max.max(DEFAULT_MAX_ENTRY_BYTES);
+        let mut faults = std::mem::take(&mut self.walked.faults);
+        let (walked, left) = with_pst(zip, at, rows, scan_max, &mut faults, |pst, scan| {
+            // The rows that a message with no ID may have, one for each ID
+            // asked for, found once for the file.
+            let mut found = BTreeSet::new();
+            let mut keyless = scan.keyless.clone();
+            keyless.retain(|row| {
+                let id = row.item.immutable_id.as_ref();
+                id.is_some_and(|id| request.immutable_ids.contains(id) && found.insert(id.clone()))
+            });
+            for (place, item) in scan.items.iter().enumerate() {
+                self.going()?;
+                let joined = scan.joined(place);
+                let no_key = matches!(joined, Some(Joined::NoKey));
+                let key_unread = matches!(joined, Some(Joined::Unreadable | Joined::TooLarge));
+                let ambiguous = matches!(joined, Some(Joined::Ambiguous(_)));
+                // An item asked for by one of these may be this one.
+                let maybe = match joined {
+                    Some(Joined::Ambiguous(rows)) => rows,
+                    Some(Joined::NoKey) => &keyless[..],
+                    _ => &[],
+                };
+                let (row, copies) = match joined {
+                    None => (Row::default(), None),
+                    Some(Joined::Rows {
+                        rows,
+                        shown,
+                        copies,
+                    }) => (Row::shared(rows.clone(), shown), Some(copies)),
+                    Some(_) => (Row::taken(Some(None)), None),
+                };
+                if !self.wants(name, Some(item.nid), row.all(), maybe) {
+                    self.walked.keys_skipped += usize::from(key_unread);
+                    continue;
+                }
+                if request.leaves_out(item.class.as_deref()) {
+                    self.walked.keys_unread += usize::from(key_unread);
+                    self.walked.copilot += 1;
+                    continue;
+                }
+                self.admit()?;
+                self.walked.keys_unread += usize::from(key_unread);
+                match row.joined {
+                    Some(true) => self.walked.joined += 1,
+                    Some(false) if ambiguous => self.walked.ambiguous += 1,
+                    Some(false) if !no_key && !key_unread => self.walked.unjoined += 1,
+                    _ => {}
+                }
+                self.walked.pst_items += 1;
+                let source = Source {
+                    entry: name.to_owned(),
+                    part: part.clone(),
+                    item: Some(PstItem {
+                        nid: item.nid,
+                        folder: item.folder.clone(),
+                        copies,
+                    }),
+                    row,
+                };
+                // As the workers do, so that a panic costs one item.
+                let read = catch_unwind(AssertUnwindSafe(|| {
+                    if let Some(hook) = &self.probe.reading_pst {
+                        hook(self.index);
+                    }
+                    pst.item(item.nid, &[], request.options, max)
+                }));
+                self.was_read();
+                let error = match read {
+                    Ok(Ok(raw)) => {
+                        self.walked.no_key += usize::from(no_key);
+                        self.job(position, source, Content::Pst(Box::new(raw)))?;
+                        continue;
+                    }
+                    Ok(Err(error)) => pst_item_error(error, max),
+                    Err(_) => PANICKED_PST,
+                };
+                // It has an error, which is what it is counted under.
+                let (code, detail) = error;
+                self.record(position, failed(base_record(&source), code, &detail))?;
+            }
+            Ok(())
+        });
+        for _ in 0..std::mem::take(&mut self.walked.keys_unread) {
+            faults.item();
+        }
+        self.walked.faults = faults;
+        if let Some(join) = join {
+            join.put_back(left);
+        }
+        self.walked.psts += usize::from(walked.is_some());
+        walked.unwrap_or(Ok(()))
+    }
+
+    /// The rows that no item took: those that Purview did not export get a
+    /// record, and the rest are counted.
+    fn rows_left(&mut self, join: Join, given: &BTreeSet<String>) -> Step {
+        let request = self.request;
+        let left = join.left(given, |rows| {
             // A message asked for by name is missed wherever its row says
             // it is; of the others nothing was asked.
-            let (entry, id) = selected(request, row);
-            if selecting && entry.is_none() && id.is_none() {
+            let named: Vec<_> = rows.iter().map(|row| self.selected(row, given)).collect();
+            let entry = named.iter().filter_map(|(entry, _)| *entry);
+            let id = named.iter().filter_map(|(_, id)| *id);
+            if request.selects() && entry.clone().chain(id.clone()).next().is_none() {
                 return Verdict::Unselected;
             }
-            let class = row.item.class.as_deref();
-            let copilot = !request.filters.include_copilot && class.is_some_and(is_copilot_class);
-            let filtered = !request.filters.is_empty() && !request.filters.may_match(row);
+            let copilot = rows
+                .iter()
+                .any(|row| request.leaves_out(row.item.class.as_deref()));
+            let filters = &request.filters;
+            let filtered = !filters.is_empty() && !rows.iter().any(|row| filters.may_match(row));
             // Left out, or given a record of its own, it is answered for; an
             // item that is missing is asked for and not found.
-            if copilot || filtered || row.not_exported() {
-                entries_seen.extend(entry);
-                ids_seen.extend(id);
+            if copilot || filtered || rows.iter().any(ItemRow::not_exported) {
+                self.entries_seen.extend(entry);
+                self.ids_seen.extend(id);
             }
             match (copilot, filtered) {
                 (true, _) => Verdict::Copilot,
                 (_, true) => Verdict::Filtered,
                 _ => Verdict::Wanted,
             }
-        })
-    });
-    if let Some(left) = &left {
-        walked.copilot += left.copilot;
-        walked.filtered += left.filtered;
-        walked.unselected += left.unselected;
-    }
-    for (at, row) in left.iter().flat_map(|left| &left.not_exported).enumerate() {
-        if permits.recv().is_err() || stopped.load(Ordering::Relaxed) {
-            return;
+        });
+        self.walked.copilot += left.copilot;
+        self.walked.filtered += left.filtered;
+        self.walked.unselected += left.unselected;
+        self.count_unmatched();
+        for (at, row) in left.not_exported.iter().enumerate() {
+            self.permit()?;
+            self.record(at + 1, not_exported_record(row))?;
         }
-        let record = not_exported_record(row);
-        if events
-            .send(Event::Record(index, at + 1, record, None))
-            .is_err()
-        {
-            return;
-        }
-        index += 1;
+        self.walked.left = Some(left);
+        Ok(())
     }
-    walked.unmatched = (request.entries.len() - entries_seen.len())
-        + (request.immutable_ids.len() - ids_seen.len());
-    walked.left = left;
-    let _ = events.send(Event::Walked(walked));
+
+    /// The `--entry` and the `--immutable-id` that name a row. An `--entry`
+    /// that names a `.pst` file names every row in it, unless `--item` asks
+    /// for some of its items alone. Whether what the path calls a `.pst` is a
+    /// file or a folder of that name is not known in a part not given, whose
+    /// rows are counted.
+    fn selected(
+        &self,
+        row: &ItemRow,
+        given: &BTreeSet<String>,
+    ) -> (Option<&'a str>, Option<&'a str>) {
+        let request = self.request;
+        let path = row.target_path.as_deref().and_then(normalise_target_path);
+        let entry = path.and_then(|(part, entry)| {
+            // Which of a file's items a row is for is known only by its ID.
+            if !request.items.is_empty() {
+                return None;
+            }
+            let own = request.entries.get(&entry);
+            own.or_else(|| {
+                let is_given = given.contains(&part);
+                let mut folders = entry.match_indices('/').map(|(at, _)| &entry[..at]);
+                folders.find_map(|file| {
+                    let file = request.entries.get(file)?;
+                    let is_file = match is_given {
+                        true => self.named_psts.contains(&(part.clone(), file.clone())),
+                        false => is_pst_file(file),
+                    };
+                    is_file.then_some(file)
+                })
+            })
+        });
+        let id = row.item.immutable_id.as_deref();
+        let id = id.and_then(|id| request.immutable_ids.get(id));
+        (entry.map(String::as_str), id.map(String::as_str))
+    }
+
+    fn count_unmatched(&mut self) {
+        let request = self.request;
+        self.walked.unmatched = (request.entries.len() - self.entries_seen.len())
+            + (request.immutable_ids.len() - self.ids_seen.len())
+            + (request.items.len() - self.items_seen.len());
+    }
 }
 
-/// The `--entry` and the `--immutable-id` that name a row.
-fn selected<'a>(request: &'a ReadRequest, row: &ItemRow) -> (Option<&'a str>, Option<&'a str>) {
-    let path = row.target_path.as_deref().and_then(normalise_target_path);
-    let id = row.item.immutable_id.as_deref();
-    (
-        path.and_then(|(_, entry)| request.entries.get(&entry))
-            .map(String::as_str),
-        id.and_then(|id| request.immutable_ids.get(id))
-            .map(String::as_str),
-    )
+/// The error of a PST item that could not be read, and its text.
+fn pst_item_error(error: AttachmentError, max: u64) -> (&'static str, Cow<'static, str>) {
+    match error {
+        AttachmentError::Pst(PstError::TooLarge) => (
+            "entryTooLarge",
+            format!("the item holds more than {max} bytes").into(),
+        ),
+        AttachmentError::Pst(PstError::Unreadable(what) | PstError::Unsupported(what)) => {
+            ("pstItemUnreadable", what.into())
+        }
+        _ => ("pstItemUnreadable", "the item could not be read".into()),
+    }
 }
+
+/// The error of a PST item on which the reader panicked.
+const PANICKED_PST: (&str, Cow<'static, str>) = (
+    "pstItemUnreadable",
+    Cow::Borrowed("the item could not be read: the reader failed on it"),
+);
 
 /// A worker thread: parses each item it is given. A panic while parsing
 /// becomes that item's error rather than ending the run.
@@ -947,20 +1365,21 @@ fn parse_jobs(
     jobs: &Receiver<Job>,
     events: &Sender<Event>,
 ) {
-    for job in jobs.iter() {
-        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    for mut job in jobs.iter() {
+        let parsed = catch_unwind(AssertUnwindSafe(|| {
             if let Some(hook) = &probe.parsing {
                 hook(job.index);
             }
-            parse_item(&job, request, redactor)
+            parse_item(&mut job, request, redactor)
         }));
         let (record, marked) = parsed.unwrap_or_else(|_| {
-            let record = failed(
-                base_record(&job.entry, &job.part, &job.row),
-                "cfbInvalid",
-                "the item could not be read: the reader failed on it",
-            );
-            (record, None)
+            let record = base_record(&job.source);
+            let (pst_code, detail) = PANICKED_PST;
+            let code = match job.content {
+                Content::Msg(_) => "cfbInvalid",
+                Content::Pst(_) => pst_code,
+            };
+            (failed(record, code, &detail), None)
         });
         if events
             .send(Event::Record(job.index, job.place, record, marked))
@@ -990,7 +1409,7 @@ fn write_in_order(
     let mut threads = Threads::default();
     for event in events.iter() {
         match event {
-            Event::Walked(walked) => tally.walked = walked,
+            Event::Walked(walked) => tally.walked = *walked,
             Event::Record(index, place, record, marked) => {
                 waiting.insert(index, Ok((place, record, marked)));
             }
@@ -1311,17 +1730,25 @@ fn class_label(class: Option<&str>) -> &'static str {
 
 /// The fields every record has: the entry, its part, whether it joined
 /// (`null` without `--report`), and the row's fields (`null` without a
-/// row).
-fn base_record(entry: &str, part: &str, row: &Row) -> Map<String, Value> {
+/// row). What places an item in a `.pst` file is `null` for every other.
+fn base_record(source: &Source) -> Map<String, Value> {
     let mut record = Map::new();
-    record.insert("entry".into(), Value::String(entry.to_owned()));
-    record.insert("part".into(), Value::String(part.to_owned()));
-    record.insert("kind".into(), Value::String(kind(entry).to_owned()));
-    let joined = match row {
-        None => Value::Null,
-        Some(row) => Value::Bool(row.is_some()),
-    };
-    record.insert("joined".into(), joined);
+    let item = source.item.as_ref();
+    let kind = item.map_or_else(|| kind(&source.entry), |_| "message");
+    for (key, value) in [
+        ("entry", json!(source.entry)),
+        ("part", json!(&*source.part)),
+        ("kind", json!(kind)),
+        ("item", json!(item.map(|item| format!("{:08x}", item.nid)))),
+        (
+            "folder",
+            json!(item.and_then(|item| item.folder.as_deref())),
+        ),
+        ("joined", json!(source.row.joined)),
+        ("keyCopies", json!(item.and_then(|item| item.copies))),
+    ] {
+        record.insert(key.into(), value);
+    }
     // Set by `mark` when matching; a record that could not be read is
     // marked `unchecked` by the writer.
     record.insert("localMatch".into(), Value::Null);
@@ -1330,8 +1757,7 @@ fn base_record(entry: &str, part: &str, row: &Row) -> Map<String, Value> {
     record.insert("weakFields".into(), Value::Null);
     record.insert("matchCategory".into(), Value::Null);
     record.insert("nearMatched".into(), Value::Null);
-    let row = row.as_ref().and_then(Option::as_ref);
-    let fields = row.map(|row| {
+    let fields = source.row.shown.as_deref().map(|row| {
         let mut fields = row.record();
         fields["conversationName"] = json!(row.item.conversation_name);
         fields["exportStatus"] = json!(row.status);
@@ -1353,9 +1779,9 @@ fn base_record(entry: &str, part: &str, row: &Row) -> Map<String, Value> {
 /// (`docs/SPEC.md` section 4.11, "Documents") or one that no reader reads:
 /// the fields every record has, the row's class, the size the zip declares
 /// and the row's document fields, and no error.
-fn listed_record(entry: &str, part: &str, row: &Row, size: u64) -> Value {
-    let mut record = base_record(entry, part, row);
-    let row = row.as_ref().and_then(Option::as_ref);
+fn listed_record(source: &Source, size: u64) -> Value {
+    let mut record = base_record(source);
+    let row = source.row.shown.as_deref();
     record.insert(
         "class".into(),
         json!(row.and_then(|row| row.item.class.as_deref())),
@@ -1370,7 +1796,12 @@ fn listed_record(entry: &str, part: &str, row: &Row, size: u64) -> Value {
 /// The record of a row whose item Purview did not export: no entry, part or
 /// size, and what the row says of the item, a message or a file.
 fn not_exported_record(row: &ItemRow) -> Value {
-    let mut record = base_record("", "", &Some(Some(row.clone())));
+    let mut record = base_record(&Source {
+        entry: String::new(),
+        part: "".into(),
+        item: None,
+        row: Row::taken(Some(Some(row.clone()))),
+    });
     for key in ["entry", "part", "joined"] {
         record.insert(key.into(), Value::Null);
     }
@@ -1439,19 +1870,7 @@ fn write_listed(
     Ok(())
 }
 
-/// Entry `index`'s bytes, or the error its record gets; `done` is called
-/// once either is known.
-fn read_entry(
-    zip: &mut ZipReader,
-    index: usize,
-    max_entry_bytes: u64,
-    done: impl FnOnce(),
-) -> std::result::Result<Vec<u8>, (&'static str, String)> {
-    let read = read_entry_bytes(zip, index, max_entry_bytes);
-    done();
-    read
-}
-
+/// Entry `index`'s bytes, or the error its record gets.
 pub(crate) fn read_entry_bytes(
     zip: &mut ZipReader,
     index: usize,
@@ -1491,17 +1910,24 @@ pub(crate) fn read_entry_bytes(
 
 /// One record: the item's fields, or its error; and its mark, when
 /// matching.
-fn parse_item(job: &Job, request: &ReadRequest, redactor: &Redactor) -> (Value, Option<Marked>) {
-    let mut record = base_record(&job.entry, &job.part, &job.row);
-    let item = match parse_msg_with(&job.bytes, request.options) {
-        Ok(item) => item,
-        Err(error) => return (failed(record, error.code(), error.detail()), None),
+fn parse_item(
+    job: &mut Job,
+    request: &ReadRequest,
+    redactor: &Redactor,
+) -> (Value, Option<Marked>) {
+    let mut record = base_record(&job.source);
+    let item = match &mut job.content {
+        Content::Msg(bytes) => match parse_msg_with(bytes, request.options) {
+            Ok(item) => item,
+            Err(error) => return (failed(record, error.code(), error.detail()), None),
+        },
+        Content::Pst(raw) => std::mem::take(&mut **raw).finish(request.options),
     };
     fill(&mut record, &item, request, redactor);
     let mut marked = None;
     if let Some(matcher) = &request.matcher {
-        let row = job.row.as_ref().and_then(Option::as_ref);
-        let (mark, evidence) = mark(matcher, &item, row, request.cut_quoted);
+        let rows = job.source.row.all();
+        let (mark, evidence) = mark(matcher, &item, rows, request.cut_quoted);
         let unchecked = match mark {
             Mark::Unchecked(why) => Some(why),
             _ => None,
@@ -1519,9 +1945,9 @@ fn parse_item(job: &Job, request: &ReadRequest, redactor: &Redactor) -> (Value, 
 /// matches"), and what it found, by field ("Counting by field"). Every
 /// field is matched on its own: the subject, the conversation topic, the
 /// text body before any cut, the HTML body's link targets, the attachments'
-/// names, each sender's and recipient's name and address, and the report
-/// row's title, sender and conversation name.
-fn mark(matcher: &Matcher, item: &MsgItem, row: Option<&ItemRow>, cut: bool) -> (Mark, Evidence) {
+/// names, each sender's and recipient's name and address, and the title,
+/// sender and conversation name of each report row that can be the item's.
+fn mark(matcher: &Matcher, item: &MsgItem, rows: &[ItemRow], cut: bool) -> (Mark, Evidence) {
     let text = item.match_body.as_ref().unwrap_or(&item.body).text();
     let links = item.link_targets.iter().map(String::as_str);
     let whole: Vec<&str> = text.into_iter().chain(links).collect();
@@ -1531,12 +1957,12 @@ fn mark(matcher: &Matcher, item: &MsgItem, row: Option<&ItemRow>, cut: bool) -> 
     let cut_text = text.filter(|_| cut).and_then(cut_quoted);
     let body = cut_text.map_or_else(|| whole.clone(), |cut| vec![cut]);
     let mut from = names(item.from.iter().chain(&item.sender));
-    from.extend(row.and_then(|row| row.item.sender.as_deref()));
+    from.extend(rows.iter().filter_map(|row| row.item.sender.as_deref()));
     let mut subject: Vec<&str> = [item.subject.as_deref(), item.conversation_topic.as_deref()]
         .into_iter()
         .flatten()
         .collect();
-    subject.extend(row.into_iter().flat_map(|row| {
+    subject.extend(rows.iter().flat_map(|row| {
         [
             row.item.title.as_deref(),
             row.item.conversation_name.as_deref(),
@@ -1563,7 +1989,7 @@ fn mark(matcher: &Matcher, item: &MsgItem, row: Option<&ItemRow>, cut: bool) -> 
     // body as cut. Without a cut the body field's hits are the whole body's.
     let whole_hits = matcher.hits(whole.iter().copied());
     let mut hits = whole_hits.clone();
-    let has_row_attachment = row.is_some_and(|row| row.item.has_attachment == Some(true));
+    let has_row_attachment = rows.iter().any(|row| row.item.has_attachment == Some(true));
     let mut evidence = Evidence {
         text_read: text.is_some(),
         // The `.msg` is the primary evidence: the row's `Has attachment`
@@ -1813,6 +2239,7 @@ fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool
             "entry",
             "part",
             "kind",
+            "item",
             "localMatch",
             "matchedTerms",
             "matchedFields",
@@ -1942,9 +2369,19 @@ fn reasons(tally: &Tally) -> Vec<Value> {
     add(
         "SelectionUnmatched",
         walked.unmatched,
-        "--entry or --immutable-id value matched no item",
-        "--entry or --immutable-id values matched no item",
+        "--entry, --item or --immutable-id value matched no item",
+        "--entry, --item or --immutable-id values matched no item",
     );
+    for (code, message) in pst_reasons(&walked.faults, walked.ambiguous, walked.no_key) {
+        reasons.push(json!({"code": code, "message": message}));
+    }
+    if let Some(items) = walked.full {
+        let message = format!(
+            "the run stopped after {items} items, the most one run reads; nothing after them was \
+             read, and no report row was checked for its item"
+        );
+        reasons.push(json!({"code": "TooManyItems", "message": message}));
+    }
     for (code, message) in walked.left.iter().flat_map(Left::reasons) {
         reasons.push(json!({"code": code, "message": message}));
     }
@@ -1976,10 +2413,13 @@ fn unread_lines(log: &mut dyn Write, unread: &UnreadList) {
             .entry
             .as_deref()
             .map_or(String::new(), |entry| format!(" ({entry})"));
+        let name = match &item.nid {
+            Some(nid) => format!("{nid} of PST file {}", item.item),
+            None => item.item.to_string(),
+        };
         let _ = writeln!(
             log,
-            "    item {}{entry} {}: {}, {attachments}, {}, {}",
-            item.item,
+            "    item {name}{entry} {}: {}, {attachments}, {}, {}",
             match item.part {
                 0 => "of those not exported".to_owned(),
                 part => format!("in part {part}"),
@@ -2015,6 +2455,24 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
             folders => format!("; {folders} empty folders not listed"),
         }
     );
+    if walked.psts > 0 {
+        let _ = writeln!(
+            log,
+            "  items in PST files: {}, in {} file{}",
+            walked.pst_items,
+            walked.psts,
+            if walked.psts == 1 { "" } else { "s" }
+        );
+    }
+    if walked.keys_skipped > 0 {
+        let _ = writeln!(
+            log,
+            "  warning: the Internet message ID of {} PST item{} not asked for could not be read, \
+             so keyCopies may be too low",
+            walked.keys_skipped,
+            if walked.keys_skipped == 1 { "" } else { "s" }
+        );
+    }
     if tally.documents > 0 {
         let _ = writeln!(
             log,
@@ -2027,7 +2485,8 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
         let _ = writeln!(
             log,
             "  joined to the report: {}; with no report row: {}",
-            walked.joined, walked.unjoined
+            walked.joined,
+            walked.unjoined + walked.ambiguous + walked.no_key
         );
     } else {
         let _ = writeln!(log, "  {NO_REPORT}");

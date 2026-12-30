@@ -973,8 +973,9 @@ an item out for one of these reasons.
      in step 1. Repeated `--term` flags are joined with `OR`, so when topics
      must match as well, write the whole query with `--kql`, the period
      included: `("<identifier>" OR "<identifier>") AND ("<topic>" OR
-     "<topic>") AND sent>=<date> AND sent<=<date>`. `--exclude-copilot` cannot go with `--kql`, so
-     add `NOT itemclass:IPM.SkypeTeams.Message.Copilot*` there when Copilot
+     "<topic>") AND sent>=<date> AND sent<=<date>`. `--exclude-copilot` cannot
+     go with `--kql`, so add `AND NOT
+     itemclass:IPM.SkypeTeams.Message.Copilot*` there when Copilot
      conversations are to be left out;
    - files, when OneDrives or sites are in scope, with no `--since` or
      `--until`: these compare the date a message was sent, which a file does
@@ -987,9 +988,10 @@ an item out for one of these reasons.
 
 3. **Estimate each search** with `--strict`. Show the requester the counts,
    and narrow a search that returns more than people can review.
-4. **Run `report` with `--strict --profile`** and check that the senders, dates and
-   conversations are the ones expected. `report` and `export create` each
-   need the Teams context choice ("Teams context: off to count, on to read").
+4. **Run `report` with `--strict --profile`** and check that the senders,
+   dates and conversations are the ones expected. `report` and `export create`
+   each need the Teams context choice ("Teams context: off to count, on to
+   read").
 5. **Export each search** with `--strict`. An export can hold far more than
    its estimate, so show the requester the real counts and sizes before you
    download parts that the command held back ("An export can be many times
@@ -1009,10 +1011,10 @@ an item out for one of these reasons.
    Keep the summary on stderr too, since some of what is missing has no
    record: rows of the report with no item (`RowsUnjoined`), rows in a part
    not given (`PartMissing`) and a `.pst` file not read in full
-   (`PstUnreadable`). The summary counts missing parts
-   and does not name them: compare what you gave with the files that `operation
-   get` lists for the export. Fetch each missing part and run the command again. List
-   for the requester what stays missing, the items that Purview did not export
+   (`PstUnreadable`). The summary counts missing parts and does not name them:
+   compare what you gave with the files that `operation get` lists for the
+   export. Fetch each missing part and run the command again. List for the
+   requester what stays missing, the items that Purview did not export
    (`ItemsNotExported`, with `exportStatus` and, when Purview gave a reason,
    `exportError`) and the entries that nothing here reads
    (`ContentNotUnderstood`).
@@ -1026,20 +1028,21 @@ an item out for one of these reasons.
      --match-weak <forename> > <dir>/items.jsonl
    ```
 
-   Give the parts of the person's own sources first: `--dedup` keeps the
-   first copy. Use no filter and no `--cut-quoted`: this file is the record of what the
-   exports hold. After exit 1, delete the output and settle the error. Exit 4
-   gives reasons as in step 6, and `TooManyItems` when there are more items
-   than one run reads. Two exports that share a part name cannot go into one
-   run. In both cases read the exports in several runs. Copies are then found
-   only within a run. If one export is split over runs, each run repeats its
-   `notExported` records and counts the other runs' parts in `PartMissing`: take
-   those two from a run of `export index` over the whole export. `--dedup` joins identical copies,
-   and `heldIn` says where in the exports each one is. Copies that differ, or
-   that could not be compared, are written separately.
+   Give the parts of the person's own sources first: `--dedup` keeps the first
+   copy. Use no filter and no `--cut-quoted`: this file is the record of what
+   the exports hold. After exit 1, delete the output and settle the error.
+   Exit 4 gives reasons as in step 6, and `TooManyItems` when there are more
+   items than one run reads. Two exports that share a part name cannot go into
+   one run. In both cases read the exports in several runs. Copies are then
+   found only within a run. If one export is split over runs, each run repeats
+   its `notExported` records and counts the other runs' parts in
+   `PartMissing`: take those two from a run of `export index` over the whole
+   export. `--dedup` joins identical copies, and `heldIn` says where in the
+   exports each one is. Copies that differ, or that could not be compared, are
+   written separately.
 8. **List what was not read**, whatever `matchCategory` says: a message whose
-   body matched can still hold a file that nothing read. The first
-   command prints one line for each record to look at, `line` being its place in
+   body matched can still hold a file that nothing read. The first command
+   prints one line for each record to look at, `line` being its place in
    `items.jsonl`. The second prints the messages that have an attachment
    according to the report, or whose rows disagree about it, and list none:
 
@@ -1073,9 +1076,9 @@ an item out for one of these reasons.
 
 9. **Hand the records to the reviewers.** Give them every record from the
    person's own sources, with or without a match: those whose `part`, or that
-   of an entry in `heldIn`, is one of the parts of those exports. Sort the others by
-   `matchCategory` ("Find the hits with `--match`"), with the messages around
-   each hit in a Teams conversation.
+   of an entry in `heldIn`, is one of the parts of those exports. Sort the
+   others by `matchCategory` ("Find the hits with `--match`"), with the
+   messages around each hit in a Teams conversation.
 10. **Give the account with the answer.** Count the records by kind; this
     prints no text of a message:
 
@@ -1090,11 +1093,12 @@ an item out for one of these reasons.
     the records of `message` in the second, and the records of `transcript`
     equal the messages there. The other kinds have equal records. One
     difference is expected: a Copilot conversation that only `export read`
-    recognised. Each command says on stderr how many it left out, and
-    `export read` can have left out more. Report the higher number as
-    the least left out, and more is possible when an export was split over runs. Find the cause of any other difference before you send the account. Then hand over the case
-    record ("Hand over a case with its record") with these counts, the
-    locations that failed, the people not found, whether partially indexed
+    recognised. Each command says on stderr how many it left out, and `export
+    read` can have left out more. Report the higher number as the least left
+    out, and more is possible when an export was split over runs. Find the
+    cause of any other difference before you send the account. Then hand over
+    the case record ("Hand over a case with its record") with these counts,
+    the locations that failed, the people not found, whether partially indexed
     items were included, and what steps 6 and 8 found.
 11. **Close the case** when the requester accepts the answer. Remove the
     exported files, the JSON Lines files, the lists of step 8 and every file

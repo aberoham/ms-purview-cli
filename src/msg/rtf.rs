@@ -385,7 +385,7 @@ impl<'a> Reader<'a> {
                 let named = codepage.filter(|codepage| *codepage != 0);
                 self.fonts.insert(self.font, named);
             }
-            b"deff" => self.default_font = number.unwrap_or(0),
+            b"deff" if header => self.default_font = number.unwrap_or(0),
             b"plain" => self.group.font = None,
             b"par" | b"line" | b"sect" | b"page" | b"row" | b"nestrow" => self.push('\n'),
             b"tab" | b"cell" | b"nestcell" => self.push('\t'),
@@ -584,6 +584,10 @@ mod tests {
             (r"{\rtf1\pca caf\'82 \'9b}", "café ø"),
             (r"{\rtf1\pca\ansicpg1252 caf\'e9}", "café"),
             (r"{\rtf1\ansicpg1252\pc caf\'e9}", "café"),
+            (
+                r"{\rtf1\pc{\fonttbl{\f1\cpg1252 A;}}{\*\x\deff1}caf\'82}",
+                "café",
+            ),
             (r"{\rtf1{\*\x\pc\ansicpg1251}caf\'e9}", "café"),
             (r"{\rtf1\uc2 \u8364 xy\u-10179??\u-8704\'3f\'3f!}", "€😀!"),
             (r"{\rtf1{\uc0\u233}t\u233 e\~x\_y}", "ét\u{e9}\u{a0}x-y"),

@@ -746,6 +746,9 @@ output that anyone else will see.
   `--match` for a word in one message. When the scope must be strict, list
   the items with `export index` first and read only the entries chosen,
   with `--entry`.
+  `--since`, `--until` and the sender filters are asked of each message of a
+  transcript, so the file is read, and a message in it that cannot be read is
+  still written.
 - `--entry Exchange/Items/<id>.msg` reads only the entries named, and
   `--entry` with a `.pst` file's entry every item of it. `--item <item>`
   with that one `--entry` reads only that item: `entry` alone does not name

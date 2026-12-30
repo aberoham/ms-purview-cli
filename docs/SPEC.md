@@ -3116,8 +3116,8 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   `case record` puts them, or `email` and `webUrl`), sits in a JSON object under the same
   key of `output::UNTRUSTED_KEYS`, never inside a plain string line, so that
   `--wrap-untrusted` wraps it. The fixed text of each line stays a plain string. Every
-  plan gives a named source this way, as `{"source", "id", "namedSource"}`
-  (`commands::named_source_line`): `Checked::scope_lines()` for `estimate`, `report` and
+  plan about a search gives a named source this way, as `{"source", "id", "namedSource"}`
+  with no `id` for a site (`commands::named_source_line`): `Checked::scope_lines()` for `estimate`, `report` and
   `export create`, and the preflight of `search create` and `search source add`, whose
   effects name a source by its label (`mailbox #2`) or not at all. The plan is never marked `WritePlan::with_own_text`.
 - **Effects.** "Copies the search's results into the review

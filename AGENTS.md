@@ -177,8 +177,8 @@ run with `python3`.
   preflight says it (`active_case_line`, `matched_line`, and
   `action::Checked::scope_lines` from `case_by_name` and
   `search_by_name`). The match itself never reaches stderr; waits and
-  retries may still write progress lines there. A plan gives each named
-  source as an object of its preflight, the address or URL under
+  retries may still write progress lines there. A plan about a search
+  gives each named source as an object of its preflight, the address or URL under
   `namedSource` (`commands::named_source_line`), and never in a plain
   line or an effect: a saved search's list is tenant text.
 - `src/commands/` holds the bodies of the read commands: `case.rs`,

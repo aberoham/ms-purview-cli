@@ -656,12 +656,27 @@ struct Since {
     breaks: usize,
     /// Elements that a link can go to.
     targets: usize,
+    /// The element whose content is looked at, and the one that a space was
+    /// put in last for the breaks taken out of it.
+    parent: usize,
+    apart: usize,
 }
 
 impl Since {
     fn line_break(&mut self) {
         self.blank += 1;
         self.breaks += 1;
+    }
+
+    /// What to put for a line break that is taken out: one space for all of an
+    /// element, since a link that shows nothing goes with the space in it.
+    fn separator(&mut self) -> &'static str {
+        let apart = std::mem::replace(&mut self.apart, self.parent);
+        if apart == self.parent {
+            ""
+        } else {
+            " "
+        }
     }
 
     /// A character that takes no room is not one that shows, since the
@@ -671,7 +686,10 @@ impl Since {
         if c == '\u{a0}' && self.breaks <= MAX_FAINT {
             self.blank = 0;
         } else if !c.is_whitespace() && c.width().is_some_and(|width| width > 0) {
-            *self = Self::default();
+            *self = Self {
+                parent: self.parent,
+                ..Self::default()
+            };
         }
     }
 }
@@ -689,10 +707,7 @@ fn fewer_breaks(text: &str, as_written: bool, since: &mut Since) -> Option<Strin
             since.line_break();
             if since.blank > MAX_BLANK {
                 kept.push_str(&text[copied..at]);
-                // Not one for each, and what they part stays apart.
-                if at == 0 || copied != at {
-                    kept.push(' ');
-                }
+                kept.push_str(since.separator());
                 copied = at + 1;
             }
         } else {
@@ -719,10 +734,12 @@ fn node_text(page: &RcDom, node: &Handle) -> Option<String> {
     Some(text.to_owned())
 }
 
-fn text_node(page: &RcDom, text: &str) -> Option<Handle> {
+/// A text node, or an element that shows nothing for no text.
+fn text_node(page: &RcDom, text: &str) -> Handle {
     let holder = block(page, local_name!("span"), Vec::new());
     page.append(&holder, NodeOrText::AppendText(text.into()));
-    holder.children.take().pop()
+    let text = holder.children.borrow().first().cloned();
+    text.unwrap_or(holder)
 }
 
 /// Bounds the text that the converter writes for an image, in place of what it
@@ -764,9 +781,7 @@ fn bound_drawing(page: &RcDom, drawing: &Handle, as_written: bool, since: &mut S
         .filter_map(|child| node_text(page, child))
         .collect();
     if let Some(fewer) = fewer_breaks(&text, as_written, since) {
-        title
-            .children
-            .replace(text_node(page, &fewer).into_iter().collect());
+        title.children.replace(vec![text_node(page, &fewer)]);
     }
 }
 
@@ -789,9 +804,12 @@ fn bound_blank_lines(page: &RcDom) {
     // of, and whether it is in a `pre`.
     let mut nodes = vec![(page.document.clone(), None, None, false)];
     while let Some((node, parent, mut item, mut as_written)) = nodes.pop() {
+        since.parent = parent
+            .as_ref()
+            .map_or(0, |(parent, _)| address(parent) as usize);
         if let Some(text) = node_text(page, &node) {
             let fewer = fewer_breaks(&text, as_written, &mut since);
-            let fewer = fewer.and_then(|text| text_node(page, &text));
+            let fewer = fewer.map(|text| text_node(page, &text));
             if let (Some((parent, at)), Some(fewer)) = (parent, fewer) {
                 let parent: Handle = parent;
                 parent.children.borrow_mut()[at] = fewer;
@@ -801,8 +819,13 @@ fn bound_blank_lines(page: &RcDom) {
         if let Element { name, attrs, .. } = &node.data {
             let target = |attr: &Attribute| ["id", "name"].contains(&&*attr.name.local);
             since.targets += usize::from(attrs.borrow().iter().any(target));
-            if since.targets > MAX_FAINT {
+            // Line breaks are bounded as such.
+            if since.targets > MAX_FAINT && &*name.local != "br" {
                 attrs.borrow_mut().retain(|attr| !target(attr));
+                // The converter leaves out this character, but not what holds it.
+                if node.children.borrow().is_empty() {
+                    node.children.replace(vec![text_node(page, "\u{200b}")]);
+                }
             }
             let html = name.ns == ns!(html);
             match &*name.local {
@@ -823,9 +846,8 @@ fn bound_blank_lines(page: &RcDom) {
                     since.line_break();
                     if let (Some((parent, at)), true) = (&parent, since.blank > MAX_BLANK) {
                         let parent: &Handle = parent;
-                        if let Some(space) = text_node(page, " ") {
-                            parent.children.borrow_mut()[*at] = space;
-                        }
+                        let gone = text_node(page, since.separator());
+                        parent.children.borrow_mut()[*at] = gone;
                     }
                     continue;
                 }
@@ -854,11 +876,17 @@ fn bound_blank_lines(page: &RcDom) {
 /// lists, headings and tables more than `MAX_QUOTES` deep, since it starts
 /// each line with a mark for every one it is in, or copies it out of each cell.
 /// A link loses its target and an image its source, which the converter copies
-/// to each of its lines.
+/// to each of its lines. Text more than `MAX_STYLES` styles deep has no more of
+/// them, since the converter copies them all to each of its characters and
+/// writes nothing for one.
 ///
 /// With `flat`, every table: the converter panics on some spans (Observed).
 fn bound_layout(page: &RcDom, flat: bool) {
     const MAX_QUOTES: usize = 64;
+    const MAX_STYLES: usize = 8;
+    const STYLES: [&str; 10] = [
+        "a", "b", "code", "del", "em", "i", "ins", "s", "strike", "strong",
+    ];
     const LISTS: [&str; 3] = ["ol", "ul", "dl"];
     const ITEMS: [&str; 3] = ["li", "dt", "dd"];
     const OTHERS: [&str; 7] = ["blockquote", "h1", "h2", "h3", "h4", "h5", "h6"];
@@ -866,8 +894,8 @@ fn bound_layout(page: &RcDom, flat: bool) {
         "table", "caption", "thead", "tbody", "tfoot", "tr", "td", "th",
     ];
     let wide = wide_tables(page);
-    let mut nodes = vec![(page.document.clone(), 0, false, false)];
-    while let Some((node, depth, in_list, in_wide)) = nodes.pop() {
+    let mut nodes = vec![(page.document.clone(), 0, 0, false, false)];
+    while let Some((node, depth, styles, in_list, in_wide)) = nodes.pop() {
         for child in node.children.borrow_mut().iter_mut() {
             keep_all_text(page, child);
             if let Element { attrs, .. } = &child.data {
@@ -883,6 +911,8 @@ fn bound_layout(page: &RcDom, flat: bool) {
             let item = ITEMS.contains(&name);
             let lists = LISTS.contains(&name);
             let deeper = name == "table";
+            let styles = styles + usize::from(STYLES.contains(&name));
+            let unstyled = styles > MAX_STYLES && STYLES.contains(&name);
             let marks = item || lists || OTHERS.contains(&name);
             let in_wide = match name {
                 "table" => flat || in_wide || depth >= MAX_QUOTES || wide.contains(&address(child)),
@@ -893,10 +923,13 @@ fn bound_layout(page: &RcDom, flat: bool) {
                 || in_wide && TABLE.contains(&name);
             if plain {
                 *child = block(page, local_name!("div"), child.children.take());
+            } else if unstyled {
+                *child = block(page, local_name!("span"), child.children.take());
             }
             nodes.push((
                 child.clone(),
                 depth + usize::from(marks || deeper),
+                styles,
                 lists && !plain,
                 in_wide,
             ));
@@ -1035,6 +1068,8 @@ mod tests {
             let text = html_to_text(&html).unwrap();
             assert_eq!(text.split_whitespace().last(), Some("Kept"), "{text}");
         }
+        let bold = format!("{}One<br>two", "<b><i>".repeat(100));
+        assert_eq!(html_to_text(&bold).unwrap(), "One\ntwo");
         // What a link can go to keeps what holds it.
         let quote = "x<blockquote><a name=x></a></blockquote>y";
         assert_eq!(html_to_text(quote).unwrap().lines().count(), 4);
@@ -1043,6 +1078,19 @@ mod tests {
         let rows = "<tr id=r><td>Item</td></tr>".repeat(1_500);
         let html = format!("One<div><span id=x></span></div>two<table>{rows}</table>");
         assert!(html_to_text(&html).unwrap().starts_with("One\n"));
+        let targets = "<span id=x></span>".repeat(1_500);
+        for (html, start) in [
+            ("One{}<div><span id=x></span></div>two", "One\n"),
+            ("x?q=1{}<a href=x><br id=x></a>two", "x?q=1\n"),
+        ] {
+            let text = html_to_text(&html.replace("{}", &targets)).unwrap();
+            assert!(text.starts_with(start) && text.ends_with("two"), "{text}");
+        }
+        for part in ["<br>", "\n", "<br>\n"] {
+            let html = format!("<pre>x{}Kept", part.repeat(10_000));
+            let text = html_to_text(&html).unwrap();
+            assert!(text.contains("Kept") && text.len() < 200, "{part}");
+        }
         // Line breaks that are laid out as one space are not lines.
         let html = format!("Thanks{}<br>From: Alex", "\n".repeat(1_000));
         assert_eq!(html_to_text(&html).unwrap(), "Thanks\nFrom: Alex");
@@ -1111,8 +1159,14 @@ mod tests {
         let group = |shown: &str| group(shown).repeat(1_500) + &after;
         let image = [image, group("<img src=x alt='&nbsp;'>"), group("&nbsp;")];
         let signs = format!("<pre>{}", "£".repeat(2_000_000));
+        let styled = |text: String| format!("{}<pre>{text}", "<ins><b><a href=x>".repeat(700));
+        let styles = [
+            styled("\t\n".repeat(100_000)),
+            styled("x\n".repeat(100_000)),
+            styled(format!("<img src=x alt='{}'>", "x\n".repeat(100_000))),
+        ];
         let shown = [long, deep, loose, lines, inside, signs];
-        for html in shown.into_iter().chain(image).chain(blank) {
+        for html in shown.into_iter().chain(styles).chain(image).chain(blank) {
             let start = Instant::now();
             html_to_text(&html);
             assert!(start.elapsed().as_secs() < 15, "{}", &html[..40]);

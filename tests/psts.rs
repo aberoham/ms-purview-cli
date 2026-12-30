@@ -214,6 +214,40 @@ fn text_that_will_not_be_used_cannot_fail_an_item() {
     }
 }
 
+/// A value of another kind than its property has is not taken for a missing
+/// one.
+#[test]
+fn a_property_of_the_wrong_kind_is_an_error_on_its_item() {
+    for id in [0x1000, 0x1013, 0x0070, 0x0039] {
+        let (file, nid) = one(note("One").with(id, Value::Long(1)));
+        let mut pst = open(file.build()).unwrap();
+        unreadable(read(&mut pst, nid));
+    }
+}
+
+/// An index page that gives a page's first key wrongly sends a search past
+/// the nodes before it.
+#[test]
+fn an_index_that_a_search_cannot_follow_is_refused() {
+    let mut folder = Folder::new("Inbox");
+    for n in 0..200 {
+        folder = folder.message(note(&n.to_string()));
+    }
+    let mut file = File::new(&[folder]).build();
+    let root = u64::from_le_bytes(file[224..232].try_into().unwrap()) as usize;
+    assert_eq!(file[root + 491], 1, "the index has two levels");
+    let first = u64::from_le_bytes(file[root + 24..root + 32].try_into().unwrap());
+    for wrong in [first - 1, first + 1] {
+        file[root + 24..root + 32].copy_from_slice(&wrong.to_le_bytes());
+        sign_page(&mut file, root);
+        let listed = open(file.clone()).unwrap().list();
+        assert!(
+            matches!(listed, Err(PstError::Unreadable(_))) == (wrong > first),
+            "{wrong}"
+        );
+    }
+}
+
 /// An item two folders list is one item, and the second folder's others are
 /// still listed in it.
 #[test]

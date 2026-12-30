@@ -28,6 +28,10 @@ const MAX_RECORDS: usize = 5_000_000;
 /// The heap blocks kept for one node.
 const HEAP_BLOCKS: usize = 64;
 
+/// A property with no value, and one that could not be had when the file was
+/// written.
+const PT_NULL: u16 = 0x0001;
+const PT_ERROR: u16 = 0x000A;
 const PT_SHORT: u16 = 0x0002;
 const PT_LONG: u16 = 0x0003;
 const PT_BOOLEAN: u16 = 0x000B;
@@ -257,6 +261,8 @@ impl Properties {
         self.entries.contains_key(&id)
     }
 
+    /// The value of `id` when it is of one of `kinds`; one of any other kind
+    /// is an error, since its value would be lost.
     fn bytes<R: Read + Seek>(
         &mut self,
         ndb: &mut Ndb<R>,
@@ -269,7 +275,8 @@ impl Properties {
                 let bytes = value(ndb, &mut self.heap, &self.sub, *at, budget)?;
                 Ok(Some((*kind, bytes)))
             }
-            _ => Ok(None),
+            None | Some((PT_NULL | PT_ERROR, _)) => Ok(None),
+            Some(_) => Err(bad("a property is not of the kind it should be")),
         }
     }
 
@@ -303,10 +310,10 @@ impl Properties {
         id: u16,
         budget: &mut Budget,
     ) -> Result<Option<Html>, PstError> {
-        if let Some(bytes) = self.binary(ndb, id, budget)? {
-            return Ok(Some(Html::Bytes(bytes)));
+        match self.entries.get(&id) {
+            Some((PT_BINARY, _)) => Ok(self.binary(ndb, id, budget)?.map(Html::Bytes)),
+            _ => Ok(self.string(ndb, id, budget)?.map(Html::Text)),
         }
-        Ok(self.string(ndb, id, budget)?.map(Html::Text))
     }
 
     pub fn long(&self, id: u16) -> Option<u32> {
@@ -597,7 +604,8 @@ impl Table {
                 let bytes = value(ndb, &mut self.heap, &self.sub, at, budget)?;
                 text(kind, &bytes, self.codepage)
             }
-            _ => Ok(None),
+            None | Some((PT_NULL | PT_ERROR, _)) => Ok(None),
+            Some(_) => Err(bad("a table's cell is not of the kind it should be")),
         }
     }
 

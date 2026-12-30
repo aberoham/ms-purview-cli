@@ -331,6 +331,7 @@ impl<R: Read + Seek> Pst<R> {
         if ids.len() > room {
             return Err(PstError::TooLarge);
         }
+        budget.charge((ids.len() * size_of::<Listed>()) as u64)?;
         let mut items = Vec::with_capacity(ids.len());
         let mut skipped = 0;
         let mut own = HashSet::with_capacity(ids.len());

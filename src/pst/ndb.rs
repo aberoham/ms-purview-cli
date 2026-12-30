@@ -294,7 +294,8 @@ impl<R: Read + Seek> Ndb<R> {
 
     /// Calls `each` with every key of the tree from `root`, in order. The
     /// keys must rise from first to last, so none is there twice, and a page
-    /// met twice ends the walk at once.
+    /// met twice ends the walk at once. Each must lie between the keys its
+    /// parents give for its page, or `find` would miss it.
     fn every_key(
         &mut self,
         root: Bref,
@@ -303,30 +304,38 @@ impl<R: Read + Seek> Ndb<R> {
     ) -> Result<(), PstError> {
         let (leaf, mask) = match kind {
             BLOCK_TREE => (24, !1),
-            _ => (32, u64::from(u32::MAX)),
+            _ => (32, u64::MAX),
         };
+        let out_of_order = PstError::Unreadable("an index is out of order");
         let mut last = None;
-        let mut left = vec![(root, None)];
-        while let Some((from, parent)) = left.pop() {
+        let mut left = vec![(root, None, (0, u64::MAX))];
+        while let Some((from, parent, (least, below))) = left.pop() {
             let page = self.page(from, kind)?;
             let (level, count, size) = Self::entries(&page, parent, leaf)?;
             if count == 0 && parent.is_some() {
                 return Err(PstError::Unreadable("an index page is empty"));
             }
             if level > 0 {
-                left.extend((0..count).rev().map(|index| {
+                let mut below = below;
+                for index in (0..count).rev() {
+                    let first = u64_at(&page, index * size).unwrap_or_default() & mask;
+                    if first < least || first >= below {
+                        return Err(out_of_order);
+                    }
                     let child = Bref {
                         bid: u64_at(&page, index * size + 8).unwrap_or_default(),
                         at: u64_at(&page, index * size + 16).unwrap_or_default(),
                     };
-                    (child, Some(level))
-                }));
+                    left.push((child, Some(level), (first, below)));
+                    below = first;
+                }
                 continue;
             }
             for at in (0..count).map(|index| index * size) {
                 let key = u64_at(&page, at).unwrap_or_default() & mask;
-                if last.is_some_and(|last| key <= last) {
-                    return Err(PstError::Unreadable("an index is out of order"));
+                let known = kind == BLOCK_TREE || u32::try_from(key).is_ok();
+                if last.is_some_and(|last| key <= last) || key < least || key >= below || !known {
+                    return Err(out_of_order);
                 }
                 last = Some(key);
                 each(key);

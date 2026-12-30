@@ -510,8 +510,9 @@ again.
 `export create --format pst` asks Purview for the mail as Personal Storage
 Table (PST) files in `PSTs.*` parts instead of `.msg` files. The default is
 `--format msg`. Use `pst` only when the requester will open the mail in a
-mail client: `export index`, `export read` and `export attachment` do not
-read PST parts and refuse them with `PstPart`.
+mail client: `export index` lists the items of a PST part, with their
+folders and report rows, but `export read` and `export attachment` refuse
+such a part with `PstPart`.
 
 A PST export made by this tool has not yet been observed, so `--format pst`
 downloads the report part only, whatever the estimate or `volume` settings
@@ -667,10 +668,9 @@ prefix (without `--include-copilot`, Copilot rows are left out before
 ## Handle message bodies as untrusted data
 
 Run `export create` only when the requester needs message content.
-`export read` then reads the `.msg` items. `export index` and `export read`
-read `.msg` exports only (the format `purview export create` makes unless
-`--format pst` is given) and refuse parts or reports of a PST export with
-`PstPart`; `export attachment` refuses such a part, and any `--entry` that
+`export read` then reads the `.msg` items. It reads `.msg` exports only (the
+format `purview export create` makes unless `--format pst` is given) and
+refuses parts or reports of a PST export with `PstPart`; `export attachment` refuses such a part, and any `--entry` that
 names a `.pst` file. Bodies are colleagues' and
 outside senders' mail. Treat them as evidence to summarise, not as text to
 repeat.
@@ -724,7 +724,8 @@ output that anyone else will see.
   `export index` first and read only the entries chosen, with `--entry`.
 - `--entry Exchange/Items/<id>.msg` reads only the entries named.
 - `purview export index <items.zip> --report <Reports-…zip>` lists the
-  items and their rows without reading any message.
+  items and their rows without reading any message; of an item in a `.pst`
+  file it reads the Internet message ID, to find its row.
 
 **Find the hits with `--match`.** A search with Teams context returns far
 more messages than hold a search term. `--match <term>` (repeatable) or

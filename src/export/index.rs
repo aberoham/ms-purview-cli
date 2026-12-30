@@ -3,9 +3,11 @@
 //! export's items zips from their central directories, without reading
 //! any message, and joins each to its row of the export's report through
 //! `Target path`. Documents (`join::is_document_entry`) are listed and
-//! joined the same way, and their records add `document`. One JSON Lines
-//! record per entry, or one document with `--json`, and a summary on
-//! stderr.
+//! joined the same way, and their records add `document`. A `.pst` file is
+//! opened, and each of its items listed from its folders' tables, with no
+//! message read but, with `--report`, its Internet message ID. One JSON Lines
+//! record per entry or item, or one document with `--json`, and a summary
+//! on stderr.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -14,15 +16,17 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::join::{
-    is_document_entry, is_folder_entry, is_pst_part_name, kind, Join, Left, NOT_EXPORTED,
-    NOT_UNDERSTOOD,
+    is_document_entry, is_folder_entry, is_pst_file, is_pst_part_name, kind, Join, Left, Verdict,
+    NOT_EXPORTED, NOT_UNDERSTOOD,
 };
+use super::pst::{with_pst, Faults, Joined};
 use crate::commands::parse::JSON_MAX_RECORDS;
 use crate::commands::Produced;
 use crate::download::manifest::Manifest;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
 use crate::output::OutputOptions;
+use crate::pst::Listed;
 use crate::report::items::{self, is_copilot_class, DocumentFields, Filters, ItemRow};
 use crate::report::ReportLimits;
 use crate::zipread::{ZipLimits, ZipReader};
@@ -48,6 +52,16 @@ const ROW_FIELDS: [&str; 16] = [
     "exportError",
 ];
 
+/// The fields of a PST item, `null` on every other record.
+const ITEM_FIELDS: [&str; 6] = [
+    "item",
+    "folder",
+    "itemClass",
+    "itemSize",
+    "itemDelivered",
+    "keyCopies",
+];
+
 /// The checked arguments.
 #[derive(Debug, Clone)]
 pub struct IndexRequest {
@@ -64,9 +78,26 @@ pub struct IndexRequest {
     pub include_copilot: bool,
 }
 
-/// One zip's entries, with their compressed and decompressed sizes, and the
-/// number of folders, which are not among them.
-type Listing = (Vec<(String, u64, u64)>, usize);
+/// The most bytes read of one PST item for its Internet message ID, as
+/// `export read` allows for a whole item by default.
+const ITEM_BYTES: u64 = super::read::DEFAULT_MAX_ENTRY_BYTES;
+
+/// One zip's entries.
+struct Listing {
+    entries: Vec<Entry>,
+    /// The number of folders, which are not among them.
+    folders: usize,
+    /// The zip's own open file, when it holds `.pst` files to read.
+    file: Option<std::fs::File>,
+}
+
+struct Entry {
+    /// Its place in the zip.
+    index: usize,
+    name: String,
+    compressed: u64,
+    size: u64,
+}
 
 /// What the run counted.
 #[derive(Debug, Default)]
@@ -86,6 +117,15 @@ struct Tally {
     unprinted: usize,
     /// Copilot conversations not listed, without `--include-copilot`.
     copilot: usize,
+    /// `.pst` files read, and the items of theirs listed.
+    psts: usize,
+    pst_items: usize,
+    /// PST items that join no row for a reason of their own.
+    ambiguous: usize,
+    no_key: usize,
+    too_large: usize,
+    items_unread: usize,
+    faults: Faults,
 }
 
 /// `export index`. `report_limits` reads the report; `items_limits` the
@@ -101,17 +141,26 @@ pub fn run(
     // warning is written, so that a zip or report that cannot be read
     // leaves stdout and stderr to the error alone.
     let mut warnings = Vec::new();
-    let (listings, parts) = open_parts(&request.zips, items_limits, &mut warnings)?;
+    let (mut listings, parts) = open_parts(&request.zips, items_limits, &mut warnings)?;
     let mut join = match &request.report {
         None => None,
-        Some(path) => Some(read_report(path, report_limits, &mut warnings)?),
+        Some(path) => {
+            let files = listings.iter().zip(&parts).flat_map(|(listing, part)| {
+                let names = listing.entries.iter().map(|entry| &entry.name);
+                let psts = names.filter(|name| is_pst_file(name));
+                psts.map(|name| (part.clone(), name.clone()))
+            });
+            let psts = Some(files.collect());
+            Some(read_report(path, report_limits, psts, &mut warnings)?)
+        }
     };
-    // A document past the limit is certain to be refused: refuse it now,
-    // before any warning.
-    let copilot = |row: &ItemRow| {
-        !request.include_copilot && row.item.class.as_deref().is_some_and(is_copilot_class)
-    };
-    let entries: usize = listings.iter().map(|(items, _)| items.len()).sum();
+    // A document past the limit is certain to be refused: refuse it now. How
+    // many items a `.pst` holds is known only once it is listed.
+    let copilot_class =
+        |class: Option<&str>| !request.include_copilot && class.is_some_and(is_copilot_class);
+    let copilot = |row: &ItemRow| copilot_class(row.item.class.as_deref());
+    let entries = listings.iter().flat_map(|listing| &listing.entries);
+    let entries = entries.filter(|entry| !is_pst_file(&entry.name)).count();
     let not_exported = join.iter().flat_map(Join::not_exported);
     let records = entries + not_exported.filter(|row| !copilot(row)).count();
     if request.json && !request.force_buffer && records > JSON_MAX_RECORDS {
@@ -123,8 +172,12 @@ pub fn run(
         true => Some(crate::output::untrusted_id()?),
         false => None,
     };
-    for warning in &warnings {
-        let _ = writeln!(env.stderr, "warning: {warning}");
+    // Under `--json` the warnings wait until the document is ready, so that
+    // a failure leaves stderr empty.
+    if !request.json {
+        for warning in &warnings {
+            let _ = writeln!(env.stderr, "warning: {warning}");
+        }
     }
     if let Some(id) = &marker {
         let _ = writeln!(env.stderr, "{}", crate::output::untrusted_notice(id));
@@ -133,22 +186,95 @@ pub fn run(
     let mut buffered: Vec<Value> = Vec::new();
     let write = |env: &mut Env, tally: &mut Tally, buffered: &mut Vec<Value>, record| {
         if request.json {
+            if !request.force_buffer && buffered.len() == JSON_MAX_RECORDS {
+                return Err(too_many());
+            }
             buffered.push(record);
         } else if !crate::output::write_json_line(
             &mut env.stdout,
             &env.redactor,
             marker.as_deref(),
             record,
-            &["entry", "part", "kind"],
+            &["entry", "part", "kind", "item"],
         )? {
             tally.unprinted += 1;
         }
         Ok::<(), PurviewError>(())
     };
-    for ((items, folders), part) in listings.iter().zip(&parts) {
-        tally.folders += folders;
-        for (name, compressed, size) in items {
-            let (compressed, size) = (Some(*compressed), Some(*size));
+    for (number, (listing, part)) in (1..).zip(listings.iter_mut().zip(&parts)) {
+        tally.folders += listing.folders;
+        let mut zip = listing
+            .file
+            .take()
+            .map(|file| open_zip(file, items_limits))
+            .transpose()?;
+        let mut position = 0;
+        for entry in &listing.entries {
+            let name = &entry.name;
+            let sizes = Some((entry.compressed, entry.size));
+            if let (true, Some(zip)) = (is_pst_file(name), &mut zip) {
+                let rows = join.as_mut().map(|join| join.take_pst(part, name));
+                let mut faults = std::mem::take(&mut tally.faults);
+                position += 1;
+                faults.file(number, position);
+                let (listed, left) = with_pst(
+                    zip,
+                    entry.index,
+                    rows,
+                    ITEM_BYTES,
+                    &mut faults,
+                    |_, scan| {
+                        for (at, item) in scan.items.iter().enumerate() {
+                            let joined = scan.joined(at);
+                            let (row, copies) = match &joined {
+                                Some(Joined::Rows { shown, copies, .. }) => {
+                                    (Some(shown.as_ref()), Some(*copies))
+                                }
+                                _ => (None, None),
+                            };
+                            let class = row.and_then(|row| row.item.class.as_deref());
+                            tally.joined += usize::from(row.is_some());
+                            // Counted for a Copilot item left out too, since
+                            // other items' keyCopies may miss it.
+                            match &joined {
+                                Some(Joined::Unreadable) => tally.items_unread += 1,
+                                Some(Joined::TooLarge) => tally.too_large += 1,
+                                _ => {}
+                            }
+                            if copilot_class(class) || copilot_class(item.class.as_deref()) {
+                                tally.copilot += 1;
+                                continue;
+                            }
+                            match &joined {
+                                Some(Joined::NoRow) => tally.unjoined += 1,
+                                Some(Joined::Ambiguous) => tally.ambiguous += 1,
+                                Some(Joined::NoKey) => tally.no_key += 1,
+                                _ => {}
+                            }
+                            tally.listed += 1;
+                            tally.pst_items += 1;
+                            let joined = joined.is_some().then_some(row.is_some());
+                            let mut record = record(name, part, sizes, json!(joined), row);
+                            record["kind"] = json!("message");
+                            item_fields(&mut record, item, copies);
+                            write(env, &mut tally, &mut buffered, record)?;
+                        }
+                        Ok::<(), PurviewError>(())
+                    },
+                );
+                for _ in 0..std::mem::take(&mut tally.items_unread) {
+                    faults.item();
+                }
+                tally.faults = faults;
+                if let Some(listed) = listed {
+                    tally.psts += 1;
+                    listed?;
+                }
+                if let Some(join) = &mut join {
+                    join.put_back(left);
+                }
+                continue;
+            }
             let row = join.as_mut().and_then(|join| join.take(part, name));
             let partial = |join: &Join| join.is_failed_copilot(part, name);
             if row.is_none() && !request.include_copilot && join.as_ref().is_some_and(partial) {
@@ -172,22 +298,31 @@ pub fn run(
             tally.listed += 1;
             tally.documents += usize::from(is_document_entry(name));
             tally.not_understood += usize::from(kind(name) == NOT_UNDERSTOOD);
-            let record = record(name, part, compressed, size, joined, row.as_ref());
+            let record = record(name, part, sizes, joined, row.as_ref());
             write(env, &mut tally, &mut buffered, record)?;
         }
     }
     let given: BTreeSet<String> = parts.into_iter().collect();
     let left = join.map(|join| {
         join.left(&given, |row| {
-            tally.copilot += usize::from(copilot(row));
-            !copilot(row)
+            if copilot(row) {
+                Verdict::Copilot
+            } else {
+                Verdict::Wanted
+            }
         })
     });
+    tally.copilot += left.as_ref().map_or(0, |left| left.copilot);
     for row in left.iter().flat_map(|left| &left.not_exported) {
         tally.not_exported += 1;
         write(env, &mut tally, &mut buffered, not_exported_record(row))?;
     }
     let reasons = reasons(&tally, left.as_ref());
+    if request.json {
+        for warning in &warnings {
+            let _ = writeln!(env.stderr, "warning: {warning}");
+        }
+    }
     summary(&mut env.stderr, &tally, left.is_some(), &reasons);
     let exit_code = if reasons.is_empty() { 0 } else { 4 };
     if request.json {
@@ -224,8 +359,9 @@ fn too_many() -> PurviewError {
     ))
 }
 
-/// Opens each zip once, names its part and lists it, then closes it, so
-/// that an export of many parts holds one file open at a time. The part's
+/// Opens each zip once, names its part and lists it, then closes it unless
+/// it holds a `.pst`, so that an export of many parts of messages holds one
+/// file open at a time. The part's
 /// name is the name the service gave it, from the `manifest.json` beside
 /// the file when that lists the file under its name, or under another name
 /// for the same file, at the size the open file has (`docs/SPEC.md`
@@ -242,27 +378,43 @@ fn open_parts(
     let mut listings: Vec<Listing> = Vec::with_capacity(zips.len());
     let mut parts = Parts::default();
     for given in zips {
-        let (file, _part, in_pst_export) = parts.open(given)?;
-        let zip = ZipReader::from_file(file, limits).map_err(|error| match error {
-            PurviewError::Io(io) => unreadable_zip(io),
-            other => other,
-        })?;
+        let (file, _part, _) = parts.open(given)?;
+        // A second handle, closed with the listing: a part with a `.pst` in
+        // it keeps its first until its turn to be read.
+        let listed = file.try_clone().map_err(unreadable_zip)?;
+        let zip = open_zip(listed, limits)?;
         refuse_report_files(zip.names())?;
-        refuse_pst_part(zip.names(), in_pst_export)?;
-        let mut items = Vec::new();
+        let mut entries = Vec::new();
         let mut folders = 0;
         for (index, name) in zip.names().iter().enumerate() {
             let (compressed, size) = zip.declared_sizes(index).unwrap_or_default();
             if is_folder_entry(name, size) {
                 folders += 1;
             } else {
-                items.push((name.clone(), compressed, size));
+                entries.push(Entry {
+                    index,
+                    name: name.clone(),
+                    compressed,
+                    size,
+                });
             }
         }
-        listings.push((items, folders));
+        let holds_pst = entries.iter().any(|entry| is_pst_file(&entry.name));
+        listings.push(Listing {
+            entries,
+            folders,
+            file: holds_pst.then_some(file),
+        });
     }
     warnings.extend(parts.warnings());
     Ok((listings, parts.names))
+}
+
+fn open_zip(file: std::fs::File, limits: ZipLimits) -> Result<ZipReader> {
+    ZipReader::from_file(file, limits).map_err(|error| match error {
+        PurviewError::Io(io) => unreadable_zip(io),
+        other => other,
+    })
 }
 
 /// An items zip given that cannot be read. The path is the user's own
@@ -476,9 +628,9 @@ fn ends_with_ascii(name: &str, suffix: &str) -> bool {
 /// The refusal of a zip or report of a PST export. It names no file.
 pub(crate) fn pst_export() -> PurviewError {
     PurviewError::PstPart(
-        "an items zip or report given belongs to a PST export: export index, export read, \
-         export attachment and export document read exports of .msg items only. Make one \
-         with purview export create --format msg, the default"
+        "an items zip or report given belongs to a PST export: export index lists its \
+         items, and export read and export attachment read exports of .msg items only, as \
+         export document does unless the zip holds the document asked for. Make one with purview export create --format msg, the default"
             .to_owned(),
     )
 }
@@ -522,12 +674,17 @@ fn every_row() -> Filters {
     }
 }
 
+/// `psts` are the `.pst` files of the parts given, each by its part and
+/// entry; `None` for a command that does not read them, which refuses their
+/// export's report.
 pub(crate) fn read_report(
     path: &Path,
     limits: ReportLimits,
+    psts: Option<Vec<(String, String)>>,
     warnings: &mut Vec<String>,
 ) -> Result<Join> {
-    let mut join = Join::default();
+    let reads_pst = psts.is_some();
+    let mut join = Join::new(psts.unwrap_or_default());
     let is_zip = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
@@ -547,7 +704,7 @@ pub(crate) fn read_report(
         }
         other => other,
     })?;
-    if join.in_pst_part > 0 {
+    if !reads_pst && join.in_pst_part > 0 {
         return Err(pst_export());
     }
     if tally.missing_export_columns.contains("Target path") {
@@ -566,12 +723,12 @@ pub(crate) fn read_report(
     Ok(join)
 }
 
-/// One record: the entry, its sizes, and its row's fields.
+/// One record: the entry, its compressed and decompressed sizes, and its
+/// row's fields. Those of a PST item are `null` until `item_fields`.
 fn record(
     entry: &str,
     part: &str,
-    compressed: Option<u64>,
-    size: Option<u64>,
+    sizes: Option<(u64, u64)>,
     joined: Value,
     row: Option<&ItemRow>,
 ) -> Value {
@@ -579,8 +736,11 @@ fn record(
     record.insert("entry".into(), json!(entry));
     record.insert("part".into(), json!(part));
     record.insert("kind".into(), json!(kind(entry)));
-    record.insert("compressedSize".into(), json!(compressed));
-    record.insert("size".into(), json!(size));
+    record.insert(
+        "compressedSize".into(),
+        json!(sizes.map(|(compressed, _)| compressed)),
+    );
+    record.insert("size".into(), json!(sizes.map(|(_, size)| size)));
     record.insert("joined".into(), joined);
     let fields = row.map(|row| {
         let mut fields = row.record();
@@ -596,6 +756,9 @@ fn record(
             .unwrap_or(Value::Null);
         record.insert(key.into(), value);
     }
+    for key in ITEM_FIELDS {
+        record.insert(key.into(), Value::Null);
+    }
     // A document's record alone has `document`, so that a mail item's is
     // as before.
     if is_document_entry(entry) {
@@ -604,10 +767,28 @@ fn record(
     Value::Object(record)
 }
 
+/// A PST item's own fields: its place in the `.pst`, what its folder's table
+/// says of it, and how many items of the `.pst` have its Internet message ID.
+fn item_fields(record: &mut Value, item: &Listed, copies: Option<usize>) {
+    let delivered = item.delivered;
+    let delivered = delivered.map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    let values = [
+        json!(format!("{:08x}", item.nid)),
+        json!(item.folder.as_deref()),
+        json!(item.class.as_deref()),
+        json!(item.size),
+        json!(delivered),
+        json!(copies),
+    ];
+    for (key, value) in ITEM_FIELDS.into_iter().zip(values) {
+        record[key] = value;
+    }
+}
+
 /// The record of a row whose item Purview did not export: no entry, part or
 /// size, the row's fields, and `document`, since it can be a file.
 fn not_exported_record(row: &ItemRow) -> Value {
-    let mut record = record("", "", None, None, Value::Null, Some(row));
+    let mut record = record("", "", None, Value::Null, Some(row));
     record["entry"] = Value::Null;
     record["part"] = Value::Null;
     record["kind"] = json!(NOT_EXPORTED);
@@ -667,6 +848,21 @@ fn reasons(tally: &Tally, left: Option<&Left>) -> Vec<Value> {
             ),
         );
     }
+    for (code, message) in pst_reasons(&tally.faults, tally.ambiguous, tally.no_key) {
+        add(code, message);
+    }
+    if tally.too_large > 0 {
+        add(
+            "ItemsTooLarge",
+            format!(
+                "{} PST {} no Internet message ID that can be read within {ITEM_BYTES} bytes, so \
+                 {} not joined and keyCopies may be short",
+                tally.too_large,
+                plural(tally.too_large, "item has", "items have"),
+                plural(tally.too_large, "it is", "they are")
+            ),
+        );
+    }
     for (code, message) in left.iter().flat_map(|left| left.reasons()) {
         add(code, message);
     }
@@ -681,6 +877,42 @@ fn reasons(tally: &Tally, left: Option<&Left>) -> Vec<Value> {
                 plural(tally.unprinted, "was", "were")
             ),
         );
+    }
+    reasons
+}
+
+/// The exit-4 reasons of PST files: what of them could not be listed, and
+/// the items that no row can be told for.
+pub(crate) fn pst_reasons(
+    faults: &Faults,
+    ambiguous: usize,
+    no_key: usize,
+) -> Vec<(&'static str, String)> {
+    let mut reasons = Vec::new();
+    if let Some(message) = faults.reason() {
+        reasons.push(("PstUnreadable", message));
+    }
+    if ambiguous > 0 {
+        reasons.push((
+            "JoinAmbiguous",
+            format!(
+                "{ambiguous} PST {} an Internet message ID whose report rows differ, so none is \
+                 given to {}",
+                plural(ambiguous, "item has", "items have"),
+                plural(ambiguous, "it", "them")
+            ),
+        ));
+    }
+    if no_key > 0 {
+        reasons.push((
+            "JoinKeyMissing",
+            format!(
+                "{no_key} PST {} no Internet message ID, so no report row is \
+                 found for {}",
+                plural(no_key, "item has", "items have"),
+                plural(no_key, "it", "them")
+            ),
+        ));
     }
     reasons
 }
@@ -726,6 +958,15 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
             log,
             ", {} joined, {} unjoined",
             tally.joined, tally.unjoined
+        );
+    }
+    if tally.psts > 0 {
+        let _ = write!(
+            log,
+            "; {} in {} PST {}",
+            tally.pst_items,
+            tally.psts,
+            plural(tally.psts, "file", "files")
         );
     }
     if tally.folders > 0 {

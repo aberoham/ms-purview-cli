@@ -54,9 +54,9 @@ const CLOCK_SKEW: chrono::Duration = chrono::Duration::minutes(5);
 const RESOLVE_AT_MOST: usize = 10;
 /// The plan's warning for `export create --format pst` (`docs/SPEC.md`
 /// section 3.5).
-const PST_WARNING: &str = "Mail is delivered as .pst files in PSTs.* parts. export index, \
-                           export read and export attachment do not read PST parts; open them \
-                           in a mail client, or export again with --format msg to read items \
+const PST_WARNING: &str = "Mail is delivered as .pst files in PSTs.* parts. export index \
+                           lists what they hold; export read and export attachment do not read \
+                           them, so open them in a mail client, or export again with --format msg to read items \
                            here.";
 /// The plan's warning for `export create --include-partially-indexed`
 /// (`docs/SPEC.md` section 3.5).

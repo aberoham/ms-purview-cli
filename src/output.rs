@@ -125,6 +125,9 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     // export's part name, which embeds the export's name.
     "subject",
     "class",
+    // A PST item's folder path and its class in the folder's table.
+    "folder",
+    "itemClass",
     "conversationTopic",
     "internetMessageId",
     "from",

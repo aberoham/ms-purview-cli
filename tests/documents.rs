@@ -250,8 +250,8 @@ async fn a_report_package_is_still_refused_and_a_users_pst_is_not_a_pst_export()
     let run = harness.run(&["export", "index", &zip]).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
     assert_eq!(lines(&run).len(), 1);
-    // A PST export's own `.pst` beside it is still refused, and a user's
-    // `.msg` document does not make the part one of `.msg` items.
+    // A PST export's own `.pst` beside it is opened, and `export read` refuses
+    // the part: a user's `.msg` document does not make it one of `.msg` items.
     let zip = write(
         &harness,
         "Items.1.004.export.zip",
@@ -261,7 +261,13 @@ async fn a_report_package_is_still_refused_and_a_users_pst_is_not_a_pst_export()
             ("Exchange/mailbox.001.pst".to_owned(), b"!BDN".to_vec()),
         ],
     );
-    let run = harness.run(&["--json", "export", "index", &zip]).await;
+    let run = harness.run(&["export", "index", &zip]).await;
+    assert_eq!(run.outcome.exit_code, 4);
+    assert_eq!(lines(&run).len(), 2);
+    assert!(run
+        .stderr()
+        .contains("incomplete: PstUnreadable: 1 PST file"));
+    let run = harness.run(&["--json", "export", "read", &zip]).await;
     assert_eq!(run.outcome.exit_code, 1);
     assert_eq!(run.json()["error"]["code"], "PstPart");
 }
@@ -358,9 +364,9 @@ async fn export_read_selects_filters_and_marks_documents_and_never_drops_them_as
         .await;
     // The report's other SharePoint rows pass the filter and are in no part.
     assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
-    assert!(run
-        .stderr()
-        .contains("incomplete: RowsUnjoined: 3 report rows have no entry: 3 not in their part"));
+    assert!(run.stderr().contains(
+        "incomplete: RowsUnjoined: 3 report rows have no entry: 3 not matched in their part"
+    ));
     let records = lines(&run);
     assert_eq!(records.len(), 2, "{}", run.stdout());
     for record in &records {

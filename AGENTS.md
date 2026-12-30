@@ -702,10 +702,19 @@ run with `python3`.
   its central directory, no entry decompressed, each part named by the
   server name `manifest.json` gives it, and the report (a zip, or one
   items CSV through `items::read_csv`) read whole through `items::read`
-  before any record is written; exit 4 when an entry is not understood, a
+  before any record is written; a `.pst` file (`join::is_pst_file`, any
+  outside `SharePoint/`) is listed through `src/export/pst.rs`: `with_pst`
+  opens it in place and gives a `Scan`, the reader's `Listing` with each
+  item's Internet message ID when there is a report, `Scan::joined` an
+  item's rows (one message's rows, agreed by `ItemRow::merged`) and
+  `Scan::left` the rows no item joins, which `Join::put_back` counts
+  (`Join::new` is given the `.pst` files the zips hold, so that a row's path
+  is split only at one of them);
+  what could not be read is a `Faults`, whose reason is `PstUnreadable`;
+  exit 4 when an entry is not understood, a
   row's item was not exported, an entry or row is unjoined or a part is
   missing. `Join::left` gives each row that no entry took one state
-  (`Left`), of the rows its `wanted` test lets through; `export read` uses
+  (`Left`), by the `Verdict` the command gives of it; `export read` uses
   it with the filters (`Filters::may_match`) and the selection.
   `src/export/join.rs`'s `is_document_entry` is the one test of a
   document entry (any file below `SharePoint/`), and `is_item_entry` of an
@@ -822,7 +831,7 @@ run with `python3`.
   counts the marks, categories and `--near` counts after the Copilot exclusion and before
   `--thread-dedup`, with `matchSummary` in the `--json` envelope.
 - `src/pst/` reads Unicode `.pst` files (MS-PST; `docs/SPEC.md` section
-  4.12) over any `Read + Seek`, and no command uses it yet: `crypt.rs` the
+  4.12) over any `Read + Seek`, for `src/export/pst.rs`: `crypt.rs` the
   block encodings and checksums, `ndb.rs` the header, B-trees, blocks and
   sub-nodes (each page and block checked for place, checksum, signature and
   id; levels fall by one; a block used twice in one tree is refused),

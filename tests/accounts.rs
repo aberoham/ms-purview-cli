@@ -317,6 +317,39 @@ async fn a_row_that_was_not_exported_never_takes_the_entry_of_one_that_was() {
     }
 }
 
+/// What Purview left of a Copilot conversation can have its title as its
+/// name, and only the row that failed says what it is.
+#[tokio::test]
+async fn a_failed_copilot_conversation_is_not_listed_by_its_name() {
+    let harness = Harness::new().await;
+    let left = "Exchange/alex/TeamsMessagesData/Canary title.html";
+    let zip = write(
+        &harness,
+        PART,
+        &[(&mail(1), note(1)), (left, b"<p>x</p>".to_vec())],
+    );
+    let rows = [
+        row(1, "IPM.Note", PART, &mail(1), "Successful,"),
+        row(2, COPILOT, PART, left, "Retrieval error,Timed out"),
+    ];
+    let report = report(&harness, &rows);
+    for command in ["index", "read"] {
+        let args = ["export", command, &zip, "--report", &report];
+        let run = harness.run(&args).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        assert_eq!(kinds(&lines(&run)), ["message"]);
+        assert!(!format!("{}{}", run.stdout(), run.stderr()).contains("Canary"));
+        let all = harness
+            .run(&[&args[..], &["--include-copilot"]].concat())
+            .await;
+        assert_eq!(all.outcome.exit_code, 4);
+        assert_eq!(
+            kinds(&lines(&all)),
+            ["message", "notUnderstood", "notExported"]
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_reason_of_purview_is_wrapped_and_the_order_is_the_same_for_every_jobs() {
     let harness = Harness::new().await;

@@ -150,6 +150,10 @@ pub fn run(
         for (name, compressed, size) in items {
             let (compressed, size) = (Some(*compressed), Some(*size));
             let row = join.as_mut().and_then(|join| join.take(part, name));
+            let partial = |join: &Join| join.is_failed_copilot(part, name);
+            if row.is_none() && !request.include_copilot && join.as_ref().is_some_and(partial) {
+                continue;
+            }
             let joined = match (&join, &row) {
                 (None, _) => Value::Null,
                 (Some(_), Some(_)) => Value::Bool(true),

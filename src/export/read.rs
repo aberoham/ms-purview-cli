@@ -777,6 +777,13 @@ fn read_zips(
             // The row is taken whether or not the item is then read, so
             // that it does not count as a row with no item.
             let row: Row = join.as_mut().map(|join| join.take(&part, &name));
+            let partial = |join: &Join| join.is_failed_copilot(&part, &name);
+            if matches!(row, Some(None))
+                && !request.filters.include_copilot
+                && join.as_ref().is_some_and(partial)
+            {
+                continue;
+            }
             if !request.entries.is_empty() || !request.immutable_ids.is_empty() {
                 let entry = request.entries.get(name.as_str());
                 let id = row

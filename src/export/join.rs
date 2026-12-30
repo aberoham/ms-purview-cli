@@ -5,12 +5,12 @@
 //! Documents lie below `SharePoint/` beside them (Observed). With friendly
 //! names, both keep their folder path and a readable name (Observed).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use sha2::{Digest, Sha256};
 
 use crate::export::untrusted_file::{acts_when_shown_in_folder, last_extension};
-use crate::report::items::ItemRow;
+use crate::report::items::{is_copilot_class, ItemRow};
 
 /// The `kind` of an entry whose content no reader reads.
 pub const NOT_UNDERSTOOD: &str = "notUnderstood";
@@ -169,6 +169,8 @@ pub struct Join {
     /// The rows whose items Purview did not export, in the report's order.
     /// None joins: an entry one names is not shown to be the whole item.
     not_exported: Vec<ItemRow>,
+    /// The entries that such rows name as Copilot conversations.
+    copilot_failed: HashSet<(String, String)>,
     /// Rows whose `Target path` is a repeat of an earlier row's, which is
     /// kept, each with its part.
     repeated: Vec<(String, ItemRow)>,
@@ -245,6 +247,11 @@ impl Join {
         let part = key.as_ref().map(|(part, _)| part.as_str());
         self.in_pst_part += usize::from(part.is_some_and(is_pst_part_name));
         if row.not_exported() {
+            if let (Some(key), true) =
+                (key, row.item.class.as_deref().is_some_and(is_copilot_class))
+            {
+                self.copilot_failed.insert(key);
+            }
             self.not_exported.push(row);
             return;
         }
@@ -262,6 +269,14 @@ impl Join {
     /// The rows whose items Purview did not export.
     pub fn not_exported(&self) -> &[ItemRow] {
         &self.not_exported
+    }
+
+    /// Whether a row that joins nothing, since Purview did not export its
+    /// item, says that `entry` of `part` is a Copilot conversation: what is
+    /// there of it can have its title as its name. The row is what is counted.
+    pub fn is_failed_copilot(&self, part: &str, entry: &str) -> bool {
+        let key = (part.to_owned(), entry.to_owned());
+        self.copilot_failed.contains(&key)
     }
 
     /// The rows kept.

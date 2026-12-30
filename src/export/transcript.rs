@@ -35,21 +35,25 @@ pub fn read(bytes: Vec<u8>) -> Result<Option<Transcript>, (&'static str, String)
         if html.len() <= MAX_TEXT {
             return Ok(parse(&html));
         }
-        let kept = without_pictures(&html);
-        if kept.len() > MAX_TEXT {
+        let kept = without_pictures(&html).ok_or_else(|| {
             let detail = format!("the file holds more than {MAX_TEXT} bytes beside its pictures");
-            return Err(("entryTooLarge", detail));
-        }
+            ("entryTooLarge", detail)
+        })?;
         Ok(parse(&kept))
     })
     .unwrap_or_else(|_| Err(("entryUnreadable", "the file could not be read".to_owned())))
 }
 
 /// The page without the pictures that its images hold in their own address.
-/// Only an address is cut, never what the page shows.
-fn without_pictures(html: &str) -> String {
+/// Only an address is cut, never what the page shows. `None` when more than
+/// `MAX_TEXT` is left.
+fn without_pictures(html: &str) -> Option<String> {
     let mut kept = String::new();
     let mut from = 0;
+    let mut keep = |part: &str| {
+        let fits = kept.len() + part.len() <= MAX_TEXT;
+        fits.then(|| kept.push_str(part))
+    };
     for tag in Scan::new(html).filter(|tag| tag.starts && tag.name == "img") {
         let address = attribute(&html[tag.start..tag.end], "src").unwrap_or_default();
         let picture = address
@@ -60,14 +64,12 @@ fn without_pictures(html: &str) -> String {
         if let Some(picture) = picture {
             // The picture is a part of `html`.
             let start = picture.as_ptr() as usize - html.as_ptr() as usize;
-            kept.push_str(&html[from..start]);
+            keep(&html[from..start])?;
             from = start + picture.len();
         }
-        if kept.len() > MAX_TEXT {
-            break;
-        }
     }
-    kept + &html[from..]
+    keep(&html[from..])?;
+    Some(kept)
 }
 
 /// Whether an entry can be a transcript: an HTML file that is not a document.

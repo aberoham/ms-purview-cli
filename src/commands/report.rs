@@ -724,17 +724,26 @@ pub(crate) fn size_check(
             operation,
             size,
             uncounted: true,
+            partial,
             ..
         } => {
             // Another estimate of this tool would not count them either.
+            let partly = match partial {
+                true => "only partly succeeded and ",
+                false => "",
+            };
             let why = format!(
-                "its latest estimate ({operation}) did not count partially indexed items, as \
+                "its latest estimate ({operation}) {partly}did not count partially indexed items, as \
                  this tool's estimates do not, so its {} is a lower bound",
                 size_text(*size)
             );
-            let on = "leave out --include-partially-indexed, or pass --allow-large --reason to \
-                      collect them anyway";
-            unknown_verdict(&why, &limit_text, on, allow_large, search)
+            let on = match partial {
+                true => format!("leave out --include-partially-indexed and {rerun}"),
+                false => "leave out --include-partially-indexed, or pass --allow-large --reason \
+                          to collect them anyway"
+                    .to_owned(),
+            };
+            unknown_verdict(&why, &limit_text, &on, allow_large, search)
         }
         Basis::Sized {
             operation,

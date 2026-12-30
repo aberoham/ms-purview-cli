@@ -151,7 +151,9 @@ run with `python3`.
 
 ## Architecture
 
-- `src/main.rs` is the tokio entry point. It calls `cli::execute`.
+- `src/main.rs` is the entry point. It sets the panic hook
+  (`panics::install`), then builds the tokio runtime and runs
+  `cli::execute` on it.
 - `src/cli.rs` holds the Clap tree, dispatch and the top-level printer.
   `execute_with(Env, args) -> Outcome` runs a whole command in-process; it
   is `#[doc(hidden)]` and exists for tests. It checks a read command's

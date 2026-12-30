@@ -8,7 +8,9 @@
 //! exported items catch their panics so that one item costs one record
 //! (`caught`); the hook `install` sets makes those panics print nothing,
 //! and any other print one line of fixed text with the place in this
-//! program's source, never the message.
+//! program's source, never the message. Two panics at once, one while
+//! the other unwinds, end the process, and Rust may then print a line of
+//! its own.
 
 use std::cell::Cell;
 use std::io::Write;
@@ -44,7 +46,8 @@ pub fn caught<R>(work: impl FnOnce() -> R + UnwindSafe) -> std::thread::Result<R
 }
 
 /// The one line a panic prints, or `None` inside `caught`. It holds the
-/// place in the source and never the panic's message.
+/// source file's name and the line, never the panic's message, and not
+/// the file's path, which is the build machine's.
 fn line(info: &PanicHookInfo<'_>) -> Option<String> {
     if CATCHING.with(Cell::get) > 0 {
         return None;
@@ -52,7 +55,11 @@ fn line(info: &PanicHookInfo<'_>) -> Option<String> {
     Some(match info.location() {
         Some(location) => format!(
             "Error: purview stopped on an internal error at {}:{}; this is a bug, please report it",
-            location.file(),
+            location
+                .file()
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default(),
             location.line()
         ),
         None => "Error: purview stopped on an internal error; this is a bug, please report it"
@@ -159,7 +166,7 @@ mod tests {
         assert!(lines[..3].iter().all(Option::is_none), "{lines:?}");
         let last = lines[3].as_deref().unwrap();
         assert!(last.starts_with("Error: purview stopped on an internal error at "));
-        assert!(last.contains("panics.rs:"), "{last}");
+        assert!(last.contains(" at panics.rs:"), "{last}");
         assert!(!last.contains(SECRET), "{last}");
     }
 }

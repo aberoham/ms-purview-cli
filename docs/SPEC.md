@@ -1947,8 +1947,10 @@ Settled in PR 5.2a (the pipeline of section 4.11):
   parsing (`entryTooLarge`, `entryUnreadable`), for each entry listed and not read, and for
   each `notExported` record; an empty folder takes none.
 - A panic while an item is parsed gives that item `cfbInvalid` with a fixed `errorDetail`,
-  and the run goes on. The panic's own message still goes to the process's stderr through
-  Rust's panic hook, outside the redacting writer, as a panic in `html2text` did before.
+  and the run goes on. The panic prints nothing: `main` sets a panic hook (`src/panics.rs`)
+  that is silent for a panic caught by `panics::caught`, as this one and one in `html2text`
+  are, and that prints one fixed line with the source file's name and line, never the
+  panic's message, for any other.
 - An items zip that cannot be opened ends the run with exit 1 after the records of the zips
   before it, as before (changed in PR 5.2b: now before any record). Once the output stops,
   for any reason, the reader opens no further zip and walks no further entry.

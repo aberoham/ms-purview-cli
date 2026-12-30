@@ -327,7 +327,8 @@ pub(crate) async fn resolve(
     let mut results = Vec::new();
     while let Some(joined) = tasks.join_next().await {
         results.push(
-            joined.map_err(|error| PurviewError::message(format!("a read stopped: {error}")))?,
+            // Fixed text: a join error can repeat a panic's message.
+            joined.map_err(|_| PurviewError::message("a read stopped unexpectedly"))?,
         );
     }
     results.sort_by_key(|(index, _, _)| *index);

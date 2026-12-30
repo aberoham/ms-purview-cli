@@ -119,7 +119,10 @@ enum Destination {
     /// A field's instruction, which holds a link's target.
     Instruction,
     FontTable,
+    /// Not text, but it can hold some.
     Skipped,
+    /// What is given again elsewhere.
+    Repeated,
 }
 
 /// The state a group starts with and its end restores.
@@ -219,8 +222,9 @@ impl<'a> Reader<'a> {
                     if ended.to == Destination::Instruction && group.to != ended.to {
                         self.link();
                     }
-                    if ended.apart && !group.apart {
-                        self.push(' ');
+                    // The group around it can be one that is left out.
+                    if ended.apart && !group.apart && ended.to == Destination::Body {
+                        self.text.push(' ');
                     }
                     self.optional = false;
                 }
@@ -296,7 +300,8 @@ impl<'a> Reader<'a> {
             self.skip = self.skip.saturating_sub(1);
             return;
         }
-        if word != b"u" && self.skip > 0 {
+        // `\htmlrtf0` counts for no character: without it the rest is lost.
+        if word != b"u" && word != b"htmlrtf" && self.skip > 0 {
             self.skip -= 1;
             return;
         }
@@ -305,11 +310,13 @@ impl<'a> Reader<'a> {
             b"htmltag" => Some(Destination::HtmlTag),
             b"fldinst" => Some(Destination::Instruction),
             b"fonttbl" => Some(Destination::FontTable),
-            // The last two are other forms of a table and of a drawing.
-            b"colortbl" | b"stylesheet" | b"info" | b"pict" | b"object" | b"mhtmltag"
-            | b"nonesttables" | b"shprslt" => Some(Destination::Skipped),
+            b"colortbl" | b"stylesheet" | b"info" | b"pict" | b"object" | b"mhtmltag" => {
+                Some(Destination::Skipped)
+            }
+            // Other forms of a table and of a drawing.
+            b"nonesttables" | b"shprslt" => Some(Destination::Repeated),
             // An object as shown, and the text of a drawing.
-            b"result" | b"shptxt" if self.group.to == Destination::Skipped => {
+            b"result" | b"shptxt" | b"dptxbxtext" if self.group.to == Destination::Skipped => {
                 Some(Destination::Body)
             }
             // The same text twice, the second time in Unicode.
@@ -328,10 +335,15 @@ impl<'a> Reader<'a> {
         };
         if let Some(to) = to {
             // Nothing else in a group that is left out is shown.
-            if self.group.to != Destination::Skipped || to == Destination::Body {
+            let shown = match self.group.to {
+                Destination::Repeated => false,
+                Destination::Skipped => to == Destination::Body,
+                _ => true,
+            };
+            if shown {
                 self.group.to = to;
             }
-            if word == b"shptxt" {
+            if word == b"shptxt" || word == b"dptxbxtext" {
                 self.apart();
             }
             return;
@@ -340,7 +352,10 @@ impl<'a> Reader<'a> {
             b"fromhtml" if self.group.to == Destination::Body => self.is_html = number != Some(0),
             b"htmlrtf" => self.group.not_html = number != Some(0),
             b"ansicpg" => {
-                self.default_codepage = number.and_then(|number| u32::try_from(number).ok());
+                // 0 is the writer's own, which it does not name.
+                let codepage = number.and_then(|number| u32::try_from(number).ok());
+                let named = codepage.filter(|codepage| *codepage != 0);
+                self.default_codepage = named.or(self.default_codepage);
             }
             b"mac" => self.default_codepage = Some(10000),
             b"uc" => self.group.fallback = usize::try_from(number.unwrap_or(1)).unwrap_or(1),
@@ -354,7 +369,9 @@ impl<'a> Reader<'a> {
                 }
             }
             b"fcharset" if self.group.to == Destination::FontTable => {
-                self.fonts.insert(self.font, charset_codepage(number));
+                // A code page that `\cpg` gives stands.
+                let codepage = self.fonts.entry(self.font).or_default();
+                *codepage = codepage.or(charset_codepage(number));
             }
             b"cpg" if self.group.to == Destination::FontTable => {
                 let codepage = number.and_then(|number| u32::try_from(number).ok());
@@ -385,6 +402,9 @@ impl<'a> Reader<'a> {
         self.skip = self.group.fallback;
         let unit = number as u16;
         let high = self.high.take();
+        if self.target().is_none() {
+            return;
+        }
         if (0xD800..0xDC00).contains(&unit) {
             self.high = Some(unit);
             return;
@@ -446,7 +466,8 @@ impl<'a> Reader<'a> {
     /// of its switches (`\o "tip"`), which a match may find too.
     fn link(&mut self) {
         let instruction = std::mem::take(&mut self.instruction);
-        if let Some(rest) = instruction.trim().strip_prefix("HYPERLINK") {
+        let (name, rest) = instruction.trim().split_at_checked(9).unwrap_or_default();
+        if name.eq_ignore_ascii_case("HYPERLINK") {
             static SWITCH: LazyLock<Regex> =
                 LazyLock::new(|| Regex::new(r"(^|\s)\\[a-z]\b").expect("a valid pattern"));
             let rest = SWITCH.replace_all(rest, " ");
@@ -581,8 +602,17 @@ mod tests {
             ),
             (
                 r"{\rtf1 a{\shp{\*\shpinst{\shptxt box}}{\shprslt box}}{\*\annotation why}}",
-                "a box why ",
+                "a box  why ",
             ),
+            // Other forms of what is shown elsewhere hold nothing more.
+            (
+                r"{\rtf1 a{\shprslt{\*\do{\dptxbxtext no}}{\object{\result no}}}b}",
+                "ab",
+            ),
+            (r"{\rtf1 a{\*\do\dptxbx{\dptxbxtext box}}}", "a box "),
+            (r"{\rtf1\ansi\ansicpg0 caf\'e9}", "café"),
+            (r"{\rtf1{\fonttbl{\f1\cpg1251\fcharset0 A;}}\f1 \'c4}", "Д"),
+            (r"{\rtf1 {\info{\title \u-10179?}}a\u8364?}", "a€"),
         ];
         for (rtf, expected) in cases {
             assert_eq!(text(rtf), expected, "{rtf}");
@@ -591,7 +621,7 @@ mod tests {
 
     #[test]
     fn a_link_s_target_is_kept_apart_from_its_text() {
-        let rtf = r#"{\rtf1 See {\field{\*\fldinst{HYPERLINK }{"https://contoso.example/a%20b" \\o "tip"}}{\fldrslt{the plan}}}.}"#;
+        let rtf = r#"{\rtf1 See {\field{\*\fldinst{Hyperlink }{"https://contoso.example/a%20b" \\o "tip"}}{\fldrslt{the plan}}}.}"#;
         let expected = Rtf::Text {
             text: "See the plan.".into(),
             links: vec![r#""https://contoso.example/a b"  "tip""#.into()],

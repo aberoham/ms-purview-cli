@@ -4361,9 +4361,11 @@ message, `PidTagAttachMethod` 5) and `message`, that message as section 4.13 giv
 
    HTML is bounded when it is converted, since the parser's time and the converter's output can
    grow with the square of what a sender nests: quotes, lists and headings more than 64 deep
-   become plain blocks, formatting tags are dropped when more than 64 are open at once, and
-   HTML with more than 8,192 elements open at once, or that takes more than 30 seconds to
-   parse, is `bodyDecode` unless there is plain text. No text is dropped from what is read.
+   become plain blocks, and so do the cells of a table whose rows and columns need more than
+   4 million widths between them. Formatting tags are dropped when a count of the tags shows
+   more than 64 open at once. HTML in which the count shows more than 8,192 elements open, or
+   that takes the parser more than 30 seconds, is `bodyDecode` unless there is plain text. The
+   count is an estimate made before parsing; no HTML of the exports read comes near it.
 4. Else, when the item has an attachment: `error: "attachmentOnly"`. In the v0.5.0 field
    test such items were Teams posts of a screenshot or an attached text file, and the
    search's terms were inside them (Observed), so Purview's index reads text in images and

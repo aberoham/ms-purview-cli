@@ -620,17 +620,6 @@ impl<R: Read + Seek> Pst<R> {
                 raw.item.add_recipient(kind, Mailbox { name, address });
             }
         }
-        if raw.has_rtf && options.wants_rtf(None, raw.text.as_deref()) {
-            let html = raw.html.take().map(|html| decode_html(html, raw.codepage));
-            if options.wants_rtf(html.as_deref(), None) {
-                // One that cannot be read is `rtfOnly`, as one that cannot be
-                // decoded is. What it cost is spent, so that it is read
-                // after the item's other properties.
-                let rtf = message.binary(ndb, id::RTF_COMPRESSED, budget);
-                raw.rtf = rtf.unwrap_or_default();
-            }
-            raw.html = html.map(Html::Text);
-        }
         let mut embedded = Vec::new();
         let nodes = self.attachments(&message.sub, budget)?;
         budget.charge(ATTACHMENT_COST.saturating_mul(nodes.len() as u64))?;
@@ -644,6 +633,20 @@ impl<R: Read + Seek> Pst<R> {
                 Err(error) => raw.attached.push((index, Err(unread(error)))),
             }
             raw.item.attachments.push(info);
+        }
+        if options.wants_rtf(None, raw.text.as_deref(), raw.has_rtf) {
+            let html = raw.html.take().map(|html| decode_html(html, raw.codepage));
+            if options.wants_rtf(html.as_deref(), None, true) {
+                // One that cannot be read is `rtfOnly`, as one that cannot be
+                // decoded is. What it cost is spent, so that it is read
+                // after all else but the messages attached.
+                let rtf = message.binary(&mut self.ndb, id::RTF_COMPRESSED, budget);
+                raw.rtf = match rtf {
+                    Err(PstError::Io(error)) => return Err(PstError::Io(error)),
+                    rtf => rtf.unwrap_or_default(),
+                };
+            }
+            raw.html = html.map(Html::Text);
         }
         // Last, so that a message that cannot be read, or that takes what is
         // left of the item's budget, costs nothing of the one that holds it.

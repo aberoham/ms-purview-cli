@@ -4,7 +4,7 @@
 //! body `rtf` reads, the reason there is no body.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -354,7 +354,9 @@ pub(crate) fn without_open_tags(html: &str) -> Option<Cow<'_, str>> {
     const MAX_OPEN: usize = 8192;
     const MAX_FORMATS: usize = 64;
     static TAG: LazyLock<Regex> = LazyLock::new(|| {
-        let pattern = format!(r"(?s)<!--.*?(?:-->|\z)|<(/?)([A-Za-z][^\s/>]*){ATTRIBUTES}>");
+        let pattern = format!(
+            r"(?si)<!--.*?(?:-->|\z)|<textarea\b.*?(?:</textarea|\z)|<(/?)([A-Za-z][^\s/>]*){ATTRIBUTES}>"
+        );
         Regex::new(&pattern).expect("a valid pattern")
     });
     static FORMAT: LazyLock<Regex> = LazyLock::new(|| {
@@ -364,8 +366,9 @@ pub(crate) fn without_open_tags(html: &str) -> Option<Cow<'_, str>> {
     // The elements with no end tag, or whose end is often left out: another
     // of the kind ends them.
     const ENDED: &[&str] = &[
-        "area", "base", "br", "col", "dd", "dt", "embed", "hr", "img", "input", "li", "link",
-        "meta", "option", "p", "param", "source", "td", "th", "tr", "track", "wbr",
+        "area", "base", "br", "caption", "col", "colgroup", "dd", "dt", "embed", "hr", "img",
+        "input", "li", "link", "meta", "option", "p", "param", "source", "tbody", "td", "tfoot",
+        "th", "thead", "tr", "track", "wbr",
     ];
     const FORMATS: &[&str] = &[
         "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
@@ -410,41 +413,118 @@ struct Timed<'a> {
 
 impl std::io::Read for Timed<'_> {
     fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
-        if Instant::now() > self.until {
+        if !self.html.is_empty() && Instant::now() > self.until {
             return Err(std::io::ErrorKind::TimedOut.into());
         }
         self.html.read(into)
     }
 }
 
-/// Makes plain blocks of the quotes, lists and headings more than
-/// `MAX_QUOTES` deep. The converter starts each line with a mark for every
-/// one it is in, so that without a limit the text would grow with the square
-/// of the HTML.
-fn limit_quotes(page: &RcDom) {
+fn element_name(node: &Handle) -> &str {
+    match &node.data {
+        Element { name, .. } => &name.local,
+        _ => "",
+    }
+}
+
+/// The tables of a page that the converter would need too much memory for:
+/// it keeps a width for each column in every row.
+fn wide_tables(page: &RcDom) -> HashSet<*const u8> {
+    /// The widths kept for all the tables of a page.
+    const MAX_WIDTHS: usize = 4 << 20;
+    #[derive(Default)]
+    struct Table {
+        rows: usize,
+        most_cells: usize,
+        /// Cells that span others, each of which can add columns.
+        spans: usize,
+    }
+    let mut tables: Vec<(*const u8, Table)> = Vec::new();
+    let mut nodes = vec![(page.document.clone(), None)];
+    while let Some((node, mut table)) = nodes.pop() {
+        match element_name(&node) {
+            "table" => {
+                table = Some(tables.len());
+                tables.push((address(&node), Table::default()));
+            }
+            "tr" => {
+                if let Some((_, table)) = table.and_then(|table: usize| tables.get_mut(table)) {
+                    table.rows += 1;
+                    table.most_cells = table.most_cells.max(node.children.borrow().len());
+                }
+            }
+            "td" | "th" => {
+                if let (Some(table), Element { attrs, .. }) = (table, &node.data) {
+                    let spans = |name: &str| name == "colspan" || name == "rowspan";
+                    let attrs = attrs.borrow();
+                    let spans = attrs.iter().any(|attr| spans(&attr.name.local));
+                    tables[table].1.spans += usize::from(spans);
+                }
+            }
+            _ => {}
+        }
+        nodes.extend(
+            node.children
+                .borrow()
+                .iter()
+                .map(|node| (node.clone(), table)),
+        );
+    }
+    let mut widths = 0_usize;
+    let mut wide = |table: &Table| {
+        let columns = table.most_cells + 2 * table.spans;
+        let needed = widths.saturating_add(table.rows.saturating_mul(columns));
+        let fits = needed <= MAX_WIDTHS;
+        widths = if fits { needed } else { widths };
+        !fits
+    };
+    let tables = tables.into_iter().filter(|(_, table)| wide(table));
+    tables.map(|(address, _)| address).collect()
+}
+
+fn address(node: &Handle) -> *const u8 {
+    std::rc::Rc::as_ptr(node).cast()
+}
+
+/// Makes plain blocks of what the converter would need the square of the
+/// HTML's size for: tables that are too wide for their length, and quotes,
+/// lists and headings more than `MAX_QUOTES` deep, since it starts each line
+/// with a mark for every one it is in.
+fn bound_layout(page: &RcDom) {
     const MAX_QUOTES: usize = 64;
     const LISTS: [&str; 3] = ["ol", "ul", "dl"];
     const ITEMS: [&str; 3] = ["li", "dt", "dd"];
     const OTHERS: [&str; 7] = ["blockquote", "h1", "h2", "h3", "h4", "h5", "h6"];
-    let name = |node: &Handle| match &node.data {
-        Element { name, .. } => name.local.to_string(),
-        _ => String::new(),
-    };
-    let mut nodes = vec![(page.document.clone(), 0)];
-    while let Some((node, depth)) = nodes.pop() {
-        let in_list = LISTS.contains(&&*name(&node));
+    const TABLE: [&str; 8] = [
+        "table", "caption", "thead", "tbody", "tfoot", "tr", "td", "th",
+    ];
+    let wide = wide_tables(page);
+    let mut nodes = vec![(page.document.clone(), 0, false, false)];
+    while let Some((node, depth, in_list, in_wide)) = nodes.pop() {
         for child in node.children.borrow_mut().iter_mut() {
-            let name = name(child);
-            let item = ITEMS.contains(&&*name);
-            let marks = item || LISTS.contains(&&*name) || OTHERS.contains(&&*name);
+            let name = element_name(child);
+            let item = ITEMS.contains(&name);
+            let lists = LISTS.contains(&name);
+            let marks = item || lists || OTHERS.contains(&name);
+            let in_wide = match name {
+                "table" => wide.contains(&address(child)),
+                _ => in_wide,
+            };
             // A list shows its items alone, so they stay items.
-            if marks && depth >= MAX_QUOTES && !(item && in_list) {
+            let plain = marks && depth >= MAX_QUOTES && !(item && in_list)
+                || in_wide && TABLE.contains(&name);
+            if plain {
                 let div = QualName::new(None, ns!(html), local_name!("div"));
                 let block = page.create_element(div, Vec::new(), ElementFlags::default());
                 block.children.swap(&child.children);
                 *child = block;
             }
-            nodes.push((child.clone(), depth + usize::from(marks)));
+            nodes.push((
+                child.clone(),
+                depth + usize::from(marks),
+                lists && !plain,
+                in_wide,
+            ));
         }
     }
 }
@@ -475,8 +555,10 @@ pub fn html_to_text(html: &str) -> Option<String> {
             html: cleaned.as_bytes(),
             until: Instant::now() + MAX_PARSE,
         })?;
-        limit_quotes(&page);
-        config.render_to_string(config.dom_to_render_tree(&page)?, width)
+        bound_layout(&page);
+        let tree = config.dom_to_render_tree(&page)?;
+        drop(page);
+        config.render_to_string(tree, width)
     }))
     .ok()?
     .ok()?;
@@ -558,6 +640,25 @@ mod tests {
         );
         let lists = format!("<ol>{}</ol><ol><li>needle</li></ol>", "<li>x".repeat(63));
         assert!(html_to_text(&lists).unwrap().contains("1. needle"));
+        let typed = format!("<textarea>{}needle</textarea>", "<b>".repeat(70));
+        assert!(html_to_text(&typed).unwrap().contains("<b>needle"));
+        // A table keeps its text, one line for each cell, however wide.
+        let bodies = "<tbody><tr><td>x</td></tr>".repeat(9000);
+        let rows = "<tr><td>x</td></tr>".repeat(30_000);
+        for table in [
+            format!("<table>{bodies}</table>"),
+            format!(
+                "<table><tr>{}</tr>{rows}</table>",
+                "<td>x</td>".repeat(30_000)
+            ),
+            format!(
+                "<table>{}</table>",
+                "<tr><td rowspan=9999>x</td></tr>".repeat(30_000)
+            ),
+        ] {
+            let text = html_to_text(&table).unwrap();
+            assert_eq!(text.matches('x').count(), table.matches(">x<").count());
+        }
         let list: String = (0..200).map(|item| format!("<li>item{item}")).collect();
         let text = html_to_text(&format!("<ul>{list}</ul>")).unwrap();
         let lines: Vec<&str> = text

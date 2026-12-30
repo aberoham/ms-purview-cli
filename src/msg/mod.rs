@@ -76,8 +76,11 @@ impl ParseOptions {
     }
 
     /// Whether the RTF body is needed, which is when no other holds text.
-    pub(crate) fn wants_rtf(&self, html: Option<&str>, text: Option<&str>) -> bool {
-        self.wants_html() && text.is_none_or(is_blank) && html.is_none_or(body::shows_nothing)
+    pub(crate) fn wants_rtf(&self, html: Option<&str>, text: Option<&str>, has_rtf: bool) -> bool {
+        has_rtf
+            && self.wants_html()
+            && text.is_none_or(is_blank)
+            && html.is_none_or(body::shows_nothing)
     }
 }
 
@@ -122,32 +125,35 @@ impl Bodies {
             mut present,
         } = self;
         let mut rich = None;
+        let mut rich_links = Vec::new();
         if let Some(read) = rtf.as_deref().and_then(rtf::read) {
             unread_rtf = false;
             present = true;
             match read {
                 Rtf::Html(source) => html = Some(source),
-                Rtf::Text { text, .. } if is_blank(&text) => {}
+                // A picture can be a link, with no text.
                 Rtf::Text { text, links } => {
-                    html = None;
-                    rich = Some((text, links));
+                    rich_links = links;
+                    if !is_blank(&text) {
+                        html = None;
+                        rich = Some(text);
+                    }
                 }
             }
         }
         let class = item.class.as_deref();
         let select = |html: Option<&String>| {
-            if let Some((text, _)) = &rich {
+            if let Some(text) = &rich {
                 return Body::Rtf(text.clone());
             }
             let html = html.cloned().map(body::Html::Text);
             body::select(html, text.clone(), unread_rtf, None, class, present)
         };
-        let link_targets = match (&html, &rich) {
-            _ if !options.match_text => Vec::new(),
-            (_, Some((_, links))) => links.clone(),
-            (Some(html), None) => body::link_targets(html),
-            (None, None) => Vec::new(),
-        };
+        let mut link_targets = Vec::new();
+        if options.match_text {
+            link_targets = html.as_deref().map(body::link_targets).unwrap_or_default();
+            link_targets.append(&mut rich_links);
+        }
         // The HTML as sent, for `--body html`, when it holds more than white
         // space; else that mode falls back to the text body.
         let source = html
@@ -387,18 +393,17 @@ fn read_message(
         .then(|| message.html(id::HTML))
         .flatten()
         .map(|html| body::decode_html(html, internet_codepage));
+    let has_rtf = message.exists(id::RTF_COMPRESSED);
     let text = options
-        .wants_text(html.as_deref(), message.exists(id::RTF_COMPRESSED))
+        .wants_text(html.as_deref(), has_rtf)
         .then(|| message.string(id::BODY))
         .flatten();
-    let wants_rtf = options.wants_rtf(html.as_deref(), text.as_deref());
-    let bodies = Bodies {
+    let wants_rtf = options.wants_rtf(html.as_deref(), text.as_deref(), has_rtf);
+    let mut bodies = Bodies {
         html,
         text,
-        rtf: wants_rtf
-            .then(|| message.optional_binary(id::RTF_COMPRESSED))
-            .flatten(),
-        has_rtf: message.exists(id::RTF_COMPRESSED),
+        rtf: None,
+        has_rtf,
         present: message.exists(id::BODY) || message.exists(id::HTML),
     };
     let headers = options
@@ -418,7 +423,6 @@ fn read_message(
         ..MsgItem::default()
     };
     drop(message);
-    bodies.choose(options, &mut item);
 
     for name in container.children(storage, "__recip_version1.0_#") {
         let mut recipient = Props::open(container, &within(storage, &name), Header::Recipient)?;
@@ -445,6 +449,13 @@ fn read_message(
             "a property stream of the item could not be read in full".into(),
         ));
     }
+    // After all else, so that one that takes what is left of the item's
+    // budget costs only itself.
+    if wants_rtf {
+        let mut message = Props::open(container, storage, header)?;
+        bodies.rtf = message.optional_binary(id::RTF_COMPRESSED);
+    }
+    bodies.choose(options, &mut item);
     // Last, so that a message that cannot be read, or that takes what is
     // left of the item's budget, costs nothing of the one that holds it.
     let attached = item.attachments.iter_mut().zip(&attachments);

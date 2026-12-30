@@ -13,7 +13,9 @@ updates:
       actions:
         patterns: ["*"]
   # Cargo.lock within the ranges of Cargo.toml, and Cargo.toml itself for
-  # a new major version. Patch and minor updates come as one pull request.
+  # a version outside them: a new major version, or a new minor version
+  # of a 0.x crate, which can break. Patch and minor updates come as one
+  # pull request, 0.x minor ones among them, so read that one's list.
   - package-ecosystem: cargo
     directory: /
     schedule:

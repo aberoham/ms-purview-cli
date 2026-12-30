@@ -444,3 +444,68 @@ async fn the_replay_reports_a_body_that_differs_and_a_request_too_many() {
         "{problems:?}"
     );
 }
+
+/// The flow of `hold get`, whose last two exchanges are the source lists it
+/// reads at the same time.
+fn hold_get_flow() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/exchanges/hold-get-sync-timeout.json"
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+const HOLD: &str = "00000000-0000-4000-8000-000000000061";
+
+/// The two requests are sent here one after the other, so that the order in
+/// which they arrive is not left to chance.
+#[tokio::test]
+async fn requests_sent_together_replay_in_either_order() {
+    for (first, second) in [
+        ("userSources", "siteSources"),
+        ("siteSources", "userSources"),
+    ] {
+        let mut flow = hold_get_flow();
+        let exchanges = flow["exchanges"].as_array_mut().unwrap();
+        exchanges.drain(..exchanges.len() - 2);
+        let replay = Replay::from_text(&flow.to_string()).await;
+        for list in [first, second] {
+            let url = format!(
+                "{}/v1.0/security/cases/ediscoveryCases/{CASE}/legalHolds/{}/{list}",
+                replay.harness.graph.uri(),
+                HOLD
+            );
+            let answer = reqwest::get(url).await.unwrap();
+            assert_eq!(answer.status(), 200, "{list} after {first}");
+            let context = answer.json::<Value>().await.unwrap()["@odata.context"].to_string();
+            assert!(context.contains(list), "{context}");
+        }
+        assert_eq!(replay.problems(), Vec::<String>::new());
+    }
+}
+
+/// `together` reaches back to the exchange before it and no further.
+#[tokio::test]
+async fn a_request_sent_together_does_not_pass_one_that_is_not() {
+    let mut flow = hold_get_flow();
+    let exchanges = flow["exchanges"].as_array_mut().unwrap();
+    // The hold list, the hold, and the site sources sent together with it.
+    exchanges.remove(2);
+    assert_eq!(exchanges.len(), 3);
+    let replay = Replay::from_text(&flow.to_string()).await;
+    let url = format!(
+        "{}/v1.0/security/cases/ediscoveryCases/{CASE}/legalHolds/{}/siteSources",
+        replay.harness.graph.uri(),
+        HOLD
+    );
+    let answer = reqwest::get(url).await.unwrap();
+    assert_eq!(answer.status(), 418);
+    let problems = replay.problems();
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    assert!(
+        problems[0].starts_with("request 1: expected GET graph ")
+            && problems[0].contains("/legalHolds, got ")
+            && problems[0].ends_with("/siteSources"),
+        "{problems:?}"
+    );
+}

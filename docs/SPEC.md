@@ -7035,7 +7035,9 @@ pub fn parse_msg(bytes: &[u8]) -> Result<MsgItem, MsgError>; // pure, no I/O
   shared by the mock Graph and the mock download origin. Requests must come in the
   script's order with the script's bodies: another request, a body that differs, and an
   exchange never requested each fail the test. Successive polls are successive exchanges
-  (`repeat`). `tests/replays.rs` runs whole commands this way.
+  (`repeat`). Requests that a command sends at the same time (`together`), such as the two
+  source lists of `hold get`, may come in any order. `tests/replays.rs` runs whole
+  commands this way.
 - **Comparison with traces.** `tests/scripts/trace-shape.py <trace-dir>…` compares each
   flow with real traces on the maintainer's computer: the keys and JSON types of each
   request and answer, by route, status and kind of record. It prints types and the key names

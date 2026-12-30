@@ -246,11 +246,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &AttachmentRequest) -
     let (index, attachment) = read_attachment(request, &mut parts)?;
     let kind = kind_of(&attachment.data);
     let extensions = Extensions::of(kind, attachment.info.name.as_deref());
-    let stem = Path::new(&request.entry)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| stem.chars().all(|c| c.is_ascii_alphanumeric()))
-        .unwrap_or("item");
+    let stem = crate::export::join::item_file_stem(&request.entry);
     let file_name = match &extensions.written {
         Some(extension) => format!("{stem}-attachment-{index}.{extension}"),
         None => format!("{stem}-attachment-{index}"),

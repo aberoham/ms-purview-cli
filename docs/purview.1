@@ -3030,10 +3030,10 @@ Every kind of attachment is written, as the
 holds it, with no refusal by kind.
 Files are named
 .Pa <entry-stem>-attachment-<index>.<ext> ,
-where the stem is
-.Li item
-unless the entry's stem is ASCII letters and digits only, never from the
-attachment's own name.
+where the stem is the entry's 32 hexadecimal digits, or
+.Li item-
+and 32 digits of the entry's SHA-256 when it has a friendly name, never from
+the attachment's own name.
 The extension is that of an image
 .Pq PNG, JPEG, GIF, BMP, WebP, TIFF ,
 a Portable Document Format (PDF) file or UTF-8 plain text when the leading

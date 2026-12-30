@@ -4352,8 +4352,8 @@ refused, since neither is a file. The maintainer's decision of 15 December 2026:
 `export attachment` behaves as `export document` does, writing every kind and warning
 about the kinds worth a second look, so that a Word or Excel attachment, or a program an
 outside sender attached, can be looked at too. The attachment's name never makes the file
-name: the file is `<entry stem>-attachment-<index>` and an extension, the stem `item`
-unless the entry's stem is ASCII letters and digits only. The extension is that of a kind
+name: the file is `<entry stem>-attachment-<index>` and an extension, the stem the
+entry's 32 hexadecimal digits, or `item-` and 32 of its SHA-256 when it has a friendly name. The extension is that of a kind
 recognised from the leading bytes when there is one (PNG, JPEG, GIF, BMP with a known
 header size, WebP, TIFF, PDF, and UTF-8 text with no control character but tab, line feed,
 carriage return and form feed), so that other text, script source among it (a `#!` line

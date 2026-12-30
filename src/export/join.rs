@@ -72,9 +72,8 @@ pub fn document_file_name(name: &str) -> Option<(String, bool)> {
     let (stem, extension) = match hashed_parts(name) {
         Some((stem, tail)) => (stem.to_owned(), tail.strip_prefix('.')),
         None => {
-            let digest = crate::download::hex(&Sha256::digest(name.as_bytes()));
             let extension = file_name(name).rsplit_once('.').map(|(_, last)| last);
-            (format!("document-{}", &digest[..32]), extension)
+            (hashed_stem("document", name), extension)
         }
     };
     let kept = extension.filter(|extension| {
@@ -86,6 +85,24 @@ pub fn document_file_name(name: &str) -> Option<(String, bool)> {
         Some(extension) => (format!("{stem}.{extension}"), true),
         None => (stem, false),
     })
+}
+
+/// `<prefix>-` and the first 32 hexadecimal digits of the SHA-256 of an
+/// entry, for the local name of a file whose entry has a friendly name.
+fn hashed_stem(prefix: &str, entry: &str) -> String {
+    let digest = crate::download::hex(&Sha256::digest(entry.as_bytes()));
+    format!("{prefix}-{}", &digest[..32])
+}
+
+/// The stem of the local names of an item's attachments: the item's 32
+/// hexadecimal digits, or `item-` and 32 of the entry's SHA-256, since a
+/// friendly name is made from the subject.
+pub fn item_file_stem(entry: &str) -> String {
+    let stem = entry
+        .strip_prefix("Exchange/Items/")
+        .and_then(|rest| rest.strip_suffix(".msg"))
+        .filter(|stem| stem.len() == 32 && stem.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    stem.map_or_else(|| hashed_stem("item", entry), str::to_owned)
 }
 
 /// What follows an entry's last `/`.
@@ -325,6 +342,19 @@ mod tests {
         assert_eq!(
             document_extension(&format!("SharePoint/Items/{hex}.lnk.")),
             Some("lnk".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_attachment_s_file_never_has_the_item_s_friendly_name() {
+        let hex = "0123456789abcdefABCDEF0123456789";
+        assert_eq!(item_file_stem(&format!("Exchange/Items/{hex}.msg")), hex);
+        let friendly = item_file_stem("Exchange/sam/Inbox/Confidential.msg");
+        assert_eq!(friendly.len(), "item-".len() + 32);
+        assert!(friendly.starts_with("item-"));
+        assert_ne!(
+            friendly,
+            item_file_stem("Exchange/sam/Sent/Confidential.msg")
         );
     }
 

@@ -596,7 +596,8 @@ entry, or `document-<32 hex>`, from the SHA-256 of the entry, when the entry
 has a friendly name, which is a person's text and is never used. The
 extension is left out when it is not 1 to 16 ASCII letters and digits
 (`extensionKept: false`). `export attachment` names it
-`<entry stem>-attachment-<index>`, never from the attachment's name, with
+`<entry stem>-attachment-<index>`, the stem being the entry's 32 digits or,
+for a friendly name, `item-` and 32 digits of its SHA-256, never from the attachment's name, with
 the extension of a kind recognised from the bytes (an image, a PDF or
 plain text, so that script source is written as `.txt`), else the last
 extension of the attachment's name under the same rule, with a warning

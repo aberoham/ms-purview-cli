@@ -73,6 +73,9 @@ pub struct Message {
     pub props: Props,
     pub recipients: Vec<Props>,
     pub attachments: Vec<Props>,
+    /// Attached messages, each with its attachment's own properties; only
+    /// `pstgen` writes them, after `attachments`.
+    pub embedded: Vec<(Props, Message)>,
 }
 
 impl Message {
@@ -91,6 +94,7 @@ impl Message {
                 .with(0x0E06, Value::Time(1_767_603_601)),
             recipients: vec![recipient("Sam Example", "sam@contoso.example", 1)],
             attachments: Vec::new(),
+            embedded: Vec::new(),
         }
     }
 

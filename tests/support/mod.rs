@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 pub mod msggen;
+pub mod pstgen;
 pub mod replay;
 
 use std::io::{Read, Write};

@@ -821,6 +821,20 @@ run with `python3`.
   the writer marks a record that could not be read `unchecked` and
   counts the marks, categories and `--near` counts after the Copilot exclusion and before
   `--thread-dedup`, with `matchSummary` in the `--json` envelope.
+- `src/pst/` reads Unicode `.pst` files (MS-PST; `docs/SPEC.md` section
+  4.12) over any `Read + Seek`, and no command uses it yet: `crypt.rs` the
+  block encodings and checksums, `ndb.rs` the header, B-trees, blocks and
+  sub-nodes (each page and block checked for place, checksum, signature and
+  id; levels fall by one; a block used twice in one tree is refused),
+  `ltp.rs` heaps, property contexts and tables, and `mod.rs` the store
+  (`Pst::list`, `message_id`, `item`, `attachment`). `list` ends with the
+  file's own node index, so an item no folder gives is listed with no
+  folder, and counts folders not read and hidden items. Every read is
+  charged to a `Budget` first; a budget passed is `PstError::TooLarge`. An
+  item leaves as a `RawItem`, owned and `Send`, whose `finish` chooses the
+  body through `msg::Bodies`, as for a `.msg`. Every `PstError` text is
+  fixed. Never read past an error in a list or table: count it or fail.
+  `tests/support/pstgen.rs` writes the test files.
 - `src/zipread.rs` opens report zips under `ZipLimits` (entries, bytes per
   entry and in total, and a 1,000:1 ratio checked past 1 MiB, all counted
   on bytes read), refusing a name that fails `enclosed_name()` as
@@ -1180,6 +1194,8 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   reader and `export read` on items made by `tests/support/msggen.rs`,
   with flow 12 and the memory test (ignored by default; run it with
   `--release`);
+  `tests/psts.rs` runs `src/pst/` on files from `tests/support/pstgen.rs`,
+  damaged and hostile ones included;
   `tests/joins.rs` runs `export read` with `--report`, the selection,
   the filters and the thread options; `tests/matches.rs` runs `export
   read --match` and `--match-query`; `tests/generated.rs` (ignored)

@@ -19,6 +19,7 @@ pub mod naming;
 pub mod origin;
 pub mod output;
 pub mod poll;
+pub mod pst;
 pub mod redact;
 pub mod report;
 pub mod routes;

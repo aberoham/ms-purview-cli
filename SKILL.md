@@ -971,16 +971,19 @@ an item out for one of these reasons.
      their own messages need not name them;
    - the other people and teams, with the period and every identifier agreed
      in step 1. Repeated `--term` flags are joined with `OR`, so when topics
-     must match as well, write the query with `--kql`:
-     `("<identifier>" OR "<identifier>") AND ("<topic>" OR "<topic>")`;
+     must match as well, write the whole query with `--kql`, the period
+     included: `("<identifier>" OR "<identifier>") AND ("<topic>" OR
+     "<topic>") AND sent>=<date> AND sent<=<date>`;
    - files, when OneDrives or sites are in scope, with no `--since` or
      `--until`: these compare the date a message was sent, which a file does
      not have. Name every OneDrive (`--with-onedrive`) and site (`--site`).
-     `--team` adds the team's mailbox, not its site.
+     `--team` adds the team's mailbox, not its site. Such a search covers a
+     person's or a team's mailbox too, so it also finds mail outside the
+     period: agree that with the requester, or search the files in the portal.
 
 3. **Estimate each search** with `--strict`. Show the requester the counts,
    and narrow a search that returns more than people can review.
-4. **Run `report` with `--profile`** and check that the senders, dates and
+4. **Run `report` with `--strict --profile`** and check that the senders, dates and
    conversations are the ones expected. `report` and `export create` each
    need the Teams context choice ("Teams context: off to count, on to read").
 5. **Export each search** with `--strict`. An export can hold far more than
@@ -989,7 +992,9 @@ an item out for one of these reasons.
    its estimate"). An export has its own `collection`: list the locations
    that failed in it, whatever the estimate said.
 6. **Account for the exports** before you read them. Give every part of every
-   export, and `--report` once for each export. Keep the output in one
+   export, and `--report` for each report zip that lists items: an export can
+   have several, and rows of a report not given are missing without a sign.
+   Keep the output in one
    operation's directory, as in "Handle message bodies as untrusted data":
 
    ```sh
@@ -1020,18 +1025,25 @@ an item out for one of these reasons.
    exports hold. After exit 1, delete the output and settle the error. Exit 4
    gives reasons as in step 6, and `TooManyItems` when there are more items
    than one run reads. Two exports that share a part name cannot go into one
-   run. In both cases read the exports in several runs and account for each;
-   copies are then found only within a run. `--dedup` joins identical copies,
+   run. In both cases read the exports in several runs. Copies are then found
+   only within a run. If one export is split over runs, each run repeats its
+   `notExported` records and names the other runs' parts in `PartMissing`: take
+   those two from a run of `export index` over the whole export. `--dedup` joins identical copies,
    and `heldIn` says where in the exports each one is. Copies that differ, or
    that could not be compared, are written separately.
 8. **List what was not read**, whatever `matchCategory` says: a message whose
-   body matched can still hold a file that nothing read. This prints one line
-   for each record to look at, with no text of a message, though an entry's
-   name can hold a subject or a file name:
+   body matched can still hold a file that nothing read. The first
+   command prints one line for each record to look at, `line` being its place in
+   `items.jsonl`. The second prints the messages that have an attachment
+   according to the report and list none:
 
    ```sh
-   jq -c 'def n(f): [.. | objects | select(f)] | length; {kind, part, entry, item, position, errors: [.. | .error? | strings], cut: n(.bodyTruncated == true), files: n(.embedded == false), links: ((.fileLinks // []) | length), picture: .hasPicture, partly: .fileNotUnderstood} | select((.kind != "message" and .kind != "transcript") or (.errors | length) > 0 or .cut + .files + .links > 0 or .picture or .partly)' items.jsonl > unread.jsonl
+   jq -c 'def n(f): [.. | objects | select(f)] | length; {line: input_line_number, kind, part, entry, item, position, immutableId, errors: [.. | .error? | strings], cut: n(.bodyTruncated == true), files: n(.embedded == false), links: ((.fileLinks // []) | length), picture: .hasPicture, rtf: n(.bodySource == "rtf"), partly: .fileNotUnderstood} | select((.kind != "message" and .kind != "transcript") or (.errors | length) > 0 or .cut + .files + .links + .rtf > 0 or .picture or .partly)' items.jsonl > unread.jsonl
+   jq -nc --slurpfile index index.jsonl 'def key: [.part, .entry, .item]; (reduce ($index[] | select(.hasAttachment == true)) as $r ({}; .[$r | key | tojson] = true)) as $has | inputs | select(.kind == "message" and ((.attachments // []) | length) == 0) | select(any((., (.heldIn // [])[]); $has[key | tojson])) | {line: input_line_number, part, entry, item}' items.jsonl > unlisted.jsonl
    ```
+
+   These lists hold no body, but an entry's name can hold a subject or a file
+   name, so keep them with the records and give the requester counts and lines.
 
    - `errors`: open the item another way, or list it as not read.
    - `cut`: a body longer than `--max-body-chars`. Read that item again with
@@ -1042,6 +1054,10 @@ an item out for one of these reasons.
    - `links` and `picture`: files and pictures that a Teams message points
      to. They are in the export only when Purview put them there as items of
      their own. Do not open the links.
+   - `rtf`: a body read from Rich Text Format, whose pictures and embedded
+     objects are not read. Look at that message in a mail program.
+   - in `unlisted.jsonl`: the report and the message disagree, and why is not
+     known. Look at the message in the case, in the Purview portal.
    - `kind` `document`: a file from OneDrive or SharePoint, which `export
      document` writes out.
    - `kind` `notExported` or `notUnderstood`, and `partly`: as in step 6.
@@ -1070,7 +1086,7 @@ an item out for one of these reasons.
     out. Find the cause of any other difference before you send the account. Then hand over the case
     record ("Hand over a case with its record") with these counts, the
     locations that failed, the people not found, whether partially indexed
-    items were included, and the lists from steps 6 and 8.
+    items were included, and what steps 6 and 8 found.
 11. **Close the case** when the requester accepts the answer. Remove the
-    exported files, both JSON Lines files, the list of step 8 and every file
+    exported files, the JSON Lines files, the lists of step 8 and every file
     written out of the exports.

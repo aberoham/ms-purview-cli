@@ -305,13 +305,15 @@ def arguments(argv):
 
 
 def read_records(jsonl_path, counts):
-    """The records by entry. A repeated entry is counted and keeps its first
-    record."""
+    """The messages' records by entry: what is only listed is not compared. A
+    repeated entry is counted and keeps its first record."""
     ours = {}
     with open(jsonl_path, encoding="utf-8") as handle:
         for line in handle:
             record = json.loads(line)
-            if record["entry"] in ours:
+            if record["kind"] != "message":
+                counts["listed, not compared"] += 1
+            elif record["entry"] in ours:
                 counts["records repeated"] += 1
             else:
                 ours[record["entry"]] = record
@@ -332,7 +334,11 @@ def main(argv):
     counts = Counter()
     ours = read_records(args.jsonl_path, counts)
     with zipfile.ZipFile(args.zip_path) as archive:
-        names = [name for name in archive.namelist() if name.lower().endswith(".msg")]
+        names = [
+            name
+            for name in archive.namelist()
+            if name.lower().endswith(".msg") and not name.startswith("SharePoint/")
+        ]
         counts["records for no entry"] += len(set(ours) - set(names))
         counts["expected errors for no entry"] += len(set(expected) - set(names))
         for name in names:

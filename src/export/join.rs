@@ -281,7 +281,7 @@ impl Join {
 
     /// The rows not taken, against the parts that were given, of those that
     /// `wanted` says the run asked for.
-    pub fn left(self, parts: &BTreeSet<String>, wanted: impl Fn(&ItemRow) -> bool) -> Left {
+    pub fn left(self, parts: &BTreeSet<String>, mut wanted: impl FnMut(&ItemRow) -> bool) -> Left {
         let mut left = Left::default();
         let mut missing: BTreeSet<&str> = BTreeSet::new();
         let rows = self.rows.iter().map(|((part, _), row)| (part, row, false));

@@ -1014,7 +1014,8 @@ async fn a_csv_that_is_not_an_items_file_is_listed_not_refused() {
     assert_eq!(
         run.stderr,
         "export index: 2 entries listed (1 not understood)\n  no --report: nothing shows whether \
-         the export is complete\nincomplete: ContentNotUnderstood: 1 entry holds content that \
+         the export is complete\n  no --report: an entry not understood can be a Copilot \
+         conversation, listed by its name\nincomplete: ContentNotUnderstood: 1 entry holds content that \
          this tool does not read, so look at it: its kind is notUnderstood\n"
     );
 }

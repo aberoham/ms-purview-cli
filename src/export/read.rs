@@ -21,7 +21,6 @@
 //! written, however slow one of them is, and the output is the same for
 //! every `--jobs`.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
@@ -40,7 +39,7 @@ use crate::error::{PurviewError, Result};
 use crate::export::hits::{Category, Evidence, Field, Mark, Matcher, Unchecked};
 use crate::export::index::{
     document_fields, read_report, refuse_pst_part, refuse_report_files, unread_reasons,
-    unreadable_zip, Parts, NO_REPORT,
+    unreadable_zip, Parts, CLASS_UNKNOWN, NO_REPORT,
 };
 use crate::export::join::{
     is_folder_entry, kind, normalise_target_path, Join, Left, NOT_EXPORTED, NOT_UNDERSTOOD,
@@ -871,35 +870,33 @@ fn read_zips(
             index += 1;
         }
     }
+    let selecting = !request.entries.is_empty() || !request.immutable_ids.is_empty();
     let left = join.map(|join| {
-        let (copilot, filtered) = (Cell::new(0), Cell::new(0));
-        let unselected = Cell::new(0);
-        let selecting = !request.entries.is_empty() || !request.immutable_ids.is_empty();
-        let left = join.left(&given, |row| {
+        join.left(&given, |row| {
             // A message asked for by name is missed wherever its row says
             // it is; of the others nothing was asked.
-            if selecting && selected(request, row) == (None, None) {
-                unselected.set(unselected.get() + 1);
+            let (entry, id) = selected(request, row);
+            if selecting && entry.is_none() && id.is_none() {
+                walked.unselected += 1;
                 return false;
+            }
+            // Its record, or a filter leaving it out, answers for a row not
+            // exported; a missing item is still asked for and not found.
+            if row.not_exported() {
+                entries_seen.extend(entry);
+                ids_seen.extend(id);
             }
             let class = row.item.class.as_deref();
             if !request.filters.include_copilot && class.is_some_and(is_copilot_class) {
-                copilot.set(copilot.get() + 1);
+                walked.copilot += 1;
                 return false;
             }
             let wanted = request.filters.is_empty() || request.filters.may_match(row);
-            filtered.set(filtered.get() + usize::from(!wanted));
+            walked.filtered += usize::from(!wanted);
             wanted
-        });
-        walked.copilot += copilot.get();
-        walked.filtered += filtered.get();
-        walked.unselected += unselected.get();
-        left
+        })
     });
     for (at, row) in left.iter().flat_map(|left| &left.not_exported).enumerate() {
-        let (entry, id) = selected(request, row);
-        entries_seen.extend(entry);
-        ids_seen.extend(id);
         if permits.recv().is_err() || stopped.load(Ordering::Relaxed) {
             return;
         }
@@ -2023,6 +2020,9 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
         );
     } else {
         let _ = writeln!(log, "  {NO_REPORT}");
+        if tally.not_understood > 0 {
+            let _ = writeln!(log, "  {CLASS_UNKNOWN}");
+        }
         let _ = writeln!(
             log,
             "  no --report: {} are null in every record; sent and received are each message's \

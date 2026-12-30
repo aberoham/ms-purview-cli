@@ -7,7 +7,6 @@
 //! record per entry, or one document with `--json`, and a summary on
 //! stderr.
 
-use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -174,14 +173,12 @@ pub fn run(
         }
     }
     let given: BTreeSet<String> = parts.into_iter().collect();
-    let left_out = Cell::new(0);
     let left = join.map(|join| {
         join.left(&given, |row| {
-            left_out.set(left_out.get() + usize::from(copilot(row)));
+            tally.copilot += usize::from(copilot(row));
             !copilot(row)
         })
     });
-    tally.copilot += left_out.get();
     for row in left.iter().flat_map(|left| &left.not_exported) {
         tally.not_exported += 1;
         write(env, &mut tally, &mut buffered, not_exported_record(row))?;
@@ -686,6 +683,10 @@ fn reasons(tally: &Tally, left: Option<&Left>) -> Vec<Value> {
 
 /// What a run without `--report` cannot tell.
 pub(crate) const NO_REPORT: &str = "no --report: nothing shows whether the export is complete";
+/// Another: an entry not understood is known to be a Copilot conversation
+/// only from its row, and with a friendly name its entry is its title.
+pub(crate) const CLASS_UNKNOWN: &str =
+    "no --report: an entry not understood can be a Copilot conversation, listed by its name";
 
 fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
     if count == 1 {
@@ -734,6 +735,9 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
     let _ = writeln!(log);
     if !joining {
         let _ = writeln!(log, "  {NO_REPORT}");
+        if tally.not_understood > 0 {
+            let _ = writeln!(log, "  {CLASS_UNKNOWN}");
+        }
     }
     if tally.copilot > 0 {
         let _ = writeln!(

@@ -804,7 +804,8 @@ stderr ends with one line per reason, `incomplete: <code>: <message>`:
 
 With filters, `--entry` or `--immutable-id`, only the rows asked for count.
 Always give `--report`: without it, exit 0 does not show that the export is
-complete, and stderr says so.
+complete, and stderr says so. Nor does it know a Copilot conversation in an
+entry it does not read, so it lists that entry, whose name can be its title.
 
 Under `--json` the document has the same reasons in `outcome`. Report
 these counts to the requester with the findings.

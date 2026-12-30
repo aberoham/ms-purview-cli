@@ -8,6 +8,7 @@
 
 mod support;
 
+mod accounts;
 mod actions;
 mod attachments;
 mod cli;

@@ -131,15 +131,14 @@ async fn each_item_joins_its_row_and_an_item_without_one_exits_4() {
     );
     assert!(!stderr.contains("no --report"), "{stderr}");
     assert!(
-        stderr.contains("report rows with no item in the parts given: 1"),
+        stderr.contains("incomplete: PartMissing: 1 report row is in 1 part not given"),
         "{stderr}"
     );
     assert!(
-        stderr.contains("report rows for parts not given: 1 (in 1 part)"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("1 repeat an earlier row's Target path, 0 have none"),
+        stderr.contains(
+            "incomplete: RowsUnjoined: 2 report rows have no entry: 1 not in its part, 1 repeats \
+             an earlier row's Target path, 0 without"
+        ),
         "{stderr}"
     );
     assert!(
@@ -255,8 +254,8 @@ async fn every_record_has_the_join_fields_null_without_a_report() {
     }
     assert!(!run.stderr().contains("joined to the report"));
     // The summary says which fields need the report, and where the time is.
-    let note = "  no --report: date, workload, conversationName, immutableId, locationId and \
-                exportStatus are null in every record; sent and received are each message's \
+    let note = "  no --report: date, workload, conversationName, immutableId, locationId, \
+                exportStatus and exportError are null in every record; sent and received are each message's \
                 own times\n";
     assert!(run.stderr().contains(note), "{}", run.stderr());
     let json = harness.run(&["export", "read", &zip, "--json"]).await;

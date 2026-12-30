@@ -65,6 +65,10 @@ const DOCUMENT_COLUMNS: [&str; 9] = [
     "Doc date created",
 ];
 
+/// Why Purview did not export a row's item, on a row whose `Status` is not
+/// `Successful` (Observed). Never reported missing.
+const ERROR_COLUMN: [&str; 1] = ["Error detail"];
+
 /// The index of each of `COLUMNS` in one file.
 #[derive(Debug, Clone, Copy)]
 struct Columns {
@@ -82,12 +86,13 @@ struct Columns {
     location_id: Option<usize>,
     target_path: Option<usize>,
     status: Option<usize>,
+    error: Option<usize>,
     /// The indexes of `DOCUMENT_COLUMNS`.
     document: [Option<usize>; 9],
 }
 
 impl Columns {
-    fn of(indexes: &[Option<usize>], document: &[Option<usize>]) -> Self {
+    fn of(indexes: &[Option<usize>], error: Option<usize>, document: &[Option<usize>]) -> Self {
         Self {
             internet_message_id: indexes[0],
             immutable_id: indexes[1],
@@ -103,6 +108,7 @@ impl Columns {
             location_id: indexes[11],
             target_path: indexes[12],
             status: indexes[13],
+            error,
             document: std::array::from_fn(|at| document[at]),
         }
     }
@@ -165,9 +171,11 @@ pub struct ItemRow {
     /// `Target path`: where an export put the item (`docs/SPEC.md`
     /// section 4.8, "Export join").
     pub target_path: Option<String>,
-    /// `Status`: `Successful` on every row of the observed export's report
-    /// (Observed).
+    /// `Status`: `Successful`, or `Skipped` or `Retrieval error` for an item
+    /// Purview did not export (Observed).
     pub status: Option<String>,
+    /// `Error detail`: why it did not.
+    pub export_error: Option<String>,
     /// The document columns, which a document's row fills.
     pub document: DocumentFields,
 }
@@ -311,8 +319,16 @@ impl ItemRow {
             date_unreadable: date_text.is_some() && date.is_none(),
             target_path: raw_field(record, columns.target_path),
             status: get(columns.status),
+            export_error: get(columns.error),
             document: DocumentFields::read(record, &columns.document),
         }
+    }
+
+    /// Whether the report says that Purview did not export the item.
+    pub fn not_exported(&self) -> bool {
+        self.status
+            .as_deref()
+            .is_some_and(|status| !status.eq_ignore_ascii_case("Successful"))
     }
 
     /// The row as an `--all-rows` record.
@@ -465,6 +481,20 @@ impl Filters {
             && self.exclude_senders.is_empty()
             && self.sender_domains.is_empty()
             && self.workload.is_none()
+    }
+
+    /// Whether `row` matches, or would if it had a date that can be read: a
+    /// row whose item is missing is not left out for a date nobody can check.
+    pub fn may_match(&self, row: &ItemRow) -> bool {
+        if row.item.date.is_some() || (self.since.is_none() && self.until.is_none()) {
+            return self.matches(row);
+        }
+        let undated = Self {
+            since: None,
+            until: None,
+            ..self.clone()
+        };
+        undated.matches(row)
     }
 
     pub fn matches(&self, row: &ItemRow) -> bool {
@@ -660,7 +690,8 @@ fn read_file(
     }
     // The document columns are never reported missing.
     let (document, _) = table.index(&DOCUMENT_COLUMNS);
-    let columns = Columns::of(&indexes, &document);
+    let (error, _) = table.index(&ERROR_COLUMN);
+    let columns = Columns::of(&indexes, error[0], &document);
     let mut record = csv::ByteRecord::new();
     while table.next_record(&mut record)? {
         tally.rows += 1;
@@ -884,7 +915,7 @@ mod tests {
         .unwrap();
         let (indexes, _) = table.index(&COLUMNS);
         let (document, _) = table.index(&DOCUMENT_COLUMNS);
-        let columns = Columns::of(&indexes, &document);
+        let columns = Columns::of(&indexes, None, &document);
         let mut record = csv::ByteRecord::new();
         let mut out = Vec::new();
         while table.next_record(&mut record).unwrap() {

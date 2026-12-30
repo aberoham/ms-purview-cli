@@ -5,12 +5,19 @@
 //! Documents lie below `SharePoint/` beside them (Observed). With friendly
 //! names, both keep their folder path and a readable name (Observed).
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 
 use sha2::{Digest, Sha256};
 
 use crate::export::untrusted_file::{acts_when_shown_in_folder, last_extension};
 use crate::report::items::ItemRow;
+
+/// The `kind` of an entry whose content no reader reads.
+pub const NOT_UNDERSTOOD: &str = "notUnderstood";
+/// The `kind` of the record of a report row whose item Purview did not
+/// export.
+pub const NOT_EXPORTED: &str = "notExported";
 
 /// Whether an entry is an item, a `.msg` in any case that is not a
 /// document: `Exchange/Items/<32 hexadecimal digits>.msg`, or, in an export
@@ -22,13 +29,22 @@ pub fn is_item_entry(name: &str) -> bool {
     tail.is_some_and(|tail| tail.eq_ignore_ascii_case(".msg")) && !is_document_entry(name)
 }
 
-/// The `kind` of an item's or a document's record.
+/// The `kind` of the record of an entry that is not a folder: anything that
+/// is neither a document nor an item is `NOT_UNDERSTOOD`.
 pub fn kind(name: &str) -> &'static str {
     if is_document_entry(name) {
         "document"
-    } else {
+    } else if is_item_entry(name) {
         "message"
+    } else {
+        NOT_UNDERSTOOD
     }
+}
+
+/// Whether an entry is a folder, which holds nothing: its name ends in `/`
+/// and it is empty.
+pub fn is_folder_entry(name: &str, size: u64) -> bool {
+    name.ends_with('/') && size == 0
 }
 
 /// The longest extension `document_file_name` keeps. The observed
@@ -150,43 +166,101 @@ pub fn normalise_target_path(path: &str) -> Option<(String, String)> {
 /// The rows of an export's report, by part and entry.
 #[derive(Debug, Default, Clone)]
 pub struct Join {
-    rows: HashMap<(String, String), ItemRow>,
+    /// Each with its place in the report.
+    rows: HashMap<(String, String), (usize, ItemRow)>,
     /// Rows whose `Target path` is a repeat of an earlier row's; the first
-    /// row is kept.
-    pub repeated: usize,
+    /// row is kept in `rows`, unless Purview did not export its item.
+    repeated: Vec<(usize, ItemRow)>,
     /// Rows with no `Target path`, or one that `normalise_target_path`
     /// cannot split.
-    pub unusable: usize,
+    unusable: Vec<(usize, ItemRow)>,
+    /// The rows added.
+    added: usize,
     /// Rows in a part of PST files (`is_pst_part_name`): the report is a
     /// PST export's.
     pub in_pst_part: usize,
 }
 
-/// What was left after every given part was listed.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// What was left after every given part was listed. Each row left is counted
+/// once.
+#[derive(Debug, Default, Clone)]
 pub struct Left {
+    /// The rows whose items Purview did not export, in the report's order.
+    pub not_exported: Vec<ItemRow>,
     /// Rows for a given part whose entry the part does not hold.
     pub unjoined: usize,
     /// Rows for a part that was not given.
     pub part_missing: usize,
     /// The distinct parts not given.
     pub parts_missing: usize,
+    /// Rows that repeat an earlier row's `Target path`.
+    pub repeated: usize,
+    /// Rows without a `Target path` that can be read.
+    pub unusable: usize,
+}
+
+impl Left {
+    /// The exit-4 reasons for the rows with no entry, as codes and messages
+    /// with counts only.
+    pub fn reasons(&self) -> Vec<(&'static str, String)> {
+        let plural = |count: usize, one: &'static str, many: &'static str| match count {
+            1 => one,
+            _ => many,
+        };
+        let mut reasons = Vec::new();
+        let rows = self.unjoined + self.repeated + self.unusable;
+        if rows > 0 {
+            reasons.push((
+                "RowsUnjoined",
+                format!(
+                    "{rows} report {} no entry: {} not in {} part, {} {} an earlier row's \
+                     Target path, {} without a Target path that can be read",
+                    plural(rows, "row has", "rows have"),
+                    self.unjoined,
+                    plural(self.unjoined, "its", "their"),
+                    self.repeated,
+                    plural(self.repeated, "repeats", "repeat"),
+                    self.unusable
+                ),
+            ));
+        }
+        if self.part_missing > 0 {
+            reasons.push((
+                "PartMissing",
+                format!(
+                    "{} report {} in {} {} not given",
+                    self.part_missing,
+                    plural(self.part_missing, "row is", "rows are"),
+                    self.parts_missing,
+                    plural(self.parts_missing, "part", "parts")
+                ),
+            ));
+        }
+        reasons
+    }
 }
 
 impl Join {
     pub fn add(&mut self, row: ItemRow) {
+        let place = self.added;
+        self.added += 1;
         let Some(key) = row.target_path.as_deref().and_then(normalise_target_path) else {
-            self.unusable += 1;
+            self.unusable.push((place, row));
             return;
         };
         if is_pst_part_name(&key.0) {
             self.in_pst_part += 1;
         }
-        if self.rows.contains_key(&key) {
-            self.repeated += 1;
-            return;
+        match self.rows.entry(key) {
+            Entry::Vacant(slot) => {
+                slot.insert((place, row));
+            }
+            // The entry is the item of the row that was exported.
+            Entry::Occupied(mut slot) if slot.get().1.not_exported() && !row.not_exported() => {
+                self.repeated.push(slot.insert((place, row)));
+            }
+            Entry::Occupied(_) => self.repeated.push((place, row)),
         }
-        self.rows.insert(key, row);
     }
 
     /// The rows kept.
@@ -201,15 +275,25 @@ impl Join {
     /// The row for `entry` of `part`, taken out of the join so that it is
     /// counted as joined.
     pub fn take(&mut self, part: &str, entry: &str) -> Option<ItemRow> {
-        self.rows.remove(&(part.to_owned(), entry.to_owned()))
+        self.rows
+            .remove(&(part.to_owned(), entry.to_owned()))
+            .map(|(_, row)| row)
     }
 
-    /// Counts the rows not taken, against the parts that were given.
-    pub fn left(&self, parts: &BTreeSet<String>) -> Left {
+    /// The rows not taken, against the parts that were given, of those that
+    /// `wanted` says the run asked for. A row that Purview's own status says
+    /// was not exported is only that, wherever its path would lie.
+    pub fn left(self, parts: &BTreeSet<String>, wanted: impl Fn(&ItemRow) -> bool) -> Left {
         let mut left = Left::default();
         let mut missing: BTreeSet<&str> = BTreeSet::new();
-        for (part, _) in self.rows.keys() {
-            if parts.contains(part) {
+        let mut not_exported = Vec::new();
+        for ((part, _), (place, row)) in &self.rows {
+            if !wanted(row) {
+                continue;
+            }
+            if row.not_exported() {
+                not_exported.push((*place, row.clone()));
+            } else if parts.contains(part) {
                 left.unjoined += 1;
             } else {
                 left.part_missing += 1;
@@ -217,6 +301,20 @@ impl Join {
             }
         }
         left.parts_missing = missing.len();
+        for (rows, count) in [
+            (self.repeated, &mut left.repeated),
+            (self.unusable, &mut left.unusable),
+        ] {
+            for (place, row) in rows.into_iter().filter(|(_, row)| wanted(row)) {
+                if row.not_exported() {
+                    not_exported.push((place, row));
+                } else {
+                    *count += 1;
+                }
+            }
+        }
+        not_exported.sort_unstable_by_key(|(place, _)| *place);
+        left.not_exported = not_exported.into_iter().map(|(_, row)| row).collect();
         left
     }
 }

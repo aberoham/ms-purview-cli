@@ -794,7 +794,18 @@ stderr ends with one line per reason, `incomplete: <code>: <message>`:
 - `ItemsFailed`: items had an error, such as `attachmentOnly`, `rtfOnly`
   or `cfbInvalid`;
 - `ItemsUnjoined`: items read had no report row;
+- `ContentNotUnderstood`: entries that nothing here reads, such as HTML
+  fragments; their records have `kind: "notUnderstood"`;
+- `ItemsNotExported`: items that Purview's report says it did not export;
+  their records have `kind: "notExported"`, no `entry`, and the reason in
+  `exportError`;
+- `RowsUnjoined` and `PartMissing`: report rows whose item is not in its
+  part, or is in a part you did not give: give every part;
 - `SelectionUnmatched`: an `--entry` or `--immutable-id` matched no item.
+
+With filters, `--entry` or `--immutable-id`, only the rows asked for count.
+Always give `--report`: without it, exit 0 does not show that the export is
+complete, and stderr says so.
 
 Under `--json` the document has the same reasons in `outcome`. Report
 these counts to the requester with the findings.

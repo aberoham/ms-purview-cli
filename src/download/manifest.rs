@@ -121,15 +121,15 @@ impl Manifest {
                 manifest.version
             )));
         }
-        // The tool records only names of the directory's own files
-        // (`names::local_name`). A manifest written by someone else could
+        // The tool records only names of the directory's own files, in
+        // the form `names::local_name` gives them. A manifest written by someone else could
         // name any path, and looking for an entry's file reads that path's
         // metadata: on Windows, a network path there would send the
         // operator's sign-in to its server.
         if manifest
             .files
             .iter()
-            .any(|entry| !super::names::is_single_component(&entry.file_name))
+            .any(|entry| !super::names::is_local_file_name(&entry.file_name))
         {
             return Err(refused("names a file outside its own directory"));
         }
@@ -200,6 +200,12 @@ mod tests {
             "\\\\host.example\\share\\a.zip",
             "C:\\a.zip",
             "sub\\a.zip",
+            "C:a.zip",
+            "a.zip:stream",
+            "NUL",
+            "con.zip",
+            "a.zip.",
+            "a.zip ",
         ] {
             let dir = tempfile::tempdir().unwrap();
             let mut manifest = Manifest::default();

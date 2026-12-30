@@ -147,6 +147,20 @@ fn split(original: &str) -> (&str, &str) {
     }
 }
 
+/// Whether `name` could be a name this module gives a file: one path
+/// component that Windows reads as a file of the directory it is joined
+/// to. Not a reserved device name (`NUL`, `con.zip`), which Windows opens
+/// as the device; no `:`, which names a drive or a stream of another file;
+/// and no dot or space at the end, which Windows drops. `local_name`
+/// makes no such name, so a manifest that holds one was not written by
+/// this tool.
+pub fn is_local_file_name(name: &str) -> bool {
+    is_single_component(name)
+        && !name.contains(':')
+        && !name.ends_with(['.', ' '])
+        && !is_reserved(name)
+}
+
 fn replace(c: char) -> char {
     if matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*') || c.is_control() {
         '_'
@@ -197,6 +211,40 @@ fn short_hash(original: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Manifest::load` refuses a name that fails `is_local_file_name`, so
+    /// every name made here must pass it.
+    #[test]
+    fn every_local_name_is_a_local_file_name() {
+        let long = "a".repeat(400);
+        for original in [
+            "Report.zip",
+            "NUL",
+            "con.zip",
+            "con .zip",
+            "aux.tar.gz",
+            "C:a.zip",
+            "a.zip:stream",
+            "a.zip.",
+            "a.zip ",
+            "...",
+            " ",
+            "",
+            "..",
+            "/etc/hosts",
+            r"\\host.example\share\a.zip",
+            "a/b.zip",
+            ".hidden",
+            "name.",
+            "LPT1.",
+            long.as_str(),
+        ] {
+            for suffixed in [false, true] {
+                let name = local_name(original, suffixed);
+                assert!(is_local_file_name(&name), "{original:?} gave {name:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_plain_name_is_kept() {

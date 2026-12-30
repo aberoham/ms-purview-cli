@@ -688,8 +688,8 @@ run with `python3`.
 - `src/msg/` reads `.msg` items from memory, with no I/O: `cfbread.rs` is
   the Compound File Binary container through `cfb`, `props.rs` the MAPI
   properties of MS-OXMSG (`__substg1.0_<id><type>` streams and the fixed
-  `__properties_version1.0`, whose header is 32 bytes for the message and
-  8 for a recipient or attachment), and `body.rs` the body selection of
+  `__properties_version1.0`, whose header is 32 bytes for the message,
+  24 for an attached message and 8 for a recipient or attachment), and `body.rs` the body selection of
   `docs/SPEC.md` section 4.11 (`PidTagHtml` decoded with
   `PidTagInternetCodepage`, cleaned and converted with `html2text`, then
   `PidTagBody`, then `rtfOnly`, `attachmentOnly`, `emptyBody` or
@@ -769,11 +769,14 @@ run with `python3`.
   `ACTIVE_KIND_WARNING` and `FOLDER_KIND_WARNING`. `export document` and
   `export attachment` share it.
   `src/export/attachment.rs` is `export attachment`: local, one
-  attachment of one `.msg` (`msg::attachment`, by its index in the order
-  `parse_msg` lists them) written into an existing `--out` directory that
+  attachment of one `.msg` (`msg::attachment`) or one item of a `.pst`
+  (`pst_attachment`, through `ZipReader::window` and `Pst::attachment`, under
+  `catch_unwind`), by its index in the order the reader lists them, after the
+  index of each attached message that holds it (`--index 2.1`), written into an existing `--out` directory that
   is not a link, whatever its kind (the maintainer's decision of 15
-  December 2026); the file is named from the entry and index, never the
-  attachment's name, with the extension `Extensions::of` chooses: the one
+  December 2026); the file is named from the entry (for a PST item, whose
+  file's name can hold an address, `pst-<part number>-<position>-<item>`) and
+  index, never the attachment's name, with the extension `Extensions::of` chooses: the one
   of a kind `kind_of` recognises from the bytes (an image, a PDF or
   plain text), else the attachment's own last extension when it is 1 to
   16 ASCII letters and digits, else none (`extensionKept: false`); a
@@ -786,10 +789,8 @@ run with `python3`.
   `untrusted_file::mark_origin`; `activeKind` is set when the extension
   written or the attachment's own is one `acts_when_shown` names, or the
   declared type one `type_acts_when_opened` names, and the result's
-  `warnings` are fixed text. `path` can end in the sender's extension. An `--entry` ending in `.pst` is
-  refused first (`export::index::pst_entry`), then the zip is opened
-  through `export::index::Parts` and a PST export's part refused
-  (`refuse_pst_part`), both `PstPart` and before any entry is read. The attachment's name and declared
+  `warnings` are fixed text. `path` can end in the sender's extension. `--item` goes with an `--entry`
+  that `join::is_pst_file` names, and with no other. The attachment's name and declared
   type go out only as `attachmentName` and `declaredType`, which
   `--wrap-untrusted` wraps.
   `src/export/read.rs` is `export read`: local, a terminal stdout refused,

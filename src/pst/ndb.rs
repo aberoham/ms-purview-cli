@@ -60,10 +60,13 @@ impl Budget {
         Self(bytes)
     }
 
-    /// Takes `bytes`, before they are read or allocated.
+    /// Takes `bytes`, before they are read or allocated. Once they are more
+    /// than is left nothing is, so that what follows does not depend on how
+    /// the charge was divided, which a block kept in memory changes.
     pub fn charge(&mut self, bytes: u64) -> Result<(), PstError> {
-        self.0 = self.0.checked_sub(bytes).ok_or(PstError::TooLarge)?;
-        Ok(())
+        let left = self.0.checked_sub(bytes);
+        self.0 = left.unwrap_or(0);
+        left.map(drop).ok_or(PstError::TooLarge)
     }
 }
 

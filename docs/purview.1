@@ -290,6 +290,7 @@
 .Nm
 .Cm export attachment
 .Fl -entry Ar ENTRY
+.Op Fl -item Ar ITEM
 .Op Fl -index Ar N
 .Op Fl -max-entry-bytes Ar SIZE
 .Fl -out Ar DIR
@@ -2396,7 +2397,7 @@ lists,
 .Cm export read
 reads and
 .Cm export attachment
-does not.
+writes an attachment of.
 Until a PST export made by this tool has been observed, a
 .Cm pst
 export downloads its
@@ -2656,6 +2657,17 @@ falling back to plain-text bodies, and marks unread items with
 .Li pstItemUnreadable ,
 or
 .Li unsupportedClass .
+Each of the record's
+.Li attachments
+that is itself a message has it as
+.Li message ,
+with its own people, body,
+.Li error
+and
+.Li attachments ,
+to eight levels; one that is deeper has the error
+.Li attachedTooDeep .
+An error there counts the item as one with an error.
 The fields
 .Li date , workload , conversationName , immutableId , locationId , exportStatus
 and
@@ -2830,7 +2842,8 @@ one, its conversation, date, and sender.
 The conversation is the report's
 .Li Conversation name ,
 else the normalised subject; the date is the report's, else the sent time.
-An item with an error, or one that did not join a row of the given
+An item with an error, its own or that of a message attached to it, or one that
+did not join a row of the given
 .Fl -report ,
 is always kept.
 .Pp
@@ -2845,7 +2858,7 @@ repeat an earlier one and names this option.
 Repeatable.
 Mark each record's
 .Li localMatch
-by whether its own text holds
+by whether its text holds
 .Ar TERM :
 a whole word, a phrase, or a
 .Li word*
@@ -2853,6 +2866,7 @@ prefix, matched without case or accents in the
 subject, the whole body, link targets, attachment names, addresses and, with
 .Fl -report ,
 the row's title, sender and conversation name.
+The text of messages attached to it counts too, at every level.
 The mark is
 .Li matched ,
 with the terms found in
@@ -2860,7 +2874,8 @@ with the terms found in
 .Li notMatched ;
 or
 .Li unchecked
-when no text was read, the item has attachments, which are not read, or the
+when no text was read, the item has attached files, which are not read, or
+attached messages that could not be read, or the
 query could match an item holding none of its terms.
 No record is left out because of its mark, and the summary counts the marks.
 Without
@@ -2888,9 +2903,11 @@ the fields a term was found in, in this order:
 .Pq the from and sender mailboxes and the row's sender ,
 .Li to ,
 .Li cc ,
-.Li bcc
+.Li bcc ,
+.Li attachmentNames
 and
-.Li attachmentNames .
+.Li attachedMessage
+.Pq any of these in a message attached to the item, at any level .
 The summary counts each record in one category, the first of these that fits:
 .Bl -enum -compact
 .It
@@ -2900,11 +2917,16 @@ a term is in the body.
 .Li subjectOnly :
 a term is in the subject or an attachment's name.
 .It
+.Li attachedOnly :
+a term is in an attached message.
+.It
 .Li weakOnly :
-a weak term is in the body, the subject or an attachment's name.
+a weak term is in the body, the subject, an attachment's name or an attached
+message.
 .It
 .Li unchecked :
-no text was read, or the item has a file attachment (not an attached message),
+no text was read, of the item or of a message attached to it, or either has a
+file attachment,
 or it lists no attachment while, with
 .Fl -report ,
 its row's
@@ -2928,7 +2950,7 @@ nothing was found and
 .Li localMatch
 is
 .Li unchecked ,
-as for an attached message or a query that can match without a term.
+as for a query that can match without a term.
 .It
 .Li notMatched .
 .El
@@ -2945,6 +2967,7 @@ one.
 The summary on standard error lists the categories in the order
 .Li bodyMatched ,
 .Li subjectOnly ,
+.Li attachedOnly ,
 .Li weakOnly ,
 .Li addressOnly ,
 .Li quotedOnly ,
@@ -2955,7 +2978,7 @@ With
 .Li addressOnly
 is an upper bound; without it, a lower bound.
 Either holds only for the terms given, the quote markers the cut recognises and
-the text read: quoted history in another style, an attached message and a
+the text read: quoted history in another style and a
 form of the name not searched for are not seen.
 Under
 .Fl -json
@@ -3093,29 +3116,27 @@ allow buffering more than 10,000 records in memory.
 .El
 .It Cm export attachment Ar ITEMS_ZIP
 Local command; reads no configuration file.
-Write one attachment from one
+Write one attachment of one item, a
 .Pa .msg
-in
+or an item of a
+.Pa .pst
+file, in
 .Ar ITEMS_ZIP
 into an existing directory that is not a symbolic link so an unread
 .Li attachmentOnly
 item can be inspected.
-A part of a PST export is refused with
-.Li PstPart ,
-and so is an
-.Fl -entry
-whose name ends in
-.Pa .pst ,
-in any zip, before any entry is read.
-Every kind of attachment is written, as the
-.Pa .msg
+Every kind of attachment is written, as the item
 holds it, with no refusal by kind.
 Files are named
 .Pa <entry-stem>-attachment-<index>.<ext> ,
 where the stem is the entry's 32 hexadecimal digits, or
 .Li item-
-and 32 digits of the entry's SHA-256 when it has a friendly name, never from
-the attachment's own name.
+and 32 digits of the entry's SHA-256 when it has a friendly name, or, for an
+item of a
+.Pa .pst
+file,
+.Pa pst-<part number>-<place of the file in the part>-<item> ;
+never from the attachment's own name.
 The extension is that of an image
 .Pq PNG, JPEG, GIF, BMP, WebP, TIFF ,
 a Portable Document Format (PDF) file or UTF-8 plain text when the leading
@@ -3165,7 +3186,11 @@ For PDF files, scans uncompressed bytes for active-content markers
 and reports them in
 .Li activeContent .
 The result gives
-.Li entry , index , attachmentName , declaredType ,
+.Li entry , item
+.Pq Li null No for a Pa .msg ,
+.Li index
+.Pq text for a path such as Li 2.1 ,
+.Li attachmentName , declaredType ,
 .Li type
 .Pq Li null No when the kind was not recognised ,
 .Li size , sha256 , path , extensionKept , originMark , activeKind ,
@@ -3173,23 +3198,40 @@ The result gives
 .Li warnings
 and, for a PDF,
 .Li activeContent .
-Embedded messages and attachments with no data are refused.
+An attached message, whose text
+.Cm export read
+gives, and an attachment with no data are refused.
 Accepts:
 .Bl -tag -width Ds -compact
 .It Fl -entry Ar ENTRY
 Required.
 Zip entry name of the
 .Pa .msg
-item.
+item, or of the
+.Pa .pst
+file that holds it.
 It is matched exactly, as given, with no white space trimmed.
+.It Fl -item Ar ITEM
+The item in the
+.Pa .pst
+file, by its record's
+.Li item
+(8 hexadecimal digits).
+Required with such an
+.Fl -entry ,
+and refused with any other.
 .It Fl -index Ar N
 Zero-based index in the record's
 .Li attachments
 array; required when the item has more than one attachment.
+.Li 2.1
+is attachment 1 of the message attached at 2.
 .It Fl -max-entry-bytes Ar SIZE
-Maximum
+Maximum size of the
 .Pa .msg
-entry size to read.
+entry, or of what is read of the
+.Pa .pst
+item.
 Default:
 .Li 64MiB .
 .It Fl -out Ar DIR
@@ -5714,20 +5756,12 @@ A zip or folder lacks the CSV files expected by the
 .Cm parse
 subcommand; pass the report archive of the matching operation kind.
 .It Li PstPart
-.Cm export attachment
-or
 .Cm export document
-received a part of a PST export, or
+received a part of a PST export that does not hold the document;
+.Cm export index , export read
+and
 .Cm export attachment
-received an
-.Fl -entry
-whose name ends in
-.Pa .pst ;
-use
-.Cm export create Fl -format Cm msg
-to create a
-.Pa .msg
-item export instead.
+read its items.
 .It Li PublishUnsupported
 The file system does not support hard links needed to publish a download
 without replacement; pass

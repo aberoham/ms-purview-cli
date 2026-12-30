@@ -43,6 +43,12 @@ impl<'a> Container<'a> {
         self.unreadable
     }
 
+    /// Lets the rest of the item be read after an attached message that
+    /// could not be. What reading it took stays taken from the budget.
+    pub fn forgive(&mut self) {
+        self.unreadable = false;
+    }
+
     /// Records that a stream that exists could not be read in full.
     pub fn mark_unreadable(&mut self) {
         self.unreadable = true;
@@ -60,18 +66,22 @@ impl<'a> Container<'a> {
         if !self.file.is_stream(&path) {
             return None;
         }
+        if self.budget == 0 {
+            self.unreadable = true;
+            return None;
+        }
         // One byte past what may be read shows the stream is longer.
         let allowed = self.len.min(self.budget);
-        let read = self.file.open_stream(&path).and_then(|stream| {
-            let mut bytes = Vec::new();
-            stream.take(allowed + 1).read_to_end(&mut bytes)?;
-            Ok(bytes)
-        });
+        let mut bytes = Vec::new();
+        let read = self
+            .file
+            .open_stream(&path)
+            .and_then(|stream| stream.take(allowed + 1).read_to_end(&mut bytes));
+        // What was read counts even when it is of no use, since the message
+        // that holds this one goes on.
+        self.budget = self.budget.saturating_sub(bytes.len() as u64);
         match read {
-            Ok(bytes) if bytes.len() as u64 <= allowed => {
-                self.budget -= bytes.len() as u64;
-                Some(bytes)
-            }
+            Ok(_) if bytes.len() as u64 <= allowed => Some(bytes),
             // Unreadable, longer than the item, or past the budget.
             _ => {
                 self.unreadable = true;
@@ -99,16 +109,37 @@ impl<'a> Container<'a> {
         self.file.is_stream(path(storage, name))
     }
 
+    /// Whether `storage` exists.
+    pub fn has_storage(&self, storage: &str) -> bool {
+        self.file.is_storage(path(storage, ""))
+    }
+
     /// The names of the storages directly inside `storage` whose names
-    /// start with `prefix`, sorted.
-    pub fn children(&self, storage: &str, prefix: &str) -> Vec<String> {
+    /// start with `prefix`, sorted. In an attached message each takes the size
+    /// of its directory entry from the budget, so that messages which share
+    /// theirs cannot make the item larger than it is; past it the container
+    /// is unreadable.
+    pub fn children(&mut self, storage: &str, prefix: &str) -> Vec<String> {
+        const ENTRY: u64 = 128;
+        if self.unreadable {
+            return Vec::new();
+        }
         let Ok(entries) = self.file.read_storage(path(storage, "")) else {
             return Vec::new();
         };
-        let mut names: Vec<String> = entries
-            .filter(|entry| entry.is_storage() && entry.name().starts_with(prefix))
-            .map(|entry| entry.name().to_owned())
-            .collect();
+        let mut names = Vec::new();
+        for entry in entries {
+            if !storage.is_empty() {
+                let Some(left) = self.budget.checked_sub(ENTRY) else {
+                    self.unreadable = true;
+                    return Vec::new();
+                };
+                self.budget = left;
+            }
+            if entry.is_storage() && entry.name().starts_with(prefix) {
+                names.push(entry.name().to_owned());
+            }
+        }
         names.sort();
         names
     }

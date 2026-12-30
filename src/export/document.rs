@@ -66,7 +66,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &DocumentRequest) -> 
     let Some((name, extension_kept)) = document_file_name(&request.entry) else {
         return Err(PurviewError::message(
             "--entry must name a document, a file below SharePoint/, as export index lists it; \
-             'purview export attachment' writes an attachment of a .msg",
+             'purview export attachment' writes an attachment of an item",
         ));
     };
     let out = checked_out(&request.out)?;

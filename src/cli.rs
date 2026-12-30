@@ -2635,7 +2635,7 @@ ratio to the estimate's size. The report part's Locations file gives \
 collection: complete when every location was searched, incomplete when one \
 failed, and unchecked when the report was not read. Item content is never \
 printed. --format pst asks for mail as .pst files in PSTs.* parts instead, \
-which export index and export read read and export attachment does not; until a \
+which export index, export read and export attachment read; until a \
 PST export made by this tool has been observed, only its report part is \
 downloaded, the command exits 4 with ItemsNotDownloaded when there are other \
 parts, and --max-items and --max-size are refused with it. \
@@ -2668,9 +2668,11 @@ class, attachment names and sizes, and the body. The body is the HTML body \
 converted to text when there is one, else the plain-text body. An item with \
 no body text gets error rtfOnly (only a compressed RTF body, not decoded), \
 attachmentOnly (its content is in its attachments, which 'export attachment' \
-writes out of a .msg, not yet of a .pst file), emptyBody or noBody, and the summary lists each item with an \
+writes out), emptyBody or noBody, and the summary lists each item with an \
 error by its place in its part, and by entry unless that is a readable name: it was not read, and may be what the search matched, since \
-Purview's index reads text in images and attached files. Each zip is read in \
+Purview's index reads text in images and attached files. A message attached \
+to an item, to eight levels, is its attachment's message, with its own body, \
+people, attachments and error; an error there counts the item too. Each zip is read in \
 memory through limits on entries and sizes, and nothing is extracted.
 
 A body keeps a link's text but not where it points, and every web address in \
@@ -2700,7 +2702,7 @@ that names a .pst file, only those items of it. --cut-quoted cuts each text body
 at the first line that starts quoted reply history, and --thread-dedup drops \
 an item that repeats an earlier one: the same Internet message ID, or for an \
 item without one, the same conversation, date and sender. Each message it \
-keeps without an error has copies, the number of records it stands for; to count them the \
+keeps without an error, its own or an attached message's, has copies, the number of records it stands for; to count them the \
 items are read twice, so the run takes about twice as long. Without the \
 flag, the summary on stderr says how many records it would drop.
 
@@ -2775,17 +2777,20 @@ Examples:
     #[command(
         about = "Write one attachment of one item in an export's items zip into a directory",
         long_about = "\
-Write one attachment of one .msg in an export's Items.*.zip part into the \
+Write one attachment of one item in an export, a .msg in an Items.*.zip part \
+or an item of a .pst file in a PSTs.*.zip part, into the \
 directory --out names, with no sign-in, so that an item export read could \
 not read (error attachmentOnly, say) can be looked at. Purview's search \
 matches text inside images and attached files, so such an item may be a \
-hit. --entry is the record's entry, and --index the attachment's place in \
-its attachments list (needed when there is more than one). A part of a \
-PST export, and an --entry that names a .pst file, are refused with \
-PstPart before any entry is read.
+hit. --entry is the record's entry, --item its item when the entry is a .pst \
+file, and --index the attachment's place in \
+its attachments list (needed when there is more than one). --index 2.1 is \
+attachment 1 of the message attached at 2. An attached message is not itself \
+a file to write: export read gives its text.
 
-Every kind of attachment is written, as the .msg holds it: images, PDFs, \
-Office files, archives and programs alike. The file is named from the entry \
+Every kind of attachment is written, as the item holds it: images, PDFs, \
+Office files, archives and programs alike. The file is named from the entry, \
+or for a .pst item from the numbers of its part, file and item, \
 and the index, never from the attachment's own name. Its extension is that \
 of an image (PNG, JPEG, GIF, BMP, WebP, TIFF), a PDF or UTF-8 text when its \
 bytes show one (script source is written as .txt), \
@@ -2814,7 +2819,8 @@ activeContent names the markers found.",
         after_help = "\
 Examples:
   purview export attachment <Items.1.001.zip> --entry Exchange/Items/<id>.msg --out <dir>
-  purview --json export attachment <items.zip> --entry <entry> --index 1 --out <dir>"
+  purview export attachment <PSTs.001.zip> --entry <file.pst> --item 00200024 --out <dir>
+  purview --json export attachment <items.zip> --entry <entry> --index 2.1 --out <dir>"
     )]
     Attachment(ExportAttachmentArgs),
     #[command(
@@ -2885,26 +2891,37 @@ directory in the data directory"
 
 #[derive(Debug, Clone, Args)]
 struct ExportAttachmentArgs {
-    #[arg(value_name = "ITEMS_ZIP", help = "An export's Items.*.zip part")]
+    #[arg(
+        value_name = "ITEMS_ZIP",
+        help = "An export's Items.*.zip or PSTs.*.zip part"
+    )]
     zip: PathBuf,
     #[arg(
         long,
         value_name = "ENTRY",
-        help = "The item's entry, as export read gives it, such as Exchange/Items/<id>.msg"
+        help = "The item's entry, as export read gives it, such as Exchange/Items/<id>.msg or a \
+.pst file"
     )]
     entry: String,
+    #[arg(
+        long,
+        value_name = "ITEM",
+        help = "The item in the .pst file that --entry names, by its record's item (8 hex digits)"
+    )]
+    item: Option<String>,
     #[arg(
         long,
         value_name = "N",
         allow_negative_numbers = true,
         help = "The attachment's place in the record's attachments, from 0; needed when the \
-item has more than one"
+item has more than one. 2.1 is attachment 1 of the message attached at 2"
     )]
     index: Option<String>,
     #[arg(
         long,
         value_name = "SIZE",
-        help = "Largest .msg to read, such as 64MiB (default), as for export read"
+        help = "Largest .msg, or most of a .pst item, to read, such as 64MiB (default), as for \
+export read"
     )]
     max_entry_bytes: Option<String>,
     #[arg(
@@ -3025,7 +3042,7 @@ struct ExportReadArgs {
     #[arg(
         long = "match",
         value_name = "TERM",
-        help = "Mark each record's localMatch: whether its own text holds this word, phrase or prefix (word*); may be repeated"
+        help = "Mark each record's localMatch: whether its own text, or that of a message attached to it, holds this word, phrase or prefix (word*); may be repeated"
     )]
     matches: Vec<String>,
     #[arg(
@@ -4608,18 +4625,36 @@ fn export_attachment(
     let entry = not_blank("--entry", args.entry)?;
     let max_entry_bytes = max_entry_bytes(args.max_entry_bytes)?;
     // Parsed here rather than by Clap, whose error repeats the value.
-    let index = args
-        .index
-        .map(|text| {
-            not_blank("--index", text)?
-                .trim()
-                .parse::<usize>()
-                .map_err(|_| PurviewError::message("--index must be a whole number from 0"))
-        })
+    let index = match args.index {
+        None => Vec::new(),
+        Some(text) => not_blank("--index", text)?
+            .trim()
+            .split('.')
+            .map(|number| number.parse().ok())
+            .collect::<Option<Vec<usize>>>()
+            .filter(|path| path.len() <= crate::msg::ATTACHED_LEVELS + 1)
+            .ok_or_else(|| {
+                PurviewError::message(
+                    "--index must be a whole number from 0, or several joined by dots, such as \
+                     2.1 for attachment 1 of the message attached at 2, for at most eight \
+                     messages",
+                )
+            })?,
+    };
+    let item = args
+        .item
+        .map(|item| pst_item("--item", &item))
         .transpose()?;
+    if item.is_some() != crate::export::join::is_pst_file(&entry) {
+        return Err(PurviewError::message(
+            "--item goes with an --entry that names a .pst file, and such an --entry needs it: \
+             give the record's entry and item",
+        ));
+    }
     let request = crate::export::attachment::AttachmentRequest {
         zip: args.zip,
         entry,
+        item,
         index,
         out: args.out,
         max_entry_bytes,

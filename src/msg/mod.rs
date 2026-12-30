@@ -171,8 +171,9 @@ pub struct Mailbox {
     pub address: Option<String>,
 }
 
-/// An attachment's name, size and declared content type; its content is
-/// not read here (`attachment` reads one).
+/// An attachment's name, size and declared content type, and the message
+/// when it is one; a file's content is not read here (`attachment` reads
+/// one).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AttachmentInfo {
     pub name: Option<String>,
@@ -181,6 +182,28 @@ pub struct AttachmentInfo {
     pub content_type: Option<String>,
     /// An embedded message (`PidTagAttachMethod` 5) rather than a file.
     pub embedded: bool,
+    /// The embedded message, when `embedded`.
+    pub message: Option<Box<Attached>>,
+}
+
+/// A message attached to another, or why it was not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attached {
+    Read(Box<MsgItem>),
+    Unread {
+        code: &'static str,
+        detail: &'static str,
+    },
+}
+
+/// How many messages deep one inside another are read.
+pub const ATTACHED_LEVELS: usize = 8;
+
+impl Attached {
+    pub(crate) const TOO_DEEP: Self = Self::Unread {
+        code: "attachedTooDeep",
+        detail: "more than eight messages, one attached to another",
+    };
 }
 
 /// One attachment's content, as `attachment` reads it.
@@ -195,8 +218,10 @@ pub struct AttachmentData {
 pub enum AttachmentError {
     /// The item cannot be read.
     Msg(MsgError),
-    /// The item has no attachment at that index; holds how many it has.
+    /// The message has no attachment at that index; holds how many it has.
     NoSuchAttachment(usize),
+    /// The path leads through a file, which has no attachments.
+    NotAMessage,
     /// An embedded message, which is not a file to write.
     Embedded,
     /// The attachment has no data stream (a link, say).
@@ -274,11 +299,35 @@ pub fn parse_msg(bytes: &[u8]) -> Result<MsgItem, MsgError> {
 
 /// Reads one `.msg` from memory, as `options` ask.
 pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, MsgError> {
-    let mut container = Container::open(bytes)?;
-    let mut message = Props::open(&mut container, "", Header::Message)?;
+    read_message(&mut Container::open(bytes)?, "", options, 0, None)
+}
+
+/// The path of `name` in `storage`, "" for the root.
+fn within(storage: &str, name: &str) -> String {
+    match storage {
+        "" => name.to_owned(),
+        _ => format!("{storage}/{name}"),
+    }
+}
+
+/// The message in `storage`: the item itself ("", level 0) or, below it,
+/// one attached to another.
+fn read_message(
+    container: &mut Container<'_>,
+    storage: &str,
+    options: ParseOptions,
+    level: usize,
+    outer_codepage: Option<u32>,
+) -> Result<MsgItem, MsgError> {
+    let header = match level {
+        0 => Header::Message,
+        _ => Header::Attached,
+    };
+    let mut message = Props::open(container, storage, header)?;
     // The code page of 8-bit strings in the message (Docs: MS-OXMSG
     // 2.1.2); windows-1252 when absent.
-    let string_codepage = message.long(id::MESSAGE_CODEPAGE);
+    // An attached message without one has that of the message it is in.
+    let string_codepage = message.long(id::MESSAGE_CODEPAGE).or(outer_codepage);
     message.set_string_codepage(string_codepage);
     let class = message.string(id::MESSAGE_CLASS);
     let sender = mailbox(
@@ -333,8 +382,8 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
     drop(message);
     bodies.choose(options, &mut item);
 
-    for storage in container.children("", "__recip_version1.0_#") {
-        let mut recipient = Props::open(&mut container, &storage, Header::Recipient)?;
+    for name in container.children(storage, "__recip_version1.0_#") {
+        let mut recipient = Props::open(container, &within(storage, &name), Header::Recipient)?;
         recipient.set_string_codepage(string_codepage);
         let mailbox = Mailbox {
             name: recipient.string(id::DISPLAY_NAME),
@@ -344,8 +393,13 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
         };
         item.add_recipient(recipient.long(id::RECIPIENT_TYPE), mailbox);
     }
-    for storage in container.children("", ATTACHMENT_PREFIX) {
-        let info = attachment_info(&mut container, &storage, string_codepage)?;
+    let attachments: Vec<String> = container
+        .children(storage, ATTACHMENT_PREFIX)
+        .iter()
+        .map(|name| within(storage, name))
+        .collect();
+    for attachment in &attachments {
+        let info = attachment_info(container, attachment, string_codepage)?;
         item.attachments.push(info);
     }
     if container.unreadable() {
@@ -353,8 +407,53 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
             "a property stream of the item could not be read in full".into(),
         ));
     }
+    // Last, so that a message that cannot be read, or that takes what is
+    // left of the item's budget, costs nothing of the one that holds it.
+    let attached = item.attachments.iter_mut().zip(&attachments);
+    for (info, attachment) in attached.filter(|(info, _)| info.embedded) {
+        info.message = Some(Box::new(read_attached(
+            container,
+            attachment,
+            options,
+            level,
+            string_codepage,
+        )));
+    }
     item.mark_attachment_only();
     Ok(item)
+}
+
+/// The message that the attachment in `storage` holds, `level` messages
+/// below the item.
+fn read_attached(
+    container: &mut Container<'_>,
+    storage: &str,
+    options: ParseOptions,
+    level: usize,
+    codepage: Option<u32>,
+) -> Attached {
+    if level >= ATTACHED_LEVELS {
+        return Attached::TOO_DEEP;
+    }
+    let storage = within(storage, ATTACHED_MESSAGE);
+    let unread = |detail| Attached::Unread {
+        code: "cfbInvalid",
+        detail,
+    };
+    if !container.has_storage(&storage) {
+        return unread("the attached message is not in the item");
+    }
+    let options = ParseOptions {
+        headers: false,
+        ..options
+    };
+    match read_message(container, &storage, options, level + 1, codepage) {
+        Ok(message) => Attached::Read(Box::new(message)),
+        Err(MsgError::CfbInvalid(_)) => {
+            container.forgive();
+            unread("the attached message could not be read in full")
+        }
+    }
 }
 
 /// The prefix of an attachment's storage; `children` sorts them, so the
@@ -363,6 +462,10 @@ const ATTACHMENT_PREFIX: &str = "__attach_version1.0_#";
 
 /// The data stream of an attachment by value (`PidTagAttachDataBinary`).
 const ATTACHMENT_DATA: &str = "__substg1.0_37010102";
+
+/// The storage of an attached message in its attachment's (Docs: MS-OXMSG
+/// 2.2.2.1), `PidTagAttachDataObject`.
+const ATTACHED_MESSAGE: &str = "__substg1.0_3701000D";
 
 /// One attachment's properties, from its storage.
 fn attachment_info(
@@ -380,6 +483,7 @@ fn attachment_info(
         content_type: attachment.string(id::ATTACH_MIME_TAG),
         // ATTACH_EMBEDDED_MSG (Docs: MS-OXCMSG 2.2.2.9).
         embedded: attachment.long(id::ATTACH_METHOD) == Some(5),
+        message: None,
     };
     drop(attachment);
     // Exported attachments carry no PidTagAttachSize (Observed), so the
@@ -390,25 +494,78 @@ fn attachment_info(
     Ok(info)
 }
 
-/// How many attachments one `.msg` has, without reading any of them.
-pub fn attachment_count(bytes: &[u8]) -> Result<usize, MsgError> {
-    let container = Container::open(bytes)?;
-    Ok(container.children("", ATTACHMENT_PREFIX).len())
+/// The storages of the attachments of the message at `path`: an
+/// attachment's index, then an index in the message it is, and so on; and
+/// the code page of its 8-bit strings.
+fn attachments_at(
+    container: &mut Container<'_>,
+    path: &[usize],
+) -> Result<(Vec<String>, Option<u32>), AttachmentError> {
+    let unreadable = || {
+        let detail = "the item could not be read in full";
+        AttachmentError::Msg(MsgError::CfbInvalid(detail.into()))
+    };
+    let codepage = |container: &mut Container<'_>, message: &str, header| {
+        let message = Props::open(container, message, header).map_err(AttachmentError::Msg)?;
+        Ok::<_, AttachmentError>(message.long(id::MESSAGE_CODEPAGE))
+    };
+    let mut string_codepage = codepage(container, "", Header::Message)?;
+    let mut message = String::new();
+    let mut found = container.children("", ATTACHMENT_PREFIX);
+    for index in path {
+        if container.unreadable() {
+            return Err(unreadable());
+        }
+        let name = found
+            .get(*index)
+            .ok_or(AttachmentError::NoSuchAttachment(found.len()))?;
+        let storage = within(&message, name);
+        let method = Props::open(container, &storage, Header::Attachment)
+            .map_err(AttachmentError::Msg)?
+            .long(id::ATTACH_METHOD);
+        if container.unreadable() {
+            return Err(unreadable());
+        }
+        message = within(&storage, ATTACHED_MESSAGE);
+        if method != Some(5) || !container.has_storage(&message) {
+            return Err(AttachmentError::NotAMessage);
+        }
+        found = container.children(&message, ATTACHMENT_PREFIX);
+        string_codepage = codepage(container, &message, Header::Attached)?.or(string_codepage);
+    }
+    if container.unreadable() {
+        return Err(unreadable());
+    }
+    let found = found.iter().map(|name| within(&message, name)).collect();
+    Ok((found, string_codepage))
 }
 
-/// Reads attachment `index` (in the order `parse_msg` lists them) of one
-/// `.msg` from memory, with its content.
-pub fn attachment(bytes: &[u8], index: usize) -> Result<AttachmentData, AttachmentError> {
+/// How many attachments the message at `path` in one `.msg` has, without
+/// reading any of them; the item itself is at `[]`.
+pub fn attachment_count(bytes: &[u8], path: &[usize]) -> Result<usize, AttachmentError> {
     let mut container = Container::open(bytes).map_err(AttachmentError::Msg)?;
-    let message = Props::open(&mut container, "", Header::Message).map_err(AttachmentError::Msg)?;
-    let string_codepage = message.long(id::MESSAGE_CODEPAGE);
-    drop(message);
-    let storages = container.children("", ATTACHMENT_PREFIX);
+    Ok(attachments_at(&mut container, path)?.0.len())
+}
+
+/// Reads attachment `index` (in the order `parse_msg` lists them) of the
+/// message at `path` in one `.msg` from memory, with its content.
+pub fn attachment(
+    bytes: &[u8],
+    path: &[usize],
+    index: usize,
+) -> Result<AttachmentData, AttachmentError> {
+    let mut container = Container::open(bytes).map_err(AttachmentError::Msg)?;
+    let (storages, string_codepage) = attachments_at(&mut container, path)?;
     let Some(storage) = storages.get(index) else {
         return Err(AttachmentError::NoSuchAttachment(storages.len()));
     };
     let info =
         attachment_info(&mut container, storage, string_codepage).map_err(AttachmentError::Msg)?;
+    if container.unreadable() {
+        return Err(AttachmentError::Msg(MsgError::CfbInvalid(
+            "the attachment's properties could not be read in full".into(),
+        )));
+    }
     if info.embedded {
         return Err(AttachmentError::Embedded);
     }

@@ -1,12 +1,13 @@
-//! `export attachment` (`docs/SPEC.md` section 3.5): one attachment of one
-//! `.msg` in an export's items zip, written into a directory the person
-//! names, so that an item `export read` could not read (`attachmentOnly`,
+//! `export attachment` (`docs/SPEC.md` sections 3.5 and 4.12): one attachment
+//! of one item, a `.msg` or an item of a `.pst` file, in an export's zip,
+//! or of a message attached to it, written into a directory the person names, so that an item `export read` could not read (`attachmentOnly`,
 //! say) can be looked at. Local: no sign-in and no network.
 //!
 //! Every kind is written, with no refusal by kind (the maintainer's
 //! decision of 15 December 2026): attachments are images, PDFs, Office
 //! files, archives and, from outside senders, programs. The file is named
-//! from the entry and the index, never from the attachment's own name: its
+//! from the entry or, for a PST item, whose file's name can hold a mailbox's
+//! address, the place of its file and its id, and the index, never from the attachment's own name: its
 //! extension is that of a kind `kind_of` recognises from the bytes (an
 //! image, a PDF or plain text), else the last extension of the
 //! attachment's name when it is 1 to 16 ASCII letters and digits, as
@@ -21,11 +22,10 @@
 //! result says to look at the file raw before anything opens it, names the
 //! kinds that act when shown or opened, flags a file whose written or own
 //! extension is one of them (`activeKind`), and for a PDF names the
-//! active-content markers found in it. A part of a PST export, and an
-//! `--entry` that names a `.pst` file, are refused before any entry is
-//! read (`PstPart`).
+//! active-content markers found in it.
 
 use std::io::Write;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
@@ -34,23 +34,29 @@ use sha2::{Digest, Sha256};
 use crate::commands::Produced;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
+use crate::export::index::{unreadable_zip, Parts};
+use crate::export::join::{is_pst_file, item_file_stem};
 use crate::export::untrusted_file::{
     self, acts_when_shown, acts_when_shown_in_folder, last_extension, mark_origin,
     origin_mark_warning, type_acts_when_opened, ACTIVE_KIND_WARNING, FOLDER_KIND_WARNING,
 };
-use crate::msg::{AttachmentData, AttachmentError, MsgError};
+use crate::msg::{self, AttachmentData};
 use crate::output::{sanitize, OutputFormat, OutputOptions};
+use crate::pst::{self, Pst, PstError};
 use crate::zipread::{ZipLimits, ZipReader, EXPORT_ZIP_ENTRIES, MAX_RATIO};
 
 /// What `export attachment` was asked for, checked.
 #[derive(Debug, Clone)]
 pub struct AttachmentRequest {
     pub zip: PathBuf,
-    /// The `.msg` entry, as `export read` gives it in `entry`.
+    /// The `.msg` or `.pst` entry, as `export read` gives it in `entry`.
     pub entry: String,
-    /// The attachment's index in the record's `attachments`; needed when
-    /// the item has more than one.
-    pub index: Option<usize>,
+    /// The item of a `.pst` entry, and of no other.
+    pub item: Option<u32>,
+    /// The attachment's index in the record's `attachments`, after that of
+    /// each message, attached one to another, that holds it; empty only when
+    /// the item has one attachment.
+    pub index: Vec<usize>,
     pub out: PathBuf,
     pub max_entry_bytes: u64,
 }
@@ -242,14 +248,19 @@ fn kind_of(data: &[u8]) -> Option<Kind> {
 
 pub fn run(env: &mut Env, output: &OutputOptions, request: &AttachmentRequest) -> Result<Produced> {
     let out = checked_out(&request.out)?;
-    let mut parts = crate::export::index::Parts::default();
-    let (index, attachment) = read_attachment(request, &mut parts)?;
+    let mut parts = Parts::default();
+    let Found {
+        stem,
+        index,
+        attachment,
+    } = read_attachment(request, &mut parts)?;
     let kind = kind_of(&attachment.data);
     let extensions = Extensions::of(kind, attachment.info.name.as_deref());
-    let stem = crate::export::join::item_file_stem(&request.entry);
+    // Joined by hyphens, since what follows a dot reads as an extension.
+    let joined = path_text(&index, "-");
     let file_name = match &extensions.written {
-        Some(extension) => format!("{stem}-attachment-{index}.{extension}"),
-        None => format!("{stem}-attachment-{index}"),
+        Some(extension) => format!("{stem}-attachment-{joined}.{extension}"),
+        None => format!("{stem}-attachment-{joined}"),
     };
     let path = out.join(file_name);
     write_new(&path, &attachment.data, "attachment")?;
@@ -272,7 +283,11 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &AttachmentRequest) -
     let label = kind.map(Kind::label);
     let result = json!({
         "entry": request.entry,
-        "index": index,
+        "item": request.item.map(|item| format!("{item:08x}")),
+        "index": match index[..] {
+            [index] => json!(index),
+            _ => json!(path_text(&index, ".")),
+        },
         "attachmentName": attachment.info.name,
         "declaredType": attachment.info.content_type,
         "type": label,
@@ -341,33 +356,144 @@ fn warnings(
     warnings
 }
 
-/// The `.msg` entry read from the zip, and the attachment chosen from it
-/// with its index. A `.pst` entry and a part of a PST export are refused
-/// first, before any entry is read.
-fn read_attachment(
-    request: &AttachmentRequest,
-    parts: &mut crate::export::index::Parts,
-) -> Result<(usize, AttachmentData)> {
+/// A path of indexes, as `--index` takes it when `separator` is a dot.
+fn path_text(path: &[usize], separator: &str) -> String {
+    let path: Vec<String> = path.iter().map(usize::to_string).collect();
+    path.join(separator)
+}
+
+/// The attachment read.
+struct Found {
+    /// The start of the local file's name.
+    stem: String,
+    index: Vec<usize>,
+    attachment: AttachmentData,
+}
+
+/// Why an attachment gives no content, in either format.
+enum Refused {
+    /// The item cannot be read, and why.
+    Item(String),
+    /// The message has no attachment at that index; holds how many it has.
+    NoSuchAttachment(usize),
+    NotAMessage,
+    Embedded,
+    NoData,
+}
+
+impl From<msg::AttachmentError> for Refused {
+    fn from(error: msg::AttachmentError) -> Self {
+        use msg::AttachmentError as Error;
+        match error {
+            Error::Msg(error) => Self::Item(format!(
+                "the item cannot be read as a .msg ({})",
+                error.code()
+            )),
+            Error::NoSuchAttachment(count) => Self::NoSuchAttachment(count),
+            Error::NotAMessage => Self::NotAMessage,
+            Error::Embedded => Self::Embedded,
+            Error::NoData => Self::NoData,
+        }
+    }
+}
+
+impl From<pst::AttachmentError> for Refused {
+    fn from(error: pst::AttachmentError) -> Self {
+        use pst::AttachmentError as Error;
+        match error {
+            Error::Pst(error) => Self::Item(match error {
+                PstError::Unreadable(why) | PstError::Unsupported(why) => {
+                    format!("the item cannot be read from the PST file: {why}")
+                }
+                PstError::TooLarge => "the item is larger than --max-entry-bytes allows".to_owned(),
+                PstError::Io(kind) => format!("the PST file cannot be read: {kind}"),
+            }),
+            Error::NoSuchAttachment(count) => Self::NoSuchAttachment(count),
+            Error::NotAMessage => Self::NotAMessage,
+            Error::Embedded => Self::Embedded,
+            Error::NoData => Self::NoData,
+        }
+    }
+}
+
+impl From<PstError> for Refused {
+    fn from(error: PstError) -> Self {
+        pst::AttachmentError::Pst(error).into()
+    }
+}
+
+impl Refused {
+    /// The command's error, for the attachment at `index` asked for.
+    fn error(self, index: &[usize]) -> PurviewError {
+        PurviewError::message(match self {
+            Self::Item(message) => message,
+            Self::NoSuchAttachment(0) => match index.len() {
+                0 | 1 => "the item has no attachment; open the file the entry names to look at it"
+                    .to_owned(),
+                _ => "--index leads to a message with no attachment".to_owned(),
+            },
+            Self::NoSuchAttachment(count) => {
+                let last = count - 1;
+                let has = format!(
+                    "has {count} attachment{}",
+                    if count == 1 { "" } else { "s" }
+                );
+                match index.len() {
+                    0 | 1 => format!("--index must be from 0 to {last}: the item {has}"),
+                    _ => format!(
+                        "a number in --index is too high: the message it is for {has}, so it \
+                         must be from 0 to {last}"
+                    ),
+                }
+            }
+            Self::NotAMessage => "--index leads through an attachment that is a file, or a \
+                                  message that is not in the item, and has no attachments of its \
+                                  own"
+            .to_owned(),
+            Self::Embedded if index.len() > msg::ATTACHED_LEVELS => {
+                "the attachment is a message, not a file, and deeper than is read".to_owned()
+            }
+            Self::Embedded => format!(
+                "the attachment is a message, not a file: export read gives its text, in the \
+                 attachment's message; name one of its own attachments with --index {}.<N>",
+                path_text(index, ".")
+            ),
+            Self::NoData => {
+                "the attachment holds no data (it may be a link to a file elsewhere)".to_owned()
+            }
+        })
+    }
+}
+
+/// The index to read: the one asked for, or the item's one attachment.
+fn chosen(asked: &[usize], count: impl FnOnce() -> Result<usize>) -> Result<Vec<usize>> {
+    if !asked.is_empty() {
+        return Ok(asked.to_vec());
+    }
+    match count()? {
+        0 => Err(Refused::NoSuchAttachment(0).error(asked)),
+        1 => Ok(vec![0]),
+        count => Err(PurviewError::message(format!(
+            "the item has {count} attachments; choose one with --index, from 0 to {}, in the \
+             order export read lists them",
+            count - 1
+        ))),
+    }
+}
+
+/// Reads the attachment asked for from its entry.
+fn read_attachment(request: &AttachmentRequest, parts: &mut Parts) -> Result<Found> {
     let limits = ZipLimits {
         entries: EXPORT_ZIP_ENTRIES as usize,
         entry_bytes: request.max_entry_bytes,
         total_bytes: u64::MAX,
         ratio: MAX_RATIO,
     };
-    // A `.pst` entry is refused in any zip, a mixed one included, before
-    // the zip is read.
-    // Trimmed for this test alone, so that `x.pst ` is refused too.
-    if crate::export::index::is_pst_entry(untrusted_file::trim_name_end(&request.entry)) {
-        return Err(crate::export::index::pst_entry());
-    }
-    // Opened as `export index` and `export read` open a part, so that the
-    // `manifest.json` beside it can show a part of a PST export.
-    let (file, _part, in_pst_export) = parts.open(&request.zip)?;
+    let (file, part, _) = parts.open(&request.zip)?;
     let mut zip = ZipReader::from_file(file, limits).map_err(|error| match error {
-        PurviewError::Io(io) => crate::export::index::unreadable_zip(io),
+        PurviewError::Io(io) => unreadable_zip(io),
         other => other,
     })?;
-    crate::export::index::refuse_pst_part(zip.names(), in_pst_export)?;
     // The entry is matched exactly, as `export read` writes it; it is not
     // repeated in a message, since it is a name from the zip.
     let Some(at) = zip.names().iter().position(|name| *name == request.entry) else {
@@ -376,50 +502,82 @@ fn read_attachment(
              lists its entries",
         ));
     };
+    if let Some(item) = request.item {
+        let before = &zip.names()[..=at];
+        let position = before.iter().filter(|name| is_pst_file(name)).count();
+        let stem = format!("pst-{}-{position}-{item:08x}", part_number(&part));
+        return pst_attachment(&mut zip, at, item, stem, request);
+    }
     let bytes = crate::export::read::read_entry_bytes(&mut zip, at, request.max_entry_bytes)
         .map_err(|(code, _)| {
             PurviewError::message(format!("the entry could not be read from the zip ({code})"))
         })?;
-    let count = crate::msg::attachment_count(&bytes).map_err(msg_error)?;
-    let index = match (request.index, count) {
-        (_, 0) => {
-            return Err(PurviewError::message(
-                "the item has no attachment; open the .msg the entry names to look at it",
-            ))
-        }
-        (Some(index), _) => index,
-        (None, 1) => 0,
-        (None, count) => {
-            return Err(PurviewError::message(format!(
-                "the item has {count} attachments; choose one with --index, from 0 to {}, in \
-                 the order export read lists them",
-                count - 1
-            )))
-        }
-    };
-    let attachment = crate::msg::attachment(&bytes, index).map_err(|error| match error {
-        AttachmentError::Msg(error) => msg_error(error),
-        AttachmentError::NoSuchAttachment(count) => PurviewError::message(format!(
-            "--index must be from 0 to {}: the item has {count} attachment{}",
-            count.saturating_sub(1),
-            if count == 1 { "" } else { "s" }
-        )),
-        AttachmentError::Embedded => PurviewError::message(
-            "the attachment is an embedded message, not a file; open the .msg the entry names \
-             in a mail client to read it",
-        ),
-        AttachmentError::NoData => PurviewError::message(
-            "the attachment holds no data (it may be a link to a file elsewhere)",
-        ),
+    let refused = |error| Refused::from(error).error(&request.index);
+    let index = chosen(&request.index, || {
+        msg::attachment_count(&bytes, &[]).map_err(refused)
     })?;
-    Ok((index, attachment))
+    let (last, path) = index.split_last().expect("an index is never empty");
+    let attachment =
+        msg::attachment(&bytes, path, *last).map_err(|error| Refused::from(error).error(&index))?;
+    Ok(Found {
+        stem: item_file_stem(&request.entry),
+        index,
+        attachment,
+    })
 }
 
-fn msg_error(error: MsgError) -> PurviewError {
-    PurviewError::message(format!(
-        "the item cannot be read as a .msg ({})",
-        error.code()
-    ))
+/// The attachment of item `nid` of the `.pst` file at entry `at`, which is
+/// read in place.
+fn pst_attachment(
+    zip: &mut ZipReader,
+    at: usize,
+    nid: u32,
+    stem: String,
+    request: &AttachmentRequest,
+) -> Result<Found> {
+    let max = request.max_entry_bytes;
+    let window = zip.window(at)?.ok_or_else(|| {
+        PurviewError::message("the PST file is compressed in the zip, which is not read")
+    })?;
+    // The reader is written not to panic; if it does, the file is damaged in
+    // a way it did not foresee.
+    let read = catch_unwind(AssertUnwindSafe(|| {
+        let size = window.size();
+        let refused = |error: PstError| Refused::from(error).error(&request.index);
+        let mut pst = Pst::open(window, size).map_err(refused)?;
+        let index = chosen(&request.index, || {
+            let count = pst.attachment_count(nid, &[], max);
+            count.map_err(|error| Refused::from(error).error(&request.index))
+        })?;
+        let (last, path) = index.split_last().expect("an index is never empty");
+        let attachment = pst
+            .attachment(nid, path, *last, max)
+            .map_err(|error| Refused::from(error).error(&index))?;
+        Ok(Found {
+            stem,
+            index,
+            attachment,
+        })
+    }));
+    read.unwrap_or_else(|_| {
+        Err(PurviewError::message(
+            "the item cannot be read from the PST file: the reader failed on it",
+        ))
+    })
+}
+
+/// The number in a part's name, `PSTs.001.…`, or `000`: never any other part
+/// of the name, which holds the export's.
+fn part_number(part: &str) -> &str {
+    let number = part
+        .get(..5)
+        .filter(|start| start.eq_ignore_ascii_case("PSTs."))
+        .and_then(|_| part[5..].split('.').next());
+    number
+        .filter(|number| {
+            (1..=9).contains(&number.len()) && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .unwrap_or("000")
 }
 
 /// `--out` made absolute: an existing directory, not a link (on Windows,
@@ -454,7 +612,7 @@ pub(crate) fn write_new(path: &Path, data: &[u8], what: &str) -> Result<()> {
             // The path is not repeated: it holds --out.
             PurviewError::message(format!(
                 "the file for this {what} exists already in --out and is not replaced; move it \
-                 away first"
+                 away first, or give another --out"
             ))
         } else {
             error.into()

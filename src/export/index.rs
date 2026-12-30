@@ -604,17 +604,6 @@ pub(crate) fn refuse_pst_part(names: &[String], in_pst_export: bool) -> Result<(
     Ok(())
 }
 
-/// The refusal of an `export attachment --entry` that names a `.pst`
-/// file, in any zip. It names neither the file nor the entry.
-pub(crate) fn pst_entry() -> PurviewError {
-    PurviewError::PstPart(
-        "the entry given to --entry is a PST file, which export attachment does not read: it \
-         reads attachments of .msg items only. Open a PST export's parts in a mail client, or \
-         export again with purview export create --format msg"
-            .to_owned(),
-    )
-}
-
 /// Whether `name` ends in `.pst`, in any ASCII case.
 pub(crate) fn is_pst_entry(name: &str) -> bool {
     ends_with_ascii(name, ".pst")
@@ -628,9 +617,9 @@ fn ends_with_ascii(name: &str, suffix: &str) -> bool {
 /// The refusal of a zip or report of a PST export. It names no file.
 pub(crate) fn pst_export() -> PurviewError {
     PurviewError::PstPart(
-        "the items zip given belongs to a PST export: export index and export read read its \
-         items, and export attachment reads exports of .msg items only, as export document does \
-         unless the zip holds the document asked for. Make one with purview export create --format msg, the default"
+        "the items zip given is a PST export's part that holds no document of that name: export \
+         index lists its items, export read reads them and export attachment writes an \
+         attachment of one"
             .to_owned(),
     )
 }

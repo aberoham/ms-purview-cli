@@ -113,10 +113,13 @@ pub enum Field {
     Cc,
     Bcc,
     AttachmentNames,
+    /// The messages attached to the item, at any level: the subject, people,
+    /// body and attachments' names of each.
+    AttachedMessage,
 }
 
 impl Field {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Body,
         Self::Subject,
         Self::From,
@@ -124,6 +127,7 @@ impl Field {
         Self::Cc,
         Self::Bcc,
         Self::AttachmentNames,
+        Self::AttachedMessage,
     ];
 
     /// The name `matchedFields` gives it.
@@ -136,6 +140,7 @@ impl Field {
             Self::Cc => "cc",
             Self::Bcc => "bcc",
             Self::AttachmentNames => "attachmentNames",
+            Self::AttachedMessage => "attachedMessage",
         }
     }
 
@@ -189,8 +194,11 @@ pub enum Category {
     BodyMatched,
     /// A term is in the subject or an attachment's name, not the body.
     SubjectOnly,
-    /// No term is in the body, the subject or an attachment's name, but a
-    /// weak term is in one of them; or, with no term found anywhere, a weak
+    /// A term is in an attached message, and not in the body, the subject or
+    /// an attachment's name.
+    AttachedOnly,
+    /// No term is in the body, the subject, an attachment's name or an
+    /// attached message, but a weak term is in one of them; or, with no term found anywhere, a weak
     /// term is in an address field.
     WeakOnly,
     /// A term is in an address field alone, the text was read, and the item
@@ -199,18 +207,18 @@ pub enum Category {
     /// A term was found only in the quoted history `--cut-quoted` removed,
     /// or in a link target of a body it cut, and in no address field.
     QuotedOnly,
-    /// Nothing in the text matched, and the text was not read or the item
-    /// has a file attachment (or, listing none, a report row that says it
-    /// has one); or nothing was found and `localMatch` is `unchecked`, as
-    /// for an attached message or a query that can match without a term.
+    /// Nothing in the text matched, and the text was not read, or `files`
+    /// (below) holds; or nothing was found and `localMatch` is `unchecked`,
+    /// as for a query that can match without a term.
     Unchecked,
     NotMatched,
 }
 
 impl Category {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::BodyMatched,
         Self::SubjectOnly,
+        Self::AttachedOnly,
         Self::WeakOnly,
         Self::AddressOnly,
         Self::QuotedOnly,
@@ -223,6 +231,7 @@ impl Category {
         match self {
             Self::BodyMatched => "bodyMatched",
             Self::SubjectOnly => "subjectOnly",
+            Self::AttachedOnly => "attachedOnly",
             Self::WeakOnly => "weakOnly",
             Self::AddressOnly => "addressOnly",
             Self::QuotedOnly => "quotedOnly",
@@ -244,9 +253,10 @@ pub struct Evidence {
     pub matched: bool,
     /// Whether a text body was read.
     pub text_read: bool,
-    /// Whether the item has an attachment that is not an attached message
-    /// (`embedded`), or lists no attachment while its report row says it
-    /// has one, of a kind unknown.
+    /// Whether something attached was not read: a file, to the item or to a
+    /// message attached at any level; an attached message with no text read;
+    /// or, when the item lists no attachment, one that its report row says it
+    /// has, of a kind unknown.
     pub files: bool,
     /// Whether `localMatch` is `unchecked`.
     pub unchecked: bool,
@@ -260,11 +270,18 @@ pub struct Evidence {
 impl Evidence {
     pub fn category(&self) -> Category {
         let (strong, weak) = (self.strong, self.weak);
-        let text = [Field::Body, Field::Subject, Field::AttachmentNames];
+        let text = [
+            Field::Body,
+            Field::Subject,
+            Field::AttachmentNames,
+            Field::AttachedMessage,
+        ];
         if strong.contains(Field::Body) {
             Category::BodyMatched
         } else if strong.any(&[Field::Subject, Field::AttachmentNames]) {
             Category::SubjectOnly
+        } else if strong.contains(Field::AttachedMessage) {
+            Category::AttachedOnly
         } else if weak.any(&text) {
             Category::WeakOnly
         } else if !self.text_read || self.files {

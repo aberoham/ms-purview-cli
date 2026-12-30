@@ -58,9 +58,9 @@ pub fn attachment(name: &str, data: &[u8]) -> Props {
         .with(0x3701, Value::Binary(data.to_vec()))
 }
 
-/// An attached message (`PidTagAttachMethod` 5, `ATTACH_EMBEDDED_MSG`)
-/// with a display name and no data stream. Its message storage is left out:
-/// the reader takes only the attachment's own properties.
+/// The properties of an attached message's attachment (`PidTagAttachMethod`
+/// 5, `ATTACH_EMBEDDED_MSG`): a display name and no data. The message goes
+/// with it into `Message::embedded`; alone, it is one that is missing.
 pub fn embedded_message(name: &str) -> Props {
     Props::default()
         .with(0x3707, Value::Unicode(name.into()))
@@ -73,8 +73,8 @@ pub struct Message {
     pub props: Props,
     pub recipients: Vec<Props>,
     pub attachments: Vec<Props>,
-    /// Attached messages, each with its attachment's own properties; only
-    /// `pstgen` writes them, after `attachments`.
+    /// Attached messages, each with its attachment's own properties, written
+    /// after `attachments`.
     pub embedded: Vec<(Props, Message)>,
 }
 
@@ -111,29 +111,49 @@ impl Message {
     /// The `.msg` bytes.
     pub fn build(&self) -> Vec<u8> {
         let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
-        // The message header (MS-OXMSG 2.4.1.1): 8 reserved bytes, the next
-        // recipient and attachment ids, their counts, 8 reserved bytes.
-        let mut header = vec![0_u8; 8];
-        for count in [self.recipients.len(), self.attachments.len()] {
-            header.extend_from_slice(&(count as u32).to_le_bytes());
-        }
-        for count in [self.recipients.len(), self.attachments.len()] {
-            header.extend_from_slice(&(count as u32).to_le_bytes());
-        }
-        header.extend_from_slice(&[0; 8]);
-        write_props(&mut file, "", &self.props, header);
-        for (index, props) in self.recipients.iter().enumerate() {
-            let storage = format!("__recip_version1.0_#{index:08X}");
-            file.create_storage(format!("/{storage}")).unwrap();
-            write_props(&mut file, &storage, props, vec![0; 8]);
-        }
-        for (index, props) in self.attachments.iter().enumerate() {
-            let storage = format!("__attach_version1.0_#{index:08X}");
-            file.create_storage(format!("/{storage}")).unwrap();
-            write_props(&mut file, &storage, props, vec![0; 8]);
-        }
+        self.write(&mut file, "");
         file.flush().unwrap();
         file.into_inner().into_inner()
+    }
+
+    /// Writes the message into `storage`, "" for the file's root.
+    fn write(&self, file: &mut cfb::CompoundFile<Cursor<Vec<u8>>>, storage: &str) {
+        let within = |name: String| match storage {
+            "" => name,
+            _ => format!("{storage}/{name}"),
+        };
+        // The message header (MS-OXMSG 2.4.1.1): 8 reserved bytes, the next
+        // recipient and attachment ids, their counts, 8 reserved bytes,
+        // which an attached message does not have.
+        let attachments = self.attachments.len() + self.embedded.len();
+        let mut header = vec![0_u8; 8];
+        for count in [self.recipients.len(), attachments].repeat(2) {
+            header.extend_from_slice(&(count as u32).to_le_bytes());
+        }
+        if storage.is_empty() {
+            header.extend_from_slice(&[0; 8]);
+        }
+        write_props(file, storage, &self.props, header);
+        for (index, props) in self.recipients.iter().enumerate() {
+            let storage = within(format!("__recip_version1.0_#{index:08X}"));
+            file.create_storage(format!("/{storage}")).unwrap();
+            write_props(file, &storage, props, vec![0; 8]);
+        }
+        let files = self.attachments.iter().map(|props| (props, None));
+        let messages = self
+            .embedded
+            .iter()
+            .map(|(props, inner)| (props, Some(inner)));
+        for (index, (props, inner)) in files.chain(messages).enumerate() {
+            let storage = within(format!("__attach_version1.0_#{index:08X}"));
+            file.create_storage(format!("/{storage}")).unwrap();
+            write_props(file, &storage, props, vec![0; 8]);
+            if let Some(inner) = inner {
+                let storage = format!("{storage}/__substg1.0_3701000D");
+                file.create_storage(format!("/{storage}")).unwrap();
+                inner.write(file, &storage);
+            }
+        }
     }
 }
 

@@ -9,7 +9,8 @@ use crate::support;
 use ms_purview_cli::msg::body::Body;
 use ms_purview_cli::msg::{attachment as read_attachment, parse_msg, AttachmentError};
 use serde_json::Value;
-use support::msggen::{attachment, items_zip, Message, Props, Value as P};
+use support::msggen::{attachment, embedded_message, items_zip, Message, Props, Value as P};
+use support::pstgen::{Folder, Pst};
 use support::*;
 
 const HTML: u16 = 0x1013;
@@ -164,13 +165,19 @@ fn attachment_reads_the_content_by_index_and_refuses_what_is_not_a_file() {
         .with(ATTACH_METHOD, P::Long(5));
     let link = Props::default().with(0x3707, P::Unicode("Link".into()));
     let bytes = with_attachments(Message::note("Three"), vec![png(), embedded, link]).build();
-    let first = read_attachment(&bytes, 0).unwrap();
+    let first = read_attachment(&bytes, &[], 0).unwrap();
     assert_eq!(first.data, PNG);
     assert_eq!(first.info.content_type.as_deref(), Some("image/png"));
-    assert_eq!(read_attachment(&bytes, 1), Err(AttachmentError::Embedded));
-    assert_eq!(read_attachment(&bytes, 2), Err(AttachmentError::NoData));
     assert_eq!(
-        read_attachment(&bytes, 3),
+        read_attachment(&bytes, &[], 1),
+        Err(AttachmentError::Embedded)
+    );
+    assert_eq!(
+        read_attachment(&bytes, &[], 2),
+        Err(AttachmentError::NoData)
+    );
+    assert_eq!(
+        read_attachment(&bytes, &[], 3),
         Err(AttachmentError::NoSuchAttachment(3))
     );
 }
@@ -430,6 +437,7 @@ async fn export_attachment_writes_every_kind_and_warns() {
             std::fs::read(&written).unwrap(),
             read_attachment(
                 &with_attachments(Message::note("x"), vec![case.attachment.clone()]).build(),
+                &[],
                 0
             )
             .unwrap()
@@ -691,7 +699,7 @@ async fn export_attachment_says_when_there_is_nothing_to_write() {
         (Message::note("None"), "the item has no attachment"),
         (
             with_attachments(Message::note("Embedded"), vec![embedded]),
-            "an embedded message, not a file",
+            "the attachment is a message, not a file",
         ),
     ];
     for (message, expected) in cases {
@@ -942,132 +950,288 @@ async fn a_copilot_conversation_left_out_is_counted_but_not_listed() {
     assert!(!stderr.contains("'purview export attachment"), "{stderr}");
 }
 
-/// `export attachment --json` on `zip` and `entry`, writing into `out`.
-async fn attachment_run(harness: &Harness, zip: &str, entry: &str, out: &std::path::Path) -> Run {
-    let out_text = out.to_string_lossy().into_owned();
-    harness
-        .run(&[
-            "--json",
-            "export",
-            "attachment",
-            zip,
-            "--entry",
-            entry,
-            "--out",
-            &out_text,
-        ])
-        .await
+const MSG: &str = "Items.1.001.export.zip";
+const PST: &str = "PSTs.007.export.zip";
+const PST_ENTRY: &str = "Exchange/alex.001.pst";
+
+/// `message` as the one item of a `.msg` part and of a `.pst` part, with
+/// the flags that name it.
+fn both(harness: &Harness, message: &Message) -> [(String, Vec<String>); 2] {
+    let pst = Pst::new(&[Folder::new("Inbox").message(message.clone())]);
+    let item = format!("{:08x}", pst.messages()[0]);
+    let msg = write_zip(harness, MSG, items_zip(&[(ENTRY, message.build())]));
+    let pst = write_zip(harness, PST, items_zip(&[(PST_ENTRY, pst.build())]));
+    let flags = |flags: &[&str]| flags.iter().map(|flag| flag.to_string()).collect();
+    [
+        (msg, flags(&["--entry", ENTRY])),
+        (pst, flags(&["--entry", PST_ENTRY, "--item", &item])),
+    ]
 }
 
-/// The refusal's code and message, checked to name no file and nothing
-/// written.
-fn pst_refusal(run: &Run, zip: &str, out: &std::path::Path) -> String {
-    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
-    let error = &run.json()["error"];
-    assert_eq!(error["code"], "PstPart", "{error}");
-    let message = error["message"].as_str().unwrap().to_owned();
-    assert!(!message.contains(zip), "{message}");
-    assert_eq!(std::fs::read_dir(out).unwrap().count(), 0);
+fn out_dir(harness: &Harness) -> std::path::PathBuf {
+    let out = harness.root.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    out
+}
+
+async fn attach(harness: &Harness, zip: &str, flags: &[String], out: &std::path::Path) -> Run {
+    let mut args = vec!["--json", "export", "attachment", zip, "--out"];
+    let out = out.to_string_lossy();
+    args.push(&out);
+    args.extend(flags.iter().map(String::as_str));
+    harness.run(&args).await
+}
+
+fn embedding(subject: &str, inner: Message) -> Message {
+    let mut message = Message::note(subject).with(0x1000, P::Unicode("Text".into()));
+    message
+        .embedded
+        .push((embedded_message("Forwarded"), inner));
     message
 }
 
+/// An attached message has the same fields in both formats, and what is
+/// attached to it can be written out by its path.
 #[tokio::test]
-async fn export_attachment_refuses_a_part_of_a_pst_export_before_reading_an_entry() {
+async fn an_attached_message_is_read_and_its_files_are_written_in_both_formats() {
     let harness = Harness::new().await;
-    let out = harness.root.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    // A part of `.pst` files, in any case.
-    for (n, name) in ["Exchange/mailbox-alex.001.pst", "Exchange/ALEX.001.PST"]
-        .into_iter()
-        .enumerate()
-    {
-        let zip = write_zip(
-            &harness,
-            &format!("PSTs.00{n}.export.zip"),
-            items_zip(&[(name, b"!BDN".to_vec())]),
-        );
-        let run = attachment_run(&harness, &zip, ENTRY, &out).await;
-        let message = pst_refusal(&run, &zip, &out);
-        assert!(message.contains("belongs to a PST export"), "{message}");
-        assert!(message.contains("export attachment"), "{message}");
-        assert!(message.contains("--format msg"), "{message}");
-    }
+    let out = out_dir(&harness);
+    let mut inner = Message::note("Inner").with(
+        0x1000,
+        P::Unicode("See https://contoso.example/x?code=secret".into()),
+    );
+    inner.attachments = vec![
+        attachment("a.txt", b"first"),
+        attachment("b.txt", b"second"),
+    ];
+    let mut outer = embedding("Outer", embedding("Middle", inner));
+    outer.attachments = vec![attachment("own.txt", b"own")];
+    let mut messages = Vec::new();
+    for (zip, flags) in both(&harness, &outer) {
+        let run = harness
+            .run(&["export", "read", &zip, "--wrap-untrusted"])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        assert!(!run.stdout().contains("secret"));
+        let run = harness.run(&["export", "read", &zip]).await;
+        let record = &lines(&run)[0];
+        assert_eq!(record["attachments"][0]["message"], Value::Null);
+        let middle = &record["attachments"][1]["message"];
+        assert_eq!(middle["subject"], "Middle");
+        let inner = &middle["attachments"][0]["message"];
+        assert_eq!(inner["body"], "See https://contoso.example/x?REDACTED");
+        assert_eq!(inner["to"][0]["address"], "sam@contoso.example");
+        assert_eq!(inner["attachments"][1]["name"], "b.txt");
+        messages.push(middle["attachments"][0]["message"].clone());
 
-    // The items part of a PST export holds no `.pst` file (Observed: a
-    // Teams transcript); the manifest beside it lists the PST part.
-    const CASE: &str = "00000000-0000-4000-8000-000000000001";
-    const OP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001";
-    let dir = harness.root.path().join("export");
-    std::fs::create_dir_all(&dir).unwrap();
-    let part = "Items.1.001.export.zip";
-    let zip_path = dir.join(part);
-    std::fs::write(
-        &zip_path,
-        items_zip(&[(
-            "Exchange/alex@contoso.example/TeamsMessagesData/item.html",
-            b"<html></html>".to_vec(),
-        )]),
-    )
-    .unwrap();
-    let size = std::fs::metadata(&zip_path).unwrap().len();
-    let entry = |server: &str, size: u64| {
-        serde_json::json!({
-            "caseId": CASE,
-            "operationId": OP,
-            "action": "export",
-            "serverFileName": server,
-            "fileName": server,
-            "size": size,
-            "sha256": "00",
-            "downloadedAt": "2026-07-01T09:00:00Z"
-        })
-    };
-    let manifest = serde_json::json!({
-        "version": 1,
-        "files": [entry(part, size), entry("PSTs.001.export.zip", 10)],
-    });
-    std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
-    let zip = zip_path.to_string_lossy().into_owned();
-    let run = attachment_run(&harness, &zip, ENTRY, &out).await;
-    let message = pst_refusal(&run, &zip, &out);
-    assert!(message.contains("belongs to a PST export"), "{message}");
+        let is_pst = zip.contains("PSTs");
+        let stem = match is_pst {
+            true => format!("pst-007-1-{}", flags[3]),
+            false => ENTRY[15..47].to_owned(),
+        };
+        for (index, name, data) in [
+            ("0", "0", "own"),
+            ("1.0.0", "1-0-0", "first"),
+            ("1.0.1", "1-0-1", "second"),
+        ] {
+            let flags = [&flags[..], &["--index".into(), index.into()]].concat();
+            let run = attach(&harness, &zip, &flags, &out).await;
+            assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+            let results = &run.json()["results"];
+            let path = out.join(format!("{stem}-attachment-{name}.txt"));
+            assert_eq!(results["path"], path.to_string_lossy().as_ref());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), data);
+            assert_eq!(results["item"].is_null(), !is_pst);
+            let expected = match index {
+                "0" => serde_json::json!(0),
+                _ => serde_json::json!(index),
+            };
+            assert_eq!(results["index"], expected);
+        }
+        for (index, expected) in [
+            ("1", "with --index 1.<N>"),
+            ("1.0", "with --index 1.0.<N>"),
+            ("0.0", "is a file"),
+            (
+                "2",
+                "--index must be from 0 to 1: the item has 2 attachments",
+            ),
+            ("1.0.2", "must be from 0 to 1"),
+            ("1..0", "joined by dots"),
+            ("1.0.0.0.0.0.0.0.0.0", "at most eight"),
+        ] {
+            let flags = [&flags[..], &["--index".into(), index.into()]].concat();
+            let run = attach(&harness, &zip, &flags, &out).await;
+            let error = run.json()["error"]["message"].as_str().unwrap().to_owned();
+            assert!(error.contains(expected), "{index}: {error}");
+        }
+        let run = attach(&harness, &zip, &flags, &out).await;
+        let error = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(error.contains("the item has 2 attachments"), "{error}");
+    }
+    assert_eq!(messages[0], messages[1]);
 }
 
+/// 8-bit text of an attached message that names no code page is in that of
+/// the message it is in, in both formats, when read and when written out.
 #[tokio::test]
-async fn export_attachment_refuses_a_pst_entry_in_any_zip() {
+async fn an_attached_message_takes_the_code_page_of_the_one_it_is_in() {
     let harness = Harness::new().await;
-    // A zip with a `.msg` item is not a PST export's part, but its `.pst`
-    // entry is still not read.
-    let zip = write_zip(
-        &harness,
-        "Items.1.001.export.zip",
-        items_zip(&[
-            (
-                ENTRY,
-                with_attachments(Message::note("Image"), vec![png()]).build(),
-            ),
-            ("Exchange/mailbox.001.PST", b"!BDN".to_vec()),
-        ]),
-    );
-    let out = harness.root.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    // A trailing dot or space, now part of the name looked up, still
-    // leaves a `.pst` refused.
-    for entry in [
-        "Exchange/mailbox.001.PST",
-        "Exchange/absent.pst",
-        "Exchange/mailbox.001.PST ",
-        "Exchange/absent.pst.",
-    ] {
-        let run = attachment_run(&harness, &zip, entry, &out).await;
-        let message = pst_refusal(&run, &zip, &out);
-        assert!(
-            message.contains("the entry given to --entry is a PST file"),
-            "{message}"
-        );
-        assert!(!message.contains("mailbox"), "{message}");
+    let out = out_dir(&harness);
+    let mut inner = Message::note("Inner").with(0x0037, P::String8(vec![0xC4, 0xE0]));
+    inner.attachments = vec![Props::default()
+        .with(0x3705, P::Long(1))
+        .with(0x3707, P::String8(vec![0xC4, 0xE0]))
+        .with(0x3701, P::Binary(b"a".to_vec()))];
+    let outer = embedding("Outer", embedding("Middle", inner)).with(0x3FFD, P::Long(1251));
+    for (zip, flags) in both(&harness, &outer) {
+        let run = harness.run(&["export", "read", &zip]).await;
+        let middle = &lines(&run)[0]["attachments"][0]["message"];
+        let inner = &middle["attachments"][0]["message"];
+        assert_eq!(inner["subject"], "Да");
+        assert_eq!(inner["attachments"][0]["name"], "Да");
+        let flags = [&flags[..], &["--index".into(), "0.0.0".into()]].concat();
+        let run = attach(&harness, &zip, &flags, &out).await;
+        assert_eq!(run.json()["results"]["attachmentName"], "Да");
     }
-    // The `.msg` item beside it is read as before.
-    let run = attachment_run(&harness, &zip, ENTRY, &out).await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+}
+
+/// A path through a message that is not in the item says so.
+#[tokio::test]
+async fn a_path_through_a_missing_message_is_refused_alike() {
+    let harness = Harness::new().await;
+    let out = out_dir(&harness);
+    let mut missing = Message::note("Outer").with(0x1000, P::Unicode("Text".into()));
+    missing.attachments = vec![embedded_message("Gone")];
+    for (zip, flags) in both(&harness, &missing) {
+        let flags = [&flags[..], &["--index".into(), "0.0".into()]].concat();
+        let run = attach(&harness, &zip, &flags, &out).await;
+        let error = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(
+            error.contains("a message that is not in the item"),
+            "{error}"
+        );
+    }
+}
+
+/// An attached message that is missing or too deep is an error of its own:
+/// the item that holds it is read, and counted as one with an error.
+#[tokio::test]
+async fn an_attached_message_that_cannot_be_read_is_the_item_s_error() {
+    let harness = Harness::new().await;
+    let mut deep = Message::note("9").with(0x1000, P::Unicode("Text".into()));
+    for level in (0..9).rev() {
+        deep = embedding(&level.to_string(), deep);
+    }
+    let mut damaged = Message::note("Outer").with(0x1000, P::Unicode("Text".into()));
+    damaged.attachments = vec![Props::default().with(0x3707, P::Long(1))];
+    let [_, (zip, _)] = both(&harness, &damaged);
+    let run = harness.run(&["export", "read", &zip]).await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    let record = &lines(&run)[0];
+    assert_eq!(record["body"], "Text");
+    let message = &record["attachments"][0]["message"];
+    assert_eq!(message["error"], "pstItemUnreadable");
+    let mut missing = Message::note("Outer").with(0x1000, P::Unicode("Text".into()));
+    missing.attachments = vec![embedded_message("Gone"), attachment("a.txt", b"a")];
+    for (message, codes) in [
+        (deep, ["attachedTooDeep"; 2]),
+        (missing, ["cfbInvalid", "pstItemUnreadable"]),
+    ] {
+        for ((zip, _), code) in both(&harness, &message).into_iter().zip(codes) {
+            let run = harness
+                .run(&["export", "read", &zip, "--match", "absent"])
+                .await;
+            assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+            let record = &lines(&run)[0];
+            assert_eq!(record["body"], "Text");
+            assert_eq!(record["localMatch"], "unchecked");
+            let mut inner = &record["attachments"][0]["message"];
+            while inner["error"].is_null() {
+                inner = &inner["attachments"][0]["message"];
+            }
+            assert_eq!(inner["error"], code);
+            assert_eq!(inner["subject"], Value::Null);
+            let stderr = run.stderr();
+            assert!(stderr.contains("ItemsFailed: 1 item"), "{stderr}");
+            assert!(
+                stderr.contains(&format!("{code} in an attached message, ")),
+                "{stderr}"
+            );
+            let item = match zip.contains("PSTs") {
+                true => "--entry <entry> --item <item> --out",
+                false => "--entry <entry> --out",
+            };
+            assert!(stderr.contains(item), "{stderr}");
+        }
+    }
+}
+
+/// Two items of one `.pst`, and parts whose names give no number, never
+/// write one file.
+#[tokio::test]
+async fn attachments_of_pst_items_are_named_by_place_and_never_replaced() {
+    let harness = Harness::new().await;
+    let out = out_dir(&harness);
+    let file = |data: &[u8]| {
+        let mut message = Message::note("One");
+        message.attachments = vec![attachment("x.txt", data)];
+        message
+    };
+    let pst = Pst::new(&[Folder::new("Inbox").message(file(b"1")).message(file(b"2"))]);
+    let items: Vec<String> = pst
+        .messages()
+        .iter()
+        .map(|nid| format!("{nid:08x}"))
+        .collect();
+    let entries = [("Exchange/a.pst", pst.build()), (PST_ENTRY, pst.build())];
+    for (name, number) in [(PST, "007"), ("renamed.zip", "000"), ("PSTs.x1.zip", "")] {
+        let zip = write_zip(&harness, name, items_zip(&entries));
+        for item in &items {
+            let flags = ["--entry", PST_ENTRY, "--item", item].map(str::to_owned);
+            let run = attach(&harness, &zip, &flags, &out).await;
+            if number.is_empty() {
+                // `000` again: the file there already is not replaced.
+                assert_eq!(run.outcome.exit_code, 1);
+                let error = run.json()["error"]["message"].as_str().unwrap().to_owned();
+                assert!(error.contains("is not replaced"), "{error}");
+                continue;
+            }
+            assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+            assert!(out
+                .join(format!("pst-{number}-2-{item}-attachment-0.txt"))
+                .exists());
+        }
+    }
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 4);
+    let zip = write_zip(&harness, PST, items_zip(&entries));
+    for (flags, expected) in [
+        (&["--entry", PST_ENTRY][..], "--item goes with"),
+        (
+            &["--entry", ENTRY, "--item", "00200024"],
+            "--item goes with",
+        ),
+        (
+            &["--entry", PST_ENTRY, "--item", "canary"],
+            "8 hexadecimal digits",
+        ),
+        (
+            &["--entry", PST_ENTRY, "--item", "00000004"],
+            "cannot be read from the PST file",
+        ),
+        (
+            &["--entry", "Exchange/none.pst", "--item", "00000004"],
+            "no entry with the name",
+        ),
+    ] {
+        let flags: Vec<String> = flags.iter().map(|flag| flag.to_string()).collect();
+        let run = attach(&harness, &zip, &flags, &out).await;
+        assert_eq!(run.outcome.exit_code, 1);
+        let error = run.json()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(error.contains(expected), "{error}");
+        assert!(
+            !error.contains("canary") && !error.contains(".001"),
+            "{error}"
+        );
+    }
 }

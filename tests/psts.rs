@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::time::{Duration, Instant};
 
 use ms_purview_cli::msg::body::Body;
-use ms_purview_cli::msg::{BodyWanted, MsgItem, ParseOptions};
+use ms_purview_cli::msg::{Attached, BodyWanted, MsgItem, ParseOptions};
 use ms_purview_cli::pst::{AttachmentError, Listing, Pst, PstError};
 
 use crate::support::msggen::{attachment, embedded_message, recipient, Message, Value};
@@ -137,7 +137,7 @@ fn an_attached_message_reads_and_so_does_what_it_holds() {
     };
     assert_eq!(subject(&[0]), Ok("Inner".to_owned()));
     assert_eq!(subject(&[0, 1]), Ok("Deeper".to_owned()));
-    assert_eq!(subject(&[0, 0]), Err(AttachmentError::NoData));
+    assert_eq!(subject(&[0, 0]), Err(AttachmentError::NotAMessage));
     assert_eq!(pst.attachment(nid, &[0], 0, MAX).unwrap().data, b"deep");
     assert_eq!(
         pst.attachment(nid, &[], 0, MAX),
@@ -327,6 +327,12 @@ fn a_hidden_item_is_counted() {
     file.nodes.push(hidden);
     let listing = list(&file).1;
     assert_eq!((listing.items.len(), listing.hidden), (1, 1));
+    // It is not one that can be asked for.
+    let read = list(&file).0.attachment_count(0x9_0008, &[], MAX);
+    assert!(matches!(
+        read,
+        Err(AttachmentError::Pst(PstError::Unreadable(_)))
+    ));
 }
 
 #[test]
@@ -443,7 +449,13 @@ fn a_tree_of_blocks_that_repeats_or_lies_is_refused() {
     // A size that is not the blocks', which the item itself finds too, so
     // that no wrong size is reported.
     let (file, nid) = with_tree(|file, _, ids| file.add_tree(1, 19_999, &ids));
-    unreadable(read(&mut list(&file).0, nid));
+    let item = read(&mut list(&file).0, nid).unwrap();
+    assert_eq!(item.attachments[0].name.as_deref(), Some("big.bin"));
+    let unread = item.attachments[0].message.as_deref();
+    assert!(
+        matches!(unread, Some(Attached::Unread { .. })),
+        "{unread:?}"
+    );
     refused(|file, _, ids| file.add_tree(1, 19_999, &ids));
     refused(|file, _, ids| file.add_tree(1, 20_001, &ids));
     refused(|file, _, ids| file.add_tree(1, u32::MAX as usize, &ids));
@@ -453,6 +465,36 @@ fn a_tree_of_blocks_that_repeats_or_lies_is_refused() {
     let (file, nid) = with_tree(|file, _, ids| file.add_tree(1, 20_000, &ids));
     let data = list(&file).0.attachment(nid, &[], 0, MAX).unwrap();
     assert_eq!(data.data.len(), 20_000);
+}
+
+/// The item's own text is kept when its budget ends at an attachment, and
+/// its attachments are counted against the budget before any is read.
+#[test]
+fn a_budget_that_ends_at_an_attachment_costs_only_that_attachment() {
+    let mut message = note("Outer").with(0x1000, Value::Unicode("Text".into()));
+    message
+        .embedded
+        .push((embedded_message("Inner"), note("Inner")));
+    let (file, nid) = one(message);
+    let mut pst = list(&file).0;
+    let mut kept = 0;
+    for max in (0..16_384).step_by(128) {
+        let Ok(raw) = pst.item(nid, &[], ParseOptions::default(), max) else {
+            assert_eq!(kept, 0, "{max}");
+            continue;
+        };
+        let item = raw.finish(ParseOptions::default());
+        assert_eq!(item.body, Body::Text("Text".into()));
+        match item.attachments[0].message.as_deref() {
+            Some(Attached::Unread { code, .. }) => {
+                assert_eq!(*code, "entryTooLarge");
+                kept += 1;
+            }
+            Some(Attached::Read(_)) => break,
+            None => panic!("{max}"),
+        }
+    }
+    assert!(kept > 5, "{kept}");
 }
 
 #[test]

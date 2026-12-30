@@ -536,8 +536,8 @@ the latest estimate or the `volume` settings would allow: its gate refuses
 every other part before it looks at any limit, and the command exits 4 with
 `ItemsNotDownloaded` and the `download` command for the rest. `--max-items`
 and `--max-size` are refused with it, before sign-in. The plan says that
-`export index` lists what PST parts hold and `export read` reads it, that
-`export attachment` does not write their attachments out, and `case close` counts a `PSTs.*` part as message content.
+`export index` lists what PST parts hold, `export read` reads it and
+`export attachment` writes an attachment out, and that `case close` counts a `PSTs.*` part as message content.
 
 `export create --include-partially-indexed` sends `exportCriteria:
 searchHits,partiallyIndexed`, and `--advanced-indexing`, valid only with it,
@@ -583,11 +583,15 @@ mailbox's address, so the summary on stderr names an item with an error by the
 file's place in its part. A run that holds more than 2,000,000 items stops
 there and exits 4 with `TooManyItems`.
 
-`export attachment` refuses a part of a PST export with `PstPart`, from its
-entry names and the `manifest.json` beside the zip, and also refuses any `--entry` whose name ends in `.pst`, in any zip,
-before it reads an entry. `export document` refuses them only when they do
+A message attached to an item is read with it, to eight levels, all under the
+item's one `--max-entry-bytes`. One that is deeper (`attachedTooDeep`) or
+damaged has an `error` of its own and counts the item as one with an error,
+so the run exits 4. A link in its body loses its query as in any other.
+
+`export document` refuses a part of a PST export with `PstPart`, from its
+entry names and the `manifest.json` beside the zip, when it does
 not hold the document named, since a PST export keeps its documents in an
-items part. Neither names a file in the error. A user's own
+items part. It names no file in the error. A user's own
 `.pst` document does not make a part one of a PST export: any file below
 `SharePoint/` is a document, and neither a `.pst` nor a report file there
 is taken for the export's own.
@@ -618,7 +622,9 @@ has a friendly name, which is a person's text and is never used. The
 extension is left out when it is not 1 to 16 ASCII letters and digits
 (`extensionKept: false`). `export attachment` names it
 `<entry stem>-attachment-<index>`, the stem being the entry's 32 digits or,
-for a friendly name, `item-` and 32 digits of its SHA-256, never from the attachment's name, with
+for a friendly name, `item-` and 32 digits of its SHA-256, or, for an item of
+a `.pst` file, whose name can hold a mailbox's address,
+`pst-<part number>-<place of the file in the part>-<item>`, never from the attachment's name, with
 the extension of a kind recognised from the bytes (an image, a PDF or
 plain text, so that script source is written as `.txt`), else the last
 extension of the attachment's name under the same rule, with a warning

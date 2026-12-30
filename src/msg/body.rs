@@ -1,11 +1,17 @@
 //! Body selection (`docs/SPEC.md` section 4.11): the HTML body, decoded
 //! with the item's code page, cleaned and converted to text; else the
-//! plain-text body; else, for an item with only a compressed RTF body or
-//! none, the reason there is no body.
+//! plain-text body; else, for an item with neither, whose compressed RTF
+//! body `rtf` reads, the reason there is no body.
 
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use encoding_rs::Encoding;
+use html2text::{Element, Handle, RcDom};
+use markup5ever::interface::{ElementFlags, TreeSink};
+use markup5ever::{local_name, ns, QualName};
 use regex::Regex;
 
 /// The least width the HTML is converted at. The width used is also more
@@ -16,6 +22,10 @@ use regex::Regex;
 /// table borders), so a large width costs nothing for short lines (Derived
 /// from its source).
 const TEXT_WIDTH: usize = 10_000;
+
+/// The longest that HTML is parsed for; ordinary HTML of the largest size
+/// read takes a second or two.
+const MAX_PARSE: Duration = Duration::from_secs(30);
 
 /// The HTML property as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +47,9 @@ pub enum Body {
     NotRead,
     /// From `PidTagBody`.
     Text(String),
-    /// Only `PidTagRtfCompressed`, which is not decompressed yet.
+    /// From `PidTagRtfCompressed`, whose RTF was not made from HTML.
+    Rtf(String),
+    /// Only a `PidTagRtfCompressed` that cannot be read.
     RtfOnly,
     /// A Teams system message with no body (Observed: `extract-msg` fails on
     /// these too).
@@ -56,18 +68,21 @@ pub enum Body {
 }
 
 impl Body {
-    /// `bodySource`: `html` or `text`, else `None`.
+    /// `bodySource`: `html`, `text` or `rtf`, else `None`.
     pub fn source(&self) -> Option<&'static str> {
         match self {
             Self::Html(_) | Self::HtmlSource(_) => Some("html"),
             Self::Text(_) => Some("text"),
+            Self::Rtf(_) => Some("rtf"),
             _ => None,
         }
     }
 
     pub fn text(&self) -> Option<&str> {
         match self {
-            Self::Html(text) | Self::HtmlSource(text) | Self::Text(text) => Some(text),
+            Self::Html(text) | Self::HtmlSource(text) | Self::Text(text) | Self::Rtf(text) => {
+                Some(text)
+            }
             _ => None,
         }
     }
@@ -77,7 +92,7 @@ impl Body {
         match self {
             Self::RtfOnly => Some((
                 "rtfOnly",
-                "the only body is compressed RTF, which this release does not decode",
+                "the text may be in the compressed RTF body, which could not be decoded",
             )),
             Self::AttachmentOnly => Some((
                 "attachmentOnly",
@@ -90,7 +105,9 @@ impl Body {
             }
             Self::Missing => Some(("noBody", "the item has no body property")),
             Self::Unconvertible => Some(("bodyDecode", "the HTML body could not be converted")),
-            Self::Html(_) | Self::HtmlSource(_) | Self::Text(_) | Self::NotRead => None,
+            Self::Html(_) | Self::HtmlSource(_) | Self::Text(_) | Self::Rtf(_) | Self::NotRead => {
+                None
+            }
         }
     }
 }
@@ -99,7 +116,10 @@ impl Body {
 /// as it is.
 pub fn decode_html(html: Html, internet_codepage: Option<u32>) -> String {
     match html {
-        Html::Bytes(bytes) => decode_codepage(&bytes, internet_codepage),
+        Html::Bytes(bytes) => match Encoding::for_bom(&bytes) {
+            Some((encoding, _)) => encoding.decode(&bytes).0.into_owned(),
+            None => decode_codepage(&bytes, internet_codepage),
+        },
         Html::Text(text) => text,
     }
 }
@@ -153,14 +173,31 @@ pub fn select(
 
 /// `bytes` in Windows code page `codepage` (default UTF-8), with invalid
 /// sequences replaced. A code page this table does not know is read as
-/// UTF-8.
+/// UTF-8. No byte-order mark is looked for: in most code pages its bytes are
+/// letters.
 pub fn decode_codepage(bytes: &[u8], codepage: Option<u32>) -> String {
-    let encoding = codepage
-        .and_then(encoding_for)
-        .unwrap_or(encoding_rs::UTF_8);
-    let (text, _, _) = encoding.decode(bytes);
-    text.into_owned()
+    let dos = match codepage {
+        Some(437) => CP437,
+        Some(850) => CP850,
+        _ => {
+            let encoding = codepage.and_then(encoding_for);
+            let encoding = encoding.unwrap_or(encoding_rs::UTF_8);
+            let (text, _) = encoding.decode_without_bom_handling(bytes);
+            return text.into_owned();
+        }
+    };
+    let upper: Vec<char> = dos.chars().collect();
+    let decoded = bytes.iter().map(|&byte| match byte.checked_sub(0x80) {
+        Some(at) => upper[usize::from(at)],
+        None => char::from(byte),
+    });
+    decoded.collect()
 }
+
+/// The upper half of code page 437, which `encoding_rs` does not have.
+const CP437: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+/// The upper half of code page 850, which `encoding_rs` does not have.
+const CP850: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´\u{ad}±‗¾¶§÷¸°¨·¹³²■\u{a0}";
 
 /// The `encoding_rs` encoding of a Windows code page identifier
 /// (Docs: Microsoft's code page identifiers).
@@ -212,12 +249,41 @@ fn encoding_for(codepage: u32) -> Option<&'static Encoding> {
 /// the parser drops, and the markers of a downlevel-revealed one
 /// (`<!--[if !mso]><!-->`, `<![if …]>`) are comments around text that is
 /// kept.
-static REMOVED_HTML: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?is)<head(?:\s[^>]*)?>.*?</head\s*>|<style(?:\s[^>]*)?>.*?</style\s*>|<script(?:\s[^>]*)?>.*?</script\s*>",
-    )
-        .expect("a valid pattern")
-});
+fn without_hidden(html: &str) -> Cow<'_, str> {
+    static START: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)<(head|style|script)(?:\s[^>]*)?>").expect("a valid pattern")
+    });
+    static ENDS: LazyLock<[(&str, Regex); 3]> = LazyLock::new(|| {
+        ["head", "style", "script"].map(|name| {
+            let end = Regex::new(&format!(r"(?i)</{name}\s*>")).expect("a valid pattern");
+            (name, end)
+        })
+    });
+    // Those that no end tag follows any more, which are not looked for again.
+    let mut unended = [false; 3];
+    let mut shown = String::new();
+    let (mut from, mut at) = (0, 0);
+    while let Some(start) = START.captures_at(html, at) {
+        let whole = start.get(0).map_or(at..at, |tag| tag.range());
+        at = whole.end;
+        let named = |(name, _): &(&str, Regex)| start[1].eq_ignore_ascii_case(name);
+        let Some(kind) = ENDS.iter().position(named).filter(|kind| !unended[*kind]) else {
+            continue;
+        };
+        match ENDS[kind].1.find_at(html, at) {
+            Some(end) => {
+                shown.push_str(&html[from..whole.start]);
+                (from, at) = (end.end(), end.end());
+            }
+            None => unended[kind] = true,
+        }
+    }
+    if from == 0 {
+        return html.into();
+    }
+    shown.push_str(&html[from..]);
+    shown.into()
+}
 
 /// Style rules for VML and Office namespaces that naive tag stripping
 /// leaves behind as text: rules that set `behavior` (Observed for `v\:*`;
@@ -302,7 +368,7 @@ fn references_decoded(text: &str) -> String {
 
 /// `text` with each `%XX` escape decoded, read as UTF-8 with any byte that
 /// is not replaced.
-fn percent_decoded(text: &str) -> String {
+pub(super) fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -322,8 +388,206 @@ fn percent_decoded(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Whether HTML shows no text, or none that can be read, so that a body in another form is read.
+pub(crate) fn shows_nothing(html: &str) -> bool {
+    html_to_text(html).is_none_or(|text| text.is_empty())
+}
+
+/// `html` with what its parser would do again for each element taken out:
+/// every tag that is left open costs a step at each end tag after it, and
+/// every formatting tag left open is opened again in each paragraph. `None`
+/// with more tags open at once than any message has.
+pub(crate) fn without_open_tags(html: &str) -> Option<Cow<'_, str>> {
+    /// A `>` in a quoted value does not end the tag.
+    const ATTRIBUTES: &str = r#"(?:=\s*(?:"[^"]*"|'[^']*')|[^>])*"#;
+    const MAX_OPEN: usize = 8192;
+    const MAX_FORMATS: usize = 64;
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        let pattern = format!(
+            r"(?si)<!--.*?(?:-->|\z)|<textarea\b.*?(?:</textarea|\z)|<(/?)([A-Za-z][^\s/>]*){ATTRIBUTES}>"
+        );
+        Regex::new(&pattern).expect("a valid pattern")
+    });
+    static FORMAT: LazyLock<Regex> = LazyLock::new(|| {
+        let names = "b|big|code|em|font|i|nobr|s|small|strike|strong|tt|u";
+        Regex::new(&format!(r"(?i)</?(?:{names})(?:[\s/]{ATTRIBUTES})?>")).expect("a valid pattern")
+    });
+    // The elements with no end tag, or whose end is often left out: another
+    // of the kind ends them.
+    const ENDED: &[&str] = &[
+        "area", "base", "br", "caption", "col", "colgroup", "dd", "dt", "embed", "hr", "img",
+        "input", "li", "link", "meta", "option", "p", "param", "source", "tbody", "td", "tfoot",
+        "th", "thead", "tr", "track", "wbr",
+    ];
+    const FORMATS: &[&str] = &[
+        "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+    ];
+    let mut open: HashMap<String, usize> = HashMap::new();
+    let (mut all, mut formats, mut most_formats) = (0_usize, 0_usize, 0_usize);
+    const CELLS: &[&str] = &["table", "td", "th", "tr"];
+    for tag in TAG.captures_iter(html) {
+        let Some(name) = tag.get(2) else { continue };
+        let name = name.as_str().to_ascii_lowercase();
+        let format = usize::from(FORMATS.contains(&&*name));
+        // What is left open in a cell ends with it. Formatting is counted on,
+        // since it is opened again after.
+        if CELLS.contains(&&*name) {
+            open.retain(|name, _| FORMATS.contains(&&**name));
+            all = 0;
+        }
+        // One that ends itself does so in a drawing, and as Office writes
+        // it; where it does not, `Timed` bounds what it costs.
+        if ENDED.contains(&&*name) || tag[0].ends_with("/>") && format == 0 {
+            continue;
+        }
+        if tag[1].is_empty() {
+            *open.entry(name).or_default() += 1;
+            all += 1 - format;
+            formats += format;
+            most_formats = most_formats.max(formats);
+            if all > MAX_OPEN {
+                return None;
+            }
+        } else if let Some(count) = open.get_mut(&name).filter(|count| **count > 0) {
+            *count -= 1;
+            all -= 1 - format;
+            formats -= format;
+        }
+    }
+    Some(match most_formats > MAX_FORMATS {
+        true => FORMAT.replace_all(html, ""),
+        false => html.into(),
+    })
+}
+
+/// HTML as its parser reads it, up to a time: whatever a sender writes to
+/// make each tag cost more than the one before, reading it ends.
+struct Timed<'a> {
+    html: &'a [u8],
+    until: Instant,
+}
+
+impl std::io::Read for Timed<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if !self.html.is_empty() && Instant::now() > self.until {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.html.read(into)
+    }
+}
+
+fn element_name(node: &Handle) -> &str {
+    match &node.data {
+        Element { name, .. } => &name.local,
+        _ => "",
+    }
+}
+
+/// The tables of a page that the converter would need too much memory for:
+/// it keeps a width for each column in every row.
+fn wide_tables(page: &RcDom) -> HashSet<*const u8> {
+    /// The widths kept for all the tables of a page.
+    const MAX_WIDTHS: usize = 4 << 20;
+    #[derive(Default)]
+    struct Table {
+        rows: usize,
+        most_cells: usize,
+        /// Cells that span others, each of which can add columns.
+        spans: usize,
+    }
+    let mut tables: Vec<(*const u8, Table)> = Vec::new();
+    let mut nodes = vec![(page.document.clone(), None)];
+    while let Some((node, mut table)) = nodes.pop() {
+        match element_name(&node) {
+            "table" => {
+                table = Some(tables.len());
+                tables.push((address(&node), Table::default()));
+            }
+            "tr" => {
+                if let Some((_, table)) = table.and_then(|table: usize| tables.get_mut(table)) {
+                    table.rows += 1;
+                    table.most_cells = table.most_cells.max(node.children.borrow().len());
+                }
+            }
+            "td" | "th" => {
+                if let (Some(table), Element { attrs, .. }) = (table, &node.data) {
+                    let spans = |name: &str| name == "colspan" || name == "rowspan";
+                    let attrs = attrs.borrow();
+                    let spans = attrs.iter().any(|attr| spans(&attr.name.local));
+                    tables[table].1.spans += usize::from(spans);
+                }
+            }
+            _ => {}
+        }
+        nodes.extend(
+            node.children
+                .borrow()
+                .iter()
+                .map(|node| (node.clone(), table)),
+        );
+    }
+    let mut widths = 0_usize;
+    let mut wide = |table: &Table| {
+        let columns = table.most_cells + 2 * table.spans;
+        let needed = widths.saturating_add(table.rows.saturating_mul(columns));
+        let fits = needed <= MAX_WIDTHS;
+        widths = if fits { needed } else { widths };
+        !fits
+    };
+    let tables = tables.into_iter().filter(|(_, table)| wide(table));
+    tables.map(|(address, _)| address).collect()
+}
+
+fn address(node: &Handle) -> *const u8 {
+    std::rc::Rc::as_ptr(node).cast()
+}
+
+/// Makes plain blocks of what the converter would need the square of the
+/// HTML's size for: tables that are too wide for their length, and quotes,
+/// lists and headings more than `MAX_QUOTES` deep, since it starts each line
+/// with a mark for every one it is in.
+fn bound_layout(page: &RcDom) {
+    const MAX_QUOTES: usize = 64;
+    const LISTS: [&str; 3] = ["ol", "ul", "dl"];
+    const ITEMS: [&str; 3] = ["li", "dt", "dd"];
+    const OTHERS: [&str; 7] = ["blockquote", "h1", "h2", "h3", "h4", "h5", "h6"];
+    const TABLE: [&str; 8] = [
+        "table", "caption", "thead", "tbody", "tfoot", "tr", "td", "th",
+    ];
+    let wide = wide_tables(page);
+    let mut nodes = vec![(page.document.clone(), 0, false, false)];
+    while let Some((node, depth, in_list, in_wide)) = nodes.pop() {
+        for child in node.children.borrow_mut().iter_mut() {
+            let name = element_name(child);
+            let item = ITEMS.contains(&name);
+            let lists = LISTS.contains(&name);
+            let marks = item || lists || OTHERS.contains(&name);
+            let in_wide = match name {
+                "table" => wide.contains(&address(child)),
+                _ => in_wide,
+            };
+            // A list shows its items alone, so they stay items.
+            let plain = marks && depth >= MAX_QUOTES && !(item && in_list)
+                || in_wide && TABLE.contains(&name);
+            if plain {
+                let div = QualName::new(None, ns!(html), local_name!("div"));
+                let block = page.create_element(div, Vec::new(), ElementFlags::default());
+                block.children.swap(&child.children);
+                *child = block;
+            }
+            nodes.push((
+                child.clone(),
+                depth + usize::from(marks),
+                lists && !plain,
+                in_wide,
+            ));
+        }
+    }
+}
+
 pub fn html_to_text(html: &str) -> Option<String> {
-    let cleaned = REMOVED_HTML.replace_all(html, "");
+    let cleaned = without_hidden(html);
+    let cleaned = without_open_tags(&cleaned)?;
     let cleaned = VML_STYLE.replace_all(&cleaned, "");
     let cleaned = HR.replace_all(&cleaned, "<p>---</p>");
     let cleaned = cleaned.into_owned();
@@ -337,13 +601,20 @@ pub fn html_to_text(html: &str) -> Option<String> {
         // bracket runs on to a URL, hiding its host from the redaction.
         // Its annotations are dropped by `string_from_read`. The link's
         // target is never shown.
-        html2text::config::rich()
+        let config = html2text::config::rich()
             .raw_mode(true)
             // Struck-through text stays plain: a combining stroke after each
             // character would hide a URL from the redaction after.
             .unicode_strikeout(false)
-            .allow_width_overflow()
-            .string_from_read(cleaned.as_bytes(), width)
+            .allow_width_overflow();
+        let page = config.parse_html(Timed {
+            html: cleaned.as_bytes(),
+            until: Instant::now() + MAX_PARSE,
+        })?;
+        bound_layout(&page);
+        let tree = config.dom_to_render_tree(&page)?;
+        drop(page);
+        config.render_to_string(tree, width)
     }))
     .ok()?
     .ok()?;
@@ -379,6 +650,87 @@ mod tests {
             link_targets(r#"<a href="/r?id=1&quota=5&amp=1&gtm=2&amplitude=3&amp;x=4">"#),
             ["/r?id=1&quota=5&amp=1&gtm=2&amplitude=3&x=4"]
         );
+    }
+
+    /// Text that a sender nests has no more marks for it than its size allows,
+    /// and a list whose items are never ended keeps a line for each.
+    #[test]
+    fn deep_nesting_does_not_multiply_the_text() {
+        for tag in [
+            "blockquote",
+            "ul><li",
+            "ol><li",
+            "dl><dd",
+            "dd><section",
+            "h1><section",
+        ] {
+            let html = format!("<{tag}>x<br>").repeat(3000);
+            let text = html_to_text(&html).unwrap();
+            assert_eq!(text.matches('x').count(), 3000, "{tag}");
+            assert!(text.len() < 64 * html.len(), "{tag}: {}", text.len());
+        }
+        // Formatting left open is opened again in every paragraph.
+        let open: String = (0..2000).map(|n| format!("<b id={n}>")).collect();
+        let text = html_to_text(&(open + &"<p>x</p>".repeat(20_000))).unwrap();
+        assert_eq!(text.matches('x').count(), 20_000);
+        assert_eq!(html_to_text(&"<x>".repeat(9000)), None);
+        assert_eq!(
+            html_to_text(&"<o:p/>x<br>".repeat(9000)).unwrap().len(),
+            17_999
+        );
+        // What is in a comment or a quoted value is not a tag.
+        for tag in [
+            "<!--</blockquote>-->",
+            "",
+            "<i title='> </blockquote>'></i>",
+        ] {
+            let html = format!("<blockquote>{tag}").repeat(3000) + &"x<br>".repeat(3000);
+            let text = html_to_text(&html).unwrap();
+            assert!(text.len() < 70 * 3000 * 2, "{tag}: {}", text.len());
+        }
+        let drawn = format!("<p>Kept</p><svg>{}</svg>", "<path/>".repeat(9000));
+        assert_eq!(html_to_text(&drawn).unwrap(), "Kept");
+        assert_eq!(
+            html_to_text(&"<!--<x>-->a".repeat(9000)).unwrap().len(),
+            9000
+        );
+        let lists = format!("<ol>{}</ol><ol><li>needle</li></ol>", "<li>x".repeat(63));
+        assert!(html_to_text(&lists).unwrap().contains("1. needle"));
+        let cells = "<tr><td><font size=2><span>x</td></tr>".repeat(9000);
+        let text = html_to_text(&format!("<table>{cells}</table>")).unwrap();
+        assert_eq!(text.matches('x').count(), 9000);
+        let heads = "<head><style></style>".repeat(400_000);
+        assert_eq!(html_to_text(&(heads + "x")), None);
+        let typed = format!("<textarea>{}needle</textarea>", "<b>".repeat(70));
+        assert!(html_to_text(&typed).unwrap().contains("<b>needle"));
+        // A table keeps its text, one line for each cell, however wide.
+        let bodies = "<tbody><tr><td>x</td></tr>".repeat(9000);
+        let rows = "<tr><td>x</td></tr>".repeat(30_000);
+        for table in [
+            format!("<table>{bodies}</table>"),
+            format!(
+                "<table><tr>{}</tr>{rows}</table>",
+                "<td>x</td>".repeat(30_000)
+            ),
+            format!(
+                "<table>{}</table>",
+                "<tr><td rowspan=9999>x</td></tr>".repeat(30_000)
+            ),
+        ] {
+            let text = html_to_text(&table).unwrap();
+            assert_eq!(text.matches('x').count(), table.matches(">x<").count());
+        }
+        let list: String = (0..200).map(|item| format!("<li>item{item}")).collect();
+        let text = html_to_text(&format!("<ul>{list}</ul>")).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        assert_eq!(lines.len(), 200, "{text}");
+        assert!(shows_nothing("<p>&nbsp;<!-- a --></p><style>p {}</style>"));
+        assert!(shows_nothing("<p title=\"1 > 0\"></p>"));
+        assert!(!shows_nothing("<p>a</p>"));
+        assert!(!shows_nothing("<img src=\"cid:x\" alt=\"Brindlewick\">"));
     }
 
     #[test]

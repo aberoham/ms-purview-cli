@@ -2665,8 +2665,8 @@ Read each .msg in one or more Items.*.zip parts, and each item of the .pst \
 files in PSTs.*.zip parts, that 'purview download' or 'export create' wrote, \
 with no sign-in: from and sender, recipients, subject, dates, \
 class, attachment names and sizes, and the body. The body is the HTML body \
-converted to text when there is one, else the plain-text body. An item with \
-no body text gets error rtfOnly (only a compressed RTF body, not decoded), \
+converted to text when there is one, else the plain-text body, else the RTF one. An item with \
+no body text gets error rtfOnly (only a compressed RTF body, which could not be decoded), \
 attachmentOnly (its content is in its attachments, which 'export attachment' \
 writes out), emptyBody or noBody, and the summary lists each item with an \
 error by its place in its part, and by entry unless that is a readable name: it was not read, and may be what the search matched, since \
@@ -3006,7 +3006,7 @@ struct ExportReadArgs {
         value_name = "BODY",
         value_enum,
         default_value_t = BodyArg::Text,
-        help = "The body: text (HTML converted, else plain text), html (the HTML as sent, else plain text; its URL redaction has known gaps, see docs/SPEC.md) or none"
+        help = "The body: text (HTML converted, else plain text, else the RTF body), html (the HTML as sent, else as text; its URL redaction has known gaps, see docs/SPEC.md) or none"
     )]
     body: BodyArg,
     #[arg(long, help = "Add the transport headers, when the item has them")]

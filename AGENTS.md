@@ -692,7 +692,9 @@ run with `python3`.
   24 for an attached message and 8 for a recipient or attachment), and `body.rs` the body selection of
   `docs/SPEC.md` section 4.11 (`PidTagHtml` decoded with
   `PidTagInternetCodepage`, cleaned and converted with `html2text`, then
-  `PidTagBody`, then `rtfOnly`, `attachmentOnly`, `emptyBody` or
+  `PidTagBody`, then `PidTagRtfCompressed` through `rtf.rs`, which
+  decompresses it and gives the HTML it was made from or its text, read only
+  when neither of the others holds text, then `rtfOnly`, `attachmentOnly`, `emptyBody` or
   `noBody`); `export read`'s summary lists each item with an error
   (`Unread`, at most `UNREAD_SHOWN` by name). `msg::parse_msg` is the entry point.
   `src/export/join.rs` is the export join of `docs/SPEC.md` section 4.8

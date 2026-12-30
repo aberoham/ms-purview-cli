@@ -7,7 +7,10 @@ use crate::support;
 use ms_purview_cli::msg::body::Body;
 use ms_purview_cli::msg::parse_msg;
 use serde_json::Value;
-use support::msggen::{attachment, items_zip, recipient, Message, Value as P};
+use support::msggen::{
+    attachment, embedded_message, items_zip, recipient, uncompressed_rtf, Message, Value as P,
+};
+use support::pstgen::{Folder, Pst};
 use support::*;
 
 const HTML: u16 = 0x1013;
@@ -94,6 +97,92 @@ fn an_rtf_only_note_has_no_body() {
     let item = parse_msg(&message.build()).unwrap();
     assert_eq!(item.body, Body::RtfOnly);
     assert_eq!(item.body.error().map(|(code, _)| code), Some("rtfOnly"));
+}
+
+/// An RTF body is read only for want of another, in both formats, and an
+/// attached message's too.
+#[tokio::test]
+async fn an_rtf_body_gives_its_html_or_its_text() {
+    let html = r#"{\rtf1\ansi\fromhtml1 {\*\htmltag64 <p>}Moving {\*\htmltag84 <a href="https://contoso.example/brindlewick">}orders{\*\htmltag92 </a>}{\*\htmltag72 </p>}}"#;
+    let text = r#"{\rtf1\ansi Moving {\field{\*\fldinst HYPERLINK "https://contoso.example/brindlewick"}{\fldrslt orders}}\par\u8364?5}"#;
+    let rich =
+        |rtf: &str| Message::note("Rich").with(RTF, P::Binary(uncompressed_rtf(rtf.as_bytes())));
+    let mut outer = Message::note("Outer").with(BODY, P::Unicode("Text".into()));
+    outer.embedded.push((embedded_message("Rich"), rich(html)));
+    let messages = [
+        rich(html),
+        rich(text),
+        rich(text).with(BODY, P::Unicode("Plain".into())),
+        rich(text).with(BODY, P::Unicode(" ".into())),
+        rich(r"{\rtf1\ansi\par}"),
+        outer,
+    ];
+    let harness = Harness::new().await;
+    let write = |name: &str, bytes: Vec<u8>| {
+        let path = harness.root.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let names: Vec<String> = (0..messages.len())
+        .map(|n| format!("Exchange/{n}.msg"))
+        .collect();
+    let msgs: Vec<_> = names
+        .iter()
+        .zip(&messages)
+        .map(|(name, message)| (name.as_str(), message.build()))
+        .collect();
+    let folder = messages
+        .iter()
+        .fold(Folder::new("Inbox"), |folder, message| {
+            folder.message(message.clone())
+        });
+    let zips = [
+        write("Items.1.001.zip", items_zip(&msgs)),
+        write(
+            "PSTs.001.zip",
+            items_zip(&[("Exchange/a.pst", Pst::new(&[folder]).build())]),
+        ),
+    ];
+    for zip in &zips {
+        let run = harness
+            .run(&["export", "read", zip, "--match", "brindlewick"])
+            .await;
+        let records = lines(&run);
+        let of = |key: &str| -> Vec<Value> {
+            records.iter().map(|record| record[key].clone()).collect()
+        };
+        let bodies = [
+            "Moving orders",
+            "Moving orders\n€5",
+            "Plain",
+            "Moving orders\n€5",
+        ];
+        assert_eq!(of("body")[..4], bodies);
+        assert_eq!(of("bodySource")[..4], ["html", "rtf", "text", "rtf"]);
+        assert_eq!(of("error")[3..5], [Value::Null, "emptyBody".into()]);
+        // Where its links point is matched, as for any HTML body.
+        assert_eq!(
+            of("localMatch")[..4],
+            ["matched", "matched", "notMatched", "matched"]
+        );
+        assert_eq!(
+            records[5]["attachments"][0]["message"]["body"],
+            "Moving orders"
+        );
+        assert_eq!(records[5]["matchCategory"], "attachedOnly");
+        let run = harness
+            .run(&["export", "read", zip, "--body", "html"])
+            .await;
+        assert!(lines(&run)[0]["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("<p>Moving <a "));
+        assert_eq!(lines(&run)[1]["bodySource"], "rtf");
+        let run = harness
+            .run(&["export", "read", zip, "--body", "none"])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    }
 }
 
 #[test]

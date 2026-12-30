@@ -1717,10 +1717,8 @@ Settled in PR 4.2:
   holds `Items_N_*.csv` or `Items_N-*.csv`, `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv` (in any ASCII case; `N` is
   digits), or a
   `.zip`, is refused: it is a report, an estimate or a whole export package.
-- Both read a PST export's parts since PR 9.5 and 9.6 (section 4.12); only
-  `export document` still refuses one with `PstPart`. An items part given alone, with no manifest beside it
-  and no report, cannot be told from an export's part that holds no items, and is listed as
-  before.
+- Both read a PST export's parts since PR 9.4 and 9.5 (section 4.12). Only `export document`
+  still refuses one, with `PstPart`, when it does not hold the entry asked for.
 - A part's name is the `serverFileName` that the `manifest.json` beside the zip gives its
   file, under the name given or another name for the same file (as `download` finds it),
   when the entry's `size` is the file's; else the file's own name, with a warning when the
@@ -4698,7 +4696,7 @@ of any text below in this section that differs:
 This section first answered issue #165: what it would take for `export index`, `export read` and
 `export attachment` to read the parts of an `export create --format pst` export, as they
 read `.msg` exports. They read them now, and only
-`export document` still gives `PstPart`. No crate was
+`export document` still gives `PstPart`, for a part without the entry asked for. No crate was
 built or run for this design: every claim about a crate below comes from reading its
 published source (crate files read 13 December 2026, treated as untrusted and never
 compiled), so none is Observed; they are Derived, from that source. Facts about a crate's

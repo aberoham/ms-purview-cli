@@ -540,6 +540,7 @@ fn read_message(
         ..MsgItem::default()
     };
     let mut whole = !options.digest || message.whole();
+    let counts = message.counts;
     drop(message);
 
     for name in container.children(storage, "__recip_version1.0_#") {
@@ -582,6 +583,11 @@ fn read_message(
         bodies.rtf = message.optional_binary(id::RTF_COMPRESSED);
     }
     bodies.choose(options, &mut item);
+    let held = [
+        item.to.len() + item.cc.len() + item.bcc.len(),
+        attachments.len(),
+    ];
+    whole &= counts.is_none_or(|counts| held == counts.map(|count| count as usize));
     if !whole {
         item.bodies = None;
     }

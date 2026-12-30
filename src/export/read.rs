@@ -554,11 +554,22 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         .map(|(_, name)| name.to_string())
         .collect();
     // Under `--thread-dedup` and `--dedup` every item is read twice: a kept
-    // record says how many copies it stands for, or where they are, and the later copies are known only
-    // once they are read. The first pass counts and writes nothing; it
+    // record says how many copies it stands for, or where they are, and the
+    // later copies are known only once they are read. The first pass counts and writes nothing; it
     // reads the same open files and its own copy of the report's rows,
     // and runs no test hook.
     let mut copies = Copies::default();
+    // A zip written to meanwhile could differ in what no record shows.
+    let mut watched = Vec::new();
+    if request.dedup {
+        for (file, _) in &inputs.parts {
+            let file = file.try_clone().map_err(unwatched)?;
+            let state = file
+                .metadata()
+                .and_then(|now| Ok((now.len(), now.modified()?)));
+            watched.push((file, state.map_err(unwatched)?));
+        }
+    }
     if request.thread_dedup || request.dedup {
         let parts = inputs
             .parts
@@ -607,6 +618,14 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         },
     );
     written?;
+    for (file, before) in watched {
+        let state = file
+            .metadata()
+            .and_then(|now| Ok((now.len(), now.modified()?)));
+        if state.map_err(unwatched)? != before {
+            return Err(read_differently());
+        }
+    }
     let reasons = reasons(&tally);
     let exit_code = if reasons.is_empty() { 0 } else { 4 };
     if request.json {
@@ -757,6 +776,9 @@ struct Copies {
     uncompared: usize,
 }
 
+/// The most places that one record names under `--dedup`.
+pub const MAX_HELD_IN: usize = 1_000;
+
 /// A record, and the digest that only a copy of its message shares.
 type Compared = (Value, Option<[u8; 32]>);
 
@@ -793,14 +815,15 @@ impl Held {
     }
 }
 
-/// A digest of what names one record of the run, and of whether it has an
-/// error.
+/// A digest of what names one record of the run, and of its error, or that of
+/// a message attached to it.
 fn place(record: &Value) -> u64 {
     let mut hash = Sha256::new();
-    for key in ["kind", "part", "entry", "item", "position", "error"] {
+    for key in ["kind", "part", "entry", "item", "position"] {
         hash.update(record[key].to_string());
         hash.update([0]);
     }
+    hash.update(error_of(record).unwrap_or_default().as_bytes());
     let digest: [u8; 32] = hash.finalize().into();
     u64::from_le_bytes(*digest.first_chunk().expect("a digest has 32 bytes"))
 }
@@ -809,8 +832,13 @@ fn place(record: &Value) -> u64 {
 /// second read them differently, dropping a copy could lose the message.
 fn read_differently() -> PurviewError {
     PurviewError::message(
-        "the items were not read the same way twice, so --dedup stopped; run it again",
+        "the items were not read the same way twice, so --dedup stopped; do not use what it \
+         wrote, and run it again",
     )
+}
+
+fn unwatched(error: std::io::Error) -> PurviewError {
+    PurviewError::message(format!("an items zip could not be read: {}", error.kind()))
 }
 
 /// What two records must share, beside the message, for one to stand for
@@ -910,11 +938,18 @@ fn count_copies(
                         Entry::Vacant(first) => {
                             first.insert(next);
                         }
-                        Entry::Occupied(first) => {
+                        Entry::Occupied(mut first) => {
                             let held = Held::of(&record, &mut shared);
-                            copies.dropped.insert(next);
-                            copies.held.entry(*first.get()).or_default().push(held);
-                            dropped = true;
+                            let others = copies.held.entry(*first.get()).or_default();
+                            // Each record is written whole, so what it names
+                            // is bounded; the next copy starts another.
+                            if others.len() + 1 < MAX_HELD_IN {
+                                others.push(held);
+                                copies.dropped.insert(next);
+                                dropped = true;
+                            } else {
+                                first.insert(next);
+                            }
                         }
                     }
                 }

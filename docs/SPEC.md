@@ -1986,7 +1986,7 @@ Settled in PR 5.2b (the join, the selection and the thread options):
   together select the items either names. Values are trimmed and never repeated.
 - `--body html` gives `PidTagHtml` decoded with its code page and not converted, else the
   text body as for `text`, also when the HTML body holds only white space; `--body none`
-  reads no body and reports no body error. Every URL in either loses its query, as in other
+  gives no body and reports no body error (`--match` and `--dedup` still read them). Every URL in either loses its query, as in other
   free text. In HTML a URL ends only where the markup surely ends it, so that no part of a
   query is left: at white space; inside a tag, read from its `<` with quotes followed, at
   the quote that opened its attribute value, or, unquoted, at `>`; between tags at `<`.
@@ -4261,8 +4261,8 @@ Every sink (stdout, stderr, trace, manifest) writes through the `Redactor` (sect
 **Peak memory** is about `W × (max-entry-bytes + parsed item)` for the window, plus the CSV
 join map. A transcript, at most 8 MiB of HTML, is split into its messages before they are
 admitted, so one file's messages are held beside the window. The join map is roughly 1 KB per report row (Assumption), held for the whole run.
-Every run also keeps two 32-byte digests for each distinct message it has seen, for the
-summary's count of repeats. Under `--thread-dedup` the first pass holds its own copy of the
+Every run without `--dedup` also keeps two 32-byte digests for each distinct message it has
+seen, for the summary's count of repeats; with it, section 4.13 says what is kept. Under either flag the first pass holds its own copy of the
 join map, so the peak is two of them, and one count for each message that has copies.
 An entry over the cap gets
 `error: "entryTooLarge"` without parsing.
@@ -5333,8 +5333,9 @@ is tried after `subjectOnly` and before `weakOnly`, since such a message can say
 person as a body does. An attached message whose text could not be read leaves a record without a
 hit `unchecked`, as an unread attachment does, and so does a file attached to it at any level; one
 read whole, with no file, does not. A weak term there counts for `weakOnly` as one in `body` does. `--near`
-stays a measure of the item's own body. This is the one exception to "an attachment's content is
-not read" (sections 1 and 4.11). `export attachment --index` takes a
+stays a measure of the item's own body. This and `--dedup`, which
+compares files too, are the exceptions to "an attachment's content is not read" (sections 1 and
+4.11). `export attachment --index` takes a
 path, `2.1`: attachment 1 of the message attached at 2; in the file's name it is written
 `2-1`, since what follows a dot reads as an extension. A `.msg` holds an attached message as
 a storage (Docs, MS-OXMSG 2.2.2.1), a `.pst` as a sub-node (Docs, MS-PST 2.4.6.2.2).
@@ -5400,13 +5401,17 @@ is the file's.
 
 Not compared are the time received and the transport headers, which are each mailbox's own.
 A message is not compared when a property of it is an error in place of a value (Docs:
-`PT_ERROR`) or its RTF body cannot be decoded.
+`PT_ERROR`), is listed twice, or in a `.msg` is not of the size or type listed; when a `.msg` does
+not hold as many recipients and attachments as it says; or when its RTF body cannot be decoded.
 
 Each message written has `heldIn`: itself first, and for each copy its `part`, `entry`, `item`, `folder` and
 `locationId`, the last `null` when its row does not settle it. `heldIn` is `null` without
 the flag, and in the record of a transcript message, a document, an entry not understood or a row not exported. The run reads the items twice, as `--thread-dedup` does: the first pass keeps one SHA-256
 per item, and the places of the copies of items that repeat. Should the second pass not meet
-the same items, each with an error or none as before, the run stops with exit 1. `--json`'s limit of
+the same items, each with the same error or none, or should a zip have been written to
+meanwhile, the run stops with exit 1, and what it wrote is not to be used: a record is written
+before the copies it names are read again. One record names at most 1,000 places, so that its
+size is bounded; the next copy is written, and names those after it. `--json`'s limit of
 10,000 counts the records written, so a run can pass it with `--dedup` that would not without. `--dedup` and `--thread-dedup`
 exclude each other. The summary counts the copies left out and the messages that could not
 be compared. Reading attachments' content costs time, so only `--dedup` does it.

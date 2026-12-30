@@ -3,6 +3,7 @@
 //! reports written here. Every value is synthetic.
 
 use crate::support;
+use ms_purview_cli::export::read::MAX_HELD_IN;
 
 use serde_json::Value;
 use support::msggen::{attachment, embedded_message, items_zip, Message, Value as P};
@@ -157,6 +158,8 @@ async fn copies_that_differ_are_all_written() {
     let mut typed = base.clone();
     typed.attachments[0] = attachment("orders.txt", b"one").with(0x370E, P::Unicode("a/b".into()));
     let rich = base.clone().with(0x1009, P::Binary(b"not RTF".to_vec()));
+    // A type that text is not read from.
+    let binary = base.clone().with(0x0070, P::Binary(b"topic".to_vec()));
     let no_id = base.clone().without(0x1035);
     let link = |to: &str| {
         let html = format!("<p>See <a href=\"https://contoso.example/{to}\">this</a></p>");
@@ -178,6 +181,8 @@ async fn copies_that_differ_are_all_written() {
         typed,
         rich.clone(),
         rich,
+        binary.clone(),
+        binary,
     ];
     let [part, report] = export(&harness, ONE, "L1", &messages);
     let args = [
@@ -188,7 +193,7 @@ async fn copies_that_differ_are_all_written() {
     assert_eq!(lines(&run).len(), messages.len());
     assert!(
         run.stderr()
-            .contains("messages not compared, each written: 6 "),
+            .contains("messages not compared, each written: 8 "),
         "{}",
         run.stderr()
     );
@@ -285,6 +290,28 @@ async fn marks_are_compared_and_reports_must_differ() {
         .run(&[&base[..], &["--thread-dedup"]].concat())
         .await;
     assert_eq!(run.outcome.exit_code, 1);
+}
+
+/// A record names a bounded number of places; no copy past them is lost.
+#[tokio::test]
+async fn a_message_held_in_very_many_places_is_written_again() {
+    let harness = Harness::new().await;
+    let count = 2 * MAX_HELD_IN + 1;
+    let folder = (0..count).fold(Folder::new("Inbox"), |folder, _| {
+        folder.message(note("m1", "The order", b"one"))
+    });
+    let part = write(
+        &harness,
+        "PSTs.1.001.export_2026_07_01_0900Z.zip",
+        items_zip(&[("Exchange/alex.pst", Pst::new(&[folder]).build())]),
+    );
+    let run = harness.run(&["export", "read", &part, "--dedup"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let held: Vec<usize> = lines(&run)
+        .iter()
+        .map(|record| record["heldIn"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(held, [MAX_HELD_IN, MAX_HELD_IN, 1]);
 }
 
 /// Should an item be read differently the second time, whether or not it has

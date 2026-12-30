@@ -709,15 +709,15 @@ output that anyone else will see.
 
 **Read less.** Each of these reduces what you read:
 
-- `--body none` reads no body: use it when the addresses, subjects and
+- `--body none` gives no body: use it when the addresses, subjects and
   dates answer the question.
 - `--cut-quoted` cuts each body at the first line of quoted reply history.
 - `--thread-dedup` drops an item that repeats an earlier one.
 - `--dedup` writes a message once when several mailboxes or exports hold the
   same copy, compared by its ID, people, subject, time sent, bodies and
   attachments' content, not by its transport headers or the time it arrived;
-  `heldIn` names every place it is in. Copies that
-  differ are all written.
+  `heldIn` names every place it is in, up to 1,000. Copies that
+  differ are all written. After exit 1, do not use what the run wrote.
 - Several exports go into one run: give every part, and `--report` once for
   each export.
 - `--report <Reports-…zip>` joins each item to its report row. With it,

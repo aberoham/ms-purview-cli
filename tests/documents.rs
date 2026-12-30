@@ -58,8 +58,8 @@ fn entries() -> Vec<(String, Vec<u8>)> {
         (mail(6), note("Billing").build()),
         // A user's own `.msg` file is a document, never parsed as mail.
         (document(7, "msg"), note("Kept").build()),
-        // Not a document: no 32 hexadecimal digits.
-        ("SharePoint/Items/notes.tar.gz".to_owned(), b"x".to_vec()),
+        // Neither an item nor a document: it lies outside `SharePoint/`.
+        ("Exchange/Items/notes.tar.gz".to_owned(), b"x".to_vec()),
     ]
 }
 
@@ -229,12 +229,8 @@ async fn a_report_package_is_still_refused_and_a_users_pst_is_not_a_pst_export()
     // document's entry, is a report or a whole export package.
     for (name, refused) in [
         ("Items_0_2026-07-01.csv", b"a\n".to_vec()),
-        ("SharePoint/Items/Reports-old.zip", users_zip()),
+        ("Exchange/Items/Reports-old.zip", users_zip()),
         ("Reports-case-search-export.zip", users_zip()),
-        (
-            "SharePoint/Items/0123456789abcdef0123456789abcde.zip",
-            users_zip(),
-        ),
     ] {
         let mut part = entries();
         part.push((name.to_owned(), refused));
@@ -494,9 +490,9 @@ async fn export_document_refuses_other_entries_a_pst_part_and_a_bad_out() {
     // refused before the zip is opened; none is repeated.
     for entry in [
         mail(1),
-        "SharePoint/Items/notes.tar.gz".to_owned(),
-        format!("SharePoint/Items/../{:032x}.pdf", 2),
-        format!("SharePoint/Items/{:032x}.pdf/../x", 2),
+        "Exchange/Items/notes.tar.gz".to_owned(),
+        "SharePoint/Items/".to_owned(),
+        format!("../SharePoint/Items/{:032x}.pdf", 2),
     ] {
         let run = document_run(&harness, &zip, &entry, &out).await;
         assert_eq!(run.outcome.exit_code, 1, "{entry}");
@@ -515,7 +511,7 @@ async fn export_document_refuses_other_entries_a_pst_part_and_a_bad_out() {
         message.contains("has no entry with the name given"),
         "{message}"
     );
-    // A part of a PST export, before any entry is read.
+    // A part of a PST export that does not hold the document.
     let pst = write(
         &harness,
         "PSTs.001.export.zip",
@@ -524,9 +520,13 @@ async fn export_document_refuses_other_entries_a_pst_part_and_a_bad_out() {
             (document(2, "pdf"), b"%PDF-1.7".to_vec()),
         ],
     );
-    let run = document_run(&harness, &pst, &document(2, "pdf"), &out).await;
+    let run = document_run(&harness, &pst, &document(3, "pdf"), &out).await;
     assert_eq!(run.outcome.exit_code, 1);
     assert_eq!(run.json()["error"]["code"], "PstPart");
+    // One that does hold it is a place for documents too.
+    let run = document_run(&harness, &pst, &document(2, "pdf"), &out).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    std::fs::remove_file(out.join(format!("{:032x}.pdf", 2))).unwrap();
     // An entry larger than --max-entry-bytes.
     let out_text = out.to_string_lossy().into_owned();
     let run = harness
@@ -652,8 +652,7 @@ async fn documents_with_no_dotted_or_long_extensions_are_listed_joined_and_writt
         assert_eq!(results["path"], written.to_string_lossy().as_ref());
         assert!(written.exists());
         assert!(
-            run.stderr()
-                .contains("named by its 32 hexadecimal digits alone"),
+            run.stderr().contains("the file is named without one"),
             "{}",
             run.stderr()
         );
@@ -683,7 +682,7 @@ async fn export_document_marks_the_file_and_warns_about_kinds_that_act() {
     assert_eq!(results["extensionKept"], false);
     assert!(run.stderr().contains("can act when shown or opened"));
     assert!(run.stderr().contains(FOLDER_WARNING), "{}", run.stderr());
-    assert!(!run.stderr().contains("32 hexadecimal digits alone"));
+    assert!(!run.stderr().contains("the file is named without one"));
     assert!(results["caution"].as_str().unwrap().contains(".library-ms"));
     let written = out.join(format!("{:032x}", 2));
     assert_eq!(results["path"], written.to_string_lossy().as_ref());
@@ -889,4 +888,120 @@ async fn odd_document_entries_never_make_a_part_a_report_or_a_pst_export() {
             );
         }
     }
+}
+
+/// Two friendly names that differ in a space at the end are two files, each
+/// joined to its own row, and an unread item is shown by its place alone. On
+/// Windows such a zip is refused, as the test above says.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn friendly_names_are_compared_whole_and_never_shown_on_stderr() {
+    let harness = Harness::new().await;
+    let entries = vec![
+        ("SharePoint/Team/Plan.pdf".to_owned(), b"1".to_vec()),
+        ("SharePoint/Team/Plan.pdf ".to_owned(), b"2".to_vec()),
+        ("Exchange/alex/Canary subject.msg".to_owned(), b"x".to_vec()),
+    ];
+    let row = |entry: &str, title: &str| {
+        format!(
+            "<a@contoso.example>,,IPM.Note,2026-07-01 08:00:00Z,alex@contoso.example,{title},,Mail,\
+             1,Exchange,False,L1,\"{PART}\\{}\",Successful,,,,,,,,\n",
+            entry.replace('/', "\\")
+        )
+    };
+    let rows = [
+        row(&entries[1].0, "Second"),
+        row(&entries[0].0, "First"),
+        row(&entries[2].0, "Third"),
+    ];
+    let zip = write(&harness, PART, &entries);
+    let report = harness.root.path().join("Reports-friendly.zip");
+    let csv = format!("{HEADER}\n{}", rows.concat()).into_bytes();
+    std::fs::write(&report, items_zip(&[("Items_0_2026-07-01.csv", csv)])).unwrap();
+    let report = report.to_string_lossy().into_owned();
+    let run = harness
+        .run(&["export", "index", &zip, "--report", &report])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let titles: Vec<Value> = lines(&run)
+        .into_iter()
+        .map(|record| record["title"].clone())
+        .collect();
+    assert_eq!(titles, ["First", "Second", "Third"]);
+    let run = harness
+        .run(&["export", "read", &zip, "--report", &report])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4);
+    assert!(
+        run.stderr().contains("item 3 in part 1: cfbInvalid"),
+        "{}",
+        run.stderr()
+    );
+    assert!(!run.stderr().contains("Canary"), "{}", run.stderr());
+}
+
+/// An export with friendly names: folder paths and readable names.
+#[tokio::test]
+async fn friendly_names_are_recognised_by_where_they_lie() {
+    let harness = Harness::new().await;
+    let entries = vec![
+        ("Exchange/".to_owned(), Vec::new()),
+        (
+            "Exchange/alex/Inbox/Re- Orders.msg".to_owned(),
+            note("Orders").build(),
+        ),
+        ("SharePoint/Team/Plan 2026.zip".to_owned(), users_zip()),
+        ("SharePoint/Team/Kept.msg".to_owned(), note("Kept").build()),
+        ("SharePoint/Team/old.pst".to_owned(), b"!BDN".to_vec()),
+        (
+            "SharePoint/Team/Items_0_2026-07-01.csv".to_owned(),
+            b"a\n".to_vec(),
+        ),
+    ];
+    let row = |entry: &str, class: &str| {
+        format!(
+            "<a@contoso.example>,,{class},2026-07-01 08:00:00Z,alex@contoso.example,Orders,,Mail,\
+             1,Exchange,False,L1,{PART}\\{},Successful,,,,,,,,\n",
+            entry.replace('/', "\\")
+        )
+    };
+    let rows: String = entries[1..]
+        .iter()
+        .map(|(entry, _)| row(entry, "IPM.Note"))
+        .collect();
+    let zip = write(&harness, PART, &entries);
+    let report = harness.root.path().join("Reports-friendly.zip");
+    let csv = format!("{HEADER}\n{rows}").into_bytes();
+    std::fs::write(&report, items_zip(&[("Items_0_2026-07-01.csv", csv)])).unwrap();
+    let report = report.to_string_lossy().into_owned();
+    for command in ["index", "read"] {
+        let run = harness
+            .run(&["export", command, &zip, "--report", &report])
+            .await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+        let records = lines(&run);
+        let kinds: Vec<&str> = records
+            .iter()
+            .map(|record| record["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["message", "document", "document", "document", "document"]
+        );
+        assert!(records.iter().all(|record| record["joined"] == true));
+    }
+
+    // Each document is written under a name of the tool's own.
+    let out = harness.root.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    for (entry, body) in &entries[2..] {
+        let run = document_run(&harness, &zip, entry, &out).await;
+        assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+        let path = run.json()["results"]["path"].as_str().unwrap().to_owned();
+        let path = std::path::PathBuf::from(path);
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("document-"), "{name}");
+        assert_eq!(&std::fs::read(&path).unwrap(), body);
+    }
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 4);
 }

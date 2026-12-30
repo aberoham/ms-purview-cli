@@ -2,46 +2,53 @@
 //! one row per exported file, and each row's `Target path` names the
 //! items zip part and the entry in it, as
 //! `Items.1.001.<export name>.zip\Exchange\Items\<id>.msg` (Observed).
-//! Documents are entries `SharePoint/Items/<id>.<extension>` beside them
-//! (Observed, PR 7.0).
+//! Documents lie below `SharePoint/` beside them (Observed). With friendly
+//! names, both keep their folder path and a readable name (Observed).
 
 use std::collections::{BTreeSet, HashMap};
+
+use sha2::{Digest, Sha256};
 
 use crate::export::untrusted_file::{acts_when_shown_in_folder, last_extension};
 use crate::report::items::ItemRow;
 
-/// The entry names an export's items zip holds for its items:
-/// `Exchange/Items/` and 32 hexadecimal digits, `.msg` (Observed). Other
-/// entries, such as directories, are counted and skipped.
+/// Whether an entry is an item, a `.msg` in any case that is not a
+/// document: `Exchange/Items/<32 hexadecimal digits>.msg`, or, in an export
+/// with friendly names, the item's folder path and a name made from its
+/// subject (both Observed). A `.msg` below `SharePoint/` is a file someone
+/// kept there.
 pub fn is_item_entry(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("Exchange/Items/") else {
-        return false;
-    };
-    let Some(stem) = rest.strip_suffix(".msg") else {
-        return false;
-    };
-    stem.len() == 32 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
+    let tail = name.len().checked_sub(4).and_then(|at| name.get(at..));
+    tail.is_some_and(|tail| tail.eq_ignore_ascii_case(".msg")) && !is_document_entry(name)
+}
+
+/// The `kind` of an item's or a document's record.
+pub fn kind(name: &str) -> &'static str {
+    if is_document_entry(name) {
+        "document"
+    } else {
+        "message"
+    }
 }
 
 /// The longest extension `document_file_name` keeps. The observed
 /// extensions had at most seven characters (`onetoc2`).
 pub const DOCUMENT_EXTENSION_MAX: usize = 16;
 
-/// The entry names an export's items zip holds for documents from
-/// OneDrive and SharePoint: `SharePoint/Items/`, 32 hexadecimal digits,
-/// then, as observed, a dot and the file's original extension, in its
-/// native format (Observed, PR 7.0). Whatever follows the digits is taken,
-/// up to the end of the name, so long as it holds no `/`: a file with no
-/// extension, a dotted one
-/// (`.old.zip`) or an odd one is still a document, and its report row
-/// joins it. The extension is the file owner's text; only
-/// `document_file_name` decides what of it reaches a local file name.
+/// Whether an entry is a document from OneDrive or SharePoint: any file
+/// below `SharePoint/`. It is `SharePoint/Items/`, 32 hexadecimal digits and
+/// the file's own extension (Observed, PR 7.0), or, in an export with
+/// friendly names, the file's folder path and name (Observed). Where it lies
+/// decides, since the rest is its owner's text: a person can keep a `.zip`,
+/// a `.csv`, a `.msg` or a `.pst` there. A name ending in `/` is a directory.
 pub fn is_document_entry(name: &str) -> bool {
-    document_parts(name).is_some()
+    name.strip_prefix("SharePoint/")
+        .is_some_and(|rest| !rest.is_empty() && !rest.ends_with('/'))
 }
 
-/// A document entry's 32 hexadecimal digits and what follows them.
-fn document_parts(name: &str) -> Option<(&str, &str)> {
+/// A document entry's 32 hexadecimal digits and what follows them, when it
+/// has that form.
+fn hashed_parts(name: &str) -> Option<(&str, &str)> {
     let rest = name.strip_prefix("SharePoint/Items/")?;
     let stem = rest.get(..32)?;
     let tail = &rest[32..];
@@ -50,32 +57,74 @@ fn document_parts(name: &str) -> Option<(&str, &str)> {
 }
 
 /// The local file name `export document` gives a document entry, and
-/// whether it kept the extension: `<32 hex>.<extension>` when what follows
-/// the digits is a dot and 1 to `DOCUMENT_EXTENSION_MAX` ASCII letters and
-/// digits that are not a kind a folder view acts on merely by showing it
-/// (`untrusted_file::acts_when_shown_in_folder`), else `<32 hex>` alone, so
-/// that the name holds nothing the file's owner could shape beyond that.
-/// `None` for an entry that is not a document's.
+/// whether it kept the extension. The stem is the entry's 32 hexadecimal
+/// digits, or `document-` and the first 32 of the SHA-256 of the whole entry
+/// when it has a friendly name, so that nothing of the owner's name is used.
+/// Two entries with the same digits and no extension kept share a name, and
+/// the second is then refused, never written over the first. The extension is kept when it is 1 to
+/// `DOCUMENT_EXTENSION_MAX` ASCII letters and digits and not a kind a folder
+/// view acts on merely by showing it
+/// (`untrusted_file::acts_when_shown_in_folder`); after the digits, it must
+/// be all that follows them. `None` for an entry that is not a document's.
 pub fn document_file_name(name: &str) -> Option<(String, bool)> {
-    let (stem, tail) = document_parts(name)?;
-    let kept = tail.strip_prefix('.').is_some_and(|extension| {
+    if !is_document_entry(name) {
+        return None;
+    }
+    let (stem, extension) = match hashed_parts(name) {
+        Some((stem, tail)) => (stem.to_owned(), tail.strip_prefix('.')),
+        None => {
+            // A name that starts with its one dot is all name.
+            let extension = file_name(name)
+                .rsplit_once('.')
+                .filter(|(base, _)| !base.trim_matches('.').is_empty())
+                .map(|(_, last)| last);
+            (hashed_stem("document", name), extension)
+        }
+    };
+    let kept = extension.filter(|extension| {
         (1..=DOCUMENT_EXTENSION_MAX).contains(&extension.len())
             && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
             && !acts_when_shown_in_folder(extension)
     });
     Some(match kept {
-        true => (format!("{stem}{tail}"), true),
-        false => (stem.to_owned(), false),
+        Some(extension) => (format!("{stem}.{extension}"), true),
+        None => (stem, false),
     })
 }
 
+/// `<prefix>-` and the first 32 hexadecimal digits of the SHA-256 of an
+/// entry, for the local name of a file whose entry has a friendly name.
+fn hashed_stem(prefix: &str, entry: &str) -> String {
+    let digest = crate::download::hex(&Sha256::digest(entry.as_bytes()));
+    format!("{prefix}-{}", &digest[..32])
+}
+
+/// The stem of the local names of an item's attachments: the item's 32
+/// hexadecimal digits, or `item-` and 32 of the entry's SHA-256, since a
+/// friendly name is made from the subject.
+pub fn item_file_stem(entry: &str) -> String {
+    let stem = entry
+        .strip_prefix("Exchange/Items/")
+        .and_then(|rest| rest.strip_suffix(".msg"))
+        .filter(|stem| stem.len() == 32 && stem.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    stem.map_or_else(|| hashed_stem("item", entry), str::to_owned)
+}
+
+/// What follows an entry's last `/`.
+fn file_name(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
 /// The extension a document entry gives, lower-cased: what follows the
-/// last dot after its digits, once trailing dots and white space are
-/// trimmed as Windows trims a file name, when there is one. For warnings
-/// only.
+/// last dot of its file name, after its digits when it has them, once
+/// trailing dots and white space are trimmed as Windows trims a file name,
+/// when there is one. For warnings only.
 pub fn document_extension(name: &str) -> Option<String> {
-    let (_, tail) = document_parts(name)?;
-    last_extension(tail)
+    match hashed_parts(name) {
+        Some((_, tail)) => last_extension(tail),
+        None if is_document_entry(name) => last_extension(file_name(name)),
+        None => None,
+    }
 }
 
 /// Whether `part` is the name the service gives the part of a PST export
@@ -89,10 +138,11 @@ pub fn is_pst_part_name(part: &str) -> bool {
 }
 
 /// A `Target path` split into the part name (its first component) and the
-/// entry, with `\` turned into `/`. `None` when either is empty, or the
-/// path has no `\`.
+/// entry, with `\` turned into `/`. The entry is kept as given: a friendly
+/// name can end in a space. `None` when either is empty, or the path has no
+/// `\`.
 pub fn normalise_target_path(path: &str) -> Option<(String, String)> {
-    let (part, entry) = path.trim().split_once('\\')?;
+    let (part, entry) = path.trim_start().split_once('\\')?;
     let entry = entry.replace('\\', "/");
     (!part.is_empty() && !entry.is_empty()).then(|| (part.to_owned(), entry))
 }
@@ -192,7 +242,7 @@ mod tests {
         );
         assert_eq!(
             normalise_target_path("  P.zip\\E  "),
-            Some(("P.zip".into(), "E".into()))
+            Some(("P.zip".into(), "E  ".into()))
         );
         assert_eq!(normalise_target_path("Exchange/Items/0a.msg"), None);
         assert_eq!(normalise_target_path("\\Exchange\\Items\\0a.msg"), None);
@@ -201,41 +251,66 @@ mod tests {
     }
 
     #[test]
-    fn document_entries_are_32_hex_digits_then_anything_without_a_slash() {
+    fn a_document_is_any_file_below_sharepoint() {
         let hex = "0123456789abcdefABCDEF0123456789";
-        let long = "x".repeat(DOCUMENT_EXTENSION_MAX + 1);
-        for tail in [
-            ".pdf",
-            ".onetoc2",
-            ".ZIP",
-            ".msg",
-            ".pst",
-            "",
-            ".",
-            ".tar.gz",
-            ".old.zip",
-            ".p f",
-            ".library-ms",
-            "~1",
-            long.as_str(),
+        for name in [
+            format!("SharePoint/Items/{hex}.pdf"),
+            format!("SharePoint/Items/{hex}"),
+            format!("SharePoint/Items/{hex}.old.zip"),
+            "SharePoint/Sites/Team/Plan 2026.xlsx".to_owned(),
+            "SharePoint/Items/Items.1.001.export.zip".to_owned(),
+            "SharePoint/a/mail.msg".to_owned(),
+            "SharePoint/a/old.pst".to_owned(),
+            "SharePoint/é".to_owned(),
         ] {
-            let name = format!("SharePoint/Items/{hex}{tail}");
             assert!(is_document_entry(&name), "{name}");
+            assert!(!is_item_entry(&name), "{name}");
+            assert_eq!(kind(&name), "document");
         }
         for refused in [
-            format!("SharePoint/Items/{hex}.pdf/"),
-            format!("SharePoint/Items/{hex}/x.pdf"),
-            format!("SharePoint/Items/{}.pdf", &hex[1..]),
-            format!("SharePoint/Items/{}g.pdf", &hex[1..]),
-            format!("SharePoint/Other/{hex}.pdf"),
-            format!("x/SharePoint/Items/{hex}.pdf"),
-            format!("Exchange/Items/{hex}.msg"),
-            "SharePoint/Items/".to_owned(),
-            "SharePoint/Items/Items.1.001.export.zip".to_owned(),
-            "SharePoint/Items/é123456789abcdef0123456789abcdef".to_owned(),
+            "SharePoint/",
+            "SharePoint/Items/",
+            "SharePoint",
+            "SharePointer/a.pdf",
+            "x/SharePoint/Items/a.pdf",
+            "Exchange/SharePoint/a.pdf",
         ] {
-            assert!(!is_document_entry(&refused), "{refused}");
+            assert!(!is_document_entry(refused), "{refused}");
+            assert_eq!(document_file_name(refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn a_friendly_document_gets_a_name_of_the_tool_s_own() {
+        let name = |entry: &str| document_file_name(entry).unwrap();
+        for dotted in [".CanaryProject", "..CanaryProject"] {
+            let (file, kept) = name(&format!("SharePoint/Team/{dotted}"));
+            assert!(!kept && !file.contains("Canary"), "{file}");
+        }
+        let (one, kept) = name("SharePoint/Team/Salaries 2026.old.XLSX");
+        assert!(kept);
+        assert!(one.starts_with("document-") && one.ends_with(".XLSX"));
+        assert_eq!(one.len(), "document-".len() + 32 + ".XLSX".len());
+        assert!(!one.contains("Salaries"));
+        // Another folder's file of the same name is another file.
+        assert_ne!(one, name("SharePoint/Other/Salaries 2026.old.XLSX").0);
+        for dropped in [
+            "a",
+            "a.",
+            "a.p f",
+            "a.library-ms",
+            "a.lnk",
+            "a.url",
+            "v1.2/a",
+        ] {
+            let (name, kept) = name(&format!("SharePoint/{dropped}"));
+            assert!(!kept && !name.contains('.'), "{dropped}: {name}");
+        }
+        assert_eq!(
+            document_extension("SharePoint/v1.2/setup.EXE. "),
+            Some("exe".to_owned())
+        );
+        assert_eq!(document_extension("SharePoint/v1.2/setup"), None);
     }
 
     #[test]
@@ -281,18 +356,37 @@ mod tests {
     }
 
     #[test]
-    fn item_entries_are_32_hex_digits_under_exchange_items() {
+    fn an_attachment_s_file_never_has_the_item_s_friendly_name() {
         let hex = "0123456789abcdefABCDEF0123456789";
-        assert!(is_item_entry(&format!("Exchange/Items/{hex}.msg")));
-        assert!(!is_item_entry(&format!("Exchange/Items/{hex}.MSG")));
-        assert!(!is_item_entry(&format!("Exchange/Items/{hex}0.msg")));
-        assert!(!is_item_entry(&format!("Exchange/Items/{}.msg", &hex[1..])));
-        assert!(!is_item_entry(&format!(
-            "Exchange/Items/{}g.msg",
-            &hex[1..]
-        )));
-        assert!(!is_item_entry(&format!("Exchange/Other/{hex}.msg")));
-        assert!(!is_item_entry(&format!("x/Exchange/Items/{hex}.msg")));
-        assert!(!is_item_entry("Exchange/Items/"));
+        assert_eq!(item_file_stem(&format!("Exchange/Items/{hex}.msg")), hex);
+        let friendly = item_file_stem("Exchange/sam/Inbox/Confidential.msg");
+        assert_eq!(friendly.len(), "item-".len() + 32);
+        assert!(friendly.starts_with("item-"));
+        assert_ne!(
+            friendly,
+            item_file_stem("Exchange/sam/Sent/Confidential.msg")
+        );
+    }
+
+    #[test]
+    fn an_item_is_a_msg_outside_sharepoint() {
+        let hex = "0123456789abcdefABCDEF0123456789";
+        for name in [
+            format!("Exchange/Items/{hex}.msg"),
+            format!("Exchange/Items/{hex}.MSG"),
+            "Exchange/sam/Inbox/Re- Rebates.msg".to_owned(),
+        ] {
+            assert!(is_item_entry(&name), "{name}");
+            assert_eq!(kind(&name), "message");
+        }
+        for name in [
+            "Exchange/Items/",
+            "Exchange/a.html",
+            "msg",
+            "é.ms",
+            "a.msg/",
+        ] {
+            assert!(!is_item_entry(name), "{name}");
+        }
     }
 }

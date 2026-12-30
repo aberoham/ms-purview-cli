@@ -573,11 +573,12 @@ what was sent under `sent`, and `operation get` on such an export shows
 `Target path` column, before they write anything. `export attachment`
 refuses the same parts, reading the `manifest.json` beside the zip as they
 do, and also refuses any `--entry` whose name ends in `.pst`, in any zip,
-before it reads an entry. `export document` refuses the same parts before
-it reads an entry. None of them names a file in the error. A user's own
-`.pst` document (`SharePoint/Items/<32 hex>.pst`) does not make a part one
-of a PST export, and neither a `.pst` nor a report file does under any
-entry `SharePoint/Items/<32 hex>…`, whatever follows the digits.
+before it reads an entry. `export document` refuses them only when they do
+not hold the document named, since a PST export keeps its documents in an
+items part. None of them names a file in the error. A user's own
+`.pst` document does not make a part one of a PST export: any file below
+`SharePoint/` is a document, and neither a `.pst` nor a report file there
+is taken for the export's own.
 
 `export document` and `export attachment` write every kind of file, with no
 refusal by kind (for `export attachment`, the maintainer's decision of 15
@@ -592,9 +593,12 @@ sets the `com.apple.quarantine` extended attribute to
 cannot be set, as on a volume without alternate data streams, is a
 warning on standard error and in the result's `originMark`; the file is
 kept. `export document` names the file `<32 hex>.<extension>` from the
-entry, or `<32 hex>` alone when the extension is not 1 to 16 ASCII letters
-and digits (`extensionKept: false`). `export attachment` names it
-`<entry stem>-attachment-<index>`, never from the attachment's name, with
+entry, or `document-<32 hex>`, from the SHA-256 of the entry, when the entry
+has a friendly name, which is a person's text and is never used. The
+extension is left out when it is not 1 to 16 ASCII letters and digits
+(`extensionKept: false`). `export attachment` names it
+`<entry stem>-attachment-<index>`, the stem being the entry's 32 digits or,
+for a friendly name, `item-` and 32 digits of its SHA-256, never from the attachment's name, with
 the extension of a kind recognised from the bytes (an image, a PDF or
 plain text, so that script source is written as `.txt`), else the last
 extension of the attachment's name under the same rule, with a warning

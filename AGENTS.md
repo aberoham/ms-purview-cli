@@ -705,15 +705,17 @@ run with `python3`.
   before any record is written; exit 4 when an entry or row is unjoined
   or a part is missing.
   `src/export/join.rs`'s `is_document_entry` is the one test of a
-  document entry (`SharePoint/Items/`, 32 hex digits, then anything with
-  no `/`); `export index`, `export
+  document entry (any file below `SharePoint/`), and `is_item_entry` of an
+  item (any other `.msg`), so entries with friendly names are read, and
+  `kind` gives each record's `kind`; `export index`, `export
   read`, `export document`, `refuse_report_files` (which does not judge a
   document's entry, so a user's `.zip` passes) and `refuse_pst_part`
   (whose `.msg` and `.pst` name tests skip documents) all use it.
   `document_file_name` keeps the narrow rule for `export document`'s file
-  name: `<hex>.<extension>` for a dot and 1 to 16 ASCII letters and digits
+  name: the entry's 32 hex digits, or `document-` and 32 of its SHA-256
+  for a friendly name, then a dot and 1 to 16 ASCII letters and digits
   that `untrusted_file::acts_when_shown_in_folder` does not name, else
-  `<hex>` alone; `document_extension` is the entry's last extension after
+  nothing; `document_extension` is the entry's last extension after
   `untrusted_file::last_extension` trims trailing dots and white space. A document's
   record, in `export index` and `export read`, adds `document`
   (`export::index::document_fields`, from `report::items::DocumentFields`

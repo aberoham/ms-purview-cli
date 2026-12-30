@@ -211,11 +211,15 @@ impl<R: Read> Table<R> {
 /// `record[index]` as text, trimmed, invalid UTF-8 replaced, or `None` when
 /// the column is missing or the field is empty.
 pub fn byte_field(record: &csv::ByteRecord, index: Option<usize>) -> Option<String> {
+    raw_field(record, index).map(|text| text.trim().to_owned())
+}
+
+/// As `byte_field`, but not trimmed, for a path whose end can be a space.
+pub fn raw_field(record: &csv::ByteRecord, index: Option<usize>) -> Option<String> {
     index
         .and_then(|index| record.get(index))
-        .map(String::from_utf8_lossy)
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty())
+        .map(|text| String::from_utf8_lossy(text).into_owned())
+        .filter(|text| !text.trim().is_empty())
 }
 
 /// `row[index]`, trimmed, or `None` when the column is missing or the field

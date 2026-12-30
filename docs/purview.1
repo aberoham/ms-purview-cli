@@ -2493,15 +2493,19 @@ Requires
 .El
 .It Cm export index Ar ITEMS_ZIP ...
 Local command.
-List every
-.Pa Exchange/Items/<32 hex>.msg
-entry, and every document entry
-.Pa SharePoint/Items/<32 hex>.<extension> ,
-whatever follows the digits (no extension, a dotted one, or any other
-text without a slash), in one or more item
+List every item, an entry ending in
+.Pa .msg ,
+and every document, any file below
+.Pa SharePoint/ ,
+whatever its name or kind, in one or more item
 export items zips from their central directories
 alone, without decompressing any entry, writing JSON Lines (JSONL) to standard
 output and a summary to standard error.
+Each record has
+.Li kind ,
+.Li message
+or
+.Li document .
 A document's record adds
 .Li document :
 .Li fileName , fileExtension , originalPath , documentLink , authors ,
@@ -3026,10 +3030,10 @@ Every kind of attachment is written, as the
 holds it, with no refusal by kind.
 Files are named
 .Pa <entry-stem>-attachment-<index>.<ext> ,
-where the stem is
-.Li item
-unless the entry's stem is ASCII letters and digits only, never from the
-attachment's own name.
+where the stem is the entry's 32 hexadecimal digits, or
+.Li item-
+and 32 digits of the entry's SHA-256 when it has a friendly name, never from
+the attachment's own name.
 The extension is that of an image
 .Pq PNG, JPEG, GIF, BMP, WebP, TIFF ,
 a Portable Document Format (PDF) file or UTF-8 plain text when the leading
@@ -3120,16 +3124,18 @@ into an existing directory that is not a symbolic link.
 An
 .Fl -entry
 that is not a document entry
-.Pq Pa SharePoint/Items/ , No 32 hexadecimal digits and what follows them
-is refused before the zip is opened, and a part of a PST export with
-.Li PstPart ,
-as by
-.Cm export index ,
-before any entry is read.
+.Pq any file below Pa SharePoint/
+is refused before the zip is opened, and a part of a PST export that does not
+hold it with
+.Li PstPart .
 The bytes are written as the export holds them, whatever their kind, to a
 file named
 .Pa <32 hex>.<extension>
-from the entry, never from the document's own name, created with mode 0600
+from the entry, or
+.Pa document-<32 hex>.<extension> ,
+from the SHA-256 of the entry, when the export has friendly names; never
+from the document's own name.
+It is created with mode 0600
 on Unix and with the permissions of
 .Fl -out
 on Windows, so choose a private directory there, and never replacing an
@@ -3137,16 +3143,12 @@ existing file.
 When the extension is not 1 to 16 ASCII letters and digits (none, a dotted
 one such as
 .Li .old.zip ,
-or a longer one), the file is named
-.Pa <32 hex>
-alone and the result says so.
+or a longer one), the file is named without one and the result says so.
 An entry whose last extension, in any case and after trailing dots and
 white space are removed, is one of the shortcuts, themes and search or
 library descriptions that a folder view acts on merely by showing them, as for
 .Cm export attachment ,
-is also written as
-.Pa <32 hex>
-alone, its bytes unchanged, with
+is also written without an extension, its bytes unchanged, with
 .Li activeKind
 true and a warning.
 The file is marked as downloaded from elsewhere, as a browser marks a

@@ -262,6 +262,8 @@ async fn what_is_not_understood_makes_the_run_exit_4() {
     let harness = Harness::new().await;
     let known = message(ALEX, "8:07 AM", "Known", "");
     let odd = "<div class=\"message\"><h1 class=\"message__header\">Odd</h1>Text</div>";
+    let shown = json!({"body": [{"type": "Image", "url": "https://contoso.example/x"},
+        {"type": "Input.Text", "label": "Decision"}]});
     let swift = "<swift b64=\"bm90IGpzb24=\"></swift>";
     for (page, kinds, errors, code) in [
         (
@@ -280,6 +282,12 @@ async fn what_is_not_understood_makes_the_run_exit_4() {
         ),
         (
             page(&(known.clone() + "<img src=x>")),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
+        (
+            page(&(known.clone() + &card(&shown))),
             "transcript",
             0,
             "ContentNotUnderstood",
@@ -316,6 +324,47 @@ async fn what_is_not_understood_makes_the_run_exit_4() {
             assert_eq!(run.outcome.exit_code, 4, "{page}");
         }
     }
+}
+
+/// Words beside a part that is recognised stay in the body, a card is given
+/// whole, and a filter never hides a message that could not be read.
+#[tokio::test]
+async fn nothing_beside_a_known_part_is_lost() {
+    let harness = Harness::new().await;
+    let shown = json!({"body": [{"type": "Image", "url": "https://contoso.example/x"},
+        {"type": "Input.Text", "label": "Decision", "id": "form1"}]});
+    let file = FILE.replace("</span></p>", "</span> Approved</p>");
+    let reactions = REACTIONS.replace("</div></span>", "And one more</div></span>");
+    let spaced = metadata(3).replace("\"RecipientsPreview\":", "\"RecipientsPreview\" : ");
+    let first = message(
+        "&#00000065;lex",
+        "8:07 AM",
+        &card(&shown),
+        &(file + &reactions + &spaced),
+    );
+    let odd = "<div class=\"message\"><h1 class=\"message__header\">Odd</h1></div>";
+    let zip = part(&harness, &[page(&(first + odd))]);
+    let report = report(&harness, 1);
+    let base = ["export", "read", &zip, "--report", &report];
+    let run = harness
+        .run(&[&base[..], &["--match", "nosuch"]].concat())
+        .await;
+    let record = &lines(&run)[0];
+    let body = record["body"].as_str().unwrap();
+    for text in ["Decision", "Approved", "And one more"] {
+        assert!(body.contains(text), "{body}");
+    }
+    assert!(!body.contains("form1"), "{body}");
+    assert_eq!(record["from"]["name"], "Alex");
+    assert_eq!(record["toCount"], 3);
+    assert_eq!(record["localMatch"], "unchecked");
+    let run = harness
+        .run(&[&base[..], &["--since", "2026-07-10"]].concat())
+        .await;
+    assert_eq!(run.outcome.exit_code, 4);
+    let records = lines(&run);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["error"], "transcriptUnreadable");
 }
 
 /// Reading takes time in step with the file, whatever it holds.

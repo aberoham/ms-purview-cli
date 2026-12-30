@@ -2693,7 +2693,8 @@ locationId are null, since which copy each is cannot be told.
 
 With --report, each item is joined to its row in the export's report, which \
 adds the row's date, workload, conversation name, ids and status, and the \
-filters of 'parse items' choose items by their rows. Without --report those \
+filters of 'parse items' choose items by their rows, and messages of a Teams \
+transcript by their own date and author. Without --report those \
 fields (date, workload, conversationName, immutableId, locationId and \
 exportStatus) are null in every record; sent and received are the message's \
 own times, read from the .msg. --entry and \

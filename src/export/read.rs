@@ -1222,11 +1222,13 @@ impl<'a> Walk<'a> {
             let filters = &request.filters;
             if let (Some(row), false) = (&source.row.shown, filters.is_empty()) {
                 let mut row = (**row).clone();
+                // Whose and when an unreadable one is, is not known.
                 if let Some(message) = &message {
                     row.item.date = message.sent();
+                    row.date_unreadable = message.sent().is_none();
                     row.item.sender = message.from_address().map(str::to_owned);
                 }
-                if !filters.may_match(&row) {
+                if message.is_some() && !filters.may_match(&row) {
                     self.walked.filtered += 1;
                     continue;
                 }
@@ -1236,8 +1238,8 @@ impl<'a> Walk<'a> {
             // The file has one row, however many messages.
             match std::mem::take(&mut joined) {
                 Some(true) => self.walked.joined += 1,
-                Some(false) => self.walked.unjoined += 1,
-                None => {}
+                Some(false) if !read.stray => self.walked.unjoined += 1,
+                _ => {}
             }
             let source = Source {
                 entry: source.entry.clone(),

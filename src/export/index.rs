@@ -294,6 +294,7 @@ pub fn run(
                 _ => None,
             };
             let not_understood = kind(name) == NOT_UNDERSTOOD && read.is_none();
+            let stray = read.as_ref().is_some_and(|read| read.stray);
             let partial = |join: &Join| join.is_failed_copilot(part, name);
             if row.is_none() && !request.include_copilot && join.as_ref().is_some_and(partial) {
                 continue;
@@ -306,7 +307,7 @@ pub fn run(
             match joined {
                 Value::Bool(true) => tally.joined += 1,
                 // What is not understood is a reason of its own.
-                Value::Bool(false) if !not_understood => tally.unjoined += 1,
+                Value::Bool(false) if !not_understood && !stray => tally.unjoined += 1,
                 _ => {}
             }
             if left_out {
@@ -320,7 +321,7 @@ pub fn run(
             if let Some(read) = read {
                 tally.transcripts += 1;
                 tally.messages += read.messages.len();
-                tally.stray += usize::from(read.stray);
+                tally.stray += usize::from(stray);
                 record["kind"] = json!(TRANSCRIPT);
                 record["messages"] = json!(read.messages.len());
             }

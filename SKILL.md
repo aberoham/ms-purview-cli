@@ -727,7 +727,8 @@ output that anyone else will see.
   with that one `--entry` reads only that item: `entry` alone does not name
   an item of a `.pst` file, so keep both from its record.
 - `purview export index <items.zip> --report <Reports-…zip>` lists the
-  items and their rows without reading any message; of an item in a `.pst`
+  items and their rows without reading any message but those of Teams
+  transcripts, which it counts; of an item in a `.pst`
   file it reads the Internet message ID, to find its row.
 
 **Find the hits with `--match`.** A search with Teams context returns far

@@ -125,7 +125,7 @@ pub fn parse(bytes: &[u8]) -> Option<Transcript> {
             read.stray |= message.as_ref().is_some_and(|(_, whole)| !whole);
             read.messages.push(message.map(|(message, _)| message));
         }
-        read.stray |= tag.name == "img";
+        read.stray |= ["img", "swift"].contains(&&*tag.name);
         if let Some(close) = inside {
             at = close;
             text = page.tags[close].end;
@@ -260,6 +260,13 @@ impl<'a> Page<'a> {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
+    /// Whether an element shows these texts and nothing more, so that no
+    /// word is lost with it.
+    fn shows_only(&self, (start, close): (usize, usize), texts: &[&str]) -> bool {
+        let bare = |text: &str| text.split_whitespace().collect::<String>();
+        bare(&self.text(start, close)) == texts.iter().map(|text| bare(text)).collect::<String>()
+    }
+
     /// The message in the container that starts and ends at these tags, and
     /// whether all its cards could be read.
     fn message(&self, container: usize, end: usize) -> Option<(Message, bool)> {
@@ -278,7 +285,9 @@ impl<'a> Page<'a> {
             if tag.starts && tag.name == "swift" {
                 let text = attribute(source, "b64").and_then(card);
                 whole_cards &= text.is_some();
-                cards.push((tag.start..tag.end, text.unwrap_or_default()));
+                let (text, pictures) = text.unwrap_or_default();
+                message.chat.pictures |= pictures;
+                cards.push((tag.start..tag.end, text));
             }
         }
         let mut at = container + 1;
@@ -296,7 +305,9 @@ impl<'a> Page<'a> {
                 let author = self.text_of(within, "message__author")?;
                 (message.chat.label, message.item.from) = author_of(&author);
                 message.chat.date_text = self.date_of(within, "message")?;
-                known.push(whole.clone());
+                if self.shows_only(within, &[&author, &message.chat.date_text]) {
+                    known.push(whole.clone());
+                }
             } else if self.has_class(at, "message__recepient") {
                 let to = close.map(|close| self.text(at, close)).unwrap_or_default();
                 let to = to.split(';').filter(|to| !to.trim().is_empty());
@@ -305,23 +316,23 @@ impl<'a> Page<'a> {
             } else if self.has_class(at, "message__content") {
                 spans.clear();
             } else if let [_, ..] = &self.find(within, "message__reactions")[..] {
-                let reactions = self.find(within, "reaction");
-                message
-                    .chat
-                    .reactions
-                    .extend(reactions.into_iter().map(|reaction| {
-                        Reaction {
-                            by: self
-                                .text_of(reaction, "reaction__author")
-                                .map(|by| mailbox_of(&by))
-                                .unwrap_or_default(),
-                            reaction: self
-                                .text_of(reaction, "reaction__content")
-                                .unwrap_or_default(),
-                            date_text: self.date_of(reaction, "reaction").unwrap_or_default(),
-                        }
-                    }));
-                known.push(whole.clone());
+                let mut shown = Vec::new();
+                for reaction in self.find(within, "reaction") {
+                    let text = |class| self.text_of(reaction, class).unwrap_or_default();
+                    let by = text("reaction__author");
+                    let what = text("reaction__content");
+                    let date = self.date_of(reaction, "reaction").unwrap_or_default();
+                    message.chat.reactions.push(Reaction {
+                        by: mailbox_of(&by),
+                        reaction: what.clone(),
+                        date_text: date.clone(),
+                    });
+                    shown.extend([by, what, date]);
+                }
+                let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+                if self.shows_only(within, &shown) {
+                    known.push(whole.clone());
+                }
             } else if let [link] = self.find(within, "file__link")[..] {
                 let name = spans.pop().map(|(range, name)| {
                     known.push(range);
@@ -331,8 +342,10 @@ impl<'a> Page<'a> {
                     known.push(range);
                 }
                 let url = self.text(link.0, link.1);
+                if self.shows_only(within, &[&url]) {
+                    known.push(whole.clone());
+                }
                 message.chat.files.push(FileLink { name, url });
-                known.push(whole.clone());
             }
             if is_span && known.last().is_none_or(|known| known.start != tag.start) {
                 spans.push((whole, self.text(at, within.1)));
@@ -379,35 +392,52 @@ impl<'a> Page<'a> {
 }
 
 /// The text of an app's card, as HTML: a card is JSON in the Base64 of an
-/// attribute (Observed). `None` when it cannot be read or shows no text.
-fn card(encoded: &str) -> Option<String> {
-    // What a card shows (Docs: the Adaptive Card and Office 365 connector
-    // card schemas); an address is kept as a link's target.
-    const SHOWN: [&str; 10] = [
-        "activitySubtitle",
-        "activityText",
-        "activityTitle",
-        "altText",
-        "name",
-        "subtitle",
-        "summary",
-        "text",
-        "title",
-        "value",
+/// attribute (Observed); and whether it has a picture. `None` when it cannot
+/// be read or shows nothing.
+fn card(encoded: &str) -> Option<(String, bool)> {
+    // What a card's fields say of how it looks or works; the text of every
+    // other is what it shows (Docs: the Adaptive Card and Office 365
+    // connector card schemas), or is not known, and is given.
+    const FORM: [&str; 24] = [
+        "$schema",
+        "actionStyle",
+        "associatedInputs",
+        "backgroundColor",
+        "color",
+        "contentType",
+        "fontType",
+        "height",
+        "horizontalAlignment",
+        "iconUrl",
+        "id",
+        "layout",
+        "method",
+        "minHeight",
+        "msteams",
+        "size",
+        "spacing",
+        "style",
+        "themeColor",
+        "type",
+        "verb",
+        "verticalContentAlignment",
+        "weight",
+        "width",
     ];
     let encoded: String = encoded.split_whitespace().collect();
     let bytes = STANDARD.decode(encoded).ok()?;
     let card: Value = serde_json::from_slice(&bytes).ok()?;
     let mut html = String::new();
-    let mut found = false;
+    let (mut found, mut pictures) = (false, false);
     let mut left = vec![(String::new(), &card)];
     while let Some((key, value)) = left.pop() {
         match value {
-            Value::String(text) if key == "url" => {
+            Value::String(kind) if key == "type" => pictures |= kind == "Image",
+            Value::String(text) if text.starts_with("https://") || text.starts_with("http://") => {
                 let url = escaped(text);
                 html.push_str(&format!("<a href=\"{url}\"></a>"));
             }
-            Value::String(text) if SHOWN.contains(&&*key) && !text.trim().is_empty() => {
+            Value::String(text) if !FORM.contains(&&*key) && !text.trim().is_empty() => {
                 found = true;
                 let text = escaped(text).replace('\n', "<br>");
                 html.push_str(&format!("<p>{text}</p>"));
@@ -421,7 +451,7 @@ fn card(encoded: &str) -> Option<String> {
             _ => {}
         }
     }
-    found.then_some(html)
+    (found || pictures).then_some((html, pictures))
 }
 
 fn escaped(text: &str) -> String {
@@ -532,9 +562,10 @@ fn date(text: &str) -> Option<DateTime<Utc>> {
 /// Purview writes with its quotes decoded (Observed), so that only this key
 /// is read of it; and how many it says there are.
 fn recipients_preview(script: &str) -> Vec<(Vec<Mailbox>, Option<u64>)> {
-    const KEY: &str = "\"RecipientsPreview\":";
+    const KEY: &str = "\"RecipientsPreview\"";
     let parse = |(at, _): (usize, &str)| {
-        let mut values = serde_json::Deserializer::from_str(&script[at + KEY.len()..]).into_iter();
+        let value = script[at + KEY.len()..].trim_start().strip_prefix(':')?;
+        let mut values = serde_json::Deserializer::from_str(value).into_iter();
         let text: String = values.next()?.ok()?;
         let preview: Value = serde_json::from_str(&text).ok()?;
         let text = |value: &Value| {

@@ -1716,7 +1716,7 @@ downloads them; a query that asks for them and leaves them out is said to match 
 #### `purview export index <items.zip>... [--report <Reports-…zip | Items_N_*.csv>]` (local; phase 4)
 
 Joins items zips to the report CSV through `Target path` (section 4.8), without parsing any
-message. One JSONL record per entry: entry name, part, compressed and uncompressed size,
+message but those of Teams transcripts (section 4.13). One JSONL record per entry: entry name, part, compressed and uncompressed size,
 `joined`, and the CSV fields of section 7.6.
 - Without `--report` it lists entries only. Records carry `joined: null`, and the command
   exits 0 when no entry is `notUnderstood`.
@@ -4258,7 +4258,8 @@ Every sink (stdout, stderr, trace, manifest) writes through the `Redactor` (sect
    counts the repeats, and the second writes each kept record with its `copies`.
 
 **Peak memory** is about `W × (max-entry-bytes + parsed item)` for the window, plus the CSV
-join map. The join map is roughly 1 KB per report row (Assumption), held for the whole run.
+join map. A transcript, at most 8 MiB of HTML, is split into its messages before they are
+admitted, so one file's messages are held beside the window. The join map is roughly 1 KB per report row (Assumption), held for the whole run.
 Every run also keeps two 32-byte digests for each distinct message it has seen, for the
 summary's count of repeats. Under `--thread-dedup` the first pass holds its own copy of the
 join map, so the peak is two of them, and one count for each message that has copies.

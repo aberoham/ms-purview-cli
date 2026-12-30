@@ -701,7 +701,7 @@ run with `python3`.
   (`normalise_target_path`, `is_item_entry`, `Join`), and
   `src/export/index.rs` is `export index`: local, each items zip opened
   under `ZipLimits::export` (`limits.export_zip_entries`) and listed from
-  its central directory, no entry decompressed, each part named by the
+  its central directory, no entry decompressed but HTML files, each part named by the
   server name `manifest.json` gives it, and the report (a zip, or one
   items CSV through `items::read_csv`) read whole through `items::read`
   before any record is written; a `.pst` file (`join::is_pst_file`, any

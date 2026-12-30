@@ -2815,6 +2815,8 @@ Repeatable.
 Keep items whose report sender matches
 .Ar ADDR ,
 ignoring case.
+For a message of a Teams transcript, this and the other filters on senders and
+dates use the message's own author and date.
 Requires
 .Fl -report .
 .It Fl -exclude-sender Ar ADDR
@@ -2873,8 +2875,8 @@ one, its conversation, date, and sender.
 The conversation is the report's
 .Li Conversation name ,
 else the normalised subject; the date is the report's, else the sent time.
-An item with an error, its own or that of a message attached to it, or one that
-did not join a row of the given
+A message of a Teams transcript, an item with an error, its own or that of a
+message attached to it, and one that did not join a row of the given
 .Fl -report ,
 is always kept.
 .Pp

@@ -275,28 +275,31 @@ fn a_broken_directory_link_is_an_error_and_not_a_message_with_parts_missing() {
     assert!(broken > 10, "{broken}");
 }
 
-/// Two streams that start at the same sector: one would hold the other's
-/// bytes. The library's own message names the streams, and is not repeated.
+/// Two streams that start at the same sector, large ones and small ones,
+/// which are kept apart: one would hold the other's bytes. The library's own
+/// message names the streams, and is not repeated.
 #[test]
 fn streams_that_share_sectors_refuse_the_item() {
-    let mut message = html_note();
-    for fill in [7, 8] {
-        message
-            .attachments
-            .push(attachment("plan.xlsx", &[fill; 9_000]));
+    for len in [9_000_u32, 1_003] {
+        let mut message = html_note();
+        for fill in [7, 8] {
+            message
+                .attachments
+                .push(attachment("plan.xlsx", &vec![fill; len as usize]));
+        }
+        let mut bytes = message.build();
+        assert!(parse_msg(&bytes).is_ok());
+        // The two attachments' data are the only streams of that length.
+        let data: Vec<usize> = directory_entries(&bytes)
+            .into_iter()
+            .filter(|entry| bytes[entry + 120..entry + 124] == len.to_le_bytes())
+            .collect();
+        assert_eq!(data.len(), 2);
+        bytes.copy_within(data[0] + 116..data[0] + 120, data[1] + 116);
+        let error = parse_msg(&bytes).unwrap_err();
+        assert_eq!(error.code(), "cfbInvalid");
+        assert_eq!(error.detail(), "not a compound file that can be read");
     }
-    let mut bytes = message.build();
-    assert!(parse_msg(&bytes).is_ok());
-    // The two attachments' data are the only streams of that length.
-    let data: Vec<usize> = directory_entries(&bytes)
-        .into_iter()
-        .filter(|entry| bytes[entry + 120..entry + 124] == 9_000_u32.to_le_bytes())
-        .collect();
-    assert_eq!(data.len(), 2);
-    bytes.copy_within(data[0] + 116..data[0] + 120, data[1] + 116);
-    let error = parse_msg(&bytes).unwrap_err();
-    assert_eq!(error.code(), "cfbInvalid");
-    assert_eq!(error.detail(), "not a compound file that can be read");
 }
 
 /// Writes `zip` under the harness root and returns its path.

@@ -152,9 +152,11 @@ impl<'a> Container<'a> {
 
 /// The checks made on the header (MS-CFB 2.2) before `cfb` reads the
 /// file: the signature, a sector size of 512 or 4,096 bytes, and counts of
-/// FAT, DIFAT and mini FAT sectors that fit in the file. This refuses a
-/// header that declares more sectors than the item holds before `cfb`
-/// allocates anything for them.
+/// FAT, DIFAT and mini FAT sectors that fit in the file. `cfb` 0.17 takes
+/// no memory by these counts, nor by that of the directory's sectors, which
+/// is not checked here: it builds its tables from sectors that are in the
+/// file, each read once, and only compares the counts (Derived from its
+/// source).
 fn check_header(bytes: &[u8]) -> Result<(), MsgError> {
     const SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
     let invalid = || MsgError::CfbInvalid(NOT_A_CONTAINER.into());

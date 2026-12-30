@@ -871,6 +871,8 @@ fn set_next_sector(bytes: &mut [u8], marker: &str, next: u32) {
     );
     let fat = u32::from_le_bytes(bytes[0x4C..0x50].try_into().unwrap()) as usize;
     let entry = size * (fat + 1) + 4 * sector;
+    let now = u32::from_le_bytes(bytes[entry..entry + 4].try_into().unwrap());
+    assert!(now < 0xFFFF_FFFA, "the stream goes on after this sector");
     bytes[entry..entry + 4].copy_from_slice(&next.to_le_bytes());
 }
 
@@ -895,13 +897,18 @@ async fn a_damaged_sector_table_refuses_the_item_for_every_body() {
     for body in ["text", "html", "none"] {
         let run = harness.run(&["export", "read", &zip, "--body", body]).await;
         assert_eq!(run.outcome.exit_code, 4, "{body}: {}", run.stdout());
-        assert_eq!(lines(&run)[0]["error"], "cfbInvalid", "{body}");
+        let record = &lines(&run)[0];
+        assert_eq!(record["error"], "cfbInvalid", "{body}");
+        assert_eq!(
+            record["errorDetail"], "not a compound file that can be read",
+            "{body}"
+        );
     }
 }
 
 /// A text body that cannot be read changes nothing under `--body html`
-/// when the HTML serves: the text stream is read only when needed, as
-/// without matching.
+/// when the HTML serves, nor under `--body none`: the text stream is read
+/// only when needed. Matching needs it, so then the item fails.
 #[tokio::test]
 async fn an_unreadable_text_body_is_not_read_when_the_html_serves() {
     let harness = Harness::new().await;
@@ -916,14 +923,47 @@ async fn an_unreadable_text_body_is_not_read_when_the_html_serves() {
             .run(&[&["export", "read", &zip][..], &args].concat())
             .await;
         assert_eq!(run.outcome.exit_code, 0, "{args:?}: {}", run.stdout());
-        // Matching reads the text too, so then it fails the item.
         let run = harness
             .run(&[&["export", "read", &zip, "--match", "invoice"][..], &args].concat())
             .await;
         assert_eq!(run.outcome.exit_code, 4, "{args:?}: {}", run.stdout());
         let record = &lines(&run)[0];
         assert_eq!(record["error"], "cfbInvalid", "{args:?}: {record}");
+        assert_eq!(
+            record["errorDetail"], "a property stream of the item could not be read in full",
+            "{args:?}"
+        );
         assert_eq!(record["localMatch"], "unchecked", "{args:?}: {record}");
+    }
+}
+
+/// Damage in an attached message: a stream that ends early costs only that
+/// message, and a sector table that is broken costs the item, since both are
+/// in one container.
+#[tokio::test]
+async fn damage_in_an_attached_message_costs_the_item_only_when_found_on_opening() {
+    let harness = Harness::new().await;
+    let mut message = note("Outer", "the invoice");
+    message.embedded.push((
+        support::msggen::embedded_message("Forwarded"),
+        note("Inner", &"z".repeat(20_000)),
+    ));
+    for (next, item_error) in [
+        (0xFFFF_FFFE, Value::Null),
+        (0x00FF_FFF0, json!("cfbInvalid")),
+    ] {
+        let mut bytes = message.build();
+        set_next_sector(&mut bytes, &"z\0".repeat(256), next);
+        let zip = items(&harness, &[(1, bytes)]);
+        let run = harness.run(&["export", "read", &zip]).await;
+        assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+        let record = &lines(&run)[0];
+        assert_eq!(record["error"], item_error, "{record}");
+        if item_error.is_null() {
+            assert_eq!(record["body"], "the invoice", "{record}");
+            let attached = &record["attachments"][0]["message"];
+            assert_eq!(attached["error"], "cfbInvalid", "{record}");
+        }
     }
 }
 

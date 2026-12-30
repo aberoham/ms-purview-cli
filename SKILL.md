@@ -543,6 +543,20 @@ An export that did not succeed also downloads its report part only. The
 message gives the `download` command for the rest, to run only when the
 requester agrees. `operation get` on such an export shows `Options echo`.
 
+## Further options for an export
+
+`export create` also takes `--html-transcripts` (Teams conversations as HTML
+files, which `export read` reads), `--cloud-attachments` (the files that
+messages link to), `--folder-paths`, `--condense-paths`, `--friendly-names`
+and `--split-by-location`, in any combination. What Purview makes of them has
+not been checked with an export made by this tool, so an export with any of
+them downloads its report part only and exits 4 with `ItemsNotDownloaded`
+when it lists other parts (not under `--no-download` or `--no-wait`);
+`--max-items` and `--max-size` are refused with them. Show the requester the
+report's counts, then run the `purview download` command the message names
+when they agree. The estimate does not count linked files, so with
+`--cloud-attachments` tell the requester the export can be much larger.
+
 ## Check `collection` before you trust a count
 
 An estimate, item report or export can succeed while some mailboxes were

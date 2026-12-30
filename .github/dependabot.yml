@@ -1,6 +1,6 @@
 # Version updates. Security updates are a repository setting and need no
-# entry here. Each pull request runs the usual checks; none is merged
-# without the reviews AGENTS.md asks for.
+# entry here. Each pull request runs the usual checks, and gets the
+# reviews AGENTS.md asks for after it opens and before it is merged.
 version: 2
 updates:
   # The actions the workflows pin by commit: Dependabot moves the commit

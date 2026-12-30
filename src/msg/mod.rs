@@ -561,6 +561,11 @@ pub fn attachment(
     };
     let info =
         attachment_info(&mut container, storage, string_codepage).map_err(AttachmentError::Msg)?;
+    if container.unreadable() {
+        return Err(AttachmentError::Msg(MsgError::CfbInvalid(
+            "the attachment's properties could not be read in full".into(),
+        )));
+    }
     if info.embedded {
         return Err(AttachmentError::Embedded);
     }

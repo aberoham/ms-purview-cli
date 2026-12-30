@@ -2185,7 +2185,7 @@ fn error_of(record: &Value) -> Option<Cow<'_, str>> {
             Cow::Borrowed(code) if attachment["embedded"] == true => {
                 format!("{code} in an attached message").into()
             }
-            Cow::Borrowed(code) => format!("{code} in an attached file").into(),
+            Cow::Borrowed(code) => format!("{code} in an attachment").into(),
             nested => nested,
         })
     })

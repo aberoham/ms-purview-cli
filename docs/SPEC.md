@@ -8017,7 +8017,7 @@ section 4.13 take the place of any line below that differs.
   well-formed generated files in `outlook-pst`'s comparison subset read the same through
   it.
 
-**PR 9.4: `export index` on PST parts.**
+**PR 9.4: `export index` on PST parts (built).**
 - Scope: the stored-entry window and the temporary file, with its per-platform handling
   (question 2 of section 4.12), the walk that lists items without bodies, `item`,
   `folder`, `itemClass`,
@@ -8051,7 +8051,7 @@ section 4.13 take the place of any line below that differs.
   `--force-buffer` is refused with only the error document on stdout and nothing on
   stderr, from an input that also raises a warning.
 
-**PR 9.5: `export read` on PST parts.**
+**PR 9.5: `export read` on PST parts (built).**
 - Scope: PST items through the window, workers and reorder buffer of section 4.11, the
   record additions of section 4.12 (`keyCopies` among them, beside `copies`), `--item`,
   `catch_unwind` on the reader thread,

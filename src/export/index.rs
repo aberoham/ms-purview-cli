@@ -247,8 +247,8 @@ pub fn run(
                             }
                             match &joined {
                                 Some(Joined::NoRow) => tally.unjoined += 1,
-                                Some(Joined::Ambiguous) => tally.ambiguous += 1,
-                                Some(Joined::NoKey) => tally.no_key += 1,
+                                Some(Joined::Ambiguous(_)) => tally.ambiguous += 1,
+                                Some(Joined::NoKey(_)) => tally.no_key += 1,
                                 _ => {}
                             }
                             tally.listed += 1;

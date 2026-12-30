@@ -110,9 +110,10 @@ pub enum Joined<'a> {
         copies: usize,
     },
     NoRow,
-    /// Its ID's rows differ, so none can be given to it.
-    Ambiguous,
-    NoKey,
+    /// Its ID's rows, which differ, so none can be given to it.
+    Ambiguous(&'a [ItemRow]),
+    /// It has no ID; the file's rows with none, any of which may be its own.
+    NoKey(&'a [ItemRow]),
     /// Its ID could not be read, so `copies` may leave it out.
     Unreadable,
     TooLarge,
@@ -191,7 +192,7 @@ impl Scan {
     pub fn joined(&self, at: usize) -> Option<Joined<'_>> {
         let key = match self.keys.get(at)? {
             ItemKey::Read(key) => key,
-            ItemKey::Missing => return Some(Joined::NoKey),
+            ItemKey::Missing => return Some(Joined::NoKey(&self.keyless)),
             ItemKey::Unreadable => return Some(Joined::Unreadable),
             ItemKey::TooLarge => return Some(Joined::TooLarge),
         };
@@ -199,7 +200,7 @@ impl Scan {
             return Some(Joined::NoRow);
         };
         let Some(mut shown) = agreed.shown.clone() else {
-            return Some(Joined::Ambiguous);
+            return Some(Joined::Ambiguous(&agreed.rows));
         };
         let copies = self.copies.get(key).copied().unwrap_or(1);
         if copies > 1 {

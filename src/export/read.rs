@@ -1027,8 +1027,15 @@ impl<'a> Walk<'a> {
     /// `nid` of the `.pst` file `entry`. One left out is counted. An item
     /// with no row passes every filter, so that it is reported as unjoined
     /// rather than left out unseen; one with several passes when one of them
-    /// does.
-    fn wants(&mut self, entry: &str, nid: Option<u32>, rows: &[ItemRow]) -> bool {
+    /// does. Any of the rows in `maybe` may be its own, so an Immutable ID in
+    /// them asks for it.
+    fn wants(
+        &mut self,
+        entry: &str,
+        nid: Option<u32>,
+        rows: &[ItemRow],
+        maybe: &[ItemRow],
+    ) -> bool {
         let request = self.request;
         if request.selects() {
             let named = request.entries.get(entry);
@@ -1043,6 +1050,7 @@ impl<'a> Walk<'a> {
             };
             let ids = rows
                 .iter()
+                .chain(maybe)
                 .filter_map(|row| row.item.immutable_id.as_deref());
             let mut ids = ids
                 .filter_map(|id| request.immutable_ids.get(id))
@@ -1090,7 +1098,7 @@ impl<'a> Walk<'a> {
         {
             return Ok(());
         }
-        if !self.wants(&name, None, row.all()) {
+        if !self.wants(&name, None, row.all(), &[]) {
             return Ok(());
         }
         if !listed {
@@ -1147,14 +1155,21 @@ impl<'a> Walk<'a> {
         }
         let rows = join.as_mut().map(|join| join.take_pst(part, name));
         let max = request.max_entry_bytes;
+        // An item that is too large to read still has its row.
+        let scan_max = max.max(DEFAULT_MAX_ENTRY_BYTES);
         let mut faults = std::mem::take(&mut self.walked.faults);
-        let (walked, left) = with_pst(zip, at, rows, max, &mut faults, |pst, scan| {
+        let (walked, left) = with_pst(zip, at, rows, scan_max, &mut faults, |pst, scan| {
             for (place, item) in scan.items.iter().enumerate() {
                 self.going()?;
                 let joined = scan.joined(place);
-                let no_key = matches!(joined, Some(Joined::NoKey));
+                let no_key = matches!(joined, Some(Joined::NoKey(_)));
                 let key_unread = matches!(joined, Some(Joined::Unreadable | Joined::TooLarge));
-                let ambiguous = matches!(joined, Some(Joined::Ambiguous));
+                let ambiguous = matches!(joined, Some(Joined::Ambiguous(_)));
+                // An item asked for by one of these may be this one.
+                let maybe = match joined {
+                    Some(Joined::Ambiguous(rows) | Joined::NoKey(rows)) => rows,
+                    _ => &[],
+                };
                 let (row, copies) = match joined {
                     None => (Row::default(), None),
                     Some(Joined::Rows {
@@ -1164,7 +1179,7 @@ impl<'a> Walk<'a> {
                     }) => (Row::shared(rows.clone(), shown), Some(copies)),
                     Some(_) => (Row::taken(Some(None)), None),
                 };
-                if !self.wants(name, Some(item.nid), row.all()) {
+                if !self.wants(name, Some(item.nid), row.all(), maybe) {
                     self.walked.keys_skipped += usize::from(key_unread);
                     continue;
                 }

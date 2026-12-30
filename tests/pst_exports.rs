@@ -668,6 +668,44 @@ async fn read_selects_items_by_entry_item_and_immutable_id() {
     }
 }
 
+/// An Immutable ID finds every item that its row may be for, and a limit on
+/// what is read of an item leaves it its row.
+#[tokio::test]
+async fn an_item_asked_for_is_found_when_its_row_cannot_be_told_or_it_is_too_large() {
+    let harness = Harness::new().await;
+    let large = mail(3, 3).with(0x1000, P::Unicode("Text ".repeat(20_000)));
+    let inbox = Folder::new("Inbox")
+        .message(mail(1, 1))
+        .message(keyless(2))
+        .message(large)
+        .message(mail(4, 4));
+    let zip = part(&harness, &[(&file(1), Pst::new(&[inbox]).build())]);
+    let rows = [
+        orders(1, 1, 1),
+        orders(1, 1, 2).replace("Orders", "Other"),
+        orders(1, 9, 5).replace(&id(9), ""),
+        orders(1, 3, 3),
+        orders(1, 4, 4),
+    ];
+    let report = report(&harness, &rows);
+    for (asked, subject, reason) in [
+        ("IMM1", "Orders 1", "JoinAmbiguous: 1"),
+        ("IMM5", "Draft 2", "JoinKeyMissing: 1"),
+    ] {
+        let flags = ["--report", &report, "--immutable-id", asked];
+        let run = read(&harness, &[&zip], &flags).await;
+        assert_eq!(all(&lines(&run), "subject"), [subject]);
+        assert_eq!(codes(&run), [reason, "RowsUnjoined: 1"]);
+    }
+    let flags = ["--report", &report, "--immutable-id", "IMM3"];
+    let flags = [&flags[..], &["--max-entry-bytes", "16KiB"]].concat();
+    let run = read(&harness, &[&zip], &flags).await;
+    let records = lines(&run);
+    assert_eq!(all(&records, "error"), ["entryTooLarge"]);
+    assert_eq!(all(&records, "immutableId"), ["IMM3"]);
+    assert_eq!(codes(&run), ["ItemsFailed: 1"]);
+}
+
 #[tokio::test]
 async fn read_counts_pst_items_whose_row_cannot_be_told() {
     let harness = Harness::new().await;

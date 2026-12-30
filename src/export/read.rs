@@ -216,6 +216,8 @@ struct Tally {
     documents: usize,
     not_understood: usize,
     not_exported: usize,
+    /// Those of them that Purview leaves inside their email.
+    in_email: usize,
     /// The items with an error, for the summary.
     unread: UnreadList,
     walked: Walked,
@@ -2233,6 +2235,9 @@ fn write_listed(
         NOT_UNDERSTOOD => &mut tally.not_understood,
         _ => &mut tally.documents,
     } += 1;
+    let in_email =
+        kind == NOT_EXPORTED && super::index::is_in_email(record["exportError"].as_str());
+    tally.in_email += usize::from(in_email);
     // A row whose item was not exported is in no part.
     let part = match kind {
         NOT_EXPORTED => 0,
@@ -2962,7 +2967,12 @@ fn category_lines(log: &mut dyn Write, tally: &Tally) {
 /// The exit-4 reasons, with counts only.
 fn reasons(tally: &Tally) -> Vec<Value> {
     let walked = &tally.walked;
-    let mut reasons = unread_reasons(tally.not_understood, walked.stray, tally.not_exported);
+    let mut reasons = unread_reasons(
+        tally.not_understood,
+        walked.stray,
+        tally.not_exported,
+        tally.in_email,
+    );
     let mut add = |code: &str, count: usize, one: &str, many: &str| {
         if count > 0 {
             let text = if count == 1 { one } else { many };

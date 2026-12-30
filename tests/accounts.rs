@@ -56,6 +56,11 @@ fn note(n: u32) -> Vec<u8> {
 /// for one that its part lacks, for two of a part not given, a repeat and
 /// one with no path.
 fn export(harness: &Harness) -> (String, String) {
+    export_with(harness, "Canary reason")
+}
+
+/// `export`, with the reason that one item was not exported.
+fn export_with(harness: &Harness, reason: &str) -> (String, String) {
     let zip = write(
         harness,
         PART,
@@ -77,7 +82,7 @@ fn export(harness: &Harness) -> (String, String) {
             "Successful,",
         ),
         row(3, "IPM.File", PART, HTML, "Successful,"),
-        row(4, "IPM.Note", PART, "", "Skipped,Canary reason"),
+        row(4, "IPM.Note", PART, "", &format!("Skipped,{reason}")),
         row(5, "IPM.File", PART, &mail(5), "Retrieval error,Timed out"),
         row(6, "IPM.Note", PART, &mail(6), "Successful,"),
         row(7, "IPM.Note", OTHER_PART, &mail(7), "Successful,"),
@@ -177,6 +182,23 @@ async fn every_entry_and_row_is_listed_or_a_reason() {
         json!({"name": null, "address": "alex@contoso.example"})
     );
     assert_eq!(skipped["error"], Value::Null);
+}
+
+/// A review set's PST export has such a row for each attachment of an email.
+#[tokio::test]
+async fn attachments_left_inside_their_email_are_counted_as_such() {
+    let harness = Harness::new().await;
+    let (zip, report) = export_with(&harness, "Skipped email native attachment");
+    for command in ["index", "read"] {
+        let run = harness
+            .run(&["export", command, &zip, "--report", &report])
+            .await;
+        assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+        let told = "2 items were not exported by Purview, as its report says: their kind is \
+                    notExported, and exportError gives the reason. 1 of them is an attachment of \
+                    an email, which Purview leaves inside the email";
+        assert!(run.stderr().contains(told), "{command}: {}", run.stderr());
+    }
 }
 
 #[tokio::test]

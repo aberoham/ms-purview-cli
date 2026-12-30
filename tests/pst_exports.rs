@@ -781,6 +781,15 @@ async fn read_counts_a_missing_copy_that_two_rows_name_between_them() {
     let zip = part(&harness, &[(&file(1), other.build())]);
     let run = read(&harness, &[&zip], &flags).await;
     assert_eq!(codes(&run), ["SelectionUnmatched: 1", "RowsUnjoined: 2"]);
+    // Nor can the file be read.
+    let zip = part(&harness, &[(&file(1), b"!BDN".to_vec())]);
+    let run = read(&harness, &[&zip], &flags).await;
+    let expected = [
+        "SelectionUnmatched: 1",
+        "PstUnreadable: 1",
+        "RowsUnjoined: 2",
+    ];
+    assert_eq!(codes(&run), expected);
 }
 
 /// What an `--entry` names is a file that a part holds: not a folder with

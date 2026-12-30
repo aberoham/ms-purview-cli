@@ -4844,7 +4844,8 @@ development-only cross-checks (question 7).
   the recipient table, the attachment table and attachment objects. A message with no
   sub-node tree has no recipients and no attachments.
 - **Budgets, charged before allocation.** Each item has a byte budget: `--max-entry-bytes`
-  in `export read` and `export attachment`, and in `export index`, which has no such flag
+  in `export read` and `export attachment` (`export read` finds an item's row, before it
+  reads the item, under the default budget when that is larger), and in `export index`, which has no such flag
   and reads only `limits`, the same built-in default of 64 MiB (it gets no such flag:
   section 12.5, question 14): every byte read for the item (heap, sub-node, table and
   property data, recipients and attachment rows) counts against it, charged from the

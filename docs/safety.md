@@ -576,7 +576,8 @@ cannot be read is counted under a reason that makes the run exit 4
 or `--immutable-id`, `export read` gives a warning instead for the message ID
 of an item not asked for. `export index` reads each item's Internet message
 ID when there is a `--report`, and no other part of a message. `export read`
-reads at most `--max-entry-bytes` of one item, and one that cannot be read has
+reads at most `--max-entry-bytes` of one item (to find its Internet message ID,
+at most 64 MiB when that is more), and one that cannot be read has
 a record with the error `pstItemUnreadable`. A `.pst` file's name can hold a
 mailbox's address, so the summary on stderr names an item with an error by the
 file's place in its part. A run that holds more than 2,000,000 items stops

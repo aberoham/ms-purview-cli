@@ -54,14 +54,21 @@ impl PstRows {
         keyed.flatten().chain(&self.keyless)
     }
 
-    /// Every row, each alone.
+    /// Every row, those of one message together.
     pub fn all(mut self) -> Vec<RowsLeft> {
-        let mut rows: Vec<ItemRow> = Vec::new();
+        let mut left = Vec::new();
         for key in &self.order {
-            rows.extend(self.keyed.remove(key).unwrap_or_default());
+            let rows = self.keyed.remove(key).unwrap_or_default();
+            match ItemRow::merged(&rows) {
+                Some(_) => left.push(RowsLeft {
+                    count: rows.len(),
+                    rows: rows.into(),
+                }),
+                None => left.extend(rows.into_iter().map(RowsLeft::one)),
+            }
         }
-        rows.extend(self.keyless);
-        rows.into_iter().map(RowsLeft::one).collect()
+        left.extend(self.keyless.into_iter().map(RowsLeft::one));
+        left
     }
 }
 
@@ -112,8 +119,8 @@ pub enum Joined<'a> {
     NoRow,
     /// Its ID's rows, which differ, so none can be given to it.
     Ambiguous(&'a [ItemRow]),
-    /// It has no ID; the file's rows with none, any of which may be its own.
-    NoKey(&'a [ItemRow]),
+    /// It has no ID; any of the scan's `keyless` rows may be its own.
+    NoKey,
     /// Its ID could not be read, so `copies` may leave it out.
     Unreadable,
     TooLarge,
@@ -127,7 +134,8 @@ pub struct Scan {
     copies: HashMap<Key, usize>,
     keyed: HashMap<Key, Agreed>,
     order: Vec<Key>,
-    keyless: Vec<ItemRow>,
+    /// The file's rows with no ID.
+    pub keyless: Vec<ItemRow>,
 }
 
 impl Scan {
@@ -192,7 +200,7 @@ impl Scan {
     pub fn joined(&self, at: usize) -> Option<Joined<'_>> {
         let key = match self.keys.get(at)? {
             ItemKey::Read(key) => key,
-            ItemKey::Missing => return Some(Joined::NoKey(&self.keyless)),
+            ItemKey::Missing => return Some(Joined::NoKey),
             ItemKey::Unreadable => return Some(Joined::Unreadable),
             ItemKey::TooLarge => return Some(Joined::TooLarge),
         };

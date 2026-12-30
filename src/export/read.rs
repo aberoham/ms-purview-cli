@@ -1159,15 +1159,24 @@ impl<'a> Walk<'a> {
         let scan_max = max.max(DEFAULT_MAX_ENTRY_BYTES);
         let mut faults = std::mem::take(&mut self.walked.faults);
         let (walked, left) = with_pst(zip, at, rows, scan_max, &mut faults, |pst, scan| {
+            // The rows that a message with no ID may have, one for each ID
+            // asked for, found once for the file.
+            let mut found = BTreeSet::new();
+            let mut keyless = scan.keyless.clone();
+            keyless.retain(|row| {
+                let id = row.item.immutable_id.as_ref();
+                id.is_some_and(|id| request.immutable_ids.contains(id) && found.insert(id.clone()))
+            });
             for (place, item) in scan.items.iter().enumerate() {
                 self.going()?;
                 let joined = scan.joined(place);
-                let no_key = matches!(joined, Some(Joined::NoKey(_)));
+                let no_key = matches!(joined, Some(Joined::NoKey));
                 let key_unread = matches!(joined, Some(Joined::Unreadable | Joined::TooLarge));
                 let ambiguous = matches!(joined, Some(Joined::Ambiguous(_)));
                 // An item asked for by one of these may be this one.
                 let maybe = match joined {
-                    Some(Joined::Ambiguous(rows) | Joined::NoKey(rows)) => rows,
+                    Some(Joined::Ambiguous(rows)) => rows,
+                    Some(Joined::NoKey) => &keyless[..],
                     _ => &[],
                 };
                 let (row, copies) = match joined {

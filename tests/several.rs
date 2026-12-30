@@ -347,3 +347,43 @@ async fn a_second_pass_that_differs_stops_the_run() {
         assert_eq!(lines(&run).len(), item);
     }
 }
+
+/// A copy whose own row gives it an attachment that it does not list is
+/// counted, and the one record written says so.
+#[tokio::test]
+async fn a_dropped_copy_keeps_its_missing_attachment() {
+    let harness = Harness::new().await;
+    let bare = Message::note("Orders")
+        .with(0x1000, P::Unicode("The order".into()))
+        .with(0x1035, P::Unicode("<m1@contoso.example>".into()));
+    let one = write(
+        &harness,
+        ONE,
+        items_zip(&[("Exchange/Items/1.msg", bare.build())]),
+    );
+    let two = write(
+        &harness,
+        TWO,
+        items_zip(&[("Exchange/Items/1.msg", bare.build())]),
+    );
+    let report = |name: &str, has: &str| {
+        let csv = format!(
+            "\u{feff}Internet message ID,Has attachment,Target path,Status\n\
+             ,{has},{name}\\Exchange\\Items\\1.msg,Successful\n"
+        );
+        let zip = items_zip(&[("Items_0_2026-07-01.csv", csv.into_bytes())]);
+        write(&harness, &format!("Reports-{name}"), zip)
+    };
+    let (first, second) = (report(ONE, "False"), report(TWO, "True"));
+    let run = harness
+        .run(&[
+            "export", "read", &one, &two, "--report", &first, "--report", &second, "--dedup",
+        ])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    assert!(run.stderr().contains("AttachmentsMissing: 1 message"));
+    let records = lines(&run);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["attachmentsMissing"], true);
+    assert_eq!(records[0]["heldIn"].as_array().unwrap().len(), 2);
+}

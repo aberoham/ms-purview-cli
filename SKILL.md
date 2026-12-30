@@ -829,6 +829,9 @@ stderr ends with one line per reason, `incomplete: <code>: <message>`:
 - `ItemsNotExported`: items that Purview's report says it did not export;
   their records have `kind: "notExported"`, no `entry`, and the reason in
   `exportError`;
+- `AttachmentsMissing`: the report says a message has an attachment, and the
+  message lists none. Why is not known, so look at each in the Purview portal:
+  their records have `attachmentsMissing` true;
 - `RowsUnjoined` and `PartMissing`: report rows whose item is not in its
   part, or is in a part you did not give: give every part;
 - `SelectionUnmatched`: an `--entry`, `--item` or `--immutable-id` matched no
@@ -1055,21 +1058,15 @@ an item out for one of these reasons.
    exports each one is. Copies that differ, or that could not be compared, are
    written separately.
 8. **List what was not read**, whatever `matchCategory` says: a message whose
-   body matched can still hold a file that nothing read. The first command
-   prints one line for each record to look at, `line` being its place in
-   `items.jsonl`. The second prints the messages that have an attachment
-   according to the report, or whose rows disagree about it, and list none:
+   body matched can still hold a file that nothing read. This prints one line
+   for each record to look at, `line` being its place in `items.jsonl`:
 
    ```sh
-   jq -c 'def n(f): [.. | objects | select(f)] | length; {line: input_line_number, kind, part, entry, item, position, immutableId, errors: [.. | .error? | strings], cut: n(.bodyTruncated == true), files: n(.embedded == false), links: ((.fileLinks // []) | length), picture: .hasPicture, rtf: n((.bodySource // "") | test("\\brtf\\b")), partly: .fileNotUnderstood} | select((.kind != "message" and .kind != "transcript") or (.errors | length) > 0 or .cut + .files + .links + .rtf > 0 or .picture or .partly)' items.jsonl > unread.jsonl
-   jq -nc --slurpfile index index.jsonl 'def key: [.part, .entry, .item | tostring | gsub("\\[/?UNTRUSTED:[0-9a-f]+\\]"; "")]; (reduce ($index[] | select(.hasAttachment == true or (.hasAttachment == null and .joined == true))) as $r ({}; .[$r | key | tojson] = true)) as $has | inputs | select(.kind == "message" and .error == null and ((.attachments // []) | length) == 0) | select(any((., (.heldIn // [])[]); $has[key | tojson])) | {line: input_line_number, part, entry, item}' items.jsonl > unlisted.jsonl
+   jq -c 'def n(f): [.. | objects | select(f)] | length; {line: input_line_number, kind, part, entry, item, position, immutableId, errors: [.. | .error? | strings], cut: n(.bodyTruncated == true), files: n(.embedded == false), links: ((.fileLinks // []) | length), picture: .hasPicture, rtf: n((.bodySource // "") | test("\\brtf\\b")), partly: .fileNotUnderstood, missing: .attachmentsMissing} | select((.kind != "message" and .kind != "transcript") or (.errors | length) > 0 or .cut + .files + .links + .rtf > 0 or .picture or .partly or .missing)' items.jsonl > unread.jsonl
    ```
 
-   `--wrap-untrusted` marks text differently in each run, so the second
-   command leaves the marks out when it compares.
-
-   These lists hold no body, but an entry's name can hold a subject or a file
-   name, so keep them with the records and give the requester counts and lines.
+   The list holds no body, but an entry's name can hold a subject or a file
+   name, so keep it with the records and give the requester counts and lines.
 
    - `errors`: open the item another way, or list it as not read.
    - `cut`: a body longer than `--max-body-chars`. Read that item again with
@@ -1082,8 +1079,8 @@ an item out for one of these reasons.
      their own. Do not open the links.
    - `rtf`: a body read from Rich Text Format, whose pictures and embedded
      objects are not read. Look at that message in a mail program.
-   - in `unlisted.jsonl`: the report and the message disagree, and why is not
-     known. Look at the message in the case, in the Purview portal.
+   - `missing`: the report says the message has an attachment, and it lists
+     none (`AttachmentsMissing`). Look at the message in the Purview portal.
    - `kind` `document`: a file from OneDrive or SharePoint, which `export
      document` writes out.
    - `kind` `notExported` or `notUnderstood`, and `partly`: as in step 6.
@@ -1115,5 +1112,5 @@ an item out for one of these reasons.
     the locations that failed, the people not found, whether partially indexed
     items were included, and what steps 6 and 8 found.
 11. **Close the case** when the requester accepts the answer. Remove the
-    exported files, the JSON Lines files, the lists of step 8 and every file
+    exported files, the JSON Lines files, the list of step 8 and every file
     written out of the exports.

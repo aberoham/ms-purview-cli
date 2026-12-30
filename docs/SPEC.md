@@ -5304,6 +5304,17 @@ given.
 `output::UNTRUSTED_KEYS`, with what is nested in them; so do `folder` and `itemClass`
 (section 4.12).
 
+**Attachments the report alone knows.** On one real export the report's `Has attachment` was
+true for about one message in seventy that lists no attachment, and libpff found none either
+(Observed). Their bodies hold no link or picture that explains it, so the cause is Not checked.
+`export read` gives each such message `attachmentsMissing` true and exits 4 with
+`AttachmentsMissing`. The field is false for a message whose row is not at odds with it, and
+`null` with no row, for a transcript, whose files and pictures have fields of their own, for a
+record that is not a message and for a message that could not be read. Where several rows can be the message's, one is
+enough. Under `--dedup` and `--thread-dedup` a copy left out counts too, and under `--dedup` the record
+written is true when any copy it names is. `export index` opens no message, so it gives the
+row's `hasAttachment` alone.
+
 **Rows.** `export read` with `--report` adds the exit-4 reasons `RowsUnjoined` and
 `PartMissing`, as `export index` has them. Before, it counted those rows on stderr alone and
 exited 0. Filters apply to a row before it is counted, so with a filter the reasons count the

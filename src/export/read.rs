@@ -196,6 +196,8 @@ impl std::fmt::Debug for ReadProbe {
 struct Tally {
     read: usize,
     failed: usize,
+    /// The messages read that `attachments_missing` is true of.
+    attachments_missing: usize,
     by_class: BTreeMap<&'static str, (usize, usize)>,
     /// Records dropped by `--thread-dedup`; without the flag, the records
     /// written that it would have dropped.
@@ -762,13 +764,17 @@ type Compared = (Value, Option<[u8; 32]>);
 type Shared = HashSet<Arc<str>>;
 
 /// Where a copy of a message is.
-struct Held([Option<Arc<str>>; 5]);
+struct Held {
+    texts: [Option<Arc<str>>; 5],
+    /// The record's `attachmentsMissing`, which the one written for it takes.
+    missing: bool,
+}
 
 impl Held {
     const KEYS: [&str; 5] = ["part", "entry", "item", "folder", "locationId"];
 
     fn of(record: &Value, shared: &mut Shared) -> Self {
-        Self(Self::KEYS.map(|key| {
+        let texts = Self::KEYS.map(|key| {
             let text = record[key].as_str()?;
             if let Some(text) = shared.get(text) {
                 return Some(text.clone());
@@ -776,11 +782,15 @@ impl Held {
             let text: Arc<str> = text.into();
             shared.insert(text.clone());
             Some(text)
-        }))
+        });
+        Self {
+            texts,
+            missing: attachments_missing(record),
+        }
     }
 
     fn json(&self) -> Value {
-        let texts = self.0.iter().map(|text| json!(text.as_deref()));
+        let texts = self.texts.iter().map(|text| json!(text.as_deref()));
         Value::Object(
             Self::KEYS
                 .map(str::to_owned)
@@ -789,6 +799,11 @@ impl Held {
                 .collect(),
         )
     }
+}
+
+/// Whether the report gives a message an attachment that it does not list.
+fn attachments_missing(record: &Value) -> bool {
+    record["attachmentsMissing"] == Value::Bool(true)
 }
 
 /// A digest of what names one record of the run, and of its error, or that of
@@ -1800,6 +1815,8 @@ fn write_in_order(
             let counts = tally.by_class.entry(class).or_default();
             counts.0 += 1;
             tally.read += 1;
+            // Counted for a repeat too: its own row says so.
+            tally.attachments_missing += usize::from(attachments_missing(&record));
             let seen = match request.dedup {
                 true => Seen::default(),
                 false => threads.see(&record),
@@ -1814,6 +1831,9 @@ fn write_in_order(
             if request.dedup && record["kind"] == "message" {
                 let own = Held::of(&record, &mut Shared::new());
                 let others = copies.held.get(&next).into_iter().flatten();
+                if others.clone().any(|held| held.missing) {
+                    record["attachmentsMissing"] = json!(true);
+                }
                 record["heldIn"] = std::iter::once(&own)
                     .chain(others)
                     .map(Held::json)
@@ -2104,6 +2124,8 @@ fn base_record(source: &Source) -> Map<String, Value> {
         ("joined", json!(source.row.joined)),
         ("keyCopies", json!(item.and_then(|item| item.copies))),
         ("heldIn", Value::Null),
+        // Set once the message is read.
+        ("attachmentsMissing", Value::Null),
     ] {
         record.insert(key.into(), value);
     }
@@ -2310,6 +2332,12 @@ fn parse_item(
         }
     };
     fill(&mut record, &item, request, redactor);
+    // A transcript's files and pictures have fields of their own.
+    let rows = job.source.row.all();
+    if chat.is_none() && !rows.is_empty() {
+        let missing = item.attachments.is_empty() && row_has_attachment(rows);
+        record.insert("attachmentsMissing".into(), json!(missing));
+    }
     let mut marked = None;
     if let Some(matcher) = &request.matcher {
         let mut rows = Cow::Borrowed(job.source.row.all());
@@ -2339,6 +2367,11 @@ fn parse_item(
         });
     }
     (Value::Object(record), marked)
+}
+
+/// Whether any row that can be the item's says that it has an attachment.
+fn row_has_attachment(rows: &[ItemRow]) -> bool {
+    rows.iter().any(|row| row.item.has_attachment == Some(true))
 }
 
 /// An item's local match (`docs/SPEC.md` section 4.11, "Marking local
@@ -2408,7 +2441,6 @@ fn mark(
     for (hit, found) in hits.iter_mut().zip(cut_hits) {
         *hit |= found;
     }
-    let has_row_attachment = rows.iter().any(|row| row.item.has_attachment == Some(true));
     let mut evidence = Evidence {
         text_read: text.is_some(),
         // The `.msg` is the primary evidence: the row's `Has attachment`
@@ -2416,7 +2448,7 @@ fn mark(
         files: attached.unread
             || !files.is_empty()
             || chat.is_some_and(|chat| chat.pictures)
-            || (item.attachments.is_empty() && has_row_attachment),
+            || (item.attachments.is_empty() && row_has_attachment(rows)),
         ..Evidence::default()
     };
     for (field, values) in fields {
@@ -2939,6 +2971,14 @@ fn reasons(tally: &Tally) -> Vec<Value> {
         tally.failed,
         "item has an error",
         "items have an error",
+    );
+    add(
+        "AttachmentsMissing",
+        tally.attachments_missing,
+        "message has an attachment according to the report and lists none, so look at it: its \
+         attachmentsMissing is true",
+        "messages have an attachment according to the report and list none, so look at each: \
+         their attachmentsMissing is true",
     );
     // With any entry that is listed and not read, the count is of entries.
     let split = format!(

@@ -2709,6 +2709,13 @@ all as in
 and
 .Li null
 in every other record.
+.Li attachmentsMissing
+is true for a message that has an attachment according to its report row and
+lists none, or that stands for such a copy under
+.Fl -dedup ,
+and
+.Li null
+for one with no row.
 By default converts HyperText Markup Language (HTML) bodies to plain text
 .Pq stripping link targets and URL queries ,
 falling back to plain-text bodies and then to Rich Text Format (RTF) ones
@@ -5381,6 +5388,8 @@ per-item errors
 .Pq Li ItemsFailed ,
 unjoined items
 .Pq Li ItemsUnjoined ,
+messages whose report row has an attachment that they do not list
+.Pq Li AttachmentsMissing ,
 the reasons of
 .Cm export index
 but

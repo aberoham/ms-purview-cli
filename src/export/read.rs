@@ -1216,6 +1216,7 @@ impl<'a> Walk<'a> {
         self.walked.transcripts += 1;
         self.walked.stray += usize::from(read.stray);
         let count = read.messages.len();
+        let mut joined = source.row.joined;
         for (position, message) in (1..).zip(read.messages) {
             self.going()?;
             let filters = &request.filters;
@@ -1232,7 +1233,8 @@ impl<'a> Walk<'a> {
             }
             self.admit()?;
             self.walked.messages += 1;
-            match source.row.joined {
+            // The file has one row, however many messages.
+            match std::mem::take(&mut joined) {
                 Some(true) => self.walked.joined += 1,
                 Some(false) => self.walked.unjoined += 1,
                 None => {}
@@ -2171,6 +2173,7 @@ fn mark(
         // counts only when the `.msg` lists no attachment at all.
         files: attached.unread
             || !files.is_empty()
+            || chat.is_some_and(|chat| chat.pictures)
             || (item.attachments.is_empty() && has_row_attachment),
         ..Evidence::default()
     };

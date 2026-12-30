@@ -830,8 +830,8 @@ pub(crate) fn unread_reasons(
         reasons.push(json!({
             "code": "ContentNotUnderstood",
             "message": format!(
-                "{stray} Teams {} text or a picture outside {} messages that this tool does not \
-                 read, so look at {}: {} kind is transcript",
+                "{stray} Teams {} text or a picture outside {} messages, or a card that this tool \
+                 does not read, so look at {}: {} kind is transcript",
                 plural(stray, "transcript holds", "transcripts hold"),
                 plural(stray, "its", "their"),
                 plural(stray, "it", "each"),

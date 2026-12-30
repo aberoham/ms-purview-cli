@@ -10,6 +10,8 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
 
@@ -31,7 +33,8 @@ pub fn is_html_entry(name: &str) -> bool {
 pub struct Transcript {
     /// `None` for one that does not have the form known.
     pub messages: Vec<Option<Message>>,
-    /// Whether the file has text or a picture outside its messages.
+    /// Whether the file has text or a picture outside its messages, or a
+    /// card in one that cannot be read.
     pub stray: bool,
 }
 
@@ -54,6 +57,8 @@ pub struct Chat {
     pub to_count: Option<u64>,
     pub reactions: Vec<Reaction>,
     pub files: Vec<FileLink>,
+    /// Whether it shows a picture.
+    pub pictures: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -117,7 +122,8 @@ pub fn parse(bytes: &[u8]) -> Option<Transcript> {
         });
         if page.has_class(at, "message") {
             let message = tag.close.and_then(|close| page.message(at, close));
-            read.messages.push(message);
+            read.stray |= message.as_ref().is_some_and(|(_, whole)| !whole);
+            read.messages.push(message.map(|(message, _)| message));
         }
         read.stray |= tag.name == "img";
         if let Some(close) = inside {
@@ -254,8 +260,9 @@ impl<'a> Page<'a> {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// The message in the container that starts and ends at these tags.
-    fn message(&self, container: usize, end: usize) -> Option<Message> {
+    /// The message in the container that starts and ends at these tags, and
+    /// whether all its cards could be read.
+    fn message(&self, container: usize, end: usize) -> Option<(Message, bool)> {
         let mut message = Message::default();
         let mut has_header = false;
         let mut preview = Vec::new();
@@ -263,6 +270,17 @@ impl<'a> Page<'a> {
         let mut spans: Vec<(Range<usize>, String)> = Vec::new();
         // What is not the message's own text.
         let mut known: Vec<Range<usize>> = Vec::new();
+        let mut whole_cards = true;
+        let mut cards = Vec::new();
+        for tag in &self.tags[container + 1..end] {
+            let source = &self.html[tag.start..tag.end];
+            message.chat.pictures |= tag.starts && tag.name == "img";
+            if tag.starts && tag.name == "swift" {
+                let text = attribute(source, "b64").and_then(card);
+                whole_cards &= text.is_some();
+                cards.push((tag.start..tag.end, text.unwrap_or_default()));
+            }
+        }
         let mut at = container + 1;
         while at < end {
             let tag = &self.tags[at];
@@ -326,11 +344,17 @@ impl<'a> Page<'a> {
         if !has_header {
             return None;
         }
-        known.sort_by_key(|range| range.start);
+        let known = known.into_iter().map(|range| (range, String::new()));
+        let mut changed: Vec<_> = known.chain(cards).collect();
+        changed.sort_by_key(|(range, _)| range.start);
         let mut from = self.tags[container].end;
-        for range in known {
-            message.html.push_str(&self.html[from..range.start]);
-            from = range.end;
+        for (range, instead) in changed {
+            // A card in what is left out goes with it.
+            if range.start >= from {
+                message.html.push_str(&self.html[from..range.start]);
+                message.html.push_str(&instead);
+                from = range.end;
+            }
         }
         message
             .html
@@ -343,7 +367,7 @@ impl<'a> Page<'a> {
                 message.item.to = std::mem::take(to);
             }
         }
-        Some(message)
+        Some((message, whole_cards))
     }
 
     /// The date and time that the template writes with these classes.
@@ -352,6 +376,58 @@ impl<'a> Page<'a> {
         let time = self.text_of(within, &format!("{prefix}__time"))?;
         Some(format!("{date} {time}").trim().to_owned())
     }
+}
+
+/// The text of an app's card, as HTML: a card is JSON in the Base64 of an
+/// attribute (Observed). `None` when it cannot be read or shows no text.
+fn card(encoded: &str) -> Option<String> {
+    // What a card shows (Docs: the Adaptive Card and Office 365 connector
+    // card schemas); an address is kept as a link's target.
+    const SHOWN: [&str; 10] = [
+        "activitySubtitle",
+        "activityText",
+        "activityTitle",
+        "altText",
+        "name",
+        "subtitle",
+        "summary",
+        "text",
+        "title",
+        "value",
+    ];
+    let encoded: String = encoded.split_whitespace().collect();
+    let bytes = STANDARD.decode(encoded).ok()?;
+    let card: Value = serde_json::from_slice(&bytes).ok()?;
+    let mut html = String::new();
+    let mut found = false;
+    let mut left = vec![(String::new(), &card)];
+    while let Some((key, value)) = left.pop() {
+        match value {
+            Value::String(text) if key == "url" => {
+                let url = escaped(text);
+                html.push_str(&format!("<a href=\"{url}\"></a>"));
+            }
+            Value::String(text) if SHOWN.contains(&&*key) && !text.trim().is_empty() => {
+                found = true;
+                let text = escaped(text).replace('\n', "<br>");
+                html.push_str(&format!("<p>{text}</p>"));
+            }
+            Value::Array(values) => {
+                left.extend(values.iter().rev().map(|value| (key.clone(), value)));
+            }
+            Value::Object(fields) => {
+                left.extend(fields.iter().rev().map(|(key, value)| (key.clone(), value)));
+            }
+            _ => {}
+        }
+    }
+    found.then_some(html)
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
 }
 
 /// Where the tag that `html` starts with ends. A `>` in a quoted value does

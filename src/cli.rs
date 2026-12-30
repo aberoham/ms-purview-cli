@@ -4916,7 +4916,8 @@ fn export_index(env: &mut Env, output: &OutputOptions, args: ExportIndexArgs) ->
     let stored = load_config(env, &dir)?;
     let report_limits = crate::report::ReportLimits::from_config(&stored.extra)?;
     // Only the central directory is read, so no entry's bytes are.
-    let items_limits = crate::zipread::ZipLimits::export(&stored.extra, 0)?;
+    let items_limits =
+        crate::zipread::ZipLimits::export(&stored.extra, crate::export::transcript::MAX_BYTES)?;
     let request = crate::export::index::IndexRequest {
         zips: args.zips,
         report: args.report,

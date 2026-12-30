@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use encoding_rs::Encoding;
-use html2text::{Element, Handle, RcDom};
+use html2text::{Comment, Document, Element, Handle, RcDom};
 use markup5ever::interface::{ElementFlags, TreeSink};
 use markup5ever::{local_name, ns, QualName};
 use regex::Regex;
@@ -638,10 +638,52 @@ fn keep_all_text(page: &RcDom, node: &mut Handle) {
     node.children.replace(kept);
 }
 
+/// Most line breaks in a row, with nothing shown between them, that a page
+/// keeps. The converter looks past those that a block starts with again for
+/// each block in it.
+const MAX_BLANK: usize = 100;
+
+/// More of them in text that is laid out as it is written.
+static BLANK_LINES: LazyLock<Regex> = LazyLock::new(|| {
+    let line = r"(?:[ \t\r]|&#0*(?:9|13|32);)*(?:\n|&#(?:0*10|[xX]0*[aA]);?)";
+    Regex::new(&format!("(?:{line}){{{MAX_BLANK},}}")).expect("a valid pattern")
+});
+
+fn bound_blank_lines(page: &RcDom) {
+    let mut blank = 0;
+    // Each with where it is, last first, to be seen in the page's order.
+    let mut nodes = vec![(page.document.clone(), None)];
+    while let Some((node, place)) = nodes.pop() {
+        blank += match &node.data {
+            Element { .. } => usize::from(element_name(&node) == "br"),
+            Document | Comment { .. } => 0,
+            _ => {
+                let mut text = Vec::new();
+                let _ = node.serialize(&mut text);
+                if !text.trim_ascii().is_empty() {
+                    // `BLANK_LINES` bounds those inside it.
+                    blank = 0;
+                    continue;
+                }
+                text.iter().filter(|byte| **byte == b'\n').count()
+            }
+        };
+        let children = node.children.borrow().clone();
+        if let (Some((parent, at)), true, true) = (place, blank > MAX_BLANK, children.is_empty()) {
+            let parent: Handle = parent;
+            parent.children.borrow_mut()[at] = block(page, local_name!("span"), Vec::new());
+            continue;
+        }
+        let children = children.into_iter().enumerate().rev();
+        nodes.extend(children.map(|(at, child)| (child, Some((node.clone(), at)))));
+    }
+}
+
 /// Makes plain blocks of what the converter would need the square of the
 /// HTML's size for: tables that are too wide for their length, and quotes,
-/// lists and headings more than `MAX_QUOTES` deep, since it starts each line
-/// with a mark for every one it is in.
+/// lists, headings and tables more than `MAX_QUOTES` deep, since it starts
+/// each line with a mark for every one it is in, or copies it out of each cell.
+/// A link loses its target, which the converter copies to each of its lines.
 ///
 /// With `flat`, every table: the converter panics on some spans (Observed).
 fn bound_layout(page: &RcDom, flat: bool) {
@@ -657,12 +699,21 @@ fn bound_layout(page: &RcDom, flat: bool) {
     while let Some((node, depth, in_list, in_wide)) = nodes.pop() {
         for child in node.children.borrow_mut().iter_mut() {
             keep_all_text(page, child);
+            if let Element { attrs, .. } = &child.data {
+                for attribute in attrs.borrow_mut().iter_mut() {
+                    // It stays a link, which the converter lays out as one.
+                    if &*attribute.name.local == "href" {
+                        attribute.value = "#".into();
+                    }
+                }
+            }
             let name = element_name(child);
             let item = ITEMS.contains(&name);
             let lists = LISTS.contains(&name);
+            let deeper = name == "table";
             let marks = item || lists || OTHERS.contains(&name);
             let in_wide = match name {
-                "table" => flat || wide.contains(&address(child)),
+                "table" => flat || in_wide || depth >= MAX_QUOTES || wide.contains(&address(child)),
                 _ => in_wide,
             };
             // A list shows its items alone, so they stay items.
@@ -673,7 +724,7 @@ fn bound_layout(page: &RcDom, flat: bool) {
             }
             nodes.push((
                 child.clone(),
-                depth + usize::from(marks),
+                depth + usize::from(marks || deeper),
                 lists && !plain,
                 in_wide,
             ));
@@ -685,6 +736,8 @@ pub fn html_to_text(html: &str) -> Option<String> {
     let cleaned = without_hidden(html);
     let cleaned = without_open_tags(&cleaned)?;
     let cleaned = VML_STYLE.replace_all(&cleaned, "");
+    let blank = "\n".repeat(MAX_BLANK);
+    let cleaned = BLANK_LINES.replace_all(&cleaned, blank);
     let cleaned = HR.replace_all(&cleaned, "<p>---</p>");
     let cleaned = cleaned.into_owned();
     let width = TEXT_WIDTH.max(cleaned.len().saturating_add(1));
@@ -708,6 +761,7 @@ pub fn html_to_text(html: &str) -> Option<String> {
                 html: cleaned.as_bytes(),
                 until: Instant::now() + MAX_PARSE,
             })?;
+            bound_blank_lines(&page);
             bound_layout(&page, flat);
             let tree = config.dom_to_render_tree(&page)?;
             drop(page);
@@ -757,6 +811,35 @@ mod tests {
     }
 
     #[test]
+    fn text_after_very_many_blank_lines_is_kept() {
+        for gap in ["<br>", "<p><br></p>\n", "\n", "&#10;"] {
+            let html = format!("<pre>One{}Two <b>three</b>", gap.repeat(1_000));
+            let text = html_to_text(&html).unwrap();
+            let words: Vec<&str> = text.split_whitespace().collect();
+            assert_eq!(words, ["One", "Two", "three"], "{gap}");
+        }
+        let html = "Kept\n".repeat(1_000);
+        assert_eq!(html_to_text(&html).unwrap().matches("Kept").count(), 1_000);
+    }
+
+    #[test]
+    fn long_links_and_loose_lines_are_read_in_time() {
+        let long = format!(
+            "<a href=\"{}\">{}</a>",
+            "x".repeat(300_000),
+            "x<br>".repeat(100_000)
+        );
+        let deep = "<table><tr><td>".repeat(5_000) + &"x<br>".repeat(100_000);
+        let loose = format!("<ol>{}{}", "<br>".repeat(50_000), "<p>x</p>".repeat(50_000));
+        let lines = format!("<pre>{}{}", "\n".repeat(50_000), "<p>x</p>".repeat(50_000));
+        for html in [long, deep, loose, lines] {
+            let start = Instant::now();
+            html_to_text(&html);
+            assert!(start.elapsed().as_secs() < 15, "{}", &html[..20]);
+        }
+    }
+
+    #[test]
     fn many_odd_lists_and_tables_are_read_in_time() {
         for part in [
             "<ol a=\">x'\" b='>",
@@ -765,6 +848,8 @@ mod tests {
             "<dl><dt>a<dl>",
             "<table><caption>a",
             "<table><tfoot><tr><td rowspan=2 colspan=2>a</table>",
+            "<table><caption>a</caption><tr><td>a",
+            "<ol><br>",
         ] {
             let start = Instant::now();
             html_to_text(&part.repeat(1_000_000 / part.len()));

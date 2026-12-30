@@ -245,8 +245,15 @@ impl<'a> Page<'a> {
         let source = &self.html[tag.start..tag.end];
         // A tag that holds its element's text ends before it.
         let source = tag_end(source.as_bytes()).map_or(source, |end| &source[..end]);
-        attribute(source, "class")
-            .is_some_and(|classes| classes.split_whitespace().any(|given| given == class))
+        let Some(classes) = attribute(source, "class") else {
+            return false;
+        };
+        let classes = match classes.contains('&') {
+            true => plain_text(classes),
+            false => classes.to_owned(),
+        };
+        let mut classes = classes.split_whitespace();
+        classes.any(|given| given == class)
     }
 
     /// The elements of class `class` between two tags, none inside another,
@@ -410,7 +417,22 @@ impl<'a> Page<'a> {
         if !has_header {
             return None;
         }
-        // One inside another, or in the message's own text.
+        // One anywhere else, such as in the message's own text: its address
+        // still goes out as a file's alone.
+        for link in self.find((container + 1, end), "file__link") {
+            let range = self.tags[link.0].start..self.tags[link.1].end;
+            let inside =
+                |known: &Range<usize>| known.start <= range.start && range.end <= known.end;
+            if !known.iter().any(inside) {
+                whole_cards = false;
+                message.chat.files.push(FileLink {
+                    name: None,
+                    url: self.text(link.0, link.1),
+                });
+                known.push(range);
+            }
+        }
+        // One inside another.
         whole_cards &= links == message.chat.files.len();
         let known = known.into_iter().map(|range| (range, String::new()));
         let mut changed: Vec<_> = known.chain(cards).collect();
@@ -499,7 +521,12 @@ fn card(encoded: &str) -> Option<(String, bool)> {
                 .iter()
                 .any(|end| key.ends_with(end))
     };
-    let is_address = |text: &str| text.starts_with("https://") || text.starts_with("http://");
+    let is_address = |text: &str| {
+        let (scheme, _) = text.trim_start().split_once("://").unwrap_or_default();
+        ["http", "https"]
+            .iter()
+            .any(|web| scheme.eq_ignore_ascii_case(web))
+    };
     let encoded: String = encoded.split_whitespace().collect();
     let bytes = STANDARD.decode(encoded).ok()?;
     let card: Value = serde_json::from_slice(&bytes).ok()?;
@@ -513,8 +540,8 @@ fn card(encoded: &str) -> Option<(String, bool)> {
             Value::String(_) | Value::Number(_) if FORM.contains(&key) => {}
             // What a link or a picture leads to; an address under another key
             // is text that the card shows.
-            Value::String(text) if is_target(key) && is_address(text) => {
-                let url = escaped(&text.replace(char::is_whitespace, "%20"));
+            Value::String(text) if is_address(text) && is_target(key) => {
+                let url = escaped(&text.trim().replace(char::is_whitespace, "%20"));
                 html.push_str(&format!("<a href=\"{url}\"></a>"));
             }
             Value::Number(number) => {

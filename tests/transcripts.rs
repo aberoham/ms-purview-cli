@@ -317,6 +317,17 @@ async fn what_is_not_understood_makes_the_run_exit_4() {
             0,
             "ContentNotUnderstood",
         ),
+        (
+            page(&message(
+                ALEX,
+                "8:07 AM",
+                "<i class=\"message__cont&#101;nt\">Two</i>",
+                "",
+            )),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
         // A link to a file inside another.
         (
             page(&message(
@@ -497,7 +508,7 @@ async fn files_pictures_and_cards_leave_nothing_unsaid() {
         {"type": "TextBlock", "text": "https://contoso.example/contract", "maxLines": 2},
         {"type": "Input.Number", "label": "Amount", "value": 4200},
         {"type": "Action.OpenUrl", "title": "Open",
-         "url": "https://contoso.example/Shared Documents/a?sig=canary-sig-0002"}]});
+         "url": " HTTPS://contoso.example/Shared Documents/a?sig=canary-sig-0002"}]});
     let named = format!(
         "<span>Note{}</span><p>{}</p>",
         link(spaced),
@@ -509,6 +520,7 @@ async fn files_pictures_and_cards_leave_nothing_unsaid() {
         message(ALEX, "8:09 AM", "<img src=\"x\">", ""),
         message(ALEX, "8:10 AM", &card(&shown), ""),
         message(ALEX, "8:11 AM", "Three", &named),
+        message(ALEX, "8:12 AM", &format!("Four {}", link(spaced)), ""),
     ];
     let zip = part(&harness, &pages.map(|message| page(&message)));
     let run = harness

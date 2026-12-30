@@ -1,0 +1,26 @@
+# Version updates. Security updates are a repository setting and need no
+# entry here. Each pull request runs the usual checks, and gets the
+# reviews AGENTS.md asks for after it opens and before it is merged.
+version: 2
+updates:
+  # The actions the workflows pin by commit: Dependabot moves the commit
+  # and the version comment beside it together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  # Cargo.lock within the ranges of Cargo.toml, and Cargo.toml itself for
+  # a version outside them: a new major version, or a new minor version
+  # of a 0.x crate, which can break. Patch and minor updates come as one
+  # pull request, 0.x minor ones among them, so read that one's list.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo-minor:
+        update-types: ["minor", "patch"]
+    open-pull-requests-limit: 5

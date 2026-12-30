@@ -1303,6 +1303,11 @@ timeout. It carries the Graph base URL (`origin::GRAPH_BASE` in production,
   `Cargo.lock` or the workflow. It fails on a RustSec vulnerability; one
   it ignores is named there with the reason it does not apply. A yanked
   or unmaintained crate is a warning in its log.
+- `.github/dependabot.yml` asks Dependabot for weekly version updates of
+  the actions the workflows pin and of the Cargo dependencies, grouped.
+  Dependabot opens its pull requests itself, so the two reviews below
+  run after one opens and before it is merged; the checks are as for
+  any other.
 
 `docs/SPEC.md` section 4.1 lists the modules later pull requests add. Put new
 code where that layout says.

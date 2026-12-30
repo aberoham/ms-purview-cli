@@ -39,7 +39,7 @@ use crate::export::hits::{Category, Evidence, Field, Mark, Matcher, Unchecked};
 use crate::export::index::{
     document_fields, read_report, refuse_pst_part, refuse_report_files, unreadable_zip, Parts,
 };
-use crate::export::join::{is_document_entry, Join, Left};
+use crate::export::join::{is_document_entry, is_item_entry, kind, Join, Left};
 use crate::msg::body::Body;
 use crate::msg::{parse_msg_with, Mailbox, MsgItem, ParseOptions};
 use crate::output::OutputOptions;
@@ -692,7 +692,7 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
         items += zip
             .names()
             .iter()
-            .filter(|name| is_document_entry(name) || is_msg(name))
+            .filter(|name| is_document_entry(name) || is_item_entry(name))
             .count();
         parts.push((file, Arc::from(part)));
     }
@@ -710,11 +710,6 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
         warnings,
         items,
     })
-}
-
-/// Whether an entry is read as an item.
-fn is_msg(name: &str) -> bool {
-    name.to_ascii_lowercase().ends_with(".msg")
 }
 
 /// The reader thread's channels: the permits, the jobs for the workers,
@@ -763,7 +758,7 @@ fn read_zips(
             // alone, before the `.msg` test: a user's own `.msg` file is a
             // document too.
             let document = is_document_entry(&name);
-            if !document && !is_msg(&name) {
+            if !document && !is_item_entry(&name) {
                 walked.skipped += 1;
                 continue;
             }
@@ -1243,6 +1238,7 @@ fn base_record(entry: &str, part: &str, row: &Row) -> Map<String, Value> {
     let mut record = Map::new();
     record.insert("entry".into(), Value::String(entry.to_owned()));
     record.insert("part".into(), Value::String(part.to_owned()));
+    record.insert("kind".into(), Value::String(kind(entry).to_owned()));
     let joined = match row {
         None => Value::Null,
         Some(row) => Value::Bool(row.is_some()),
@@ -1700,6 +1696,7 @@ fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool
         &[
             "entry",
             "part",
+            "kind",
             "localMatch",
             "matchedTerms",
             "matchedFields",

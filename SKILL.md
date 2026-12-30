@@ -851,10 +851,11 @@ unread.
 
 **Documents from OneDrive and SharePoint.** A search with a `--site` or
 `--with-onedrive` source exports files in their own format, as entries
-`SharePoint/Items/<32 hex digits>.<extension>` beside the mail; any
-entry `SharePoint/Items/<32 hex digits>` is a document, whatever follows.
+`SharePoint/Items/<32 hex digits>.<extension>` beside the mail, or, in an
+export with friendly names, by folder path and file name; any file below
+`SharePoint/` is a document, a person's own `.zip`, `.msg` or `.pst` too.
 `export index` and `export read` list each one by its report row: its
-record has `document`, with `fileName`, `fileExtension`, `originalPath`,
+record has `kind: "document"` and `document`, with `fileName`, `fileExtension`, `originalPath`,
 `documentLink`, `authors`, `created`, `modified` and `nativeSha256`, all
 `null` without `--report`. `export read` reads nothing of a document, so
 `--match` marks it `unchecked`: a document is not shown to hold or lack a
@@ -867,7 +868,8 @@ purview export document <Items.1.001.zip> --entry <entry> \
 
 Create the `documents` folder first. On Unix the file is
 created with mode 0600; on Windows it takes the folder's permissions, so
-keep the data directory private. The file is named from the entry,
+keep the data directory private. The file is named from the entry's
+digits, or `document-<digits>` for a friendly name,
 never from `fileName`, and every kind is written, Office files, archives
 and programs included, so the care above applies with more force: look at
 it raw first, read a PDF's text with `pdftotext`, never open an Office file
@@ -887,7 +889,7 @@ a help file (`.chm`), a OneNote file (`.one`), an Office add-in (`.xll`)
 or a web query (`.iqy`): inspect it only from a terminal and
 do not browse the folder in Explorer or Finder. A document whose entry has
 no extension, a dotted one or a long one is still listed and joined; its
-file is named by the 32 hexadecimal digits alone (`extensionKept: false`),
+file is named without an extension (`extensionKept: false`),
 and `fileExtension` in its record says what it was. So is a shortcut, a
 theme or a search or library description, as for `export attachment`,
 with a warning; never add the extension back.

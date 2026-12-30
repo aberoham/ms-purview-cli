@@ -2696,8 +2696,8 @@ keeps without an error has copies, the number of records it stands for; to count
 items are read twice, so the run takes about twice as long. Without the \
 flag, the summary on stderr says how many records it would drop.
 
-A document from OneDrive or SharePoint (SharePoint/Items/<32 hex \
-digits>.<extension>, or whatever follows the digits) is not read: its record gives the zip's size and, with \
+A document from OneDrive or SharePoint (any file below SharePoint/) is not \
+read: its record gives the zip's size and, with \
 --report, its row's fields and document, as export index does. 'export \
 document' writes one out.
 
@@ -2717,10 +2717,11 @@ Examples:
         long_about = "\
 List each item in one or more Items.*.zip parts that 'purview download' or \
 'export create' wrote, from the zip's directory alone, with no sign-in and \
-no message read: its entry name (Exchange/Items/<32 hex digits>.msg), its \
-part, and its compressed and uncompressed size. Documents from OneDrive and \
-SharePoint (SharePoint/Items/<32 hex digits> and whatever follows, as \
-observed .<extension>) are listed too, \
+no message read: its entry name (Exchange/Items/<32 hex digits>.msg, or its \
+folder path and a readable name), its \
+part, its kind (message or document), and its compressed and uncompressed \
+size. Documents from OneDrive and \
+SharePoint (any file below SharePoint/) are listed too, \
 and their records add document: the file name, extension, original path, \
 link, authors, created and modified times and SHA-256 that the report row \
 gives. Other entries, such as directories, are counted and skipped. A part's name is the name the \
@@ -2796,13 +2797,13 @@ Examples:
 Write one document, a file from OneDrive or SharePoint that export index \
 and export read list by their report rows alone, out of an export's \
 Items.*.zip part into the directory --out names, with no sign-in. --entry is \
-the record's entry, SharePoint/Items/ then 32 hexadecimal digits and what \
-follows them; any other entry is refused before the zip is opened, and a \
+the record's entry, a file below SharePoint/; any other entry is refused before the zip is opened, and a \
 part of a PST export with PstPart before any entry is read.
 
 The document's bytes are written as the export holds them, in a file named \
-from the entry (<32 hex digits>.<extension>, or the digits alone when the \
-extension is not 1 to 16 letters and digits, or is a shortcut's, a theme's \
+from the entry (<32 hex digits>.<extension>, or document-<32 hex \
+digits>.<extension> when the entry has a readable name, without the \
+extension when it is not 1 to 16 letters and digits, or is a shortcut's, a theme's \
 or a search or library description's: .lnk, .pif, .url, .website, .scf, \
 .desktop, .webloc, .inetloc, .library-ms, .searchConnector-ms, .search-ms, \
 .theme, .themepack or .deskthemepack, in any case, after trailing dots and \

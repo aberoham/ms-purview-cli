@@ -3,14 +3,15 @@
 //! a file from OneDrive or SharePoint that `export read` lists by its
 //! metadata alone can be looked at. Local: no sign-in and no network.
 //!
-//! Only an entry that `join::is_document_entry` takes is written:
-//! `SharePoint/Items/`, 32 hexadecimal digits and what follows them, as
-//! observed a dot and the file's extension (Observed, PR 7.0). The file is
-//! named from the entry alone, never from the document's own name in the
-//! report: `<32 hex>.<extension>` when the extension is 1 to 16 ASCII
-//! letters and digits and not a shortcut's, a theme's or a search or library
+//! Only an entry that `join::is_document_entry` takes is written, a file
+//! below `SharePoint/`. The file is named by `join::document_file_name`,
+//! never from the document's own name in the report or the entry: the
+//! entry's 32 hexadecimal digits, or `document-` and 32 digits of the
+//! entry's SHA-256 when it has a friendly name, then the extension when it
+//! is 1 to 16 ASCII letters and digits and not a shortcut's, a theme's or a
+//! search or library
 //! description's (`untrusted_file::acts_when_shown_in_folder`), which a
-//! folder view acts on merely by showing them, else `<32 hex>` alone,
+//! folder view acts on merely by showing them, else no extension,
 //! which the result says (`extensionKept`). It is created new in an existing directory that is
 //! not a link, with mode 0600 on Unix and, on Windows, the permissions
 //! `--out` gives it; an existing file is never replaced. Its bytes are
@@ -64,9 +65,8 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &DocumentRequest) -> 
     // the zip.
     let Some((name, extension_kept)) = document_file_name(&request.entry) else {
         return Err(PurviewError::message(
-            "--entry must name a document, SharePoint/Items/ then 32 hexadecimal digits and its \
-             extension, as export index lists it; 'purview export attachment' writes an \
-             attachment of a .msg",
+            "--entry must name a document, a file below SharePoint/, as export index lists it; \
+             'purview export attachment' writes an attachment of a .msg",
         ));
     };
     let out = checked_out(&request.out)?;
@@ -117,8 +117,8 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &DocumentRequest) -> 
         warnings.push(FOLDER_KIND_WARNING.to_owned());
     } else if !extension_kept {
         warnings.push(
-            "the entry's extension is not 1 to 16 letters and digits, so the file is named by \
-             its 32 hexadecimal digits alone"
+            "the entry's extension is not 1 to 16 letters and digits, so the file is named \
+             without one"
                 .to_owned(),
         );
     }

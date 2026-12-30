@@ -1731,8 +1731,9 @@ Settled in PR 4.2:
   them), `locationId` and `exportStatus` (the row's `Status`). Without a row they are
   `null`, so every record has the same keys. No entry is decompressed; the sizes are kept
   when the zip is opened.
-- An item entry is `Exchange/Items/` and 32 hexadecimal digits, `.msg`, as written; other
-  entries, such as directories, are counted and skipped. A zip given as an items zip that
+- An item entry is a `.msg`, in any case, outside `SharePoint/`: `Exchange/Items/` and 32
+  hexadecimal digits, or, with friendly names, its folder path and a name made from its
+  subject (both Observed); other entries, such as directories, are counted and skipped. A zip given as an items zip that
   holds `Items_N_*.csv` or `Items_N-*.csv`, `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv` (in any ASCII case; `N` is
   digits), or a
   `.zip`, is refused: it is a report, an estimate or a whole export package.
@@ -1780,16 +1781,17 @@ Settled in PR 4.2:
   (Observed). That export's items zip held no directory entries.
 
 Settled in PR 7.2 (documents):
-- A document entry is `SharePoint/Items/`, 32 hexadecimal digits and whatever follows them
-  up to the end of the name, so long as it holds no `/` (`export::join::is_document_entry`;
-  the layout Observed in PR 7.0,
-  each observed entry a dot and an extension). A document with no extension, a dotted one
+- A document entry is any file below `SharePoint/` (`export::join::is_document_entry`):
+  `SharePoint/Items/`, 32 hexadecimal digits, a dot and an extension (Observed, PR 7.0), or,
+  with friendly names, the file's folder path and name (Observed). Before PR 9.9 the 32
+  digits were asked for. A document with no extension, a dotted one
   (`.old.zip`) or a long one is still a document, listed and joined, so that its report
   row never stays unjoined (Assumption: not observed either way). Neither the report-file
   test nor the PST test judges such an entry. Only `export document`'s file name keeps
   the narrow rule (`join::document_file_name`: a dot and 1 to 16 ASCII letters and digits
-  that are not one of the kinds a folder view acts on merely by showing them, else the
-  digits alone). A document's row is joined as a mail item's is, its `Target path`
+  that are not one of the kinds a folder view acts on merely by showing them, else no
+  extension). Its stem is the entry's digits, or `document-` and the first 32 hexadecimal
+  digits of the entry's SHA-256 when it has a friendly name. A document's row is joined as a mail item's is, its `Target path`
   assumed to be `<part>\SharePoint\Items\<id>.<extension>` (Assumption, by analogy
   with mail; PR 7.0 did not record it).
 - A document's record has every field above, and `document`: `fileName`,
@@ -4423,13 +4425,13 @@ applies to every local command that opens the zip. It is read under
 `--max-entry-bytes`, default 64 MiB, and held in memory; a larger one is `entryTooLarge`,
 with a hint to raise the flag. Its bytes are written as the export holds them: documents
 are Office files, PDFs, archives and whatever else a OneDrive holds, so no kind is
-refused, as for `export attachment`. The file is the entry's own name, `<32 hex
-digits>.<extension>`, when the extension is 1 to 16 ASCII letters and digits, else `<32
-hex digits>` alone with `extensionKept: false` and a warning; never the document's `File
+refused, as for `export attachment`. The file is `<32 hex digits>.<extension>` from the
+entry, or `document-<32 hex digits>.<extension>` from the SHA-256 of an entry with a friendly
+name, when the extension is 1 to 16 ASCII letters and digits, else the same name without one, with `extensionKept: false` and a warning; never the document's `File
 name`. An entry whose last extension, in any case and after trailing dots and white space
 are removed, is one of the fourteen kinds a folder view acts on merely by showing them
 (as for `export attachment`: `.lnk`, `.pif`, `.url`, `.website`, `.scf`, `.desktop`, `.webloc`, `.inetloc`, `.library-ms`,
-`.searchConnector-ms`, `.search-ms`, `.theme`, `.themepack` and `.deskthemepack`) is written as `<32 hex digits>` alone, its bytes
+`.searchConnector-ms`, `.search-ms`, `.theme`, `.themepack` and `.deskthemepack`) is written without its extension, its bytes
 unchanged, with `extensionKept: false`, `activeKind: true` and the same fixed warning in
 place of the narrow rule's. It is created new with mode 0600 on Unix and, on Windows, with the permissions
 `--out` gives it, as for `export attachment`, and an existing file is never replaced. It

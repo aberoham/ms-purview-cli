@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::join::{is_document_entry, is_item_entry, is_pst_part_name, Join, Left};
+use super::join::{is_document_entry, is_item_entry, is_pst_part_name, kind, Join, Left};
 use crate::commands::parse::JSON_MAX_RECORDS;
 use crate::commands::Produced;
 use crate::download::manifest::Manifest;
@@ -151,7 +151,7 @@ pub fn run(
                 &env.redactor,
                 marker.as_deref(),
                 record,
-                &["entry", "part"],
+                &["entry", "part", "kind"],
             )? {
                 tally.unprinted += 1;
             }
@@ -550,6 +550,7 @@ fn record(
     let mut record = serde_json::Map::new();
     record.insert("entry".into(), json!(entry));
     record.insert("part".into(), json!(part));
+    record.insert("kind".into(), json!(kind(entry)));
     record.insert("compressedSize".into(), json!(compressed));
     record.insert("size".into(), json!(size));
     record.insert("joined".into(), joined);

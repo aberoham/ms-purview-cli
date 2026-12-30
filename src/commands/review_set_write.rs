@@ -38,7 +38,7 @@ use crate::safety::{
     After, Applied, Blocked, PlanText, Planned, Preflight, Reconciled, WriteCommand, WritePlan,
     WriteSettings,
 };
-use crate::sources::{Intended, IntendedList};
+use crate::sources::IntendedList;
 
 /// The operation action of an add (Docs; Observed, PR 10.0).
 pub const ADD_ACTION: &str = "addToReviewSet";
@@ -1170,18 +1170,9 @@ fn search_lines(checked: &Checked) -> Vec<Value> {
                  sources, read to the end, equal the intended list in the description: {}",
                 list.summary()
             )));
-            for (index, source) in list.sources().iter().enumerate() {
-                let label = list.label(index);
-                lines.push(match source {
-                    Intended::Mailbox { id, mail } | Intended::Team { id, mail } => {
-                        json!({"source": label, "id": id, "namedSource": mail})
-                    }
-                    Intended::OneDrive { id, url } => {
-                        json!({"source": label, "id": id, "namedSource": url.as_str()})
-                    }
-                    Intended::Site { url } => json!({"source": label, "namedSource": url.as_str()}),
-                });
-            }
+            lines.extend(
+                (0..list.sources().len()).map(|index| super::named_source_line(list, index)),
+            );
         }
     }
     lines

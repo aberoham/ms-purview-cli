@@ -231,18 +231,6 @@ impl Intended {
         }
     }
 
-    /// The entry for a person: `mailbox of alex@… (user <id>)`.
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Team { id, mail } => format!("the group mailbox of team {mail} (group {id})"),
-            Self::Mailbox { id, mail } => format!("the mailbox of {mail} (user {id})"),
-            Self::OneDrive { id, url } => {
-                format!("the OneDrive of user {id}, {}", url.as_str())
-            }
-            Self::Site { url } => format!("the site {}", url.as_str()),
-        }
-    }
-
     /// One entry of a list, as `encode` writes it.
     pub(crate) fn decode(entry: &str) -> Option<Self> {
         let parts: Vec<&str> = entry.split(' ').collect();

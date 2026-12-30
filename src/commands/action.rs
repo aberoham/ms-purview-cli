@@ -435,9 +435,9 @@ impl Checked {
                      sources, read to the end, equal the intended list in the description: {}",
                     list.summary()
                 )));
-                lines.extend(list.sources().iter().enumerate().map(|(index, source)| {
-                    Value::String(format!("{}: {}", list.label(index), source.describe()))
-                }));
+                lines.extend(
+                    (0..list.sources().len()).map(|index| super::named_source_line(list, index)),
+                );
             }
         }
         lines

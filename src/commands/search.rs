@@ -988,7 +988,7 @@ impl WriteCommand for SearchCreate {
             warnings.extend(super::action::documents_warning(list, &self.kql));
             warnings.push(
                 "Graph v1.0 documents no way to remove a source from a search (Docs), so a wrong \
-                 source means a new search: check every address and URL below before approving"
+                 source means a new search: check every address and URL in the preflight before approving"
                     .to_owned(),
             );
         }
@@ -997,19 +997,16 @@ impl WriteCommand for SearchCreate {
                 "Creates a search over all tenant mailboxes in case {}.",
                 case.id
             )],
-            Some(list) => {
-                let mut effects = vec![format!(
-                    "Creates a search in case {}, then adds {} to it, one request each, under \
-                     this one approval. Until its first mailbox source is added the search \
-                     covers every mailbox; once all are added it covers only them:",
-                    case.id,
-                    list.summary()
-                )];
-                effects.extend(list.sources().iter().enumerate().map(|(index, source)| {
-                    format!("{}: {}", list.label(index), source.describe())
-                }));
-                effects
-            }
+            // The addresses and URLs are in the preflight, in objects that
+            // `--wrap-untrusted` wraps, never in this text.
+            Some(list) => vec![format!(
+                "Creates a search in case {}, then adds {} to it, one request each, under \
+                 this one approval. Until its first mailbox source is added the search \
+                 covers every mailbox; once all are added it covers only them. The preflight \
+                 lists each source.",
+                case.id,
+                list.summary()
+            )],
         };
         effects.push("Runs nothing: an estimate, report or export runs the search.".into());
         // What the query says about Copilot conversations, as an effect:
@@ -1068,17 +1065,19 @@ impl WriteCommand for SearchCreate {
                     }
                 )));
             }
-            for source in list
+            if list
                 .sources()
                 .iter()
-                .filter(|s| matches!(s, Intended::Team { .. }))
+                .any(|s| matches!(s, Intended::Team { .. }))
             {
-                preflight_lines.push(Value::String(format!(
-                    "directory: found {}",
-                    source.describe()
-                )));
+                preflight_lines.push(Value::String(
+                    "directory: each --team found as one group".into(),
+                ));
             }
             preflight_lines.push(Value::String(format!("sources: {}", list.summary())));
+            preflight_lines.extend(
+                (0..list.sources().len()).map(|index| super::named_source_line(list, index)),
+            );
         }
         let plan = WritePlan::new(PlanInput {
             command: "search create",
@@ -1544,9 +1543,9 @@ impl WriteCommand for SourceAdd {
         let body = serde_json::to_value(source.body())?;
         let effects = vec![
             format!(
-                "Adds {} of the intended list, {}, to search {} in case {}.",
+                "Adds {} of the intended list to search {} in case {}; its address or URL is in \
+                 the preflight and the request body.",
                 list.label(index),
-                source.describe(),
                 search.id,
                 case.id
             ),
@@ -1569,6 +1568,7 @@ impl WriteCommand for SourceAdd {
                 items.len(),
                 list.label(index)
             )),
+            super::named_source_line(&list, index),
         ]);
         self.planned = Some((case.id, search.id, list, index));
         Ok(Planned::Write(WritePlan::new(PlanInput {

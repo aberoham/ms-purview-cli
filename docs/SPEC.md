@@ -3114,9 +3114,12 @@ item of the add without it, plus about 1.3% more, mostly Teams messages (Observe
   `preflight` that comes from the tenant, the review set's and the search's `displayName`,
   the search's `contentQuery`, and each source's address or URL (under `namedSource`, as
   `case record` puts them, or `email` and `webUrl`), sits in a JSON object under the same
-  key of `output::UNTRUSTED_KEYS`, never inside a plain string line such as
-  `Checked::scope_lines()` gives, so that `--wrap-untrusted` wraps it. The fixed text of
-  each line stays a plain string. The plan is never marked `WritePlan::with_own_text`.
+  key of `output::UNTRUSTED_KEYS`, never inside a plain string line, so that
+  `--wrap-untrusted` wraps it. The fixed text of each line stays a plain string. Every
+  plan gives a named source this way, as `{"source", "id", "namedSource"}`
+  (`commands::named_source_line`): `Checked::scope_lines()` for `estimate`, `report` and
+  `export create`, and the preflight of `search create` and `search source add`, whose
+  effects name a source by its label (`mailbox #2`) or not at all. The plan is never marked `WritePlan::with_own_text`.
 - **Effects.** "Copies the search's results into the review
   set. Items cannot be removed from a review set, and the review set cannot be deleted
   (Docs)." Approval needs the review set's display name typed at a terminal, or `--yes`,

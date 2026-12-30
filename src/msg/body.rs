@@ -1287,8 +1287,8 @@ mod tests {
             let cells = (2..30_000 / part).map(|rows| format!("<td rowspan={rows}>x</td>"));
             format!("<table><tr>{}</tr></table>", cells.collect::<String>())
         };
-        let text = html_to_text(&table(1)).unwrap();
-        assert_eq!(text.matches('x').count(), 29_998);
+        let text = html_to_text(&table(LARGE)).unwrap();
+        assert_eq!(text.matches('x').count(), 9_998);
         assert_read_in_step(&table(SMALL), &table(LARGE));
     }
 

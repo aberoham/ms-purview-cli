@@ -264,7 +264,9 @@ async fn a_report_package_is_still_refused_and_a_users_pst_is_not_a_pst_export()
     let run = harness.run(&["export", "index", &zip]).await;
     assert_eq!(run.outcome.exit_code, 4);
     assert_eq!(lines(&run).len(), 2);
-    assert!(run.stderr().contains("incomplete: PstUnreadable: 1 PST file"));
+    assert!(run
+        .stderr()
+        .contains("incomplete: PstUnreadable: 1 PST file"));
     let run = harness.run(&["--json", "export", "read", &zip]).await;
     assert_eq!(run.outcome.exit_code, 1);
     assert_eq!(run.json()["error"]["code"], "PstPart");

@@ -13,23 +13,26 @@
 Reads every .pst file in the zip with libpff and compares each message with
 the record `purview export read` wrote for it: that both readers list the
 same items, and each item's folder, class, Internet message ID, subject,
-sender, recipients in order, times, attachments (name, size and whether it
-is a message), transport headers when the records have them (--headers), and
-the words of its body. libpff gives a body taken from RTF as RTF only, so
-that one is counted apart. Its binding does not open an attached message,
-but gives the block of its properties: the class, subject and ID that
-`export read` gives for the message must be in it.
+from and sender, recipients in order, times, attachments (name, size and
+whether it is a message), transport headers (so read with --headers), and the
+words of its body. libpff gives a body taken from RTF as RTF only, so that one
+is counted apart, when libpff finds an RTF property too. Its binding does not open
+an attached message, but gives the first block of its properties: the class,
+subject and ID that `export read` gives for the message must be in it. That
+shows where they came from, not that nothing is missing.
 
 Body words must be equal under --strict (for generated items), otherwise at
 least 80% alike, because the two readers turn HTML into text differently. A
-text that holds a web address, which `export read` shortens, is counted
-apart when it differs. Prints counts only, never a value, so it can run on a
-private export. Each .pst is copied to a temporary directory while it is
-read.
+text that agrees only once each web address is left out, since `export read`
+shortens them, is counted apart. Prints counts only, never a value, so it can
+run on a private export; a failure gives the kind of its exception alone.
+Each .pst is copied to a temporary directory until it is read: a run that is
+killed leaves the copies there.
 
 Exits 1 when a field differs, an item is in one reader only, libpff cannot
-read an item, or nothing was compared; and under --strict when an item has
-an error, a field never agreed on any item, or one differs in a web address.
+read an item or a file, or nothing was compared; and under --strict when an
+item or an attached message has an error, a field never agreed on any item,
+a body was cut, or a text differs in a web address.
 
 The shipped binary never needs this script or Python (AGENTS.md).
 """
@@ -37,6 +40,7 @@ The shipped binary never needs this script or Python (AGENTS.md).
 import argparse
 import html
 import json
+import operator
 import re
 import shutil
 import sys
@@ -45,6 +49,8 @@ import zipfile
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from datetime import UTC, datetime
+from functools import partial
+from itertools import zip_longest
 from pathlib import Path
 
 import pypff
@@ -55,9 +61,11 @@ FIELDS = (
     "internetMessageId",
     "subject",
     "from",
+    "sender",
     "to",
     "cc",
     "bcc",
+    "headers",
     "sent",
     "received",
     "attachments",
@@ -160,14 +168,16 @@ def attachments(message):
 
 
 def body(message, found):
+    """The body's text, and whether it can only be the RTF's."""
     raw = message.html_body
     if raw:
         codepage = number(found, 0x3FDE, 65001)
         codec = CODECS.get(codepage, f"cp{codepage}")
         shown = html_text(raw.decode(codec, "replace"))
         if shown.strip():
-            return shown
-    return text(found, 0x1000) or ""
+            return shown, False
+    plain = text(found, 0x1000) or ""
+    return plain, not plain.strip() and 0x1009 in found
 
 
 def read_message(message, folder):
@@ -178,12 +188,16 @@ def read_message(message, folder):
         subject = subject[2:] or None
     kinds = recipients(message)
     listed, blocks = attachments(message)
+    shown, only_rtf = body(message, found)
+    sender = [text(found, 0x0C1A), text(found, 0x5D01, 0x0C1F)]
+    named = [text(found, 0x42), text(found, 0x5D02, 0x65)]
     return {
         "folder": folder,
         "class": text(found, 0x1A),
         "internetMessageId": text(found, 0x1035),
         "subject": subject,
-        "from": [text(found, 0x42), text(found, 0x5D02, 0x65)],
+        "from": named if any(named) else sender,
+        "sender": sender,
         "to": kinds[1],
         "cc": kinds[2],
         "bcc": kinds[3],
@@ -191,11 +205,23 @@ def read_message(message, folder):
         "received": moment(found, 0x0E06),
         "headers": text(found, 0x7D),
         "attachments": listed,
-        "body": body(message, found),
+        "body": shown,
+        "only RTF": only_rtf,
     }, blocks
 
 
+def without_addresses(value):
+    """Texts with each web address, and what follows it, left out."""
+    if isinstance(value, list):
+        return [without_addresses(one) for one in value]
+    if isinstance(value, str):
+        return re.sub(r"https?:\S*", "https:", value)
+    return value
+
+
 def same_words(ours, theirs, exact):
+    if bool((ours or "").strip()) != bool((theirs or "").strip()):
+        return False
     ours, theirs = words(ours), words(theirs)
     if exact or not ours or not theirs:
         return ours == theirs
@@ -203,61 +229,75 @@ def same_words(ours, theirs, exact):
     return 2 * shared >= 0.8 * (len(ours) + len(theirs))
 
 
+WORDS = partial(same_words, exact=True)
+
+
 def holds(block, message):
     """Whether an attached message's own short texts are in its block."""
-    if message is None:
+    if message is None or not message.get("class"):
         return False
     texts = [message.get(key) for key in ("class", "internetMessageId", "subject")]
     return all(value.encode("utf-16-le") in block for value in texts if value)
 
 
-def compare(record, theirs, blocks, counts, exact):
-    def tally(field, same, value=""):
-        if not same and re.search("https?:", json.dumps(value)):
-            counts[f"{field}: apart, holds a web address"] += 1
-        else:
-            counts[f"{field}: {'agree' if same else 'differ'}"] += 1
+def errors(record):
+    """How many messages have an error: the record's, and those attached."""
+    held = [a.get("message") for a in record.get("attachments") or []]
+    return bool(record.get("error")) + sum(errors(one) for one in held if one)
 
-    if record.get("error"):
-        counts["items with an error"] += 1
+
+def compare(record, theirs, blocks, counts, exact):
+    def tally(field, a, b, same=operator.eq):
+        if same(a, b):
+            counts[f"{field}: agree"] += 1
+        elif same(without_addresses(a), without_addresses(b)):
+            counts[f"{field}: apart, but for a web address"] += 1
+        else:
+            counts[f"{field}: differ"] += 1
+
+    counts["messages with an error"] += errors(record)
     people = {
         key: [[m["name"], m["address"]] for m in record.get(key) or []]
         for key in ("to", "cc", "bcc")
     }
-    sender = record.get("from") or {}
+    for key in ("from", "sender"):
+        one = record.get(key) or {}
+        people[key] = [one.get("name"), one.get("address")]
     ours = {
         **record,
         **people,
-        "from": [sender.get("name"), sender.get("address")],
         "attachments": [
             [a["name"], a["embedded"], None if a["embedded"] else a["size"]]
             for a in record.get("attachments") or []
         ],
     }
     for field in FIELDS:
-        if field in ("body", "attached messages"):
+        if field in ("body", "attached messages", "headers"):
             continue
         a, b = ours.get(field), theirs[field]
         if not a and not b or a == b == [None, None]:
             counts[f"{field}: empty in both"] += 1
         else:
-            tally(field, a == b, b)
-    if record.get("headers"):
-        tally(
-            "headers",
-            words(record["headers"]) == words(theirs["headers"]),
-            theirs["headers"],
-        )
+            tally(field, a, b)
+    if record.get("headers") or theirs["headers"]:
+        # Compared by word, as line ends are kept in one form.
+        tally("headers", record.get("headers"), theirs["headers"], WORDS)
+    else:
+        counts["headers: empty in both"] += 1
     attached = [a["message"] for a in record.get("attachments") or [] if a["embedded"]]
-    for block, message in zip(blocks, attached, strict=False):
-        tally("attached messages", holds(block, message))
-    if record.get("bodySource") == "rtf" or not theirs["body"].strip():
-        found = "from RTF" if record.get("body") else "empty in both"
-        counts[f"body: {found}"] += 1
+    for block, message in zip_longest(blocks, attached):
+        same = block is not None and holds(block, message)
+        counts[f"attached messages: {'agree' if same else 'differ'}"] += 1
+    ours_body = record.get("body")
+    if not (ours_body or "").strip() and not theirs["body"].strip():
+        unread = theirs["only RTF"] and not record.get("error")
+        counts[f"body: {'differ' if unread else 'empty in both'}"] += 1
+    elif theirs["only RTF"]:
+        counts["body: from RTF"] += 1
     elif record.get("bodyTruncated") or record.get("quotedCut"):
         counts["body: cut"] += 1
     else:
-        tally("body", same_words(record.get("body"), theirs["body"], exact))
+        tally("body", ours_body, theirs["body"], partial(same_words, exact=exact))
 
 
 def read_file(path, records, exact):
@@ -285,7 +325,7 @@ def read_file(path, records, exact):
                 continue
             compare(record, theirs, blocks, counts, exact)
     for record in records.values():
-        # An item that no folder gives, which libpff calls an orphan.
+        # An item that no folder gives is one that libpff does not list.
         apart = record.get("folder") is None
         counts[f"items only export read lists{', in no folder' if apart else ''}"] += 1
     file.close()
@@ -313,7 +353,9 @@ def main(argv):
     ):
         jobs = []
         for n, info in enumerate(archive.infolist()):
-            if not info.filename.lower().endswith(".pst"):
+            name = info.filename
+            # One below SharePoint/ is a user's document.
+            if not name.lower().endswith(".pst") or name.startswith("SharePoint/"):
                 continue
             path = Path(folder, f"{n}.pst")
             with archive.open(info) as source, path.open("wb") as copy:
@@ -321,7 +363,10 @@ def main(argv):
             records = ours.pop(info.filename, {})
             jobs.append(pool.submit(read_file, path, records, args.strict))
         for job in jobs:
-            counts += job.result()
+            try:
+                counts += job.result()
+            except Exception:  # noqa: BLE001 - any failure is a count
+                counts["files libpff could not read"] += 1
     counts["records of no file in the zip"] += sum(map(len, ours.values()))
     for key in sorted(key for key in counts if counts[key]):
         print(f"{key}: {counts[key]}")
@@ -335,12 +380,14 @@ def main(argv):
             in (
                 "items only libpff lists",
                 "items only export read lists",
+                "items only export read lists, in no folder",
+                "files libpff could not read",
                 "items libpff could not read",
                 "records of no file in the zip",
                 "records repeated",
             )
             or args.strict
-            and (key == "items with an error" or ": apart" in key)
+            and (key in ("messages with an error", "body: cut") or ": apart" in key)
         )
     ]
     missing = args.strict and any(not counts[f"{field}: agree"] for field in FIELDS)
@@ -348,4 +395,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Exception as error:  # noqa: BLE001 - its text can name a file
+        sys.exit(f"failed: {type(error).__name__}")

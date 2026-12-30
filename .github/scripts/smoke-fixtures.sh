@@ -101,16 +101,16 @@ record "${out}/read.jsonl" Exchange/Items/0000000000000000000000000000000b.msg '
 record "${out}/read.jsonl" Exchange/Items/0000000000000000000000000000000c.msg \
   '"error":"unsupportedClass"'
 
-# The PST export: three files of 406 items each, every one joined and read.
+# The PST export: three files of 407 items each, every one joined and read.
 pst="${fixtures}/PSTs.001.zip"
 pst_report="${fixtures}/Reports-generated-pst-export.zip"
 run 0 "${out}/pst-index.jsonl" export index "$pst" --report "$pst_report"
-lines "${out}/pst-index.jsonl" 1218
-count "${out}/pst-index.jsonl" '"joined":true' 1218
+lines "${out}/pst-index.jsonl" 1221
+count "${out}/pst-index.jsonl" '"joined":true' 1221
 run 0 "${out}/pst-read.jsonl" export read "$pst" --report "$pst_report"
-lines "${out}/pst-read.jsonl" 1218
-count "${out}/pst-read.jsonl" '"joined":true' 1218
-count "${out}/pst-read.jsonl" '"error":null' 1218
+lines "${out}/pst-read.jsonl" 1221
+count "${out}/pst-read.jsonl" '"joined":true' 1221
+count "${out}/pst-read.jsonl" '"error":null' 1221
 count "${out}/pst-read.jsonl" '"folder":"Inbox/Projects/Été"' 3
 
 if [[ -e "$PURVIEW_CONFIG_DIR" ]]; then

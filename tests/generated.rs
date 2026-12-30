@@ -187,7 +187,16 @@ fn mailbox(photo: usize) -> Vec<Folder> {
         .with(HEADERS, P::Unicode("X-Test: one\r\n".into()));
     let kim = recipient("Kim Example", "kim@fabrikam.example", 2);
     let lee = recipient("Lee Example", "lee@contoso.example", 3);
-    people.recipients.extend([kim, lee]);
+    // The order within a kind is the table's.
+    let robin = recipient("Robin Example", "robin@contoso.example", 2);
+    let dana = recipient("Dana Example", "dana@contoso.example", 1);
+    people.recipients.extend([kim, lee, robin, dana]);
+    let people = people
+        .with(0x0C1A, P::Unicode("Dana Example".into()))
+        .with(0x5D01, P::Unicode("dana@contoso.example".into()));
+    let cyrillic = Message::note("Cyrillic")
+        .with(HTML, P::Binary(b"<p>\xcf\xf0\xe8\xe2\xe5\xf2</p>".to_vec()))
+        .with(CODEPAGE, P::Long(1251));
     let mut files = text("Три файла", "Приложения");
     files.attachments = vec![
         attachment("orders.csv", b"id,total\r\n1,2\r\n"),
@@ -217,6 +226,7 @@ fn mailbox(photo: usize) -> Vec<Folder> {
         .message(id(people, "people"))
         .message(id(files, "files"))
         .message(id(outer, "outer"))
+        .message(id(cyrillic, "cyrillic"))
         .folder(Folder::new("Projects").folder(Folder::new("Été").message(id(rich, "rich"))));
     inbox.messages.push(id(alone, "alone"));
     let mut status = Folder::new("Status");

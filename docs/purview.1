@@ -2857,7 +2857,7 @@ repeat an earlier one and names this option.
 Repeatable.
 Mark each record's
 .Li localMatch
-by whether its own text holds
+by whether its text holds
 .Ar TERM :
 a whole word, a phrase, or a
 .Li word*
@@ -2865,6 +2865,7 @@ prefix, matched without case or accents in the
 subject, the whole body, link targets, attachment names, addresses and, with
 .Fl -report ,
 the row's title, sender and conversation name.
+The text of messages attached to it counts too, at every level.
 The mark is
 .Li matched ,
 with the terms found in
@@ -2872,7 +2873,8 @@ with the terms found in
 .Li notMatched ;
 or
 .Li unchecked
-when no text was read, the item has attached files, which are not read, or the
+when no text was read, the item has attached files, which are not read, or
+attached messages that could not be read, or the
 query could match an item holding none of its terms.
 No record is left out because of its mark, and the summary counts the marks.
 Without

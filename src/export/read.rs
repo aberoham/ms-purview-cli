@@ -2172,8 +2172,8 @@ fn count_mark(tally: &mut Tally, record: &mut Value, marked: Option<Marked>, wea
     }
 }
 
-/// The error of a record, or of the first message attached to it, at any
-/// level, that has one.
+/// The error of a record, or of the first attachment, at any level, that has
+/// one.
 fn error_of(record: &Value) -> Option<Cow<'_, str>> {
     if let Some(code) = record["error"].as_str() {
         return Some(code.into());
@@ -2182,7 +2182,10 @@ fn error_of(record: &Value) -> Option<Cow<'_, str>> {
     attachments.iter().find_map(|attachment| {
         let code = error_of(&attachment["message"])?;
         Some(match code {
-            Cow::Borrowed(code) => format!("{code} in an attached message").into(),
+            Cow::Borrowed(code) if attachment["embedded"] == true => {
+                format!("{code} in an attached message").into()
+            }
+            Cow::Borrowed(code) => format!("{code} in an attached file").into(),
             nested => nested,
         })
     })

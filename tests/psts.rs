@@ -450,6 +450,7 @@ fn a_tree_of_blocks_that_repeats_or_lies_is_refused() {
     // that no wrong size is reported.
     let (file, nid) = with_tree(|file, _, ids| file.add_tree(1, 19_999, &ids));
     let item = read(&mut list(&file).0, nid).unwrap();
+    assert_eq!(item.attachments[0].name.as_deref(), Some("big.bin"));
     let unread = item.attachments[0].message.as_deref();
     assert!(
         matches!(unread, Some(Attached::Unread { .. })),
@@ -464,6 +465,36 @@ fn a_tree_of_blocks_that_repeats_or_lies_is_refused() {
     let (file, nid) = with_tree(|file, _, ids| file.add_tree(1, 20_000, &ids));
     let data = list(&file).0.attachment(nid, &[], 0, MAX).unwrap();
     assert_eq!(data.data.len(), 20_000);
+}
+
+/// The item's own text is kept when its budget ends at an attachment, and
+/// its attachments are counted against the budget before any is read.
+#[test]
+fn a_budget_that_ends_at_an_attachment_costs_only_that_attachment() {
+    let mut message = note("Outer").with(0x1000, Value::Unicode("Text".into()));
+    message
+        .embedded
+        .push((embedded_message("Inner"), note("Inner")));
+    let (file, nid) = one(message);
+    let mut pst = list(&file).0;
+    let mut kept = 0;
+    for max in (0..16_384).step_by(128) {
+        let Ok(raw) = pst.item(nid, &[], ParseOptions::default(), max) else {
+            assert_eq!(kept, 0, "{max}");
+            continue;
+        };
+        let item = raw.finish(ParseOptions::default());
+        assert_eq!(item.body, Body::Text("Text".into()));
+        match item.attachments[0].message.as_deref() {
+            Some(Attached::Unread { code, .. }) => {
+                assert_eq!(*code, "entryTooLarge");
+                kept += 1;
+            }
+            Some(Attached::Read(_)) => break,
+            None => panic!("{max}"),
+        }
+    }
+    assert!(kept > 5, "{kept}");
 }
 
 #[test]

@@ -66,6 +66,10 @@ impl<'a> Container<'a> {
         if !self.file.is_stream(&path) {
             return None;
         }
+        if self.budget == 0 {
+            self.unreadable = true;
+            return None;
+        }
         // One byte past what may be read shows the stream is longer.
         let allowed = self.len.min(self.budget);
         let mut bytes = Vec::new();

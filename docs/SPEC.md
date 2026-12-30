@@ -5300,7 +5300,8 @@ the export is complete.
 `conversationTopic`, `internetMessageId`, the people, `sent`, `received`, `body`, `bodySource`,
 `bodyTruncated`, `quotedCut`, `error`, `errorDetail` and `attachments`), to eight levels, all
 under the item's one byte budget; one deeper has the `error` `attachedTooDeep`. It is `null`
-for a file, unless the attachment in a `.pst` cannot be read at all, when it holds the error.
+for a file, unless the attachment in a `.pst` cannot be read in full, when it holds the error;
+what was read of it, such as its name, is kept.
 An error there counts the item under `ItemsFailed`; the item's own `error` and content stay as
 they are. A Copilot conversation is left out by its own class or its row's; one attached to a
 mail item is read with the item, as its other attached messages are.

@@ -425,7 +425,7 @@ fn read_attached(
     options: ParseOptions,
     level: usize,
 ) -> Attached {
-    if level == ATTACHED_LEVELS {
+    if level >= ATTACHED_LEVELS {
         return Attached::TOO_DEEP;
     }
     let storage = within(storage, ATTACHED_MESSAGE);

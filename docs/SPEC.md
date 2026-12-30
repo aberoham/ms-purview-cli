@@ -4621,8 +4621,8 @@ words would keep of the body matches, for these terms and this text.
 **Status.** The maintainer decided on 29 December 2026 to build this, with the reader of our
 own (section 12.5, question 13), after past exports made in the Purview portal were read with
 libpff (`docs/api-notes.md`, "Past exports made in the portal"). They stand in for PR 9.2's
-prototype. Where those observations changed the design, this list says so, and the text below
-follows it:
+prototype. This list and section 4.13 say what those observations changed, and take the place
+of any text below in this section that differs:
 - **A compressed `.pst` is not decompressed.** Every `.pst` seen was stored (Observed), so a
   stored entry is read in place and a compressed one is `PstUnreadable`, which says why.
   Question 2's temporary file, its `scratch/` directory and its size cap are not built:
@@ -4636,11 +4636,15 @@ follows it:
   (`JoinAmbiguous`) only when they differ in `class`, `sender`, `date` or `title`. A row
   field on which the rows of a key differ is `null` in the records of that key: nothing pairs
   one of its rows with one of its items, so none is given a location or an Immutable ID that
-  may be another's. A filter set selects the key when one of its rows passes the whole set,
-  and `--immutable-id` when one has the ID. All rows of the key take part, whether or not
-  there are items enough for them.
+  may be another's. `immutableId` and `locationId` name one copy, so they are `null` whenever
+  the key has more than one item, even when it has one row. A filter set selects the key when
+  one of its rows passes the whole set, and `--immutable-id` when one has the ID. All rows of
+  the key take part, whether or not there are items enough for them. The `null` is for what is
+  written: `--match` reads every row's title, sender and conversation name, and an item has an
+  attachment when any row says so.
 - **A key's rows join only as many items as there are.** When the report has more rows of a
-  key than the `.pst` has items, the excess, counted once, is `RowsUnjoined`, since a copy Purview says it
+  key than the `.pst` has items, the excess, counted once, is `RowsUnjoined`, counted in full when a filter or
+  `--immutable-id` selects the key, since nothing says which row's item is missing, since a copy Purview says it
   exported is missing. When it has fewer, every item still joins, as question 4 says.
 - **The walk starts at the root folder and ends with the file's own index.** Every message
   node that no readable folder lists is listed too, with `folder` `null`, so a damaged
@@ -4657,6 +4661,10 @@ follows it:
 - **One node is one item.** A message node listed twice, in one folder or in two, is listed
   once, so it cannot stand in for a missing copy of its key; the repeat is counted under
   `PstUnreadable`.
+- **`export read` counts rows too.** Rows with no key, or of an ambiguous key, that no item
+  joins are `RowsUnjoined` there as in `export index` (it counted items alone).
+- **libpff takes the place of `outlook-pst`** in every development check, questions 1 and 7 and
+  PR 9.3 included. No PST crate is a dependency of any kind.
 - **What PR 9.2 was to measure** is replaced by those exports for the format and by the
   budgets and tests of PR 9.3 on generated files. PR 9.0 gates only what `export create`
   downloads, not the readers.
@@ -5217,11 +5225,23 @@ in an `Items.` part of a PST export too, where it refused that part before. A fr
 is a person's text, so stderr shows an item or a file only by its part's place and its place
 in the part, and gives the entry only when it has the 32-digit form, as today.
 
-A review set's PST export skips the rows of an email's native attachments, since each is inside
-its email (Observed, one export). `export read` checks that: the row is `listed` when the
-email its `Parent ID` names was read in the same run and has an attachment of the row's name,
-and otherwise counts as `ItemsNotExported`. `export index` reads no email's attachments, so it counts these
-rows under `ItemsNotExported`, with their number and that `export read` checks them.
+A review set's PST export skips the rows of an email's native attachments (`Status`
+`Skipped`, `Error detail` `Skipped email native attachment`), since each is inside its email
+(Observed, one export; `docs/api-notes.md`, "PR 10.0"). These count under `ItemsNotExported`
+like any other row Purview skipped, and the message says how many of them there are and that
+Purview leaves such files inside their email. The tool does not check that they are there: a row
+can name a member of an attached archive, and one name can stand for two files.
+
+A folder entry, one whose name ends in `/` and that is empty, holds nothing and is only counted;
+one that is not empty is `notUnderstood`. `export index` opens no message, but it reads each HTML
+file, under the item budget, to tell a transcript from a fragment, and lists the file once, with
+`messages`, how many it holds. A file with text outside its messages has the one state
+`not understood`, though the messages in it are written. `unjoined` applies only when a report is
+given.
+
+`exportError`, `dateText`, `reactions` and `fileLinks` hold tenant text and join
+`output::UNTRUSTED_KEYS`, with what is nested in them; so do `folder` and `itemClass`
+(section 4.12).
 
 **Rows.** `export read` with `--report` adds the exit-4 reasons `RowsUnjoined` and
 `PartMissing`, as `export index` has them. Before, it counted those rows on stderr alone and
@@ -5229,7 +5249,9 @@ exited 0. Filters apply to a row before it is counted, so with a filter the reas
 rows that pass it: a missing message that the filter asks for is never hidden by the filter.
 The same holds for `ItemsNotExported`. With `--entry`, `--item` or `--immutable-id` the run
 asks for named items, and `SelectionUnmatched` already reports each one not found, so the
-other rows are left out. With no report, both readers say on stderr that nothing shows whether
+other rows are left out; an `--immutable-id` that Purview did not export gives that row's
+`notExported` record. A row with no date that can be read passes `--since` and `--until` here,
+since nothing shows that it falls outside them. With no report, both readers say on stderr that nothing shows whether
 the export is complete.
 
 **Attached messages.** An attachment that is itself a message has `message` in its entry of
@@ -5241,7 +5263,8 @@ budget; past eight, `error` says so. An error there counts the item under `Items
 strong hit outside the address fields is there has the new `matchCategory` `attachedOnly`, which
 is tried after `subjectOnly` and before `weakOnly`, since such a message can say as much about a
 person as a body does. An attached message whose text could not be read leaves a record without a
-hit `unchecked`, as an unread attachment does; one read whole does not. `--near`
+hit `unchecked`, as an unread attachment does, and so does a file attached to it at any level; one
+read whole, with no file, does not. A weak term there counts for `weakOnly` as one in `body` does. `--near`
 stays a measure of the item's own body. This is the one exception to "an attachment's content is
 not read" (sections 1 and 4.11). `export attachment --index` takes a
 path, `2.1`: attachment 1 of the message attached at 2. A `.msg` holds an attached message as
@@ -5260,7 +5283,8 @@ A file with no message in the form known is `notUnderstood`, never an empty reco
 messages are counted by their containers before any is parsed, so one that does not have the
 form known still has its `position`, as a record with `error` `transcriptUnreadable` that counts
 under `ItemsFailed`, and `messages` counts it. Text in the file outside every container, other
-than its title, makes the file `notUnderstood` as well as read. The HTML
+than its title, counts the file under `ContentNotUnderstood`, and its messages are still
+written. The HTML
 is parsed under the item budget, never run, and nothing it links to is fetched. Fragments and
 pictures are the parts of messages the export split off; whether a transcript in the same
 export repeats them is not known, so they are counted and named by position.
@@ -5268,16 +5292,24 @@ export repeats them is not known, so they are counted and named by position.
 **Several exports.** `--report` may be given more than once, with the parts of each export.
 A part is matched to its report by name; one name in two exports is refused.
 
-`--dedup` writes a message once for the whole run, when a copy is shown to be the same: the
-Internet message ID, the class, the people, the subject, the times sent, the whole body, before
-`--max-body-chars` or `--cut-quoted` cuts it, and for each attachment its name and the SHA-256
-of its content, an attached message compared the same way at every level. Names and sizes alone
-would let two different files of one size pass as one. A copy is written too when it differs,
-such as the sender's own with its Bcc, when it has no Internet message ID, when it or an
-attachment of it could not be read whole, and when it has no row in the report given. Each record written has `heldIn`: for each copy its
-`part`, `entry`, `item`, `folder` and `locationId`, the last `null` when its row does not settle
-it. Without the flag `heldIn` is `null`. `--dedup` and `--thread-dedup` exclude each other.
-Reading attachments' content costs time, so only `--dedup` does it.
+`--dedup`, of `export read`, writes a message once for the whole run when a copy is shown to be
+the same: the Internet message ID, the class, the people, the subject and the times sent; the
+body as the message holds it, HTML and text, before it is converted, redacted or cut, and read
+for this even under `--body none`; and for each attachment its name and the SHA-256 of its
+content, an attached message compared the same way at every level. Names and sizes alone would
+let two different files of one size pass as one, and converted text would let two links pass as
+one. A copy is written too when it differs, such as the sender's own with its Bcc; when it has no
+Internet message ID; when it or an attachment of it could not be read whole; when it has no row
+in the report given; and when its match fields differ. Transcript messages are never dropped, by
+`--dedup` or by `--thread-dedup`: they have no identifier of their own, and an ID on the file's row
+is the file's.
+
+Each record written has `heldIn`: for each copy its `part`, `entry`, `item`, `folder` and
+`locationId`, the last `null` when its row does not settle it. Without the flag `heldIn` is
+`null`. The run reads the items twice, as `--thread-dedup` does: the first pass keeps one SHA-256
+per item, and the places of the copies of items that repeat. `--dedup` and `--thread-dedup`
+exclude each other. Reading attachments' content costs time, so only `--dedup` does it.
+`export index` takes several reports too, and has no `--dedup`.
 
 **Making such an export.** `export create` gains `--html-transcripts`, `--cloud-attachments`,
 `--folder-paths`, `--condense-paths`, `--friendly-names` and `--split-by-location`, which add
@@ -5286,10 +5318,12 @@ Reading attachments' content costs time, so only `--dedup` does it.
 for byte as before. What Graph makes of them is Not checked until the live check of PR 9.15; they
 are built before it, an exception to "only as each is observed" (section 3.5), because the check
 needs them. Until it passes, an export with any of them downloads its report part only, through
-the gate of `--format pst`, whatever its format. The echo check compares the whole set: every value
-the answer gives must have been sent, and `verified` needs every value sent to be given back, or
-the one missing to be the only one Graph hides behind `unknownFutureValue`; anything less is
-`unverified`. Linked files are not in Graph's estimate, so with `--cloud-attachments` the plan
+the gate of `--format pst`, whatever its format. For such an export the echo check is: a value
+given back that was not sent, or a value sent and not given back that Graph does not hide
+(`cloudAttachments` and `teamsAndYammerConversations`), is `mismatch`; every value given back, or
+only one missing and that one hidden, is `verified`; anything less is `unverified`. The last two
+keep the report-only gate after the live check passes too.
+Linked files are not in Graph's estimate, so with `--cloud-attachments` the plan
 says that the size compared with `max_export_size` leaves them out, and that one user's exports
 came out 1.2 to 2.5 times their estimate (issue #15).
 Graph's reference lists no option to decrypt (Docs); the exports seen had it off (Observed).

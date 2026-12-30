@@ -299,7 +299,8 @@ async fn a_pst_that_cannot_be_read_is_a_reason_and_the_others_are_listed() {
     assert_eq!(
         reasons(&run)[0],
         "PstUnreadable: 3 PST files not read (1 damaged, 1 of a kind this tool does not read, \
-         1 compressed in the zip)"
+         1 compressed in the zip): PST file 1 of part 1, PST file 2 of part 1, PST file 3 of \
+         part 1"
     );
     assert!(
         reasons(&run)[1].starts_with("RowsUnjoined: 3 "),

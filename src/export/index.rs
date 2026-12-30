@@ -87,8 +87,8 @@ struct Listing {
     entries: Vec<Entry>,
     /// The number of folders, which are not among them.
     folders: usize,
-    /// The open zip, when it holds `.pst` files to read.
-    zip: Option<ZipReader>,
+    /// The zip's own open file, when it holds `.pst` files to read.
+    file: Option<std::fs::File>,
 }
 
 struct Entry {
@@ -201,14 +201,22 @@ pub fn run(
         }
         Ok::<(), PurviewError>(())
     };
-    for (listing, part) in listings.iter_mut().zip(&parts) {
+    for (number, (listing, part)) in (1..).zip(listings.iter_mut().zip(&parts)) {
         tally.folders += listing.folders;
+        let mut zip = listing
+            .file
+            .take()
+            .map(|file| open_zip(file, items_limits))
+            .transpose()?;
+        let mut position = 0;
         for entry in &listing.entries {
             let name = &entry.name;
             let sizes = Some((entry.compressed, entry.size));
-            if let (true, Some(zip)) = (is_pst_file(name), &mut listing.zip) {
+            if let (true, Some(zip)) = (is_pst_file(name), &mut zip) {
                 let rows = join.as_mut().map(|join| join.take_pst(part, name));
                 let mut faults = std::mem::take(&mut tally.faults);
+                position += 1;
+                faults.file(number, position);
                 let (listed, left) = with_pst(
                     zip,
                     entry.index,
@@ -371,10 +379,10 @@ fn open_parts(
     let mut parts = Parts::default();
     for given in zips {
         let (file, _part, _) = parts.open(given)?;
-        let zip = ZipReader::from_file(file, limits).map_err(|error| match error {
-            PurviewError::Io(io) => unreadable_zip(io),
-            other => other,
-        })?;
+        // A second handle, closed with the listing: a part with a `.pst` in
+        // it keeps its first until its turn to be read.
+        let listed = file.try_clone().map_err(unreadable_zip)?;
+        let zip = open_zip(listed, limits)?;
         refuse_report_files(zip.names())?;
         let mut entries = Vec::new();
         let mut folders = 0;
@@ -395,11 +403,18 @@ fn open_parts(
         listings.push(Listing {
             entries,
             folders,
-            zip: holds_pst.then_some(zip),
+            file: holds_pst.then_some(file),
         });
     }
     warnings.extend(parts.warnings());
     Ok((listings, parts.names))
+}
+
+fn open_zip(file: std::fs::File, limits: ZipLimits) -> Result<ZipReader> {
+    ZipReader::from_file(file, limits).map_err(|error| match error {
+        PurviewError::Io(io) => unreadable_zip(io),
+        other => other,
+    })
 }
 
 /// An items zip given that cannot be read. The path is the user's own

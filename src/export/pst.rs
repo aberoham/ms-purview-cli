@@ -252,7 +252,15 @@ pub struct Faults {
     repeated: usize,
     /// Items listed whose Internet message ID could not be read.
     items: usize,
+    /// The file being read: its part's number, in the order given, and its
+    /// place among the part's `.pst` files, both from 1.
+    at: (usize, usize),
+    /// The first files not read, by `at`.
+    unread: Vec<(usize, usize)>,
 }
+
+/// The reason names at most this many files not read.
+const UNREAD_SHOWN: usize = 20;
 
 impl Faults {
     fn add(&mut self, other: &Self) {
@@ -266,12 +274,24 @@ impl Faults {
         self.items += 1;
     }
 
+    /// The file read next is the `file`th `.pst` of the `part`th part given.
+    pub fn file(&mut self, part: usize, file: usize) {
+        self.at = (part, file);
+    }
+
     fn note(&mut self, error: PstError) {
-        *match error {
-            PstError::Unsupported(_) => &mut self.unsupported,
-            PstError::TooLarge => &mut self.too_large,
-            PstError::Unreadable(_) | PstError::Io(_) => &mut self.unreadable,
-        } += 1;
+        self.not_read(match error {
+            PstError::Unsupported(_) => |faults| &mut faults.unsupported,
+            PstError::TooLarge => |faults| &mut faults.too_large,
+            PstError::Unreadable(_) | PstError::Io(_) => |faults| &mut faults.unreadable,
+        });
+    }
+
+    fn not_read(&mut self, count: fn(&mut Self) -> &mut usize) {
+        *count(self) += 1;
+        if self.unread.len() < UNREAD_SHOWN {
+            self.unread.push(self.at);
+        }
     }
 
     /// The message of the exit-4 reason `PstUnreadable`, with counts only.
@@ -290,9 +310,21 @@ impl Faults {
             .map(|(count, cause)| format!("{count} {cause}"))
             .collect();
             let noun = if files == 1 { "file" } else { "files" };
+            // A file's name holds a mailbox's address, so its place names it.
+            let places: Vec<String> = self
+                .unread
+                .iter()
+                .map(|(part, file)| format!("PST file {file} of part {part}"))
+                .collect();
+            let more = files - places.len();
             parts.push(format!(
-                "{files} PST {noun} not read ({})",
-                causes.join(", ")
+                "{files} PST {noun} not read ({}): {}{}",
+                causes.join(", "),
+                places.join(", "),
+                match more {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                }
             ));
         }
         for (count, one, many) in [
@@ -340,11 +372,11 @@ pub fn with_pst<T>(
     let window = match zip.window(index) {
         Ok(Some(window)) => window,
         Ok(None) => {
-            faults.compressed += 1;
+            faults.not_read(|faults| &mut faults.compressed);
             return (None, all(rows));
         }
         Err(_) => {
-            faults.unreadable += 1;
+            faults.not_read(|faults| &mut faults.unreadable);
             return (None, all(rows));
         }
     };
@@ -368,7 +400,7 @@ pub fn with_pst<T>(
             (None, all(rows))
         }
         Err(_) => {
-            faults.unreadable += 1;
+            faults.not_read(|faults| &mut faults.unreadable);
             (None, all(rows))
         }
     }

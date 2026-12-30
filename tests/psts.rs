@@ -190,6 +190,50 @@ fn bodies_are_chosen_as_for_a_msg() {
 }
 
 #[test]
+fn text_that_will_not_be_used_cannot_fail_an_item() {
+    let html = |html: &str| {
+        note("One")
+            .with(0x1000, Value::Unicode("x".repeat(200_000)))
+            .with(0x1013, Value::Binary(html.as_bytes().to_vec()))
+    };
+    let options = ParseOptions {
+        body: BodyWanted::Html,
+        ..ParseOptions::default()
+    };
+    let max = 100_000;
+    let (file, nid) = one(html("<p>Body</p>"));
+    let raw = list(&file).0.item(nid, &[], options, max).unwrap();
+    assert!(matches!(raw.finish(options).body, Body::HtmlSource(_)));
+    // Blank HTML gives way to the text, which is then needed: here white
+    // space, then a no-break space.
+    for blank in [&b" \r\n"[..], b"\xC2\xA0"] {
+        let message = note("One").with(0x1013, Value::Binary(blank.to_vec()));
+        let (file, nid) = one(message);
+        let raw = list(&file).0.item(nid, &[], options, max).unwrap();
+        assert_eq!(raw.finish(options).body, Body::Text("Text of One".into()));
+    }
+}
+
+/// An item two folders list is one item, and the second folder's others are
+/// still listed in it.
+#[test]
+fn a_repeated_row_costs_a_folder_nothing_else() {
+    let mut file = File::new(&[
+        Folder::new("First").message(note("One")),
+        Folder::new("Second").message(note("Two")),
+    ]);
+    let ids = file.messages();
+    let folders = file.nodes.iter().map(|node| node.nid);
+    let second = folders.filter(|nid| nid & 0x1F == 2).max().unwrap();
+    file.replace_table((second & !0x1F) | 0x0E, &ids, &ids);
+    let listing = list(&file).1;
+    assert_eq!((listing.rows_skipped, listing.folders_unread), (1, 0));
+    let found: Vec<_> = listing.items.iter().map(|item| item.nid).collect();
+    assert_eq!(found, ids);
+    assert_eq!(listing.items[1].folder.as_deref(), Some("Second"));
+}
+
+#[test]
 fn a_subject_loses_the_mark_of_its_prefix() {
     let (file, nid) = one(note("x").with(0x0037, Value::Unicode("\u{1}\u{5}RE: Rebates".into())));
     let item = read(&mut list(&file).0, nid).unwrap();

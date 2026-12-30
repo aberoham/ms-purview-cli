@@ -20,7 +20,9 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 
 use crate::msg::body::{decode_html, Html};
-use crate::msg::{self, id, AttachmentData, AttachmentInfo, Mailbox, MsgItem, ParseOptions};
+use crate::msg::{
+    self, id, AttachmentData, AttachmentInfo, BodyWanted, Mailbox, MsgItem, ParseOptions,
+};
 pub use crypt::Crypt;
 use ltp::{Properties, Table};
 use ndb::{Budget, Ndb, Node, SubNodes};
@@ -81,6 +83,14 @@ pub struct Listed {
     pub delivered: Option<DateTime<Utc>>,
 }
 
+impl PstError {
+    /// Whether the file cannot be walked further, rather than one folder of
+    /// it being damaged.
+    fn ends_the_walk(self) -> bool {
+        matches!(self, Self::Io(_) | Self::TooLarge)
+    }
+}
+
 /// Every item of a `.pst`, and what stood in the way of a complete list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listing {
@@ -90,6 +100,9 @@ pub struct Listing {
     /// Folders whose name or tables could not be read in full. Their items
     /// are at the end of `items`, with no folder.
     pub folders_unread: usize,
+    /// Rows of folders that name an item listed already, which is one item
+    /// however many rows it has, or something that is not an item.
+    pub rows_skipped: usize,
     /// Items kept out of sight by the program that made them, such as a
     /// folder's settings; they are counted and not listed.
     pub hidden: usize,
@@ -173,7 +186,7 @@ impl<R: Read + Seek> Pst<R> {
         while let Some((nid, parent, depth)) = left.pop() {
             let path = match self.folder_path(nid, parent.as_deref(), budget) {
                 Ok(path) => path,
-                Err(PstError::Io(error)) => return Err(PstError::Io(error)),
+                Err(error) if error.ends_the_walk() => return Err(error),
                 Err(_) => {
                     listing.folders_unread += 1;
                     continue;
@@ -182,14 +195,16 @@ impl<R: Read + Seek> Pst<R> {
             let mut whole = true;
             let room = MAX_ITEMS - listing.items.len();
             match self.contents(nid, &path, room, &mut classes, &mut listed, budget) {
-                Ok(items) => listing.items.extend(items),
-                Err(PstError::Io(error)) => return Err(PstError::Io(error)),
-                Err(PstError::TooLarge) => return Err(PstError::TooLarge),
+                Ok((items, skipped)) => {
+                    listing.items.extend(items);
+                    listing.rows_skipped += skipped;
+                }
+                Err(error) if error.ends_the_walk() => return Err(error),
                 Err(_) => whole = false,
             }
             match self.associated(nid, budget) {
                 Ok(ids) => associated.extend(ids),
-                Err(PstError::Io(error)) => return Err(PstError::Io(error)),
+                Err(error) if error.ends_the_walk() => return Err(error),
                 Err(_) => whole = false,
             }
             match self.children(nid, budget) {
@@ -211,7 +226,7 @@ impl<R: Read + Seek> Pst<R> {
                     }
                     left.extend(next.into_iter().rev());
                 }
-                Err(PstError::Io(error)) => return Err(PstError::Io(error)),
+                Err(error) if error.ends_the_walk() => return Err(error),
                 Err(_) => whole = false,
             }
             listing.folders_unread += usize::from(!whole);
@@ -298,8 +313,9 @@ impl<R: Read + Seek> Pst<R> {
         }
     }
 
-    /// The items the folder's table lists, all of them or none; more than
-    /// `room` are `TooLarge`.
+    /// The items the folder's table lists, all of them or none, and how many
+    /// of its rows name an item listed already, or something that is not an
+    /// item; more than `room` rows are `TooLarge`.
     fn contents(
         &mut self,
         nid: u32,
@@ -308,7 +324,7 @@ impl<R: Read + Seek> Pst<R> {
         classes: &mut HashSet<Arc<str>>,
         listed: &mut HashSet<u32>,
         budget: &mut Budget,
-    ) -> Result<Vec<Listed>, PstError> {
+    ) -> Result<(Vec<Listed>, usize), PstError> {
         let node = self.node(sibling(nid, CONTENTS_TABLE))?;
         let mut table = Table::open(&mut self.ndb, node, budget)?;
         let ids = table.ids().to_vec();
@@ -316,10 +332,12 @@ impl<R: Read + Seek> Pst<R> {
             return Err(PstError::TooLarge);
         }
         let mut items = Vec::with_capacity(ids.len());
+        let mut skipped = 0;
         let mut own = HashSet::with_capacity(ids.len());
         for (index, nid) in ids.into_iter().enumerate() {
             if kind(nid) != MESSAGE || listed.contains(&nid) || !own.insert(nid) {
-                return Err(PstError::Unreadable("a folder lists an item twice"));
+                skipped += 1;
+                continue;
             }
             let row = table.row(&mut self.ndb, index, budget)?;
             let class = table.string(&mut self.ndb, &row, id::MESSAGE_CLASS, budget)?;
@@ -340,7 +358,7 @@ impl<R: Read + Seek> Pst<R> {
             });
         }
         listed.extend(own);
-        Ok(items)
+        Ok((items, skipped))
     }
 
     /// Item `nid`'s Internet message ID, reading nothing else of it.
@@ -514,7 +532,20 @@ impl<R: Read + Seek> Pst<R> {
         if options.wants_html() {
             raw.html = message.html(ndb, id::HTML, budget)?;
         }
-        if options.may_want_text() {
+        // Text that will not be used is not read, so it cannot fail the item.
+        // Whether HTML is blank shows only once it is decoded.
+        let decoded = match raw.html.take() {
+            Some(html) if options.body == BodyWanted::Html => Some(decode_html(html, raw.codepage)),
+            html => {
+                raw.html = html;
+                None
+            }
+        };
+        let wanted = options.wants_text(decoded.as_deref());
+        if let Some(decoded) = decoded {
+            raw.html = Some(Html::Text(decoded));
+        }
+        if wanted {
             raw.text = message.string(ndb, id::BODY, budget)?;
         }
         raw.item = MsgItem {

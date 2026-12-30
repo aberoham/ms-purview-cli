@@ -62,13 +62,8 @@ impl ParseOptions {
         self.body != BodyWanted::None || self.match_text
     }
 
-    /// Whether the plain-text body may be needed, whatever the HTML holds.
-    pub(crate) fn may_want_text(&self) -> bool {
-        self.body != BodyWanted::None || self.match_text
-    }
-
     /// Whether the plain-text body is needed beside `html`.
-    fn wants_text(&self, html: Option<&str>) -> bool {
+    pub(crate) fn wants_text(&self, html: Option<&str>) -> bool {
         match self.body {
             BodyWanted::Text => true,
             BodyWanted::Html => self.match_text || html.is_none_or(|html| html.trim().is_empty()),

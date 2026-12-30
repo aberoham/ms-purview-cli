@@ -649,12 +649,30 @@ static BLANK_LINES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("(?:{line}){{{MAX_BLANK},}}")).expect("a valid pattern")
 });
 
+/// Whether the converter writes text for an image: it has a source and a text
+/// in its place that is not blank.
+fn shows_image_text(node: &Handle) -> bool {
+    let Element { attrs, .. } = &node.data else {
+        return false;
+    };
+    let attrs = attrs.borrow();
+    let given = |name: &str| {
+        let mut named = attrs.iter().filter(|attr| &*attr.name.local == name);
+        named.any(|attr| !attr.value.trim().is_empty())
+    };
+    element_name(node) == "img" && given("src") && given("alt")
+}
+
 fn bound_blank_lines(page: &RcDom) {
     let mut blank = 0;
     // Each with where it is, last first, to be seen in the page's order.
     let mut nodes = vec![(page.document.clone(), None)];
     while let Some((node, place)) = nodes.pop() {
         blank += match &node.data {
+            Element { .. } if shows_image_text(&node) => {
+                blank = 0;
+                continue;
+            }
             Element { .. } => usize::from(element_name(&node) == "br"),
             Document | Comment { .. } => 0,
             _ => {
@@ -822,6 +840,20 @@ mod tests {
         assert_eq!(html_to_text(&html).unwrap().matches("Kept").count(), 1_000);
     }
 
+    /// An image shows its alternative text, as the converter writes it.
+    #[test]
+    fn images_after_very_many_blank_lines_keep_their_text() {
+        for gap in ["\n", "<br>"] {
+            let image = |alt: &str| format!("{}<img src=\"cid:x\" alt=\"{alt}\">", gap.repeat(150));
+            let html = format!("<div>{}{}</div>", image("Order"), image("cancelled"));
+            let text = html_to_text(&html).unwrap();
+            assert!(
+                text.contains("Order") && text.contains("cancelled"),
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn long_links_and_loose_lines_are_read_in_time() {
         let long = format!(
@@ -832,7 +864,9 @@ mod tests {
         let deep = "<table><tr><td>".repeat(5_000) + &"x<br>".repeat(100_000);
         let loose = format!("<ol>{}{}", "<br>".repeat(50_000), "<p>x</p>".repeat(50_000));
         let lines = format!("<pre>{}{}", "\n".repeat(50_000), "<p>x</p>".repeat(50_000));
-        for html in [long, deep, loose, lines] {
+        // Images that show nothing do not start the count again.
+        let bare = format!("<pre>{}", "\n<img src=x><img alt=x>".repeat(50_000));
+        for html in [long, deep, loose, lines, bare] {
             let start = Instant::now();
             html_to_text(&html);
             assert!(start.elapsed().as_secs() < 15, "{}", &html[..20]);

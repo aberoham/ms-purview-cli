@@ -358,6 +358,8 @@ impl<'a> Reader<'a> {
                 self.default_codepage = named.or(self.default_codepage);
             }
             b"mac" => self.default_codepage = Some(10000),
+            b"pc" => self.default_codepage = Some(437),
+            b"pca" => self.default_codepage = Some(850),
             b"uc" => self.group.fallback = usize::try_from(number.unwrap_or(1)).unwrap_or(1),
             b"u" => self.unicode(number.unwrap_or(0)),
             b"f" => {
@@ -572,6 +574,10 @@ mod tests {
                 r"{\rtf1\ansicpg1252 caf\'e9 \{a\\b\} \u8364?5 \'93q\'94}",
                 "café {a\\b} €5 “q”",
             ),
+            // The two character sets of DOS, and a code page named after one.
+            (r"{\rtf1\pc caf\'82 \'9b}", "café ¢"),
+            (r"{\rtf1\pca caf\'82 \'9b}", "café ø"),
+            (r"{\rtf1\pca\ansicpg1252 caf\'e9}", "café"),
             (r"{\rtf1\uc2 \u8364 xy\u-10179??\u-8704\'3f\'3f!}", "€😀!"),
             (r"{\rtf1{\uc0\u233}t\u233 e\~x\_y}", "ét\u{e9}\u{a0}x-y"),
             // A two-byte character whose second byte is plain text.

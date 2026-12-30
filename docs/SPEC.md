@@ -5380,7 +5380,10 @@ the template. The parts of a message (author, recipients, content) are therefore
 and a second one stays in the body and counts the file under `ContentNotUnderstood`. Who sent a
 message, and to whom, is what the file says.
 
-The class is the row's. The filters are asked of each message, by its own date and author; the
+The class is the row's. `--subject-regex` is asked of the file's row, so the messages of one file
+are kept or left out together: the title is the first message's, a later message has none of its
+own, and to keep every later message would return most transcripts for any pattern. `--match`
+finds a word in one message. The other filters are asked of each message, by its own date and author; the
 row's are the first message's, and its sender stands for an author given by name alone. A later
 message whose author has no address passes `--sender` and `--sender-domain`, since who sent it is
 not known. `--thread-dedup` never drops a message. `--match` looks at the

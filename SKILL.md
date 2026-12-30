@@ -741,7 +741,9 @@ output that anyone else will see.
   are read, and `--immutable-id` reads only the items named. The filters
   and `--immutable-id` need `--report`. An item with no report row is
   still read, whatever the filters say, so that it is reported
-  (`ItemsUnjoined`). When the scope must be strict, list the items with
+  (`ItemsUnjoined`). `--subject-regex` keeps or leaves out a Teams
+  transcript as a whole, by its row's title and conversation name: use
+  `--match` for a word in one message. When the scope must be strict, list the items with
   `export index` first and read only the entries chosen, with `--entry`.
 - `--entry Exchange/Items/<id>.msg` reads only the entries named, and
   `--entry` with a `.pst` file's entry every item of it. `--item <item>`

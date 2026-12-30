@@ -245,6 +245,13 @@ async fn the_messages_are_filtered_and_matched_one_by_one() {
     };
     // An app gives no address, so who sent the third is not known.
     assert_eq!(positions(&run), [json!(1), json!(2), json!(3), json!(1)]);
+    // The title is the file's, so its messages are kept or left out together.
+    for (pattern, count) in [("Tender", 4), ("General", 4), ("nosuchtitle", 0)] {
+        let run = harness
+            .run(&[&base[..], &["--subject-regex", pattern]].concat())
+            .await;
+        assert_eq!(lines(&run).len(), count, "{pattern}");
+    }
     // Two messages with one row are not repeats.
     let run = harness
         .run(&[&base[..], &["--thread-dedup"]].concat())

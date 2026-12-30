@@ -134,7 +134,8 @@ pub fn downloaded(root: &Path, case: &Path, op: &str, limits: ReportLimits) -> R
         PurviewError::Io(_) => error,
         _ => refused(
             "the manifest.json of this operation's download directory cannot be used: it is \
-             a link, too large, not a manifest, or of a version this release does not read",
+             a link, too large, not a manifest, of a version this release does not read, or \
+             holds a file name that this tool does not write",
         ),
     })?;
     let (case, op) = (case.to_string(), op.to_string());

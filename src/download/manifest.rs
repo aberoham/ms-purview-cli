@@ -85,7 +85,8 @@ impl Manifest {
     /// The manifest in `dir`; a missing one is empty. A link, a file that
     /// is not a regular file, one too large, or one that does not parse is
     /// refused, so that it is never replaced by a manifest that forgets its
-    /// entries.
+    /// entries. So is one with an entry whose `fileName` is not the name
+    /// of a file in `dir` itself.
     pub fn load(dir: &Path) -> Result<Self> {
         let path = Self::path(dir);
         let refused = |reason: &str| {
@@ -119,6 +120,18 @@ impl Manifest {
                 "has version {}, which this release does not read",
                 manifest.version
             )));
+        }
+        // The tool records only names of the directory's own files, in
+        // the form `names::local_name` gives them. A manifest written by someone else could
+        // name any path, and looking for an entry's file reads that path's
+        // metadata: on Windows, a network path there could send the
+        // operator's sign-in to its server.
+        if manifest
+            .files
+            .iter()
+            .any(|entry| !super::names::is_local_file_name(&entry.file_name))
+        {
+            return Err(refused("holds a file name that this tool does not write"));
         }
         Ok(manifest)
     }
@@ -170,6 +183,41 @@ mod tests {
             recovered: false,
             compared: false,
             extra: BTreeMap::new(),
+        }
+    }
+
+    /// Every lookup joins an entry's name to the directory, so a name
+    /// with a root, a prefix or a separator would reach another path.
+    #[test]
+    fn a_manifest_that_names_a_file_outside_its_directory_is_refused() {
+        for name in [
+            "/etc/hosts",
+            "../other/a.zip",
+            "sub/a.zip",
+            "..",
+            ".",
+            "",
+            "\\\\host.example\\share\\a.zip",
+            "C:\\a.zip",
+            "sub\\a.zip",
+            "C:a.zip",
+            "a.zip:stream",
+            "NUL",
+            "con.zip",
+            "a.zip.",
+            "a.zip ",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut manifest = Manifest::default();
+            manifest.record(entry("a.zip", "00"));
+            manifest.record(entry(name, "11"));
+            fs::write(
+                Manifest::path(dir.path()),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+            let error = Manifest::load(dir.path()).unwrap_err().to_string();
+            assert!(error.contains("does not write"), "{name}: {error}");
         }
     }
 

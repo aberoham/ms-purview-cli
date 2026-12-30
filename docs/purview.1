@@ -2709,6 +2709,18 @@ all as in
 and
 .Li null
 in every other record.
+.Li attachmentsMissing
+is true for a message that has an attachment according to its report row and
+lists none, and
+.Li null
+when the message lists none and the report does not say, for a message that
+could not be read, for a
+Teams transcript and for a record that is not a message.
+In a
+.Pa .pst
+file, a copy can be named for the attachment of another copy with the same
+Internet message ID.
+Such a message is never dropped as a copy or a repeat.
 By default converts HyperText Markup Language (HTML) bodies to plain text
 .Pq stripping link targets and URL queries ,
 falling back to plain-text bodies and then to Rich Text Format (RTF) ones
@@ -2817,8 +2829,9 @@ and
 from the row.
 Exits 4 when any item has an error, an entry is not understood, or, under
 .Fl -report ,
-an item was not exported, an entry has no row, a row has no entry, or a row
-names a part not given; the filters choose the rows that count.
+an item was not exported, a message lacks an attachment its row gives it, an
+entry has no row, a row has no entry, or a row names a part not given;
+the filters choose the rows that count.
 Also exits 4 when an
 .Fl -entry ,
 .Fl -item
@@ -5381,6 +5394,8 @@ per-item errors
 .Pq Li ItemsFailed ,
 unjoined items
 .Pq Li ItemsUnjoined ,
+messages whose report row has an attachment that they do not list
+.Pq Li AttachmentsMissing ,
 the reasons of
 .Cm export index
 but

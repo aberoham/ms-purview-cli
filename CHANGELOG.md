@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `export read` exits 4 with `AttachmentsMissing` when the report says a message has an attachment and the message lists none. Nothing but the match field `unchecked` hinted at it, and only for a message without a match. Every record has the new field `attachmentsMissing`: true for such a message, which `--dedup` and `--thread-dedup` never drop; `null` when the message lists none and the report does not say, and for a record that is not a message read. (#212)
 - `SKILL.md` has a procedure for answering a data subject access request (DSAR), from the agreed scope to an account of everything that was found, read and not read. (#212)
 - `export read --dedup` writes a message once when several mailboxes or exports hold the same copy of it: the same Internet message ID, class, people, subject, conversation topic, time sent, bodies as stored, and attachments with their content. Transport headers and the time received are not compared. Copies that differ, or that could not be compared, are all written. Every record of `export read` gains `heldIn`: for a message under `--dedup`, its own and each copy's `part`, `entry`, `item`, `folder` and `locationId`; else `null`. It reads the items twice, and is refused with `--thread-dedup`. (#212)
 - `export read` and `export index` accept `--report` more than once, for the parts of several exports in one run. Two reports that name the same part are refused. (#212)

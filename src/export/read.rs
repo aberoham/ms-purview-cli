@@ -196,6 +196,8 @@ impl std::fmt::Debug for ReadProbe {
 struct Tally {
     read: usize,
     failed: usize,
+    /// The messages read that `attachments_missing` is true of.
+    attachments_missing: usize,
     by_class: BTreeMap<&'static str, (usize, usize)>,
     /// Records dropped by `--thread-dedup`; without the flag, the records
     /// written that it would have dropped.
@@ -791,14 +793,20 @@ impl Held {
     }
 }
 
+/// Whether the report gives a message an attachment that it does not list.
+fn attachments_missing(record: &Value) -> bool {
+    record["attachmentsMissing"] == Value::Bool(true)
+}
+
 /// A digest of what names one record of the run, and of its error, or that of
-/// a message attached to it.
+/// a message attached to it, and of whether an attachment is missing.
 fn place(record: &Value) -> u64 {
     let mut hash = Sha256::new();
     for key in ["kind", "part", "entry", "item", "position"] {
         hash.update(record[key].to_string());
         hash.update([0]);
     }
+    hash.update([u8::from(attachments_missing(record))]);
     hash.update(error_of(record).unwrap_or_default().as_bytes());
     let digest: [u8; 32] = hash.finalize().into();
     u64::from_le_bytes(*digest.first_chunk().expect("a digest has 32 bytes"))
@@ -904,7 +912,9 @@ fn count_copies(
                 // code is about is never dropped.
                 let compared = digest.filter(|_| {
                     let id = text(&record["internetMessageId"]).is_some();
-                    id && error_of(&record).is_none() && record["joined"] != Value::Bool(false)
+                    id && error_of(&record).is_none()
+                        && record["joined"] != Value::Bool(false)
+                        && !attachments_missing(&record)
                 });
                 let mut dropped = false;
                 let message = request.dedup && record["kind"] == "message";
@@ -1800,6 +1810,7 @@ fn write_in_order(
             let counts = tally.by_class.entry(class).or_default();
             counts.0 += 1;
             tally.read += 1;
+            tally.attachments_missing += usize::from(attachments_missing(&record));
             let seen = match request.dedup {
                 true => Seen::default(),
                 false => threads.see(&record),
@@ -1892,20 +1903,21 @@ impl Threads {
     /// record with an Internet message ID repeats only a record kept with
     /// the same ID, so that two messages are never taken for one whatever
     /// their order; one without an ID repeats any record kept with its
-    /// thread key. A record with an error, or with no row in the report
-    /// given, is never dropped: it is what the exit code is about.
+    /// thread key. A record with an error, with no row in the report given,
+    /// or without an attachment its row gives it is never dropped: it is
+    /// what the exit code is about.
     fn see(&mut self, record: &Value) -> Seen {
         // It has no identifier of its own: an ID on its row is the file's.
         if record["kind"] == TRANSCRIPT {
             return Seen::default();
         }
-        // An unjoined copy is kept whatever it repeats, and noted, so that a
+        // An unjoined copy, or one whose attachment is missing, is kept whatever it repeats, and noted, so that a
         // later copy is a repeat of it. A copy with an error is kept and not
         // noted, so that a later readable copy is not lost.
         if error_of(record).is_some() {
             return Seen::default();
         }
-        let kept = record["joined"] == Value::Bool(false);
+        let kept = record["joined"] == Value::Bool(false) || attachments_missing(record);
         let key = thread_key(record);
         let id = text(&record["internetMessageId"]).map(|id| digest(id.trim()));
         let repeats = match (id, key) {
@@ -2104,6 +2116,8 @@ fn base_record(source: &Source) -> Map<String, Value> {
         ("joined", json!(source.row.joined)),
         ("keyCopies", json!(item.and_then(|item| item.copies))),
         ("heldIn", Value::Null),
+        // Set once the message is read.
+        ("attachmentsMissing", Value::Null),
     ] {
         record.insert(key.into(), value);
     }
@@ -2310,6 +2324,18 @@ fn parse_item(
         }
     };
     fill(&mut record, &item, request, redactor);
+    // A transcript's files and pictures have fields of their own.
+    let rows = job.source.row.all();
+    if chat.is_none() && !rows.is_empty() {
+        let unknown = || rows.iter().any(|row| row.item.has_attachment.is_none());
+        let missing = match item.attachments.is_empty() {
+            false => Some(false),
+            true if row_has_attachment(rows) => Some(true),
+            true if unknown() => None,
+            true => Some(false),
+        };
+        record.insert("attachmentsMissing".into(), json!(missing));
+    }
     let mut marked = None;
     if let Some(matcher) = &request.matcher {
         let mut rows = Cow::Borrowed(job.source.row.all());
@@ -2339,6 +2365,11 @@ fn parse_item(
         });
     }
     (Value::Object(record), marked)
+}
+
+/// Whether any row that can be the item's says that it has an attachment.
+fn row_has_attachment(rows: &[ItemRow]) -> bool {
+    rows.iter().any(|row| row.item.has_attachment == Some(true))
 }
 
 /// An item's local match (`docs/SPEC.md` section 4.11, "Marking local
@@ -2408,7 +2439,6 @@ fn mark(
     for (hit, found) in hits.iter_mut().zip(cut_hits) {
         *hit |= found;
     }
-    let has_row_attachment = rows.iter().any(|row| row.item.has_attachment == Some(true));
     let mut evidence = Evidence {
         text_read: text.is_some(),
         // The `.msg` is the primary evidence: the row's `Has attachment`
@@ -2416,7 +2446,7 @@ fn mark(
         files: attached.unread
             || !files.is_empty()
             || chat.is_some_and(|chat| chat.pictures)
-            || (item.attachments.is_empty() && has_row_attachment),
+            || (item.attachments.is_empty() && row_has_attachment(rows)),
         ..Evidence::default()
     };
     for (field, values) in fields {
@@ -2842,6 +2872,7 @@ fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool
             "matchCategory",
             "nearMatched",
             "heldIn",
+            "attachmentsMissing",
         ],
     )
 }
@@ -2939,6 +2970,14 @@ fn reasons(tally: &Tally) -> Vec<Value> {
         tally.failed,
         "item has an error",
         "items have an error",
+    );
+    add(
+        "AttachmentsMissing",
+        tally.attachments_missing,
+        "message has an attachment according to the report and lists none, so look at it: its \
+         attachmentsMissing is true",
+        "messages have an attachment according to the report and list none, so look at each: \
+         their attachmentsMissing is true",
     );
     // With any entry that is listed and not read, the count is of entries.
     let split = format!(
@@ -3155,7 +3194,7 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
             let _ = writeln!(
                 log,
                 "  messages not compared, each written: {} (no Internet message ID or report row, \
-                 or not all of it could be read)",
+                 not all of it could be read, or its attachment is missing)",
                 tally.uncompared
             );
         }

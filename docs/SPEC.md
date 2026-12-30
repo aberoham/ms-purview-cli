@@ -2016,8 +2016,8 @@ Settled in PR 5.2b (the join, the selection and the thread options):
   record's `conversationName`, else its subject with any `RE:`, `FW:` and `FWD:` prefixes
   removed, white space collapsed and lowercased; its `date`, else `sent`; and its `from`
   address, else `sender`, lowercased, all three required. A record with an error, its own or that of a message attached to it, one with
-  `joined: false`, and one without an ID or a whole key, are never dropped: the first two
-  are what exit 4 is about. An unjoined record's ID and key still count as seen; a record
+  `joined: false`, one with `attachmentsMissing` true, and one without an ID or a whole key, are
+  never dropped: the first three are what exit 4 is about. An unjoined record's ID and key still count as seen; a record
   with an error's do not, so that a later readable copy is kept. Dropped records are counted in the
   summary as repeats. A kept record has `copies` (issue #56): itself, plus each record
   dropped as a repeat of the ID or of the key that it was the first kept record to carry,
@@ -4577,7 +4577,7 @@ does not show.
 - A record replaced because it held a secret (`redactionFailed`) keeps `entry`, `part`,
   `localMatch`, `matchedTerms`, `matchedFields`, `weakFields`, `matchCategory` and
   `nearMatched` (`null` without a
-  match option), which changes the
+  match option), and `attachmentsMissing`, which changes the
   shape PR 5.1 settled; if that record still holds a secret, it is `{"error":
   "redactionFailed"}` alone, as before. A record for an item that could not be parsed
   has `localMatch` `unchecked` and `matchedTerms` `[]` on a matching run.
@@ -5249,7 +5249,7 @@ counted on stderr.**
 
 | State | Meaning | Exit code |
 |---|---|---|
-| read | the item's content is in its record | 0, or 4 if it has an error |
+| read | the item's content is in its record | 0, or 4 if it has an error or lacks an attachment its row gives it |
 | listed | described by its row and size, not opened: a document, and in `export index` every item | 0 |
 | left out | not written because the person asked, by a filter or a selection, or because it is a Copilot conversation without `--include-copilot` | 0 |
 | not exported | Purview's report says it did not export it | 4 |
@@ -5303,6 +5303,19 @@ given.
 `exportError`, `dateText`, `messageLabel`, `reactions` and `fileLinks` hold tenant text and join
 `output::UNTRUSTED_KEYS`, with what is nested in them; so do `folder` and `itemClass`
 (section 4.12).
+
+**Attachments the report alone knows.** On one real export the report's `Has attachment` was
+true for about one message in seventy that lists no attachment, and libpff found none either
+(Observed). Their bodies hold no link or picture that explains it, so the cause is Not checked.
+`export read` gives each such message `attachmentsMissing` true and exits 4 with
+`AttachmentsMissing`. The field is false for a message that lists an attachment or whose row says
+it has none, and `null` with no row, with a row that does not say when it lists none, for a transcript, whose files
+and pictures have fields of their own, for a record that is not a message and for a message that
+could not be read. Where several rows can be the message's, as for a repeated ID in a `.pst`, one
+is enough: a bare copy can be named for the attachment of another copy, because the report does
+not say which copy is which, and none is missed. Neither `--dedup` nor `--thread-dedup` drops such
+a message, since the exit code is about it. `export index` opens no message, so it gives the row's
+`hasAttachment` alone.
 
 **Rows.** `export read` with `--report` adds the exit-4 reasons `RowsUnjoined` and
 `PartMissing`, as `export index` has them. Before, it counted those rows on stderr alone and
@@ -5398,7 +5411,7 @@ content, an attached message compared the same way at every level. Names and siz
 let two different files of one size pass as one, and converted text would let two links pass as
 one. A copy is written too when it differs, such as the sender's own with its Bcc; when it has no
 Internet message ID; when it or an attachment of it could not be read whole; when it has no row
-in the report given; and when its match fields differ. Transcript messages are never dropped, by
+in the report given, or lacks an attachment its row gives it; and when its match fields differ. Transcript messages are never dropped, by
 `--dedup` or by `--thread-dedup`: they have no identifier of their own, and an ID on the file's row
 is the file's.
 

@@ -640,7 +640,7 @@ async fn a_row_with_an_attachment_makes_a_miss_unchecked() {
             "orders-api",
         ])
         .await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
     assert_eq!(
         marks(&run),
         vec![
@@ -648,6 +648,59 @@ async fn a_row_with_an_attachment_makes_a_miss_unchecked() {
             (json!("notMatched"), json!([])),
         ]
     );
+}
+
+/// The report's `Has attachment` on a message that lists none is a reason and
+/// a field of its record, with a match and without one.
+#[tokio::test]
+async fn an_attachment_only_the_report_knows_is_never_silent() {
+    let harness = Harness::new().await;
+    let mut with_file = note("Three", "x");
+    with_file
+        .attachments
+        .push(crate::support::msggen::attachment("orders.txt", b"x"));
+    let zip = items(
+        &harness,
+        &[
+            (1, note("One", "orders-api").build()),
+            (2, note("Two", "x").build()),
+            (3, with_file.build()),
+        ],
+    );
+    let says = |n| row(n, "IPM.Note", "").replace(",False,", ",True,");
+    let report = report(&harness, &[says(1), row(2, "IPM.Note", ""), says(3)]);
+    let base = ["export", "read", &zip, "--report", &report];
+    for flags in [&[][..], &["--match", "orders-api"], &["--thread-dedup"]] {
+        let run = harness.run(&[&base[..], flags].concat()).await;
+        assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+        assert!(
+            run.stderr().contains(
+                "incomplete: AttachmentsMissing: 1 message has an attachment according to the \
+                 report and lists none"
+            ),
+            "{}",
+            run.stderr()
+        );
+        let missing: Vec<Value> = lines(&run)
+            .iter()
+            .map(|record| record["attachmentsMissing"].clone())
+            .collect();
+        assert_eq!(missing, [json!(true), json!(false), json!(false)]);
+    }
+    // A row that does not say leaves it open.
+    let blank = |n| row(n, "IPM.Note", "").replace(",False,", ",,");
+    let report = self::report(&harness, &[blank(1), row(2, "IPM.Note", ""), blank(3)]);
+    let run = harness.run(&[&base[..4], &[&report]].concat()).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let missing: Vec<Value> = lines(&run)
+        .iter()
+        .map(|record| record["attachmentsMissing"].clone())
+        .collect();
+    assert_eq!(missing, [json!(null), json!(false), json!(false)]);
+    // Without a report nothing says so.
+    let run = harness.run(&base[..3]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(lines(&run)[0]["attachmentsMissing"], Value::Null);
 }
 
 /// A record replaced because it held a secret that could not be removed
@@ -674,6 +727,7 @@ async fn a_record_replaced_for_a_secret_keeps_its_mark() {
     let record = &lines(&run)[0];
     assert_eq!(record["error"], "redactionFailed", "{record}");
     assert_eq!(record["localMatch"], "matched", "{record}");
+    assert!(record.get("attachmentsMissing").is_some(), "{record}");
     assert_eq!(record["matchedTerms"], json!(["orders-api"]), "{record}");
     assert_eq!(record["matchedFields"], json!(["body"]), "{record}");
     assert_eq!(record["matchCategory"], "bodyMatched", "{record}");
@@ -1538,7 +1592,7 @@ async fn a_row_attachment_counts_only_when_the_msg_lists_none() {
             "brindlewick",
         ])
         .await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
     let stderr = run.stderr();
     for line in [
         category_line("addressOnly", 1, 0),

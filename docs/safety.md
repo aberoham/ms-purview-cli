@@ -613,7 +613,9 @@ saying so. Every entry of the zips given and every row of the report given
 is read, listed, left out because a flag asked for that, or counted under a
 reason that makes the run exit 4: content that no command reads
 (`ContentNotUnderstood`), an item Purview did not export
-(`ItemsNotExported`), and a row or an entry without its other half. Without
+(`ItemsNotExported`), a message that lists no attachment although the report
+says it has one (`AttachmentsMissing`, in `export read`), and a row or an entry
+without its other half. Without
 `--report` nothing shows whether the export is complete, and both say so.
 
 A Teams transcript, an HTML file, is read as text: nothing in it is run and

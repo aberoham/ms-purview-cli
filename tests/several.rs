@@ -151,8 +151,8 @@ async fn copies_that_differ_are_all_written() {
     let lost = base
         .clone()
         .with(0x1000, P::Unicode("The \u{fffd}rder".into()));
-    // Half a character more, a type of its own, an error in place of HTML,
-    // and RTF that cannot be decoded.
+    // A body in another form, an attachment's declared type, and RTF that
+    // cannot be decoded.
     let odd = base.clone().with(0x1000, P::String8(b"x".to_vec()));
     let mut typed = base.clone();
     typed.attachments[0] = attachment("orders.txt", b"one").with(0x370E, P::Unicode("a/b".into()));

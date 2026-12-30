@@ -178,6 +178,7 @@ impl<'c, 'a> Props<'c, 'a> {
 }
 
 /// UTF-16LE, with unpaired surrogates, and half a unit at the end, replaced.
+/// A lone zero byte there is taken as half of the end mark.
 pub fn utf16le(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes
         .as_chunks::<2>()

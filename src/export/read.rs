@@ -746,10 +746,13 @@ fn pipeline<T>(
 struct Copies {
     ids: HashMap<[u8; 32], u64>,
     keys: HashMap<[u8; 32], u64>,
-    /// Under `--dedup`, the records dropped, each with its place, and where
-    /// the other copies are of each record that has any, by index.
-    dropped: HashMap<usize, [u8; 32]>,
+    /// Under `--dedup`, the records dropped, and where the other copies are
+    /// of each record that has any, by index.
+    dropped: HashSet<usize>,
     held: HashMap<usize, Vec<Held>>,
+    /// Under `--dedup`, a digest of each record's place: the second pass
+    /// must see the same ones.
+    places: Vec<u64>,
     /// Messages of which too little could be read to compare them.
     uncompared: usize,
 }
@@ -778,16 +781,6 @@ impl Held {
         }))
     }
 
-    /// A digest of the first three, which name one item of the run.
-    fn place(&self) -> [u8; 32] {
-        let mut hash = Sha256::new();
-        for text in self.0[..3].iter().map(Option::as_deref) {
-            hash.update(text.unwrap_or_default());
-            hash.update([0]);
-        }
-        hash.finalize().into()
-    }
-
     fn json(&self) -> Value {
         let texts = self.0.iter().map(|text| json!(text.as_deref()));
         Value::Object(
@@ -798,6 +791,26 @@ impl Held {
                 .collect(),
         )
     }
+}
+
+/// A digest of what names one record of the run, and of whether it has an
+/// error.
+fn place(record: &Value) -> u64 {
+    let mut hash = Sha256::new();
+    for key in ["kind", "part", "entry", "item", "position", "error"] {
+        hash.update(record[key].to_string());
+        hash.update([0]);
+    }
+    let digest: [u8; 32] = hash.finalize().into();
+    u64::from_le_bytes(*digest.first_chunk().expect("a digest has 32 bytes"))
+}
+
+/// Why `--dedup` stopped: the passes read the same open files, and should the
+/// second read them differently, dropping a copy could lose the message.
+fn read_differently() -> PurviewError {
+    PurviewError::message(
+        "the items were not read the same way twice, so --dedup stopped; run it again",
+    )
 }
 
 /// What two records must share, beside the message, for one to stand for
@@ -872,6 +885,9 @@ fn count_copies(
         }
         while let Some(record) = waiting.remove(&next) {
             let (record, digest) = record?;
+            if request.dedup {
+                copies.places.push(place(&record));
+            }
             let copilot = !request.filters.include_copilot
                 && record["class"].as_str().is_some_and(is_copilot_class);
             if is_listed(&record) {
@@ -896,7 +912,7 @@ fn count_copies(
                         }
                         Entry::Occupied(first) => {
                             let held = Held::of(&record, &mut shared);
-                            copies.dropped.insert(next, held.place());
+                            copies.dropped.insert(next);
                             copies.held.entry(*first.get()).or_default().push(held);
                             dropped = true;
                         }
@@ -1497,16 +1513,18 @@ impl<'a> Walk<'a> {
                     if let Some(hook) = &self.probe.reading_pst {
                         hook(self.index);
                     }
-                    let read = pst.item(item.nid, &[], request.options, max)?;
-                    // What it takes to compare it never fails it.
-                    let whole = compare
-                        .then(|| pst.item(item.nid, &[], ParseOptions::DIGEST, max).ok())
-                        .flatten();
-                    Ok((read, whole))
+                    pst.item(item.nid, &[], request.options, max)
                 }));
+                // What it takes to compare it never fails it.
+                let whole = (compare && matches!(read, Ok(Ok(_))))
+                    .then(|| {
+                        let whole = || pst.item(item.nid, &[], ParseOptions::DIGEST, max).ok();
+                        catch_unwind(AssertUnwindSafe(whole)).unwrap_or_default()
+                    })
+                    .flatten();
                 self.was_read();
                 let error = match read {
-                    Ok(Ok((raw, whole))) => {
+                    Ok(Ok(raw)) => {
                         self.walked.no_key += usize::from(no_key);
                         self.job(
                             position,
@@ -1718,10 +1736,13 @@ fn write_in_order(
             }
         }
         while let Some(record) = waiting.remove(&next) {
-            let (place, mut record, marked) = record?;
+            let (position, mut record, marked) = record?;
+            if request.dedup && copies.places.get(next) != Some(&place(&record)) {
+                return Err(read_differently());
+            }
             if is_listed(&record) {
                 let sink = (marker, probe, &mut *tally, &mut *buffered);
-                write_listed(env, request, sink, record, place)?;
+                write_listed(env, request, sink, record, position)?;
                 if let Some(hook) = &probe.written {
                     hook(next);
                 }
@@ -1764,30 +1785,23 @@ fn write_in_order(
             let part = tally.unread.part(&record);
             // Taken before the record is written, which moves it; a record
             // the writer refuses is shown with that error.
-            let mut unread = Unread::of(&record, place, part);
+            let mut unread = Unread::of(&record, position, part);
             let counts = tally.by_class.entry(class).or_default();
             counts.0 += 1;
             tally.read += 1;
-            let seen = threads.see(&record);
+            let seen = match request.dedup {
+                true => Seen::default(),
+                false => threads.see(&record),
+            };
             if seen.dropped.is_some() {
                 tally.repeats += 1;
             }
-            let own = Held::of(&record, &mut Shared::new());
-            let copy = copies.dropped.get(&next);
-            // The passes read the same open files. Should the second fail
-            // where the first did not, dropping a copy could lose the message.
-            let changed = copy.is_some_and(|place| failed || *place != own.place());
-            if changed || failed && copies.held.contains_key(&next) {
-                return Err(PurviewError::message(
-                    "an item with copies was not read the same way twice, so --dedup stopped; \
-                     run it again",
-                ));
-            }
-            let copy = copy.is_some();
+            let copy = copies.dropped.contains(&next);
             tally.copies += usize::from(copy);
             let repeat = copy || request.thread_dedup && seen.dropped.is_some();
             // Each message written names every place it is in.
             if request.dedup && record["kind"] == "message" {
+                let own = Held::of(&record, &mut Shared::new());
                 let others = copies.held.get(&next).into_iter().flatten();
                 record["heldIn"] = std::iter::once(&own)
                     .chain(others)
@@ -1821,6 +1835,9 @@ fn write_in_order(
             let _ = permits.send(());
             next += 1;
         }
+    }
+    if request.dedup && next != copies.places.len() {
+        return Err(read_differently());
     }
     if waiting.is_empty() {
         Ok(())

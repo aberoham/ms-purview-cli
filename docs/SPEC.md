@@ -4643,9 +4643,10 @@ of any text below in this section that differs:
   written: `--match` reads every row's title, sender and conversation name, and an item has an
   attachment when any row says so.
 - **A key's rows join only as many items as there are.** When the report has more rows of a
-  key than the `.pst` has items, the excess, counted once, is `RowsUnjoined`, counted in full when a filter or
-  `--immutable-id` selects the key, since nothing says which row's item is missing, since a copy Purview says it
-  exported is missing. When it has fewer, every item still joins, as question 4 says.
+  key than the `.pst` has items, a copy Purview says it exported is missing: the excess,
+  counted once, is `RowsUnjoined`. Nothing says which row's item is missing, so the excess
+  counts in full when a filter, `--immutable-id`, or an `--entry` naming the `.pst` without
+  `--item` selects the key. When it has fewer, every item still joins, as question 4 says.
 - **The walk starts at the root folder and ends with the file's own index.** Every message
   node that no readable folder lists is listed too, with `folder` `null`, so a damaged
   folder loses a path and never an item. A folder that cannot be read, or an item kept
@@ -5223,7 +5224,9 @@ never taken for the export's own report or `.pst`: `refuse_report_files` and the
 look only outside `SharePoint`. `export document` takes any entry the table calls a document,
 in an `Items.` part of a PST export too, where it refused that part before. A friendly name
 is a person's text, so stderr shows an item or a file only by its part's place and its place
-in the part, and gives the entry only when it has the 32-digit form, as today.
+in the part, and gives the entry only when it has the 32-digit form, as today. For the same reason
+`export document` and `export attachment` name the local file of a friendly entry from 32 digits
+of the entry's SHA-256, `document-<digits>` and `item-<digits>-attachment-<index>`.
 
 A review set's PST export skips the rows of an email's native attachments (`Status`
 `Skipped`, `Error detail` `Skipped email native attachment`), since each is inside its email
@@ -5248,8 +5251,10 @@ given.
 exited 0. Filters apply to a row before it is counted, so with a filter the reasons count the
 rows that pass it: a missing message that the filter asks for is never hidden by the filter.
 The same holds for `ItemsNotExported`. With `--entry`, `--item` or `--immutable-id` the run
-asks for named items, and `SelectionUnmatched` already reports each one not found, so the
-other rows are left out; an `--immutable-id` that Purview did not export gives that row's
+asks for named items, and `SelectionUnmatched` reports each one not found, so the rows outside
+the selection are left out. A row of the selection still counts: a second row naming a selected
+entry, a row with a selected ID in a part not given, and, for an `--entry` that names a `.pst`
+without `--item`, every row in that `.pst`. An `--immutable-id` that Purview did not export gives that row's
 `notExported` record. A row with no date that can be read passes `--since` and `--until` here,
 since nothing shows that it falls outside them. With no report, both readers say on stderr that nothing shows whether
 the export is complete.
@@ -5318,10 +5323,11 @@ exclude each other. Reading attachments' content costs time, so only `--dedup` d
 for byte as before. What Graph makes of them is Not checked until the live check of PR 9.15; they
 are built before it, an exception to "only as each is observed" (section 3.5), because the check
 needs them. Until it passes, an export with any of them downloads its report part only, through
-the gate of `--format pst`, whatever its format. For such an export the echo check is: a value
-given back that was not sent, or a value sent and not given back that Graph does not hide
-(`cloudAttachments` and `teamsAndYammerConversations`), is `mismatch`; every value given back, or
-only one missing and that one hidden, is `verified`; anything less is `unverified`. The last two
+the gate of `--format pst`, whatever its format. The echo
+check is the one of section 3.5 (`action::ExportEcho`), which knows these values already:
+`additionalOptions` is `verified` as sent, or with its one hidden value read back as
+`unknownFutureValue` or left out; `unverified` when that stands for two or more hidden values
+sent, or all of them are left out; and `mismatch` for anything else. `unverified` and `mismatch`
 keep the report-only gate after the live check passes too.
 Linked files are not in Graph's estimate, so with `--cloud-attachments` the plan
 says that the size compared with `max_export_size` leaves them out, and that one user's exports

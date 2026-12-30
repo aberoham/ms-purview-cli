@@ -265,6 +265,29 @@ async fn the_messages_are_filtered_and_matched_one_by_one() {
     assert_eq!(whole.stdout(), many.stdout());
 }
 
+/// A file that its row leaves out is not read, whatever is in it.
+#[tokio::test]
+async fn a_file_that_its_row_leaves_out_gives_no_error() {
+    let harness = Harness::new().await;
+    let odd = "<div class=\"message\"><h1 class=\"message__header\">Odd</h1>Text</div>";
+    let mixed = page(&(message(ALEX, "8:07 AM", "Known", "") + odd + "Stray"));
+    let zip = part(&harness, &[mixed]);
+    let report = report(&harness, 1);
+    let base = ["export", "read", &zip, "--report", &report];
+    for (filter, count, code) in [
+        (["--subject-regex", "nosuchtitle"], 0, 0),
+        (["--class", "IPM.Note"], 0, 0),
+        (["--workload", "SharePoint"], 0, 0),
+        (["--subject-regex", "Tender"], 2, 4),
+        // Who sent the one that cannot be read is not known.
+        (["--sender", "sam@contoso.example"], 1, 4),
+    ] {
+        let run = harness.run(&[&base[..], &filter].concat()).await;
+        assert_eq!(lines(&run).len(), count, "{filter:?}");
+        assert_eq!(run.outcome.exit_code, code, "{filter:?}");
+    }
+}
+
 /// What is not a transcript, or not all of one, is never passed over.
 #[tokio::test]
 async fn what_is_not_understood_makes_the_run_exit_4() {

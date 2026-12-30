@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `export read` keeps the alternative text of an image in a Hypertext Markup Language (HTML) body that comes after more than 100 line breaks with no text between them. Such text was left out, and a body of images alone could be reported as having no text.
+- `export read` does not read a Teams transcript that `--subject-regex`, `--class` or `--workload` leaves out. A message in it that could not be read was written, and made the exit code 4.
 - `export read` reads the accented letters of Rich Text Format (RTF) bodies that name the character set `\pc` or `\pca`.
 - `export read` exits 4 with `AttachmentsMissing` when the report says a message has an attachment and the message lists none. Nothing but the match field `unchecked` hinted at it, and only for a message without a match. Every record has the new field `attachmentsMissing`: true for such a message, which `--dedup` and `--thread-dedup` never drop; `null` when the message lists none and the report does not say, and for a record that is not a message read. (#212)
 - `SKILL.md` has a procedure for answering a data subject access request (DSAR), from the agreed scope to an account of everything that was found, read and not read. (#212)

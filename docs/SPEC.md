@@ -5382,8 +5382,10 @@ message, and to whom, is what the file says.
 
 The class is the row's. `--subject-regex` is asked of the file's row, so the messages of one file
 are kept or left out together: the title is the first message's, a later message has none of its
-own, and to keep every later message would return most transcripts for any pattern. A message that cannot
-be read is written whatever the filters say. `--match`
+own, and to keep every later message would return most transcripts for any pattern. `--class` and
+`--workload` are the same for a whole file too, and a file that one of the three leaves out is not
+read. A message that cannot be read is written whatever `--since`, `--until` and the sender
+filters say. `--match`
 finds a word in one message. The other filters are asked of each message, by its own date and author; the
 row's are the first message's, and its sender stands for an author given by name alone. A later
 message whose author has no address passes `--sender` and `--sender-domain`, since who sent it is

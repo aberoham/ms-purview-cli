@@ -352,18 +352,19 @@ impl<'a> Reader<'a> {
             }
             return;
         }
+        let header = self.group.to == Destination::Body;
         match word {
-            b"fromhtml" if self.group.to == Destination::Body => self.is_html = number != Some(0),
+            b"fromhtml" if header => self.is_html = number != Some(0),
             b"htmlrtf" => self.group.not_html = number != Some(0),
-            b"ansicpg" => {
+            b"ansicpg" if header => {
                 // 0 is the writer's own, which it does not name.
                 let codepage = number.and_then(|number| u32::try_from(number).ok());
                 let named = codepage.filter(|codepage| *codepage != 0);
                 self.default_codepage = named.or(self.default_codepage);
             }
-            b"mac" => self.charset = 10000,
-            b"pc" => self.charset = 437,
-            b"pca" => self.charset = 850,
+            b"mac" if header => self.charset = 10000,
+            b"pc" if header => self.charset = 437,
+            b"pca" if header => self.charset = 850,
             b"uc" => self.group.fallback = usize::try_from(number.unwrap_or(1)).unwrap_or(1),
             b"u" => self.unicode(number.unwrap_or(0)),
             b"f" => {
@@ -583,6 +584,7 @@ mod tests {
             (r"{\rtf1\pca caf\'82 \'9b}", "café ø"),
             (r"{\rtf1\pca\ansicpg1252 caf\'e9}", "café"),
             (r"{\rtf1\ansicpg1252\pc caf\'e9}", "café"),
+            (r"{\rtf1{\*\x\pc\ansicpg1251}caf\'e9}", "café"),
             (r"{\rtf1\uc2 \u8364 xy\u-10179??\u-8704\'3f\'3f!}", "€😀!"),
             (r"{\rtf1{\uc0\u233}t\u233 e\~x\_y}", "ét\u{e9}\u{a0}x-y"),
             // A two-byte character whose second byte is plain text.

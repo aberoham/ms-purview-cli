@@ -542,6 +542,18 @@ impl Filters {
         }
     }
 
+    /// The filters that every message of a file answers alike, from the file's
+    /// one row: not those on who sent a message, or when.
+    pub fn for_whole_file(&self) -> Self {
+        Self {
+            subject: self.subject.clone(),
+            class_prefix: self.class_prefix.clone(),
+            workload: self.workload.clone(),
+            include_copilot: self.include_copilot,
+            ..Self::default()
+        }
+    }
+
     pub fn matches(&self, row: &ItemRow) -> bool {
         let item = &row.item;
         if self.since.is_some() || self.until.is_some() {

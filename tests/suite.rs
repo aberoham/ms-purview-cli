@@ -40,6 +40,7 @@ mod review_set_exports;
 mod review_set_writes;
 mod review_sets;
 mod sources;
+mod transcripts;
 mod write_allow_list;
 mod writes;
 

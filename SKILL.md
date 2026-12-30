@@ -750,8 +750,9 @@ each person's messages look like a conversation of their own.
 - `notMatched` means only that the text of the item and its attached messages holds no term. It is
   not proof that Purview did not match it.
 - `matchedFields` says where the terms were found: `body`, `subject`,
-  `from`, `to`, `cc`, `bcc`, `attachmentNames` and `attachedMessage` (any
-  field of a message attached to it). The summary counts each record once as
+  `from`, `to`, `cc`, `bcc`, `attachmentNames`, `attachedMessage` (any
+  field of a message attached to it) and `reactions` (who reacted, in a
+  Teams transcript). The summary counts each record once as
   `bodyMatched`, `subjectOnly`, `attachedOnly`, `weakOnly`, `addressOnly`,
   `quotedOnly`, `unchecked` or `notMatched`, each split by whether the
   sender matched (`matchSummary` under `--json`). For a data subject
@@ -799,7 +800,8 @@ stderr ends with one line per reason, `incomplete: <code>: <message>`:
   or `cfbInvalid`;
 - `ItemsUnjoined`: items read had no report row;
 - `ContentNotUnderstood`: entries that nothing here reads, such as HTML
-  fragments; their records have `kind: "notUnderstood"`;
+  fragments; their records have `kind: "notUnderstood"`. It also counts
+  Teams transcripts with something outside their messages;
 - `ItemsNotExported`: items that Purview's report says it did not export;
   their records have `kind: "notExported"`, no `entry`, and the reason in
   `exportError`;

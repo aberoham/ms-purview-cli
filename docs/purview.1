@@ -2506,13 +2506,17 @@ file, in one or more of an export's
 .Pa Items.*.zip
 and
 .Pa PSTs.*.zip
-parts, reading no message, and writing JSON Lines (JSONL) to standard
+parts, reading no message but the HTML files of Teams transcripts, and
+writing JSON Lines (JSONL) to standard
 output and a summary to standard error.
 Each record has
 .Li kind :
 .Li message ,
 .Li document ,
-or
+.Li transcript
+for an HTML file of Teams messages, with
+.Li messages ,
+how many it holds, or
 .Li notUnderstood
 for an entry of any other kind, which no command reads.
 An empty folder is counted and not listed.
@@ -2705,6 +2709,30 @@ marks it
 A
 .Pa .msg
 file among documents is a document.
+.Pp
+Each message of a Teams transcript, an HTML file, is a record with
+.Li kind transcript .
+It has the fields of an item, with
+.Li class
+from the report row, and adds
+.Li position
+.Pq from 1 ,
+.Li messages
+.Pq how many the file holds ,
+.Li messageLabel
+.Pq such as Dq Message edited ,
+.Li dateText
+.Pq the date as written ,
+.Li toCount
+.Pq how many recipients there are, as to lists at most ten ,
+.Li reactions
+and
+.Li fileLinks .
+A message without the known form has the error
+.Li transcriptUnreadable .
+A file with text or a picture outside its messages, or a card that cannot be
+read, counts as not understood.
+.Pp
 An entry of any other kind has the same record with
 .Li kind notUnderstood ,
 and a row whose item Purview did not export has one as in
@@ -2907,10 +2935,12 @@ the fields a term was found in, in this order:
 .Li to ,
 .Li cc ,
 .Li bcc ,
-.Li attachmentNames
-and
+.Li attachmentNames ,
 .Li attachedMessage
-.Pq any of these in a message attached to the item, at any level .
+.Pq any of these in a message attached to the item, at any level
+and
+.Li reactions
+.Pq who reacted to a Teams message in a transcript .
 The summary counts each record in one category, the first of these that fits:
 .Bl -enum -compact
 .It

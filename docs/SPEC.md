@@ -1727,7 +1727,7 @@ Output is JSONL by default; `--json [--force-buffer]` as for `parse items`.
 
 Settled in PR 4.2:
 - A record is `{"entry", "part", "kind", "compressedSize", "size", "joined"}`, `kind`
-  `message`, `document`, `notUnderstood` or `notExported` (PRs 9.9 and 9.10), the sizes as the
+  `message`, `transcript`, `document`, `notUnderstood` or `notExported` (PRs 9.9, 9.10 and 9.12), the sizes as the
   zip's central directory declares them, then the row's fields: `key`, `keyKind`, `class`,
   `date`, `sender`, `senderDomain`, `recipientCount`, `title`, `conversationType`,
   `workload`, `hasAttachment`, `immutableId`, `internetMessageId` (as `parse items` gives
@@ -4597,6 +4597,8 @@ was found in, always listed in this order:
 - `to`, `cc`, `bcc`: each recipient's name and address.
 - `attachmentNames`: each attachment's name.
 - `attachedMessage`: any of these in a message attached to the item, at any level.
+- `reactions`: the names and addresses of those who reacted to a message of a transcript. It
+  is an address field, as `from` and the three after it are.
 
 `--match-weak` terms are matched in the same fields into `weakFields`. Each record counted
 gets one category, the first of these that fits:
@@ -5290,7 +5292,7 @@ file, under the item budget, to tell a transcript from a fragment, and lists the
 `not understood`, though the messages in it are written. `unjoined` applies only when a report is
 given.
 
-`exportError`, `dateText`, `reactions` and `fileLinks` hold tenant text and join
+`exportError`, `dateText`, `messageLabel`, `reactions` and `fileLinks` hold tenant text and join
 `output::UNTRUSTED_KEYS`, with what is nested in them; so do `folder` and `itemClass`
 (section 4.12).
 
@@ -5336,18 +5338,30 @@ a storage (Docs, MS-OXMSG 2.2.2.1), a `.pst` as a sub-node (Docs, MS-PST 2.4.6.2
 gives one record, with `entry`, `part` and the file's row as for any item, and:
 - `position`, from 1, and `messages`, how many the file has;
 - `from` (name and address) and `to`, as the transcript gives them;
+- `toCount`, how many recipients the file says there are: Purview's template lists at most ten,
+  in the message's metadata, and leaves the visible line blank (Observed);
+- `messageLabel`, what stands before the author, such as `Message edited`;
 - `sent`, and `dateText`, the text it was read from. The dates are month first and in UTC
   (Derived: they match the row's `Date` to the minute); a text that does not read so gives
   `sent` `null` and keeps `dateText`;
-- `body`, `reactions` and `fileLinks` (`name` and `url`, the address without its query).
+- `body`, `reactions` (`name`, `address`, `reaction` and `dateText`) and `fileLinks` (`name` and
+  `url`, the address without its query). The body is all of the message's container that
+  nothing else here recognises, so that an unknown part is shown and not lost. The text of an
+  app's card, JSON in Base64 in the attribute of a tag (Observed), is part of it.
+
+The class is the row's. The filters are asked of each message, by its own date and author; the
+row's are the first message's. `--thread-dedup` never drops a message. `--match` looks at the
+author, recipients, body, links, the names and addresses of linked files (as attachments' names)
+and those who reacted (the field `reactions`, an address field); the row's title only for the
+first message. A message without a hit that links a file or shows a picture is `unchecked`.
 
 A file with no message in the form known is `notUnderstood`, never an empty record. The
 messages are counted by their containers before any is parsed, so one that does not have the
 form known still has its `position`, as a record with `error` `transcriptUnreadable` that counts
 under `ItemsFailed`, and `messages` counts it. Text in the file outside every container, other
-than its title, counts the file under `ContentNotUnderstood`, and its messages are still
-written. The HTML
-is parsed under the item budget, never run, and nothing it links to is fetched. Fragments and
+than its title, a picture there, or a card that cannot be read, counts the file under
+`ContentNotUnderstood`, and its messages are still written. The HTML, at most 8 MiB of it,
+is read in one pass over its tags (`src/export/transcript.rs`), never run, and nothing it links to is fetched. Fragments and
 pictures are the parts of messages the export split off; whether a transcript in the same
 export repeats them is not known, so they are counted and named by position.
 
@@ -8144,7 +8158,7 @@ The PRs of section 4.13, each with tests of every state it adds:
 - **PR 9.10: accounting.** `ContentNotUnderstood`, `ItemsNotExported`, and `RowsUnjoined` and
   `PartMissing` in `export read`, with and without a filter.
 - **PR 9.11: attached messages**, in `.pst` and `.msg` (built, with PR 9.6).
-- **PR 9.12: Teams transcripts.**
+- **PR 9.12: Teams transcripts** (built).
 - **PR 9.13: several exports**, `--dedup` and `heldIn`.
 - **PR 9.14: the procedure for a data subject access request** in `SKILL.md`.
 - **PR 9.15: `export create`'s options**, built with the plan's Not checked warning. Live

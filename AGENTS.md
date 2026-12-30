@@ -718,6 +718,12 @@ run with `python3`.
   missing. `Join::left` gives each row that no entry took one state
   (`Left`), by the `Verdict` the command gives of it; `export read` uses
   it with the filters (`Filters::may_match`) and the selection.
+  `src/export/transcript.rs` reads a Teams transcript (an HTML file outside
+  `SharePoint/`): `Page` finds the tags in one pass, `Page::message` takes
+  the parts it knows out of a message's container, and the rest is the body;
+  `Transcript::stray` is text, a picture or an unread card it does not give.
+  `export read` makes each message an item (`Content::Chat`), and `export
+  index` lists the file once.
   `src/export/join.rs`'s `is_document_entry` is the one test of a
   document entry (any file below `SharePoint/`), and `is_item_entry` of an
   item (any other `.msg`), so entries with friendly names are read, and

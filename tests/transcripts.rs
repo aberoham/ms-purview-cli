@@ -1,0 +1,350 @@
+//! Teams transcripts (`docs/SPEC.md` section 4.13, PR 9.12): `export read`
+//! gives each message of an HTML transcript, and `export index` lists the
+//! file once. The HTML is written here in the form of Purview's template.
+
+use crate::support;
+
+use base64::Engine;
+use serde_json::{json, Value};
+use support::msggen::items_zip;
+use support::*;
+
+const PART: &str = "Items.1.001.export.zip";
+const HEADER: &str = "Internet message ID,Immutable ID,Item class,Date,Sender,Subject/Title,\
+                      Conversation name,Workload,Location ID,Target path,Status";
+const ALEX: &str = "Alex Example &lt;alex@contoso.example&gt;";
+
+fn entry(n: u32) -> String {
+    format!("Exchange/Items/{n:032x}.html")
+}
+
+fn page(messages: &str) -> String {
+    format!(
+        "\u{feff}<html><head><style>.message__header {{ x: y }}</style><title></title></head>\
+         <body dir=\"auto\">\r\n{messages}</body></html>"
+    )
+}
+
+/// A message, its author and content as HTML.
+fn message(author: &str, time: &str, content: &str, more: &str) -> String {
+    format!(
+        "<div id=\"1\" class=\"message message--chat\r\n  message--author\">\
+         <h1 class=\"message__header\"><span class=\"message__author\">{author}</span>\
+         <span class=\"message__date-item-wrapper\"><span class=\"message__date\">7/9/2026</span>\
+         <span class=\"message__time\">{time}</span></span></h1>\
+         <p class=\"message__recepient\">\r\n</p>\
+         <div class=\"message__content\" dir=\"auto\">\
+         <p class=\"message__content-paragraph\">{content}</p></div>{more}</div>\r\n"
+    )
+}
+
+/// The metadata of a message: not JSON, since its quotes were decoded.
+fn metadata(count: usize) -> String {
+    let preview = json!({
+        "Recipients": [{"Name": "Sam Example", "EmailAddress": "sam@contoso.example"}],
+        "RecipientsCount": count,
+    });
+    let preview = json!(preview.to_string());
+    format!(
+        "<script type=\"application/json\"><![CDATA[{{\"Body\":\"<p class=\"x\">\",\
+         \"RecipientsPreview\":{preview}}}]]></script>"
+    )
+}
+
+const REACTIONS: &str = "<span><div class=\"message__reactions\"><div class=\"reaction\">\
+    <span class=\"reaction__author\">Robin Example &lt;robin@contoso.example&gt;</span>\
+    <span class=\"reaction__content\">+like</span><span class=\"reaction__date\">7/9/2026</span>\
+    <span class=\"reaction__time\">8:09 AM</span></div></div></span>";
+const FILE: &str = "<span>Attachment:</span><span>Plan.docx</span>\
+    <p class=\"message__content-paragraph\"><span class=\"file__link\" id=\"f\">\
+    https://contoso.example/Plan.docx?web=secret</span></p>";
+
+fn card(value: &Value) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(value.to_string());
+    format!("<uriobject type=\"SWIFT.1\"><swift b64=\"{encoded}\"></swift></uriobject>")
+}
+
+fn conversation() -> String {
+    let first = message(
+        ALEX,
+        "8:07 AM",
+        "Brindlewick &amp; <a href=\"https://contoso.example/tender\">more</a>",
+        &(REACTIONS.to_owned() + &metadata(12)),
+    );
+    let edited = format!("Message edited: {ALEX}");
+    let second = message(
+        &edited,
+        "12:30 PM",
+        "Filed",
+        &(FILE.to_owned() + &metadata(1)),
+    );
+    let shown = json!({"attachments": [{"content": {"body": [
+        {"type": "TextBlock", "text": "Approve <now>"}]}}]});
+    let third = message("Approvals", "1:00 PM", &card(&shown), "");
+    page(&(first + &second + &third))
+}
+
+fn write(harness: &Harness, name: &str, entries: &[(&str, Vec<u8>)]) -> String {
+    let path = harness.root.path().join(name);
+    std::fs::write(&path, items_zip(entries)).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn part(harness: &Harness, pages: &[String]) -> String {
+    let names: Vec<String> = (1..).take(pages.len()).map(entry).collect();
+    let entries: Vec<(&str, Vec<u8>)> = names
+        .iter()
+        .zip(pages)
+        .map(|(name, page)| (name.as_str(), page.clone().into_bytes()))
+        .collect();
+    write(harness, PART, &entries)
+}
+
+fn report(harness: &Harness, files: u32) -> String {
+    let rows: String = (1..=files)
+        .map(|n| {
+            format!(
+                ",IMM{n},IPM.SkypeTeams.Message,2026-07-09 08:07:00Z,alex@contoso.example,\
+                 Tender talk,General,Exchange,L1,{PART}\\Exchange\\Items\\{n:032x}.html,\
+                 Successful\n"
+            )
+        })
+        .collect();
+    let items = format!("\u{feff}{HEADER}\n{rows}").into_bytes();
+    let name = "Reports-case-search-StartDirectExport-export.zip";
+    write(harness, name, &[("Items_0_2026-07-01.csv", items)])
+}
+
+fn lines(run: &Run) -> Vec<Value> {
+    let lines = run.stdout();
+    let lines = lines.lines();
+    lines
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn each_message_of_a_transcript_is_a_record() {
+    let harness = Harness::new().await;
+    let zip = part(&harness, &[conversation()]);
+    let report = report(&harness, 1);
+    let run = harness
+        .run(&["export", "read", &zip, "--report", &report])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let stderr = run.stderr();
+    assert!(
+        stderr.contains("Teams transcripts: 3 messages in 1 file"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("joined to the report: 1;"), "{stderr}");
+    let records = lines(&run);
+    assert_eq!(records.len(), 3);
+    let first = &records[0];
+    assert_eq!(first["kind"], "transcript");
+    assert_eq!(first["entry"], entry(1));
+    assert_eq!(
+        (&first["position"], &first["messages"]),
+        (&json!(1), &json!(3))
+    );
+    assert_eq!(first["joined"], true);
+    assert_eq!(first["class"], "IPM.SkypeTeams.Message");
+    assert_eq!(
+        first["from"],
+        json!({"name": "Alex Example", "address": "alex@contoso.example"})
+    );
+    assert_eq!(first["to"][0]["address"], "sam@contoso.example");
+    assert_eq!(first["toCount"], 12);
+    assert_eq!(first["sent"], "2026-07-09T08:07:00Z");
+    assert_eq!(first["dateText"], "7/9/2026 8:07 AM");
+    assert_eq!(first["body"], "Brindlewick & more");
+    assert_eq!(first["messageLabel"], Value::Null);
+    assert_eq!(
+        first["reactions"],
+        json!([{"name": "Robin Example", "address": "robin@contoso.example",
+                "reaction": "+like", "dateText": "7/9/2026 8:09 AM"}])
+    );
+    let second = &records[1];
+    assert_eq!(second["messageLabel"], "Message edited");
+    assert_eq!(second["from"]["name"], "Alex Example");
+    assert_eq!(second["sent"], "2026-07-09T12:30:00Z");
+    assert_eq!(
+        second["fileLinks"],
+        json!([{"name": "Plan.docx", "url": "https://contoso.example/Plan.docx?REDACTED"}])
+    );
+    assert_eq!(second["error"], Value::Null, "{second}");
+    assert_eq!(second["body"], "Filed");
+    // A card is the content of a message from an app.
+    assert_eq!(
+        records[2]["from"],
+        json!({"name": "Approvals", "address": null})
+    );
+    assert_eq!(records[2]["body"], "Approve <now>");
+
+    let run = harness
+        .run(&["export", "index", &zip, "--report", &report])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["kind"], "transcript");
+    assert_eq!(records[0]["messages"], 3);
+
+    let run = harness
+        .run(&["export", "read", &zip, "--wrap-untrusted"])
+        .await;
+    let first = &lines(&run)[0];
+    for text in [
+        &first["dateText"],
+        &first["reactions"][0]["name"],
+        &first["body"],
+    ] {
+        assert!(text.as_str().unwrap().contains("[UNTRUSTED:"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn the_messages_are_filtered_and_matched_one_by_one() {
+    let harness = Harness::new().await;
+    let picture = page(&message(ALEX, "2:00 PM", "<img src=\"x\">Look", ""));
+    let zip = part(&harness, &[conversation(), picture]);
+    let report = report(&harness, 2);
+    let base = ["export", "read", &zip, "--report", &report];
+    let run = harness
+        .run(&[&base[..], &["--match", "tender", "--match", "robin"]].concat())
+        .await;
+    let records = lines(&run);
+    // The title is the row's, which is the first message's.
+    let fields = &records[0]["matchedFields"];
+    for field in ["reactions", "body", "subject"] {
+        assert!(
+            fields.as_array().unwrap().contains(&json!(field)),
+            "{fields}"
+        );
+    }
+    let marks: Vec<&Value> = records.iter().map(|record| &record["localMatch"]).collect();
+    // A file or a picture can hold what the text does not.
+    assert_eq!(marks, ["matched", "unchecked", "notMatched", "matched"]);
+    let run = harness
+        .run(&[&base[..], &["--match", "nosuchword"]].concat())
+        .await;
+    assert_eq!(lines(&run)[3]["localMatch"], "unchecked");
+    let run = harness
+        .run(&[&base[..], &["--match", "plan.docx"]].concat())
+        .await;
+    assert_eq!(lines(&run)[1]["localMatch"], "matched");
+
+    let run = harness
+        .run(&[&base[..], &["--sender", "alex@contoso.example"]].concat())
+        .await;
+    let positions = |run: &Run| -> Vec<Value> {
+        let records = lines(run);
+        let positions = records.iter().map(|record| record["position"].clone());
+        positions.collect()
+    };
+    assert_eq!(positions(&run), [json!(1), json!(2), json!(1)]);
+    // Two messages with one row are not repeats.
+    let run = harness
+        .run(&[&base[..], &["--thread-dedup"]].concat())
+        .await;
+    assert_eq!(lines(&run).len(), 4);
+    let one = entry(2);
+    let run = harness.run(&[&base[..], &["--entry", &one]].concat()).await;
+    assert_eq!(lines(&run).len(), 1);
+    let whole = harness.run(&[&base[..], &["--jobs", "1"]].concat()).await;
+    let many = harness.run(&[&base[..], &["--jobs", "8"]].concat()).await;
+    assert_eq!(whole.stdout(), many.stdout());
+}
+
+/// What is not a transcript, or not all of one, is never passed over.
+#[tokio::test]
+async fn what_is_not_understood_makes_the_run_exit_4() {
+    let harness = Harness::new().await;
+    let known = message(ALEX, "8:07 AM", "Known", "");
+    let odd = "<div class=\"message\"><h1 class=\"message__header\">Odd</h1>Text</div>";
+    let swift = "<swift b64=\"bm90IGpzb24=\"></swift>";
+    for (page, kinds, errors, code) in [
+        (
+            page("<p>message__header</p>"),
+            "notUnderstood",
+            0,
+            "ContentNotUnderstood",
+        ),
+        (page(odd), "notUnderstood", 0, "ContentNotUnderstood"),
+        (page(&(known.clone() + odd)), "transcript", 1, "ItemsFailed"),
+        (
+            page(&(known.clone() + "Stray")),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
+        (
+            page(&(known.clone() + "<img src=x>")),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
+        (
+            page(&message(ALEX, "8:07 AM", &format!("See {swift}"), "")),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
+        (
+            known.clone() + "<div class=\"message\">cut",
+            "transcript",
+            1,
+            "ItemsFailed",
+        ),
+    ] {
+        let zip = part(&harness, std::slice::from_ref(&page));
+        let run = harness.run(&["export", "read", &zip]).await;
+        assert_eq!(run.outcome.exit_code, 4, "{page}");
+        assert!(run.stderr().contains(code), "{page}: {}", run.stderr());
+        let records = lines(&run);
+        assert!(
+            records.iter().all(|record| record["kind"] == kinds),
+            "{page}"
+        );
+        let failed = records
+            .iter()
+            .filter(|record| record["error"] == "transcriptUnreadable");
+        assert_eq!(failed.count(), errors, "{page}");
+        assert!(!run.stderr().contains("Known"), "{}", run.stderr());
+        if code == "ContentNotUnderstood" {
+            let run = harness.run(&["export", "index", &zip]).await;
+            assert_eq!(run.outcome.exit_code, 4, "{page}");
+        }
+    }
+}
+
+/// Reading takes time in step with the file, whatever it holds.
+#[tokio::test]
+async fn hostile_transcripts_end() {
+    let harness = Harness::new().await;
+    let known = message(ALEX, "8:07 AM", "Known", "");
+    let pages: Vec<String> = [
+        "<div class=\"message\">",
+        "<span>",
+        "</div>",
+        "<a =\"",
+        "<!--",
+        "<script>",
+        "<div class=\"message__header\">",
+        "<swift b64=\"\">",
+        "\"RecipientsPreview\":",
+    ]
+    .iter()
+    .flat_map(|tag| {
+        let many = tag.repeat(2_000_000 / tag.len());
+        let inside = message(ALEX, "8:07 AM", &many, "");
+        [page(&(known.clone() + &many)), page(&inside)]
+    })
+    .collect();
+    let zip = part(&harness, &pages);
+    let start = std::time::Instant::now();
+    let run = harness.run(&["export", "read", &zip]).await;
+    assert_eq!(run.outcome.exit_code, 4);
+    assert!(lines(&run).len() >= pages.len());
+    assert!(start.elapsed().as_secs() < 120, "{:?}", start.elapsed());
+}

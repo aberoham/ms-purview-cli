@@ -4,6 +4,7 @@
 //! body `rtf` reads, the reason there is no body.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use encoding_rs::Encoding;
@@ -340,6 +341,56 @@ pub(crate) fn shows_nothing(html: &str) -> bool {
         .is_empty()
 }
 
+/// `html` with what its parser would do again for each element taken out:
+/// every tag that is left open costs a step at each end tag after it, and
+/// every formatting tag left open is opened again in each paragraph. `None`
+/// with more tags open at once than any message has.
+pub(crate) fn without_open_tags(html: &str) -> Option<Cow<'_, str>> {
+    const MAX_OPEN: usize = 8192;
+    const MAX_FORMATS: usize = 64;
+    static TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<(/?)([A-Za-z][^\s/>]*)[^>]*").expect("a valid pattern"));
+    static FORMAT: LazyLock<Regex> = LazyLock::new(|| {
+        let names = "b|big|code|em|font|i|nobr|s|small|strike|strong|tt|u";
+        Regex::new(&format!(r"(?i)</?(?:{names})(?:[\s/][^>]*)?>")).expect("a valid pattern")
+    });
+    // The elements with no end tag, or whose end is often left out: another
+    // of the kind ends them.
+    const ENDED: &[&str] = &[
+        "area", "base", "br", "col", "dd", "dt", "embed", "hr", "img", "input", "li", "link",
+        "meta", "option", "p", "param", "source", "td", "th", "tr", "wbr",
+    ];
+    const FORMATS: &[&str] = &[
+        "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+    ];
+    let mut open: HashMap<String, usize> = HashMap::new();
+    let (mut all, mut formats, mut most_formats) = (0_usize, 0_usize, 0_usize);
+    for tag in TAG.captures_iter(html) {
+        let name = tag[2].to_ascii_lowercase();
+        if tag[0].ends_with('/') && name.contains(':') || ENDED.contains(&&*name) {
+            continue;
+        }
+        let format = usize::from(FORMATS.contains(&&*name));
+        if tag[1].is_empty() {
+            *open.entry(name).or_default() += 1;
+            all += 1;
+            formats += format;
+            most_formats = most_formats.max(formats);
+            if all > MAX_OPEN {
+                return None;
+            }
+        } else if let Some(count) = open.get_mut(&name).filter(|count| **count > 0) {
+            *count -= 1;
+            all -= 1;
+            formats -= format;
+        }
+    }
+    Some(match most_formats > MAX_FORMATS {
+        true => FORMAT.replace_all(html, ""),
+        false => html.into(),
+    })
+}
+
 /// `html` without the tags of quotes and lists more than `MAX_QUOTES` deep.
 /// The converter starts each line with a mark for every one it is in, so
 /// that without a limit the text would grow with the square of the HTML.
@@ -369,6 +420,7 @@ fn without_deep_quotes(html: &str) -> Cow<'_, str> {
 
 pub fn html_to_text(html: &str) -> Option<String> {
     let cleaned = REMOVED_HTML.replace_all(html, "");
+    let cleaned = without_open_tags(&cleaned)?;
     let cleaned = without_deep_quotes(&cleaned);
     let cleaned = VML_STYLE.replace_all(&cleaned, "");
     let cleaned = HR.replace_all(&cleaned, "<p>---</p>");
@@ -444,6 +496,15 @@ mod tests {
             assert_eq!(text.matches('x').count(), 3000, "{tag}");
             assert!(text.len() < 64 * html.len(), "{tag}: {}", text.len());
         }
+        // Formatting left open is opened again in every paragraph.
+        let open: String = (0..2000).map(|n| format!("<b id={n}>")).collect();
+        let text = html_to_text(&(open + &"<p>x</p>".repeat(20_000))).unwrap();
+        assert_eq!(text.matches('x').count(), 20_000);
+        assert_eq!(html_to_text(&"<x>".repeat(9000)), None);
+        assert_eq!(
+            html_to_text(&"<o:p/>x<br>".repeat(9000)).unwrap().len(),
+            17_999
+        );
         let list: String = (0..200).map(|item| format!("<li>item{item}")).collect();
         let text = html_to_text(&format!("<ul>{list}</ul>")).unwrap();
         let lines: Vec<&str> = text

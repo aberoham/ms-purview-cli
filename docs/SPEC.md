@@ -1694,7 +1694,7 @@ Joins items zips to the report CSV through `Target path` (section 4.8), without 
 message but those of Teams transcripts (section 4.13). One JSONL record per entry: entry name, part, compressed and uncompressed size,
 `joined`, and the CSV fields of section 7.6.
 - Without `--report` it lists entries only. Records carry `joined: null`, and the command
-  exits 0 when no entry is `notUnderstood`.
+  exits 0 when no entry is `notUnderstood` and every `.pst` could be read.
 - With `--report`, it exits 4 too if any item was not exported, any entry or row stays
   unjoined, or a part is missing.
 
@@ -1741,7 +1741,8 @@ Settled in PR 4.2:
   written, so that a failure leaves stdout and stderr to its error alone; `--json` past
   10,000 entries without `--force-buffer` is refused then too.
 - Exit 4 reasons are `ContentNotUnderstood`, `ItemsNotExported`, `EntriesUnjoined`,
-  `RowsUnjoined`, `PartMissing` and `RedactionFailed`, with counts only, never a name. They go to stderr as `incomplete:
+  `RowsUnjoined`, `PartMissing`, `RedactionFailed` and, for a PST export, those of section
+  4.12, with counts only, never a name. They go to stderr as `incomplete:
   <code>: <message>`, after the summary; under `--json` the document also gains
   `outcome`, and is printed whole even under `--results-only`.
 - `limits.export_zip_entries` caps an items zip's entries, directories included. `export
@@ -4656,7 +4657,8 @@ of any text below in this section that differs:
   `Location ID`, `Immutable ID` and size in every repeat seen, and in some also in the
   received time or `Has attachment` (Observed), so the agreement rule of question 4, which
   exempted `immutableId` alone, would have joined none of them. Rows now disagree
-  (`JoinAmbiguous`) only when they differ in `class`, `sender`, `date` or `title`. A row
+  (`JoinAmbiguous`) only when they differ in `class`, `sender`, `date` or `title`, or when
+  the date of one cannot be read. A row
   field on which the rows of a key differ is `null` in the records of that key: nothing pairs
   one of its rows with one of its items, so none is given a location or an Immutable ID that
   may be another's. `immutableId` and `locationId` name one copy, so they are `null` whenever
@@ -5208,12 +5210,12 @@ counted on stderr.**
 | part not given | its row names a part that was not given | 4 |
 | unjoined | a row whose item its part does not hold, or an entry with no row | 4 |
 | not understood | content that no reader reads | 4 |
-| not readable | a `.pst`, or a part of one, that is damaged, compressed or hidden (`PstUnreadable`) | 4 |
+| not readable | a `.pst`, or a part of one, that is damaged, of another format, compressed in the zip, too large to list or hidden (`PstUnreadable`) | 4 |
 
 The rows of a `.pst` that cannot be read are then `unjoined`, since nothing shows whether it
 holds their items. A run that stops at its item limit (`TooManyItems`, exit 4) gives no state to
-what comes after. An entry that is left of a Copilot conversation Purview did not export is
-counted by its row alone.
+what comes after. Without `--include-copilot`, an entry that is left of a Copilot conversation
+Purview did not export is counted by its row alone.
 
 So a run of `export read` that exits 0 has read every message it was asked for, and its summary
 says how many documents are listed and not opened and how many Copilot conversations were left

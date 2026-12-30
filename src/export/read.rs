@@ -880,20 +880,21 @@ fn read_zips(
                 walked.unselected += 1;
                 return false;
             }
-            // Its record, or a filter leaving it out, answers for a row not
-            // exported; a missing item is still asked for and not found.
-            if row.not_exported() {
+            let class = row.item.class.as_deref();
+            let copilot = !request.filters.include_copilot && class.is_some_and(is_copilot_class);
+            let filtered = !request.filters.is_empty() && !request.filters.may_match(row);
+            if copilot {
+                walked.copilot += 1;
+            } else if filtered {
+                walked.filtered += 1;
+            }
+            // Left out, or given a record of its own, it is answered for; an
+            // item that is missing is asked for and not found.
+            if copilot || filtered || row.not_exported() {
                 entries_seen.extend(entry);
                 ids_seen.extend(id);
             }
-            let class = row.item.class.as_deref();
-            if !request.filters.include_copilot && class.is_some_and(is_copilot_class) {
-                walked.copilot += 1;
-                return false;
-            }
-            let wanted = request.filters.is_empty() || request.filters.may_match(row);
-            walked.filtered += usize::from(!wanted);
-            wanted
+            !copilot && !filtered
         })
     });
     for (at, row) in left.iter().flat_map(|left| &left.not_exported).enumerate() {

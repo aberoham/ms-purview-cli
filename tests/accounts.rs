@@ -212,6 +212,8 @@ async fn a_run_asked_for_less_answers_for_what_it_was_asked() {
     // Found, and left out by the filter as an item that is there would be.
     let (code, kinds, _) = read(&["--immutable-id", "IMM4", "--since", "2026-07-05"]).await;
     assert_eq!((code, kinds.as_str()), (0, ""));
+    let (code, kinds, _) = read(&["--immutable-id", "IMM7", "--since", "2026-07-08"]).await;
+    assert_eq!((code, kinds.as_str()), (0, ""));
     let (code, kinds, why) = read(&["--immutable-id", "IMM7"]).await;
     assert_eq!((code, kinds.as_str()), (4, ""));
     assert!(why[0].starts_with("SelectionUnmatched: 1 "), "{why:?}");

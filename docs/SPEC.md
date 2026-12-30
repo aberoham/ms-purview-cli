@@ -1878,10 +1878,12 @@ Settled in the first `.msg` reader PR (PR 5.1 with the body selection of PR 5.2)
   an item with a property stream that exists and cannot be read in full, and one whose
   streams read add up to more than twice its size (streams sharing sectors).
 - `cfb` opens the container in its strict mode, so an item whose sector tables or directory
-  break the format is `cfbInvalid`, also when the damage is in a stream that is not needed.
-  The other mode reads past such damage, and can give an item with parts missing or changed
-  and no error. Strict mode does not find all damage: a link that names a wrong but
-  possible sector can still go unseen. About a thousand real items, mostly Teams messages
+  it finds broken is `cfbInvalid`, also when the damage is in a stream that is not needed or
+  in an attached message, which is in the same container. The other mode reads past such
+  damage, and can give an item with parts missing or changed and no error. Strict mode does
+  not find all damage on opening. A stream whose sectors end before its length is found only
+  when it is read, and a link that names a wrong but possible sector can go unseen
+  (Derived). About a thousand real items, mostly Teams messages
   and mail, opened in strict mode with the content that `cfb` 0.16.0 gave (Observed);
   meeting items were not among them.
 - An entry is `entryTooLarge`, without being read, when the size its zip declares passes
@@ -2095,7 +2097,7 @@ the text for matching; the rest was settled in review:
 - Under `--body none` and `--body html` the text body is read for matching in the same
   parse, as `--body text` would give it, and thrown away; the record is the same as
   without matching apart from the two fields. A text that cannot be read makes the item
-  `unchecked`; under `--body none` its `error` stays `null`, as before.
+  `unchecked` with the error `cfbInvalid` (section 4.11).
 - The summary gains `marked by local match: N matched, N not matched, N unchecked (N with
   no text read, N with attachments not read, N where the query can match without a
   term)`, counting the records read after Copilot conversations are left out and before
@@ -4560,8 +4562,9 @@ does not show.
 - The text body is read only when a body made from it may be wanted: always under
   `--body text`, under `--body html` when the HTML is only white space, and under either
   of the others with a match option. A text stream that cannot be read fails the item as
-  `cfbInvalid`, so with a match option an item whose text stream is damaged fails under
-  `--body none` and `--body html` too, where without one it does not (open item). Link
+  `cfbInvalid`, so with a match option an item whose text stream ends before its length fails
+  under `--body none` and `--body html` too, where without one it does not (open item).
+  Damage that is found on opening the container fails the item in every case. Link
   targets decode every named character reference of HTML's table (`&eacute;`), through
   `markup5ever`, which `html2text` already uses.
 
@@ -5305,7 +5308,8 @@ what was read of it, such as its name, is kept. Its 8-bit text is in its own cod
 when it gives none, in that of the message it is in. `--wrap-untrusted` wraps every string
 below `attachments`, the attached message's `error` and times among them.
 An error there counts the item under `ItemsFailed`; the item's own `error` and content stay as
-they are. A Copilot conversation is left out by its own class or its row's; one attached to a
+they are, unless the damage is found on opening a `.msg`'s container, which holds the attached
+messages too. A Copilot conversation is left out by its own class or its row's; one attached to a
 mail item is read with the item, as its other attached messages are.
 `--match` searches its subject, people, body and attachments' names as one field,
 `attachedMessage`, in `matchedFields` and, for a weak term, `weakFields`. A record whose only

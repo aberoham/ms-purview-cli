@@ -916,6 +916,14 @@ async fn an_unreadable_text_body_is_not_read_when_the_html_serves() {
             .run(&[&["export", "read", &zip][..], &args].concat())
             .await;
         assert_eq!(run.outcome.exit_code, 0, "{args:?}: {}", run.stdout());
+        // Matching reads the text too, so then it fails the item.
+        let run = harness
+            .run(&[&["export", "read", &zip, "--match", "invoice"][..], &args].concat())
+            .await;
+        assert_eq!(run.outcome.exit_code, 4, "{args:?}: {}", run.stdout());
+        let record = &lines(&run)[0];
+        assert_eq!(record["error"], "cfbInvalid", "{args:?}: {record}");
+        assert_eq!(record["localMatch"], "unchecked", "{args:?}: {record}");
     }
 }
 

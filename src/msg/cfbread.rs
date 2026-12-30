@@ -30,8 +30,9 @@ impl<'a> Container<'a> {
         check_header(bytes)?;
         // Strict, because `open` reads past damage: with a broken link in the
         // directory or a sector table, an item can come out with parts missing
-        // or changed and no error. Strict refuses the item for damage in a
-        // stream that is not needed too.
+        // or changed and no error. What strict finds here refuses the item,
+        // also when it is in a stream that is not needed; a stream that ends
+        // before its length is found only when it is read.
         let file = cfb::CompoundFile::open_strict(Cursor::new(bytes))
             .map_err(|_| MsgError::CfbInvalid(NOT_A_CONTAINER.into()))?;
         Ok(Self {
@@ -152,11 +153,8 @@ impl<'a> Container<'a> {
 /// The checks made on the header (MS-CFB 2.2) before `cfb` reads the
 /// file: the signature, a sector size of 512 or 4,096 bytes, and counts of
 /// FAT, DIFAT and mini FAT sectors that fit in the file. This refuses a
-/// header that declares more sectors than the item holds; it does not
-/// bound every allocation `cfb` makes, because in its permissive mode
-/// `cfb` builds the FAT from the DIFAT entries it finds and compares their
-/// number with the declared count only in strict mode (Derived from its
-/// source).
+/// header that declares more sectors than the item holds before `cfb`
+/// allocates anything for them.
 fn check_header(bytes: &[u8]) -> Result<(), MsgError> {
     const SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
     let invalid = || MsgError::CfbInvalid(NOT_A_CONTAINER.into());

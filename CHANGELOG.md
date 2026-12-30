@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `export read` and `export attachment` refuse a `.msg` item whose container is damaged (`cfbInvalid`) in more cases, where they could give it with parts missing or changed and no error. An item with damage only in a part that is not needed, such as a text body beside an HTML one, is refused too. `cfb` is updated to 0.17.0 and used in its strict mode.
+- `export read` and `export attachment` refuse a `.msg` item (`cfbInvalid`) in more cases of a damaged container, where they could give it with parts missing or changed and no error. Damage found on opening the container refuses the item even when it is only in a part that is not needed, such as a text body beside an HTML one. `cfb` is updated to 0.17.0 and used in its strict mode.
 
 ## v0.12.0-rc.1 - 2026-12-30
 

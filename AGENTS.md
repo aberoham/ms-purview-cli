@@ -704,7 +704,7 @@ run with `python3`.
   sets `collection`, and for an estimate `settings`
   (`summary::estimate_settings`, as `estimate` shows it).
 - `src/msg/` reads `.msg` items from memory, with no I/O: `cfbread.rs` is
-  the Compound File Binary container through `cfb`, `props.rs` the MAPI
+  the Compound File Binary container through `cfb` in its strict mode, `props.rs` the MAPI
   properties of MS-OXMSG (`__substg1.0_<id><type>` streams and the fixed
   `__properties_version1.0`, whose header is 32 bytes for the message,
   24 for an attached message and 8 for a recipient or attachment), and `body.rs` the body selection of

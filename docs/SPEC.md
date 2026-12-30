@@ -1885,7 +1885,7 @@ Settled in the first `.msg` reader PR (PR 5.1 with the body selection of PR 5.2)
   `--wrap-untrusted`.
 - JSON Lines are prepared as every JSON document is: URLs redacted, `--wrap-untrusted` with
   one marker for the run and the notice on stderr, secrets redacted as values.
-- `cfb` 0.16.0 (released 2026-10-31) and `html2text` 0.17.4 (released 2026-10-18).
+- `cfb` 0.17.0 (released 2026-12-05) and `html2text` 0.17.4 (released 2026-10-18).
 - The cross-check is `tests/scripts/msg-crosscheck.py`, run by hand. On the maintainer's
   one private export of 31 items it agreed with `extract-msg` 0.55.0 on subject, sent time,
   body and To for every item and on CC for the 18 with CC recipients (Observed). Of the 29

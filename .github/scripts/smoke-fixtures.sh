@@ -55,7 +55,8 @@ contains() {
 # count <file> <text> <lines>: how many lines hold the text.
 count() {
   local counted
-  counted="$(grep -cF -- "$2" "$1" || true)"
+  # 1 is no match; anything above is a failure to read.
+  counted="$(grep -cF -- "$2" "$1" || [[ $? -eq 1 ]])"
   if [[ "$counted" -ne "$3" ]]; then
     echo "$(basename "$1") has ${counted} lines with $2, expected $3" >&2
     exit 1
@@ -65,7 +66,7 @@ count() {
 # record <file> <entry> <text>: the record of the entry holds the text.
 record() {
   local found
-  found="$(grep -F -- "\"entry\":\"$2\"" "$1" || true)"
+  found="$(grep -F -- "\"entry\":\"$2\"" "$1" || [[ $? -eq 1 ]])"
   if ! grep -qF -- "$3" <<<"$found"; then
     echo "$(basename "$1"): the record of $2 lacks $3" >&2
     exit 1
@@ -111,6 +112,9 @@ run 0 "${out}/pst-read.jsonl" export read "$pst" --report "$pst_report"
 lines "${out}/pst-read.jsonl" 1221
 count "${out}/pst-read.jsonl" '"joined":true' 1221
 count "${out}/pst-read.jsonl" '"error":null' 1221
+# Each item once: the pairs of file and item, repeats left out.
+grep -oE '"(entry|item)":"[^"]*"' "${out}/pst-read.jsonl" | paste - - | sort -u >"${out}/pst-items.txt"
+lines "${out}/pst-items.txt" 1221
 count "${out}/pst-read.jsonl" '"folder":"Inbox/Projects/Été"' 3
 
 if [[ -e "$PURVIEW_CONFIG_DIR" ]]; then

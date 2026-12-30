@@ -1599,7 +1599,7 @@ which items may have an error.
 CI's `msg-crosscheck` job runs it on generated items; to run that locally,
 `PURVIEW_FIXTURES_DIR=<dir> cargo test --test generated -- --ignored`,
 then `purview export read <dir>/Items.1.001.zip > <dir>/read.jsonl`
-(exit 4: two items have an error), then the script on both with
+(exit 4: one item has an error), then the script on both with
 the options in `.github/workflows/ci.yml`. For
 changes to `src/pst/`, do the same with `uv run tests/scripts/pst-crosscheck.py
 <PSTs.zip> <export-read.jsonl>`, which compares with libpff (`--strict` for

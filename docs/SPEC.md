@@ -5175,12 +5175,12 @@ differences:
   `extract-msg`: `tests/scripts/pst-crosscheck.py` reads each `.pst` of a part with libpff's
   Python binding, pinned under `uv`, and compares it with `export read`'s JSON Lines: the
   items each lists, and each item's folder, class, Internet message ID, subject, from and
-  sender, recipients in order, times, headers, attachments (name, size, whether a message) and body
+  sender, recipients in order, times, headers, attachments (name, size but for a message, whether a message) and body
   words. The binding does not open an attached message, but gives the block of its
   properties, which must hold the class, subject and ID our reader gives; a message attached
   to that one is checked by `pstgen` only. A body from RTF is counted apart. It prints counts
   only, never a value. CI runs it with `--strict` on the generated PSTs, one of each
-  encoding, whose RTF is stored uncompressed (`tests/psts.rs` and `src/msg/rtf.rs` cover the
+  encoding, whose RTF is stored uncompressed (`src/msg/rtf.rs` covers the
   compressed form); a maintainer runs it by hand on a private export and publishes only ratios or
   orders of magnitude. On two real exports the readers agreed on every field of every item
   (Observed). It does not ship, so its licence does not reach the binary.

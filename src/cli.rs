@@ -2700,7 +2700,8 @@ exportStatus) are null in every record; sent and received are the message's \
 own times, read from the .msg. --entry and \
 --immutable-id read only the items named, and --item, with the one --entry \
 that names a .pst file, only those items of it. --cut-quoted cuts each text body \
-at the first line that starts quoted reply history, and --thread-dedup drops \
+at the first line that starts quoted reply history, --dedup writes a message \
+once however many mailboxes hold it, naming them in heldIn, and --thread-dedup drops \
 an item that repeats an earlier one: the same Internet message ID, or for an \
 item without one, the same conversation, date and sender. Each message it \
 keeps without an error, its own or an attached message's, has copies, the number of records it stands for; to count them the \
@@ -2946,9 +2947,9 @@ struct ExportIndexArgs {
     #[arg(
         long,
         value_name = "REPORT",
-        help = "The export's Reports-…zip part, or an Items_N_*.csv file from it, to join to"
+        help = "The export's Reports-…zip part, or an Items_N_*.csv file from it, to join to; once for each export given"
     )]
-    report: Option<PathBuf>,
+    report: Vec<PathBuf>,
     #[arg(
         long,
         help = "Write JSON Lines, the default; refused with --json or PURVIEW_JSON"
@@ -2998,9 +2999,9 @@ struct ExportReadArgs {
     #[arg(
         long,
         value_name = "REPORT",
-        help = "The export's Reports-…zip part, or an Items_N_*.csv file from it, to join each item to its row"
+        help = "The export's Reports-…zip part, or an Items_N_*.csv file from it, to join each item to its row; once for each export given"
     )]
-    report: Option<PathBuf>,
+    report: Vec<PathBuf>,
     #[command(flatten)]
     filters: ItemFilterArgs,
     #[arg(
@@ -3023,6 +3024,12 @@ struct ExportReadArgs {
         help = "Drop an item with an earlier item's Internet message ID, or, without one, its conversation, date and sender"
     )]
     thread_dedup: bool,
+    #[arg(
+        long,
+        conflicts_with = "thread_dedup",
+        help = "Write a message once when several mailboxes or exports hold the same copy of it, attachments and all, and name each place in heldIn; reads the items twice"
+    )]
+    dedup: bool,
     #[arg(
         long = "entry",
         value_name = "NAME",
@@ -4810,7 +4817,7 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
                 ))
             })?,
     };
-    if args.report.as_ref().is_some_and(blank) {
+    if args.report.iter().any(blank) {
         return Err(PurviewError::message("--report was given an empty value"));
     }
     let json = json_lines_output(output, args.jsonl)?;
@@ -4851,7 +4858,7 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
         ));
     }
     let immutable_ids = values("--immutable-id", args.immutable_ids)?;
-    if args.report.is_none() && (!filters.is_empty() || !immutable_ids.is_empty()) {
+    if args.report.is_empty() && (!filters.is_empty() || !immutable_ids.is_empty()) {
         return Err(PurviewError::message(
             "the filters and --immutable-id read the report's rows; give the report with --report",
         ));
@@ -4863,6 +4870,7 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
     )?;
     let matcher = with_near(matcher, &args.near, args.within)?;
     let options = crate::msg::ParseOptions {
+        digest: false,
         body: match args.body {
             BodyArg::Text => crate::msg::BodyWanted::Text,
             BodyArg::Html => crate::msg::BodyWanted::Html,
@@ -4878,10 +4886,11 @@ fn export_read(env: &mut Env, output: &OutputOptions, args: ExportReadArgs) -> R
         json,
         force_buffer: args.force_buffer,
         jobs,
-        report: args.report,
+        reports: args.report,
         options,
         cut_quoted: args.cut_quoted,
         thread_dedup: args.thread_dedup,
+        dedup: args.dedup,
         filters,
         entries,
         items,
@@ -4905,7 +4914,7 @@ fn export_index(env: &mut Env, output: &OutputOptions, args: ExportIndexArgs) ->
             "<ITEMS_ZIP> was given an empty value",
         ));
     }
-    if args.report.as_ref().is_some_and(blank) {
+    if args.report.iter().any(blank) {
         return Err(PurviewError::message("--report was given an empty value"));
     }
     let json = json_lines_output(output, args.jsonl)?;
@@ -4922,7 +4931,7 @@ fn export_index(env: &mut Env, output: &OutputOptions, args: ExportIndexArgs) ->
         crate::zipread::ZipLimits::export(&stored.extra, crate::export::transcript::MAX_BYTES)?;
     let request = crate::export::index::IndexRequest {
         zips: args.zips,
-        report: args.report,
+        reports: args.report,
         json,
         force_buffer: args.force_buffer,
         include_copilot: args.include_copilot,

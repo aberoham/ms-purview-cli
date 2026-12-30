@@ -1,0 +1,251 @@
+//! `purview export read` and `export index` on several exports in one run,
+//! and `--dedup` (`docs/SPEC.md` section 4.13), in process, on parts and
+//! reports written here. Every value is synthetic.
+
+use crate::support;
+
+use serde_json::Value;
+use support::msggen::{attachment, embedded_message, items_zip, Message, Value as P};
+use support::pstgen::{Folder, Pst};
+use support::*;
+
+const HEADER: &str = "Internet message ID,Immutable ID,Item class,Date,Sender,Subject/Title,\
+                      Location ID,Target path,Status";
+const ONE: &str = "Items.1.001.export_2026_07_01_0900Z.zip";
+const TWO: &str = "Items.1.001.export_2026_07_02_0900Z.zip";
+
+fn write(harness: &Harness, name: &str, bytes: Vec<u8>) -> String {
+    let path = harness.root.path().join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// An export of `messages` in the mailbox `location`: its part and report.
+fn export(harness: &Harness, name: &str, location: &str, messages: &[Message]) -> [String; 2] {
+    let entry = |n: usize| format!("Exchange/Items/{n:032x}.msg");
+    let names: Vec<String> = (1..=messages.len()).map(entry).collect();
+    let items: Vec<(&str, Vec<u8>)> = names
+        .iter()
+        .zip(messages)
+        .map(|(name, message)| (name.as_str(), message.build()))
+        .collect();
+    let rows: String = names
+        .iter()
+        .map(|entry| {
+            let path = entry.replace('/', "\\");
+            format!(
+                ",IMM,IPM.Note,2026-01-05 09:00:00Z,alex@contoso.example,Orders,{location},\
+                 {name}\\{path},Successful\n"
+            )
+        })
+        .collect();
+    let csv = format!("\u{feff}{HEADER}\n{rows}").into_bytes();
+    let report = items_zip(&[("Items_0_2026-07-01.csv", csv)]);
+    [
+        write(harness, name, items_zip(&items)),
+        write(harness, &format!("Reports-{name}"), report),
+    ]
+}
+
+/// A message with an ID, a body and a file attached.
+fn note(id: &str, body: &str, file: &[u8]) -> Message {
+    let mut message = Message::note("Orders")
+        .with(0x1000, P::Unicode(body.into()))
+        .with(0x1035, P::Unicode(format!("<{id}@contoso.example>")));
+    message.attachments.push(attachment("orders.txt", file));
+    message
+}
+
+fn lines(run: &Run) -> Vec<Value> {
+    let lines = run.stdout();
+    let lines = lines.lines();
+    lines
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn locations(record: &Value) -> Vec<&str> {
+    let held = record["heldIn"].as_array().unwrap();
+    held.iter()
+        .map(|held| held["locationId"].as_str().unwrap())
+        .collect()
+}
+
+/// One run reads two exports, joins each to its own report and writes the
+/// message that both hold once, whatever `--jobs` says.
+#[tokio::test]
+async fn a_message_in_two_exports_is_written_once() {
+    let harness = Harness::new().await;
+    let same = note("m1", "The order", b"one");
+    // The time it arrived is each mailbox's own.
+    let received = same.clone().with(0x0E06, P::Time(1_767_603_900));
+    let only = note("m2", "Another", b"one");
+    let [one, report_one] = export(&harness, ONE, "L1", &[same]);
+    let [two, report_two] = export(&harness, TWO, "L2", &[only, received]);
+    let base = [
+        "export",
+        "read",
+        &one,
+        &two,
+        "--report",
+        &report_one,
+        "--report",
+        &report_two,
+    ];
+    let run = harness.run(&base).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records.len(), 3);
+    for record in &records {
+        assert_eq!(record["joined"], true);
+        assert!(record["heldIn"].is_null());
+    }
+    let run = harness.run(&[&base[..], &["--dedup"]].concat()).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let kept = lines(&run);
+    assert_eq!(kept.len(), 2);
+    assert_eq!(locations(&kept[0]), ["L1", "L2"]);
+    assert_eq!(kept[0]["heldIn"][1]["part"], TWO);
+    assert_eq!(kept[0]["heldIn"][1]["entry"], records[2]["entry"]);
+    assert_eq!(locations(&kept[1]), ["L2"]);
+    assert!(run
+        .stderr()
+        .contains("copies dropped by --dedup, each named in heldIn: 1"));
+    for jobs in ["1", "8"] {
+        let args = [&base[..], &["--dedup", "--jobs", jobs]].concat();
+        assert_eq!(harness.run(&args).await.stdout(), run.stdout());
+    }
+    let index = harness
+        .run(&[
+            "export",
+            "index",
+            &one,
+            &two,
+            "--report",
+            &report_one,
+            "--report",
+            &report_two,
+        ])
+        .await;
+    assert_eq!(index.outcome.exit_code, 0, "{}", index.stderr());
+    assert_eq!(lines(&index).len(), 3);
+}
+
+/// Copies that differ in anything a reader could care about are all written,
+/// even where the record itself would not show the difference.
+#[tokio::test]
+async fn copies_that_differ_are_all_written() {
+    let harness = Harness::new().await;
+    let base = note("m1", "The order", b"one");
+    let mut bcc = base.clone();
+    bcc.recipients
+        .push(support::msggen::recipient("Kim", "kim@contoso.example", 3));
+    let forward = |text: &str| {
+        let mut message = base.clone();
+        let inner = note("m9", text, b"same");
+        message
+            .embedded
+            .push((embedded_message("Forwarded"), inner));
+        message
+    };
+    let lost = base
+        .clone()
+        .with(0x1000, P::Unicode("The \u{fffd}rder".into()));
+    let no_id = base.clone().without(0x1035);
+    let link = |to: &str| {
+        let html = format!("<p>See <a href=\"https://contoso.example/{to}\">this</a></p>");
+        base.clone().with(0x1013, P::Binary(html.into_bytes()))
+    };
+    let messages = [
+        base.clone(),
+        note("m1", "The order", b"two"),
+        bcc,
+        forward("First"),
+        forward("Second"),
+        link("a"),
+        link("b"),
+        lost.clone(),
+        lost,
+        no_id.clone(),
+        no_id,
+    ];
+    let [part, report] = export(&harness, ONE, "L1", &messages);
+    let args = [
+        "export", "read", &part, "--report", &report, "--body", "none",
+    ];
+    let run = harness.run(&[&args[..], &["--dedup"]].concat()).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert_eq!(lines(&run).len(), messages.len());
+    assert!(
+        run.stderr()
+            .contains("messages not compared, each written: 4 "),
+        "{}",
+        run.stderr()
+    );
+}
+
+/// An item of a `.pst` file is compared as a `.msg` is, and named by its item.
+#[tokio::test]
+async fn copies_in_pst_files_are_compared() {
+    let harness = Harness::new().await;
+    let file = |other: &str| {
+        let folder = Folder::new("Inbox")
+            .message(note("m1", "The order", b"one"))
+            .message(note("m2", other, b"one"));
+        Pst::new(&[folder]).build()
+    };
+    let part = write(
+        &harness,
+        "PSTs.1.001.export_2026_07_01_0900Z.zip",
+        items_zip(&[
+            ("Exchange/alex.pst", file("A")),
+            ("Exchange/sam.pst", file("B")),
+        ]),
+    );
+    let run = harness.run(&["export", "read", &part, "--dedup"]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let records = lines(&run);
+    assert_eq!(records.len(), 3);
+    let held = records[0]["heldIn"].as_array().unwrap();
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[1]["entry"], "Exchange/sam.pst");
+    assert_eq!(held[1]["item"], records[0]["item"]);
+}
+
+/// `--match` marks a message by its row too, so copies marked otherwise are
+/// both written; and what cannot be one run is refused.
+#[tokio::test]
+async fn marks_are_compared_and_reports_must_differ() {
+    let harness = Harness::new().await;
+    let message = note("m1", "The order", b"one");
+    let [one, report_one] = export(&harness, ONE, "L1", std::slice::from_ref(&message));
+    let [two, report_two] = export(&harness, TWO, "L2", &[message]);
+    let base = ["export", "read", &one, &two, "--dedup", "--match", "order"];
+    let run = harness
+        .run(
+            &[
+                &base[..],
+                &["--report", &report_one, "--report", &report_two],
+            ]
+            .concat(),
+        )
+        .await;
+    assert_eq!(lines(&run).len(), 1);
+    let twice = [
+        &base[..],
+        &["--report", &report_one, "--report", &report_one],
+    ]
+    .concat();
+    let run = harness.run(&twice).await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert_eq!(run.stdout(), "");
+    assert!(
+        run.stderr().contains("name the same part"),
+        "{}",
+        run.stderr()
+    );
+    let run = harness
+        .run(&[&base[..], &["--thread-dedup"]].concat())
+        .await;
+    assert_eq!(run.outcome.exit_code, 1);
+}

@@ -5382,7 +5382,7 @@ pictures are the parts of messages the export split off; whether a transcript in
 export repeats them is not known, so they are counted and named by position.
 
 **Several exports.** `--report` may be given more than once, with the parts of each export.
-A part is matched to its report by name; one name in two exports is refused.
+A part is matched to its report by name; one name in two exports, or in two reports, is refused.
 
 `--dedup`, of `export read`, writes a message once for the whole run when a copy is shown to be
 the same: the Internet message ID, the class, the people, the subject and the times sent; the
@@ -5400,7 +5400,8 @@ Each record written has `heldIn`: for each copy its `part`, `entry`, `item`, `fo
 `locationId`, the last `null` when its row does not settle it. Without the flag `heldIn` is
 `null`. The run reads the items twice, as `--thread-dedup` does: the first pass keeps one SHA-256
 per item, and the places of the copies of items that repeat. `--dedup` and `--thread-dedup`
-exclude each other. Reading attachments' content costs time, so only `--dedup` does it.
+exclude each other. The summary counts the copies left out and the messages that could not
+be compared. Reading attachments' content costs time, so only `--dedup` does it.
 `export index` takes several reports too, and has no `--dedup`.
 
 **Making such an export.** `export create` gains `--html-transcripts`, `--cloud-attachments`,

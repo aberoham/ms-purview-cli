@@ -10,6 +10,7 @@
 //! on stderr.
 
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::io::Write;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
@@ -71,7 +72,7 @@ pub struct IndexRequest {
     pub zips: Vec<PathBuf>,
     /// The export's report: its `Reports-…zip` part, or an `Items_N_*.csv`
     /// file taken out of it.
-    pub report: Option<PathBuf>,
+    pub reports: Vec<PathBuf>,
     /// One document rather than JSON Lines.
     pub json: bool,
     pub force_buffer: bool,
@@ -150,16 +151,16 @@ pub fn run(
     // leaves stdout and stderr to the error alone.
     let mut warnings = Vec::new();
     let (mut listings, parts) = open_parts(&request.zips, items_limits, &mut warnings)?;
-    let mut join = match &request.report {
-        None => None,
-        Some(path) => {
+    let mut join = match &request.reports[..] {
+        [] => None,
+        reports => {
             let files = listings.iter().zip(&parts).flat_map(|(listing, part)| {
                 let names = listing.entries.iter().map(|entry| &entry.name);
                 let psts = names.filter(|name| is_pst_file(name));
                 psts.map(|name| (part.clone(), name.clone()))
             });
             let psts = files.collect();
-            Some(read_report(path, report_limits, psts, &mut warnings)?)
+            Some(read_report(reports, report_limits, psts, &mut warnings)?)
         }
     };
     // A document past the limit is certain to be refused: refuse it now. How
@@ -691,20 +692,60 @@ fn every_row() -> Filters {
     }
 }
 
-/// The report's rows, for zips that hold the `.pst` files `psts`, each by its
+/// What messages call the one report given.
+const THE_REPORT: &str = "the report given";
+
+/// The reports' rows, for zips that hold the `.pst` files `psts`, each by its
 /// part and entry.
 pub(crate) fn read_report(
-    path: &Path,
+    paths: &[PathBuf],
     limits: ReportLimits,
     psts: Vec<(String, String)>,
     warnings: &mut Vec<String>,
 ) -> Result<Join> {
     let mut join = Join::new(psts);
+    // Whose rows name each part: two exports can use one name.
+    let mut parts: HashMap<String, usize> = HashMap::new();
+    for (number, path) in (1..).zip(paths) {
+        let mut shared = false;
+        let mut each = |row: ItemRow| {
+            let path = row
+                .target_path
+                .as_deref()
+                .and_then(crate::export::join::normalise_target_path);
+            if let Some((part, _)) = path {
+                shared |= *parts.entry(part).or_insert(number) != number;
+            }
+            join.add(row);
+        };
+        let given = match paths.len() {
+            1 => THE_REPORT.to_owned(),
+            _ => format!("--report number {number}"),
+        };
+        read_one_report(path, limits, &given, &mut each, warnings)?;
+        if shared {
+            return Err(PurviewError::message(format!(
+                "{given} and an earlier --report name the same part, so the items of the two \
+                 exports cannot be told apart; give one of each part name, and each report once"
+            )));
+        }
+    }
+    Ok(join)
+}
+
+/// Reads the report at `path`, which messages call `given`.
+fn read_one_report(
+    path: &Path,
+    limits: ReportLimits,
+    given: &str,
+    add: &mut dyn FnMut(ItemRow),
+    warnings: &mut Vec<String>,
+) -> Result<()> {
     let is_zip = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
     let each = |row: ItemRow| {
-        join.add(row);
+        add(row);
         Ok(())
     };
     // The path is the user's own argument and is not repeated.
@@ -715,7 +756,7 @@ pub(crate) fn read_report(
     };
     let tally = read.map_err(|error| match error {
         PurviewError::Io(io) => {
-            PurviewError::message(format!("the report given cannot be read: {}", io.kind()))
+            PurviewError::message(format!("{given} cannot be read: {}", io.kind()))
         }
         other => other,
     })?;
@@ -728,11 +769,15 @@ pub(crate) fn read_report(
     missing.extend(tally.missing_export_columns.iter().copied());
     if !missing.is_empty() {
         warnings.push(format!(
-            "columns missing from the report's Items files: {}",
+            "columns missing from {}: {}",
+            match given {
+                THE_REPORT => "the report's Items files".to_owned(),
+                _ => format!("the Items files of {given}"),
+            },
             missing.join(", ")
         ));
     }
-    Ok(join)
+    Ok(())
 }
 
 /// One record: the entry, its compressed and decompressed sizes, and its

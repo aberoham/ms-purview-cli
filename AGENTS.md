@@ -826,7 +826,9 @@ run with `python3`.
   byte for byte the same for every `--jobs`. Under `--thread-dedup` the
   pipeline (`pipeline`) runs twice: `count_copies` counts the repeats and
   writes nothing, then `write_in_order` gives each kept message without an error its
-  `copies`; without the flag the summary says how many records it would
+  `copies`; `--dedup` runs it twice too, with the first pass reading each
+  message again under `ParseOptions::DIGEST` for `MsgItem::digest` and the
+  second writing `heldIn` (`Copies`, `tests/several.rs`); without either flag the summary says how many records it would
   drop. `msg::parse_msg_with` takes
   `ParseOptions`: the body wanted (`--body`), the transport headers, and
   `match_text`, which also reads the text body (`MsgItem::match_body`)

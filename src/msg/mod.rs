@@ -9,6 +9,7 @@ pub mod props;
 pub mod rtf;
 
 use chrono::{DateTime, Utc};
+use sha2::{Digest as _, Sha256};
 
 use body::Body;
 use cfbread::Container;
@@ -45,6 +46,9 @@ pub struct MsgItem {
     /// With `ParseOptions::match_text`, the targets of the HTML body's
     /// links, which its text leaves out.
     pub link_targets: Vec<String>,
+    /// With `ParseOptions::digest`, a digest of the bodies as the message
+    /// holds them; `None` when one could not be read whole.
+    pub bodies: Option<[u8; 32]>,
 }
 
 /// What `parse_msg_with` reads beyond the headers and addresses.
@@ -56,9 +60,20 @@ pub struct ParseOptions {
     /// Also read what local matching needs: the text body whatever `body`
     /// is, and the HTML body's link targets.
     pub match_text: bool,
+    /// Read all that `MsgItem::digest` needs, attachments' content too, and
+    /// choose no body.
+    pub digest: bool,
 }
 
 impl ParseOptions {
+    /// Those of `MsgItem::digest`.
+    pub const DIGEST: Self = Self {
+        body: BodyWanted::Html,
+        headers: false,
+        match_text: true,
+        digest: true,
+    };
+
     /// Whether the HTML body is read.
     pub(crate) fn wants_html(&self) -> bool {
         self.body != BodyWanted::None || self.match_text
@@ -67,6 +82,9 @@ impl ParseOptions {
     /// Whether the plain-text body is needed beside `html`.
     /// With an RTF body too, HTML that shows nothing is as good as none.
     pub(crate) fn wants_text(&self, html: Option<&str>, has_rtf: bool) -> bool {
+        if self.digest {
+            return true;
+        }
         let blank = |html: &str| is_blank(html) || has_rtf && body::shows_nothing(html);
         match self.body {
             BodyWanted::Text => true,
@@ -77,6 +95,9 @@ impl ParseOptions {
 
     /// Whether the RTF body is needed, which is when no other holds text.
     pub(crate) fn wants_rtf(&self, html: Option<&str>, text: Option<&str>, has_rtf: bool) -> bool {
+        if self.digest {
+            return has_rtf;
+        }
         has_rtf
             && self.wants_html()
             && text.is_none_or(is_blank)
@@ -117,6 +138,15 @@ impl Bodies {
     /// Sets `item`'s body, and what matching reads, as `options` ask. The
     /// item's class must be set.
     pub(crate) fn choose(self, options: ParseOptions, item: &mut MsgItem) {
+        if options.digest {
+            let mut digest = Digest::default();
+            digest.text(self.html.as_deref());
+            digest.text(self.text.as_deref());
+            digest.bytes(self.rtf.as_deref());
+            digest.whole &= self.has_rtf == self.rtf.is_some();
+            item.bodies = digest.finish();
+            return;
+        }
         let Self {
             mut html,
             text,
@@ -176,7 +206,85 @@ impl Bodies {
     }
 }
 
+/// A digest of the parts of a message, each with its length, so that no two
+/// lists of parts read as one.
+struct Digest {
+    hash: Sha256,
+    /// Whether every part could be read as it is.
+    whole: bool,
+}
+
+impl Default for Digest {
+    fn default() -> Self {
+        Self {
+            hash: Sha256::new(),
+            whole: true,
+        }
+    }
+}
+
+impl Digest {
+    fn bytes(&mut self, part: Option<&[u8]>) {
+        self.hash.update([u8::from(part.is_some())]);
+        if let Some(part) = part {
+            self.hash.update((part.len() as u64).to_le_bytes());
+            self.hash.update(part);
+        }
+    }
+
+    fn text(&mut self, part: Option<&str>) {
+        // It stands for bytes that could not be decoded, which can differ.
+        let lossy = |part: &str| part.contains(char::REPLACEMENT_CHARACTER);
+        self.whole &= !part.is_some_and(lossy);
+        self.bytes(part.map(str::as_bytes));
+    }
+
+    /// A digest of a part, without which the whole has none.
+    fn part(&mut self, part: Option<[u8; 32]>) {
+        self.whole &= part.is_some();
+        self.bytes(part.as_ref().map(|part| &part[..]));
+    }
+
+    fn finish(self) -> Option<[u8; 32]> {
+        self.whole.then(|| self.hash.finalize().into())
+    }
+}
+
 impl MsgItem {
+    /// A digest of the message, the same only for two copies that hold the
+    /// same: its ID, class, people, subject, time sent, bodies and
+    /// attachments with their content, at every level. The time received
+    /// is each mailbox's own and is left out. `None` when some of it could
+    /// not be read whole. The item must be read with `ParseOptions::DIGEST`.
+    pub fn digest(&self) -> Option<[u8; 32]> {
+        let mut digest = Digest::default();
+        for text in [&self.class, &self.internet_message_id, &self.subject] {
+            digest.text(text.as_deref());
+        }
+        let sent = self.sent.map(|sent| sent.to_rfc3339());
+        digest.text(sent.as_deref());
+        let (from, sender) = (self.from.as_slice(), self.sender.as_slice());
+        for people in [from, sender, &self.to, &self.cc, &self.bcc] {
+            digest.bytes(Some(&(people.len() as u64).to_le_bytes()));
+            for person in people {
+                digest.text(person.name.as_deref());
+                digest.text(person.address.as_deref());
+            }
+        }
+        digest.part(self.bodies);
+        digest.bytes(Some(&(self.attachments.len() as u64).to_le_bytes()));
+        for attachment in &self.attachments {
+            digest.text(attachment.name.as_deref());
+            digest.bytes(Some(&[u8::from(attachment.embedded)]));
+            digest.part(match attachment.message.as_deref() {
+                Some(Attached::Read(message)) => message.digest(),
+                Some(Attached::Unread { .. }) => None,
+                None => attachment.content,
+            });
+        }
+        digest.finish()
+    }
+
     /// Adds a recipient of type `kind`: MAPI_TO 1, MAPI_CC 2, MAPI_BCC 3
     /// (Docs: MS-OXOMSG), with the MAPI_SUBMITTED flag (0x80000000) of a
     /// resend masked off; a missing or other type is listed as To.
@@ -224,6 +332,8 @@ pub struct AttachmentInfo {
     pub embedded: bool,
     /// The embedded message, when `embedded`.
     pub message: Option<Box<Attached>>,
+    /// With `ParseOptions::digest`, the SHA-256 of a file's content.
+    pub content: Option<[u8; 32]>,
 }
 
 /// A message attached to another, or why it was not read.
@@ -441,7 +551,11 @@ fn read_message(
         .map(|name| within(storage, name))
         .collect();
     for attachment in &attachments {
-        let info = attachment_info(container, attachment, string_codepage)?;
+        let mut info = attachment_info(container, attachment, string_codepage)?;
+        if options.digest && !info.embedded {
+            let data = container.stream(attachment, ATTACHMENT_DATA);
+            info.content = data.map(|data| Sha256::digest(data).into());
+        }
         item.attachments.push(info);
     }
     if container.unreadable() {
@@ -533,6 +647,7 @@ fn attachment_info(
         // ATTACH_EMBEDDED_MSG (Docs: MS-OXCMSG 2.2.2.9).
         embedded: attachment.long(id::ATTACH_METHOD) == Some(5),
         message: None,
+        content: None,
     };
     drop(attachment);
     // Exported attachments carry no PidTagAttachSize (Observed), so the

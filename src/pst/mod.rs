@@ -13,6 +13,7 @@ mod crypt;
 mod ltp;
 mod ndb;
 
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::io::{Read, Seek};
 use std::sync::Arc;
@@ -627,6 +628,11 @@ impl<R: Read + Seek> Pst<R> {
             let mut info = AttachmentInfo::default();
             match self.attachment_info(node, codepage, &mut info, budget) {
                 Ok(attachment) if info.embedded => embedded.push((index, attachment)),
+                Ok(mut attachment) if options.digest => {
+                    let data = attachment.binary(&mut self.ndb, id::ATTACH_DATA, budget);
+                    let data = data.ok().flatten();
+                    info.content = data.map(|data| Sha256::digest(data).into());
+                }
                 Ok(_) => {}
                 // What was read of it is kept, and the rest of the item is
                 // still read.

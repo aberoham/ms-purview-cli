@@ -713,6 +713,12 @@ output that anyone else will see.
   dates answer the question.
 - `--cut-quoted` cuts each body at the first line of quoted reply history.
 - `--thread-dedup` drops an item that repeats an earlier one.
+- `--dedup` writes a message once when several mailboxes or exports hold the
+  same copy, compared by its ID, people, subject, time sent, bodies and
+  attachments' content; `heldIn` names every place it is in. Copies that
+  differ are all written.
+- Several exports go into one run: give every part, and `--report` once for
+  each export.
 - `--report <Reports-…zip>` joins each item to its report row. With it,
   the filters `--since`, `--until`, `--subject-regex`, `--class`,
   `--sender`, `--exclude-sender`, `--sender-domain` and `--workload`

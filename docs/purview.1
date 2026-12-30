@@ -244,6 +244,7 @@
 .Nm
 .Cm export index
 .Op Fl -report Ar REPORT
+.No ...
 .Op Fl -jsonl
 .Op Fl -force-buffer
 .Op Fl -include-copilot
@@ -254,6 +255,7 @@
 .Op Fl -max-body-chars Ar N
 .Op Fl -jobs Ar N
 .Op Fl -report Ar REPORT
+.No ...
 .Op Fl -since Ar DATE
 .Op Fl -until Ar DATE
 .Op Fl -subject-regex Ar RE
@@ -269,7 +271,7 @@
 .Op Fl -body Cm text | html | none
 .Op Fl -headers
 .Op Fl -cut-quoted
-.Op Fl -thread-dedup
+.Op Fl -thread-dedup | Fl -dedup
 .Op Fl -match Ar TERM
 .No ...
 .Op Fl -match-query Ar KQL
@@ -2599,6 +2601,7 @@ The item export's
 part, or an
 .Pa Items_N_*.csv
 file from it, to join against.
+Repeat it for the parts of several exports, one report each.
 .It Fl -jsonl
 Write JSONL
 .Pq default .
@@ -2793,6 +2796,8 @@ Join each item to its row in
 or an
 .Pa Items_N_*.csv
 file.
+Repeat it for the parts of several exports, one report each; two that name the
+same part are refused.
 .It Fl -since Ar DATE
 Keep items whose report row is dated on or after
 .Ar DATE
@@ -2899,6 +2904,34 @@ record with that key.
 Counting repeats reads the items twice, so a run takes about twice as long.
 Without this option, the summary on standard error reports how many records
 repeat an earlier one and names this option.
+.It Fl -dedup
+Write a message once when several mailboxes or exports hold the same copy of it.
+Copies are the same when their Internet message ID, class, people, subject,
+time sent, bodies as stored, and attachments with their content are, at every
+level of attached messages, and
+.Fl -match
+marks them alike.
+A copy that differs is written, and so are a message with an error, one with no
+Internet message ID, one of which some part could not be read, one that did not
+join a row of the given
+.Fl -report ,
+and each message of a Teams transcript.
+Every message written has
+.Li heldIn :
+for each copy its
+.Li part ,
+.Li entry ,
+.Li item ,
+.Li folder ,
+and
+.Li locationId ,
+the mailbox when its report row gives it.
+Without this option
+.Li heldIn
+is null.
+Comparing reads the items twice, with their attachments.
+Not with
+.Fl -thread-dedup .
 .It Fl -match Ar TERM
 Repeatable.
 Mark each record's

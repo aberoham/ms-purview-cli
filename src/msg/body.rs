@@ -1240,16 +1240,17 @@ mod tests {
         let group = |shown: &str| group(shown).repeat(1_500 / part) + &after;
         let image = [image, group("<img src=x alt='&nbsp;'>"), group("&nbsp;")];
         let signs = format!("<pre>{}", "£".repeat(2_000_000 / part));
-        // As deep at both sizes: the parser itself needs more for each level.
+        // As deep at both sizes, since the parser itself needs more for each
+        // level, and with enough text that the depth is a small part of it.
         let styled = |text: String| format!("{}<pre>{text}", "<ins><b><a href=x>".repeat(700));
         let raised = "<sup>".repeat(2_000 / part);
         let styles = [
-            format!("<pre>{raised}{}X", "\t\n".repeat(100_000 / part)),
-            styled("\t\n".repeat(100_000 / part)),
-            styled("x\n".repeat(100_000 / part)),
+            format!("<pre>{raised}{}X", "\t\n".repeat(400_000 / part)),
+            styled("\t\n".repeat(400_000 / part)),
+            styled("x\n".repeat(400_000 / part)),
             styled(format!(
                 "<img src=x alt='{}'>",
-                "x\n".repeat(100_000 / part)
+                "x\n".repeat(400_000 / part)
             )),
         ];
         let shown = [long, deep, loose, lines, inside, signs, unended];

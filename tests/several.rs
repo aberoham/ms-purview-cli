@@ -160,6 +160,8 @@ async fn copies_that_differ_are_all_written() {
     let rich = base.clone().with(0x1009, P::Binary(b"not RTF".to_vec()));
     // A type that text is not read from.
     let binary = base.clone().with(0x0070, P::Binary(b"topic".to_vec()));
+    let mut named = base.clone();
+    named.attachments[0] = attachment("orders.txt", b"one").with(0x3707, P::Binary(b"a".to_vec()));
     let no_id = base.clone().without(0x1035);
     let link = |to: &str| {
         let html = format!("<p>See <a href=\"https://contoso.example/{to}\">this</a></p>");
@@ -183,6 +185,8 @@ async fn copies_that_differ_are_all_written() {
         rich,
         binary.clone(),
         binary,
+        named.clone(),
+        named,
     ];
     let [part, report] = export(&harness, ONE, "L1", &messages);
     let args = [
@@ -193,7 +197,7 @@ async fn copies_that_differ_are_all_written() {
     assert_eq!(lines(&run).len(), messages.len());
     assert!(
         run.stderr()
-            .contains("messages not compared, each written: 8 "),
+            .contains("messages not compared, each written: 10 "),
         "{}",
         run.stderr()
     );

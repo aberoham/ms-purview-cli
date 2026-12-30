@@ -560,21 +560,18 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     // and runs no test hook.
     let mut copies = Copies::default();
     // A zip written to meanwhile could differ in what no record shows.
-    let mut watched = Vec::new();
-    if request.dedup {
-        for (file, _) in &inputs.parts {
-            let file = file.try_clone().map_err(unwatched)?;
-            let state = file
-                .metadata()
-                .and_then(|now| Ok((now.len(), now.modified()?)));
-            watched.push((file, state.map_err(unwatched)?));
-        }
-    }
+    let state = |(file, _): &(File, Arc<str>)| {
+        let now = file.metadata().map_err(unwatched)?;
+        Ok((now.len(), now.modified().map_err(unwatched)?))
+    };
+    let states =
+        |parts: &[(File, Arc<str>)]| -> Result<Vec<_>> { parts.iter().map(state).collect() };
+    let before = states(&inputs.parts)?;
     if request.thread_dedup || request.dedup {
         let parts = inputs
             .parts
             .iter()
-            .map(|(file, part)| (Opened::Shared(file), part.clone()))
+            .map(|(file, part)| (file, part.clone()))
             .collect();
         let source = (limits, parts, inputs.join.clone());
         let quiet = ReadProbe {
@@ -594,8 +591,8 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     let mut buffered: Vec<Value> = Vec::new();
     let parts = inputs
         .parts
-        .into_iter()
-        .map(|(file, part)| (Opened::Owned(file), part))
+        .iter()
+        .map(|(file, part)| (file, part.clone()))
         .collect();
     let source = (limits, parts, inputs.join);
     let written = pipeline(
@@ -618,13 +615,8 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         },
     );
     written?;
-    for (file, before) in watched {
-        let state = file
-            .metadata()
-            .and_then(|now| Ok((now.len(), now.modified()?)));
-        if state.map_err(unwatched)? != before {
-            return Err(read_differently());
-        }
+    if request.dedup && states(&inputs.parts)? != before {
+        return Err(read_differently());
     }
     let reasons = reasons(&tally);
     let exit_code = if reasons.is_empty() { 0 } else { 4 };
@@ -664,25 +656,9 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
 }
 
 /// What a pass reads: the zip limits, each items zip's open file and part
-/// name, and the report's rows.
-type Inputted<'a> = (ZipLimits, Vec<(Opened<'a>, Arc<str>)>, Option<Join>);
-
-/// An items zip's open file: the pass's own, or the one the next pass
-/// will read, which gets a second handle only when its part is reached,
-/// so that the counting pass never holds two handles for every part.
-enum Opened<'a> {
-    Owned(File),
-    Shared(&'a File),
-}
-
-impl Opened<'_> {
-    fn file(self) -> std::io::Result<File> {
-        match self {
-            Self::Owned(file) => Ok(file),
-            Self::Shared(file) => file.try_clone(),
-        }
-    }
-}
+/// name, and the report's rows. A pass takes a handle of its own only when it
+/// reaches the part, so that there are never two for every part.
+type Inputted<'a> = (ZipLimits, Vec<(&'a File, Arc<str>)>, Option<Join>);
 
 /// One pass over the items: the reader thread and `jobs` workers, with
 /// `consume` on the calling thread taking the events and returning each
@@ -1072,7 +1048,7 @@ type Unreadable = Option<(&'static str, String)>;
 fn read_zips(
     (request, compare): (&ReadRequest, bool),
     limits: ZipLimits,
-    parts: Vec<(Opened<'_>, Arc<str>)>,
+    parts: Vec<(&File, Arc<str>)>,
     join: Option<Join>,
     probe: &ReadProbe,
     stopped: &AtomicBool,
@@ -1126,13 +1102,13 @@ impl<'a> Walk<'a> {
     fn zips(
         &mut self,
         limits: ZipLimits,
-        parts: Vec<(Opened<'_>, Arc<str>)>,
+        parts: Vec<(&File, Arc<str>)>,
         mut join: Option<Join>,
     ) -> Step {
         let given: BTreeSet<String> = parts.iter().map(|(_, part)| part.to_string()).collect();
         for (number, (file, part)) in (1..).zip(parts) {
             self.going()?;
-            let opened = file.file().map_err(PurviewError::Io);
+            let opened = file.try_clone().map_err(PurviewError::Io);
             let mut zip = match opened.and_then(|file| ZipReader::from_file(file, limits)) {
                 Ok(zip) => zip,
                 Err(error) => {
@@ -2865,6 +2841,7 @@ fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool
             "weakFields",
             "matchCategory",
             "nearMatched",
+            "heldIn",
         ],
     )
 }

@@ -55,13 +55,15 @@ pub struct Props<'c, 'a> {
     string_codepage: Option<u32>,
     /// Whether the stream lists a property twice.
     repeated: bool,
+    /// Whether there is such a stream.
+    listed: bool,
     /// How many recipients and attachments a message says it has (Docs,
     /// MS-OXMSG 2.4.1.1).
     pub counts: Option<[u32; 2]>,
 }
 
 /// The properties read as text, of which one of any other type is not read.
-const TEXTS: [u16; 14] = [
+const TEXTS: [u16; 17] = [
     id::MESSAGE_CLASS,
     id::SUBJECT,
     id::CONVERSATION_TOPIC,
@@ -76,7 +78,19 @@ const TEXTS: [u16; 14] = [
     id::DISPLAY_NAME,
     id::SMTP_ADDRESS,
     id::EMAIL_ADDRESS,
+    id::ATTACH_LONG_FILENAME,
+    id::ATTACH_FILENAME,
+    id::ATTACH_MIME_TAG,
 ];
+
+/// Those read as a number or a time, likewise.
+const NUMBERS: [u16; 4] = [
+    id::MESSAGE_CODEPAGE,
+    id::INTERNET_CODEPAGE,
+    id::RECIPIENT_TYPE,
+    id::ATTACH_METHOD,
+];
+const TIMES: [u16; 2] = [id::CLIENT_SUBMIT_TIME, id::MESSAGE_DELIVERY_TIME];
 
 impl<'c, 'a> Props<'c, 'a> {
     /// Reads the fixed-size property stream of `storage` ("" for the
@@ -88,8 +102,10 @@ impl<'c, 'a> Props<'c, 'a> {
     ) -> Result<Self, MsgError> {
         let mut fixed = HashMap::new();
         let mut repeated = false;
+        let mut listed = false;
         let mut counts = None;
         if let Some(stream) = container.stream(storage, "__properties_version1.0") {
+            listed = true;
             // A stream shorter than its header, or with a partial entry, is
             // not read in full.
             if stream.len() < header.len() || !(stream.len() - header.len()).is_multiple_of(16) {
@@ -117,6 +133,7 @@ impl<'c, 'a> Props<'c, 'a> {
             fixed,
             string_codepage: None,
             repeated,
+            listed,
             counts,
         })
     }
@@ -176,6 +193,8 @@ impl<'c, 'a> Props<'c, 'a> {
     pub fn whole(&self) -> bool {
         let listed = |(id, (kind, value)): (&u16, &(u16, [u8; 8]))| {
             let mark = match *kind {
+                kind if NUMBERS.contains(id) && kind != PT_LONG => return false,
+                kind if TIMES.contains(id) && kind != PT_SYSTIME => return false,
                 PT_ERROR => return false,
                 PT_UNICODE => 2,
                 PT_STRING8 => 1,
@@ -191,7 +210,7 @@ impl<'c, 'a> Props<'c, 'a> {
             held.zip(size)
                 .is_some_and(|(held, size)| held == size || held + mark == size)
         };
-        !self.repeated && self.fixed.iter().all(listed)
+        self.listed && !self.repeated && self.fixed.iter().all(listed)
     }
 
     /// Whether any stream holds property `id`, of any type.

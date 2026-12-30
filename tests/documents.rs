@@ -891,7 +891,9 @@ async fn odd_document_entries_never_make_a_part_a_report_or_a_pst_export() {
 }
 
 /// Two friendly names that differ in a space at the end are two files, each
-/// joined to its own row, and an unread item is shown by its place alone.
+/// joined to its own row, and an unread item is shown by its place alone. On
+/// Windows such a zip is refused, as the test above says.
+#[cfg(not(windows))]
 #[tokio::test]
 async fn friendly_names_are_compared_whole_and_never_shown_on_stderr() {
     let harness = Harness::new().await;

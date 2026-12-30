@@ -2691,7 +2691,7 @@ own times, read from the .msg. --entry and \
 --immutable-id read only the items named. --cut-quoted cuts each text body \
 at the first line that starts quoted reply history, and --thread-dedup drops \
 an item that repeats an earlier one: the same Internet message ID, or for an \
-item without one, the same conversation, date and sender. Each record it \
+item without one, the same conversation, date and sender. Each message it \
 keeps without an error has copies, the number of records it stands for; to count them the \
 items are read twice, so the run takes about twice as long. Without the \
 flag, the summary on stderr says how many records it would drop.
@@ -2699,11 +2699,17 @@ flag, the summary on stderr says how many records it would drop.
 A document from OneDrive or SharePoint (any file below SharePoint/) is not \
 read: its record gives the zip's size and, with \
 --report, its row's fields and document, as export index does. 'export \
-document' writes one out.
+document' writes one out. An entry of any other kind is listed the same way, \
+with kind notUnderstood, since nothing here reads it. With --report, each \
+item that the report says Purview did not export gets a record too, after \
+the rest, with kind notExported, no entry, and the reason in exportError.
 
-Exits 4 when an item has an error, an item read has no report row, or an \
---entry or --immutable-id matched no item; the summary on stderr, and the \
-document's outcome under --json, say which.",
+Exits 4 when an item has an error, an entry is not understood, an item was \
+not exported, an entry has no report row, a row has no entry or is in a \
+part not given, or an --entry or --immutable-id matched no item; the summary \
+on stderr, and the document's outcome under --json, say which. With filters, \
+only the rows that pass them count. Exit 0 without --report does not show \
+that the export is complete.",
         after_help = "\
 Examples:
   purview export read <items.zip> > items.jsonl
@@ -2719,12 +2725,12 @@ List each item in one or more Items.*.zip parts that 'purview download' or \
 'export create' wrote, from the zip's directory alone, with no sign-in and \
 no message read: its entry name (Exchange/Items/<32 hex digits>.msg, or its \
 folder path and a readable name), its \
-part, its kind (message or document), and its compressed and uncompressed \
+part, its kind (message, document, or notUnderstood for what nothing here reads), and its compressed and uncompressed \
 size. Documents from OneDrive and \
 SharePoint (any file below SharePoint/) are listed too, \
 and their records add document: the file name, extension, original path, \
 link, authors, created and modified times and SHA-256 that the report row \
-gives. Other entries, such as directories, are counted and skipped. A part's name is the name the \
+gives. Empty folders are counted and not listed. A part's name is the name the \
 service gave the file, from the manifest.json beside it, else its file \
 name.
 
@@ -2732,13 +2738,16 @@ With --report, the export's Reports-…zip part, or an Items_N_*.csv file \
 from it, each entry is joined to its report row through the row's Target \
 path, and the record gains the row's key, keyKind, class, date, sender, \
 senderDomain, recipientCount, title, conversationType, workload, \
-hasAttachment, immutableId, internetMessageId, locationId and exportStatus \
-(the row's Status); joined is true or false. Without --report, joined is \
+hasAttachment, immutableId, internetMessageId, locationId, exportStatus \
+(the row's Status) and exportError (its Error detail); joined is true or \
+false. Each item that the report says Purview did not export gets a record \
+after the rest, with kind notExported and no entry. Without --report, joined is \
 null and those fields are null.
 
 Writes one JSON record per entry (JSON Lines), or one document with --json, \
-and a summary to stderr. With --report, exits 4 when an entry has no row, a \
-row has no entry, or a row names a part that was not given.",
+and a summary to stderr. Exits 4 when an entry is not understood and, with \
+--report, when an item was not exported, an entry has no row, a row has no \
+entry, or a row names a part that was not given.",
         after_help = "\
 Examples:
   purview export index <items.zip> > index.jsonl

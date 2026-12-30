@@ -702,12 +702,16 @@ run with `python3`.
   its central directory, no entry decompressed, each part named by the
   server name `manifest.json` gives it, and the report (a zip, or one
   items CSV through `items::read_csv`) read whole through `items::read`
-  before any record is written; exit 4 when an entry or row is unjoined
-  or a part is missing.
+  before any record is written; exit 4 when an entry is not understood, a
+  row's item was not exported, an entry or row is unjoined or a part is
+  missing. `Join::left` gives each row that no entry took one state
+  (`Left`), of the rows its `wanted` test lets through; `export read` uses
+  it with the filters (`Filters::may_match`) and the selection.
   `src/export/join.rs`'s `is_document_entry` is the one test of a
   document entry (any file below `SharePoint/`), and `is_item_entry` of an
   item (any other `.msg`), so entries with friendly names are read, and
-  `kind` gives each record's `kind`; `export index`, `export
+  `kind` gives each record's `kind` (`NOT_UNDERSTOOD` for any other entry
+  but an empty folder, `is_folder_entry`); `export index`, `export
   read`, `export document`, `refuse_report_files` (which does not judge a
   document's entry, so a user's `.zip` passes) and `refuse_pst_part`
   (whose `.msg` and `.pst` name tests skip documents) all use it.
@@ -720,15 +724,15 @@ run with `python3`.
   record, in `export index` and `export read`, adds `document`
   (`export::index::document_fields`, from `report::items::DocumentFields`
   on `ItemRow`, whose columns are never reported missing); a mail item's
-  record never has it. `export read` takes the document test before the
-  `.msg` test, reads no bytes of a document, sends its record from the
-  reader thread under a permit (`document_record`), and writes it through
-  `write_document`: marked `unchecked` under `--match`, never seen by
-  `Threads`, counted on its own summary line.
+  record never has it. `export read` reads no bytes of a document or of an
+  entry not understood, sends its record from the reader thread under a
+  permit (`listed_record`), then one for each row not exported
+  (`not_exported_record`), and writes them through `write_listed`: marked
+  `unchecked` under `--match`, never seen by `Threads`, counted by kind.
   `src/export/document.rs` is `export document`: local, an `--entry` that
   `is_document_entry` refuses is refused before the zip is opened, then
-  the zip is opened through `export::index::Parts` and `refuse_pst_part`
-  runs before any entry is read; the entry, matched exactly and read under
+  the zip is opened through `export::index::Parts`, and `refuse_pst_part`
+  runs when it does not hold the entry; the entry, matched exactly and read under
   `--max-entry-bytes`, is written whatever its kind with
   `attachment::write_new` into `attachment::checked_out`'s `--out`, named
   by `join::document_file_name` (`extensionKept`), never the row's file
@@ -782,8 +786,8 @@ run with `python3`.
   `src/export/read.rs` is `export read`: local, a terminal stdout refused,
   each `.msg` of each items zip read in memory through `ZipReader` and
   written as one JSON Lines record (or one `--json` document), exit 4 when
-  any item has an error, an item has no report row, or an `--entry` or
-  `--immutable-id` matched nothing. Every zip is opened through
+  any item has an error, an item has no report row, an `--entry` or
+  `--immutable-id` matched nothing, or for `export index`'s reasons. Every zip is opened through
   `export::index::Parts` (part names from `manifest.json`, never from an
   uncompared `recovered` entry, which is a warning) and checked,
   and `--report` read whole through `export::index::read_report` under the
@@ -799,7 +803,7 @@ run with `python3`.
   returns each permit after its item is written. The output must stay
   byte for byte the same for every `--jobs`. Under `--thread-dedup` the
   pipeline (`pipeline`) runs twice: `count_copies` counts the repeats and
-  writes nothing, then `write_in_order` gives each kept record without an error its
+  writes nothing, then `write_in_order` gives each kept message without an error its
   `copies`; without the flag the summary says how many records it would
   drop. `msg::parse_msg_with` takes
   `ParseOptions`: the body wanted (`--body`), the transport headers, and

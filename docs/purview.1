@@ -2502,10 +2502,13 @@ export items zips from their central directories
 alone, without decompressing any entry, writing JSON Lines (JSONL) to standard
 output and a summary to standard error.
 Each record has
-.Li kind ,
-.Li message
+.Li kind :
+.Li message ,
+.Li document ,
 or
-.Li document .
+.Li notUnderstood
+for an entry of any other kind, which no command reads.
+An empty folder is counted and not listed.
 A document's record adds
 .Li document :
 .Li fileName , fileExtension , originalPath , documentLink , authors ,
@@ -2545,8 +2548,19 @@ when present and matching file size, otherwise the file name.
 With
 .Fl -report ,
 joins each entry to its report row by
-.Li Target path
-and exits 4 if any entry or row is unjoined or a part is missing.
+.Li Target path .
+Each row whose item the report says Purview did not export gets a record after
+the rest, with
+.Li kind notExported ,
+a null
+.Li entry ,
+.Li part
+and
+.Li joined ,
+and the reason in
+.Li exportError .
+Exits 4 if any entry is not understood, any item was not exported, any entry
+or row is unjoined, or a part is missing.
 Accepts:
 .Bl -tag -width Ds -compact
 .It Fl -report Ar REPORT
@@ -2601,9 +2615,9 @@ falling back to plain-text bodies, and marks unread items with
 or
 .Li unsupportedClass .
 The fields
-.Li date , workload , conversationName , immutableId , locationId
+.Li date , workload , conversationName , immutableId , locationId , exportStatus
 and
-.Li exportStatus
+.Li exportError
 come from the report row and are
 .Li null
 in every record without
@@ -2635,9 +2649,20 @@ marks it
 A
 .Pa .msg
 file among documents is a document.
-Exits 4 when any item has an error, an item read has no report row under
+An entry of any other kind has the same record with
+.Li kind notUnderstood ,
+and a row whose item Purview did not export has one as in
+.Cm export index ,
+with
+.Li subject , from
+and
+.Li internetMessageId
+from the row.
+Exits 4 when any item has an error, an entry is not understood, or, under
 .Fl -report ,
-or an
+an item was not exported, an entry has no row, a row has no entry, or a row
+names a part not given; the filters choose the rows that count.
+Also exits 4 when an
 .Fl -entry
 or
 .Fl -immutable-id
@@ -2763,7 +2788,7 @@ An item with an error, or one that did not join a row of the given
 .Fl -report ,
 is always kept.
 .Pp
-Each record kept without an error carries
+Each message kept without an error carries
 .Li copies :
 itself plus every record dropped as a repeat of it, counted on the first kept
 record with that key.
@@ -5071,8 +5096,12 @@ when the run downloads and the export lists any part beyond its report
 files.
 .It
 .Cm export index :
+an entry of a kind no command reads
+.Pq Li ContentNotUnderstood ;
 with
 .Fl -report ,
+items Purview did not export
+.Pq Li ItemsNotExported ,
 unjoined entries
 .Pq Li EntriesUnjoined ,
 unjoined rows
@@ -5094,6 +5123,12 @@ per-item errors
 .Pq Li ItemsFailed ,
 unjoined items
 .Pq Li ItemsUnjoined ,
+the reasons of
+.Cm export index
+but
+.Li EntriesUnjoined
+and
+.Li RedactionFailed ,
 or unmatched
 .Fl -entry
 or

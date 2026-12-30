@@ -164,7 +164,7 @@ async fn export_read_writes_one_json_line_per_msg_in_zip_order() {
     let harness = Harness::new().await;
     let zip = items_zip(&[
         ("Exchange/Items/aaaa.msg", html_note().build()),
-        ("Exchange/Items/readme.txt", b"not a message".to_vec()),
+        ("Exchange/Items/", Vec::new()),
         (
             "Exchange/Items/bbbb.msg",
             Message::note("Second")
@@ -188,10 +188,7 @@ async fn export_read_writes_one_json_line_per_msg_in_zip_order() {
     assert_eq!(records[1]["bodySource"], "text");
     let stderr = run.stderr();
     assert!(stderr.contains("2 items read, 0 with an error"), "{stderr}");
-    assert!(
-        stderr.contains("1 entries that are not .msg skipped"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("1 empty folder not listed"), "{stderr}");
 }
 
 #[tokio::test]
@@ -677,7 +674,7 @@ async fn the_output_is_the_same_for_every_jobs_value() {
     let harness = Harness::new().await;
     let notes = many_notes(120);
     let mut skipped = notes[..40].to_vec();
-    skipped.insert(5, ("Exchange/Items/readme.txt".into(), b"text".to_vec()));
+    skipped.insert(5, ("Exchange/Items/".into(), Vec::new()));
     let first = write_zip(&harness, "Items.1.001.export.zip", zip_of(&skipped));
     let second = write_zip(&harness, "Items.1.002.export.zip", zip_of(&notes[40..]));
     let mut outputs = Vec::new();
@@ -696,7 +693,7 @@ async fn the_output_is_the_same_for_every_jobs_value() {
     assert_eq!(records.len(), 120);
     assert_eq!(records[40]["part"], "Items.1.002.export.zip");
     assert_eq!(records[3]["error"], "cfbInvalid");
-    assert!(outputs[0].1.contains("1 entries that are not .msg skipped"));
+    assert!(outputs[0].1.contains("1 empty folder not listed"));
     for output in &outputs[1..] {
         assert_eq!(output, &outputs[0]);
     }

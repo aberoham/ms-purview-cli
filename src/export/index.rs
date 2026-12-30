@@ -13,20 +13,23 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::join::{is_document_entry, is_item_entry, is_pst_part_name, kind, Join, Left};
+use super::join::{
+    is_document_entry, is_folder_entry, is_pst_part_name, kind, Join, Left, NOT_EXPORTED,
+    NOT_UNDERSTOOD,
+};
 use crate::commands::parse::JSON_MAX_RECORDS;
 use crate::commands::Produced;
 use crate::download::manifest::Manifest;
 use crate::env::Env;
 use crate::error::{PurviewError, Result};
 use crate::output::OutputOptions;
-use crate::report::items::{self, DocumentFields, Filters, ItemRow};
+use crate::report::items::{self, is_copilot_class, DocumentFields, Filters, ItemRow};
 use crate::report::ReportLimits;
 use crate::zipread::{ZipLimits, ZipReader};
 
 /// The fields a record takes from its report row, `null` when it has
 /// none, so that every record has the same keys.
-const ROW_FIELDS: [&str; 15] = [
+const ROW_FIELDS: [&str; 16] = [
     "key",
     "keyKind",
     "class",
@@ -42,6 +45,7 @@ const ROW_FIELDS: [&str; 15] = [
     "internetMessageId",
     "locationId",
     "exportStatus",
+    "exportError",
 ];
 
 /// The checked arguments.
@@ -60,8 +64,8 @@ pub struct IndexRequest {
     pub include_copilot: bool,
 }
 
-/// One zip's item entries, with their compressed and decompressed sizes,
-/// and the number of other entries.
+/// One zip's entries, with their compressed and decompressed sizes, and the
+/// number of folders, which are not among them.
 type Listing = (Vec<(String, u64, u64)>, usize);
 
 /// What the run counted.
@@ -71,8 +75,12 @@ struct Tally {
     joined: usize,
     /// Entries with no row in the report.
     unjoined: usize,
-    /// Entries that are not items, such as directories.
-    skipped: usize,
+    /// Folders, which hold nothing.
+    folders: usize,
+    /// Entries listed whose content no reader reads.
+    not_understood: usize,
+    /// Rows listed whose items Purview did not export.
+    not_exported: usize,
     /// Documents listed, of `listed`.
     documents: usize,
     unprinted: usize,
@@ -100,8 +108,13 @@ pub fn run(
     };
     // A document past the limit is certain to be refused: refuse it now,
     // before any warning.
+    let copilot = |row: &ItemRow| {
+        !request.include_copilot && row.item.class.as_deref().is_some_and(is_copilot_class)
+    };
     let entries: usize = listings.iter().map(|(items, _)| items.len()).sum();
-    if request.json && !request.force_buffer && entries > JSON_MAX_RECORDS {
+    let not_exported = join.iter().flat_map(Join::not_exported);
+    let records = entries + not_exported.filter(|row| !copilot(row)).count();
+    if request.json && !request.force_buffer && records > JSON_MAX_RECORDS {
         return Err(too_many());
     }
     // The marker's id is made before anything is written, as making it can
@@ -118,11 +131,29 @@ pub fn run(
     }
     let mut tally = Tally::default();
     let mut buffered: Vec<Value> = Vec::new();
-    for ((items, skipped), part) in listings.iter().zip(&parts) {
-        tally.skipped += skipped;
+    let write = |env: &mut Env, tally: &mut Tally, buffered: &mut Vec<Value>, record| {
+        if request.json {
+            buffered.push(record);
+        } else if !crate::output::write_json_line(
+            &mut env.stdout,
+            &env.redactor,
+            marker.as_deref(),
+            record,
+            &["entry", "part", "kind"],
+        )? {
+            tally.unprinted += 1;
+        }
+        Ok::<(), PurviewError>(())
+    };
+    for ((items, folders), part) in listings.iter().zip(&parts) {
+        tally.folders += folders;
         for (name, compressed, size) in items {
             let (compressed, size) = (Some(*compressed), Some(*size));
             let row = join.as_mut().and_then(|join| join.take(part, name));
+            let partial = |join: &Join| join.is_failed_copilot(part, name);
+            if row.is_none() && !request.include_copilot && join.as_ref().is_some_and(partial) {
+                continue;
+            }
             let joined = match (&join, &row) {
                 (None, _) => Value::Null,
                 (Some(_), Some(_)) => Value::Bool(true),
@@ -130,37 +161,34 @@ pub fn run(
             };
             match joined {
                 Value::Bool(true) => tally.joined += 1,
-                Value::Bool(false) => tally.unjoined += 1,
+                // What is not understood is a reason of its own.
+                Value::Bool(false) if kind(name) != NOT_UNDERSTOOD => tally.unjoined += 1,
                 _ => {}
             }
-            let copilot = row
-                .as_ref()
-                .and_then(|row| row.item.class.as_deref())
-                .is_some_and(crate::report::items::is_copilot_class);
-            if copilot && !request.include_copilot {
+            if row.as_ref().is_some_and(copilot) {
                 tally.copilot += 1;
                 continue;
             }
             tally.listed += 1;
             tally.documents += usize::from(is_document_entry(name));
+            tally.not_understood += usize::from(kind(name) == NOT_UNDERSTOOD);
             let record = record(name, part, compressed, size, joined, row.as_ref());
-            if request.json {
-                buffered.push(record);
-            } else if !crate::output::write_json_line(
-                &mut env.stdout,
-                &env.redactor,
-                marker.as_deref(),
-                record,
-                &["entry", "part", "kind"],
-            )? {
-                tally.unprinted += 1;
-            }
+            write(env, &mut tally, &mut buffered, record)?;
         }
     }
     let given: BTreeSet<String> = parts.into_iter().collect();
-    let left = join.as_ref().map(|join| join.left(&given));
-    let reasons = reasons(&tally, join.as_ref(), left.as_ref());
-    summary(&mut env.stderr, &tally, join.is_some(), &reasons);
+    let left = join.map(|join| {
+        join.left(&given, |row| {
+            tally.copilot += usize::from(copilot(row));
+            !copilot(row)
+        })
+    });
+    for row in left.iter().flat_map(|left| &left.not_exported) {
+        tally.not_exported += 1;
+        write(env, &mut tally, &mut buffered, not_exported_record(row))?;
+    }
+    let reasons = reasons(&tally, left.as_ref());
+    summary(&mut env.stderr, &tally, left.is_some(), &reasons);
     let exit_code = if reasons.is_empty() { 0 } else { 4 };
     if request.json {
         let count = buffered.len();
@@ -222,16 +250,16 @@ fn open_parts(
         refuse_report_files(zip.names())?;
         refuse_pst_part(zip.names(), in_pst_export)?;
         let mut items = Vec::new();
-        let mut skipped = 0;
+        let mut folders = 0;
         for (index, name) in zip.names().iter().enumerate() {
-            match zip.declared_sizes(index) {
-                Some((compressed, size)) if is_item_entry(name) || is_document_entry(name) => {
-                    items.push((name.clone(), compressed, size));
-                }
-                _ => skipped += 1,
+            let (compressed, size) = zip.declared_sizes(index).unwrap_or_default();
+            if is_folder_entry(name, size) {
+                folders += 1;
+            } else {
+                items.push((name.clone(), compressed, size));
             }
         }
-        listings.push((items, skipped));
+        listings.push((items, folders));
     }
     warnings.extend(parts.warnings());
     Ok((listings, parts.names))
@@ -557,6 +585,7 @@ fn record(
     let fields = row.map(|row| {
         let mut fields = row.record();
         fields["exportStatus"] = json!(row.status);
+        fields["exportError"] = json!(row.export_error);
         fields
     });
     for key in ROW_FIELDS {
@@ -575,6 +604,47 @@ fn record(
     Value::Object(record)
 }
 
+/// The record of a row whose item Purview did not export: no entry, part or
+/// size, the row's fields, and `document`, since it can be a file.
+fn not_exported_record(row: &ItemRow) -> Value {
+    let mut record = record("", "", None, None, Value::Null, Some(row));
+    record["entry"] = Value::Null;
+    record["part"] = Value::Null;
+    record["kind"] = json!(NOT_EXPORTED);
+    record["document"] = document_fields(Some(row));
+    record
+}
+
+/// The exit-4 reasons for what no reader reads and what Purview did not
+/// export, with counts only.
+pub(crate) fn unread_reasons(not_understood: usize, not_exported: usize) -> Vec<Value> {
+    let mut reasons = Vec::new();
+    if not_understood > 0 {
+        reasons.push(json!({
+            "code": "ContentNotUnderstood",
+            "message": format!(
+                "{not_understood} {} content that this tool does not read, so look at {}: {} kind \
+                 is notUnderstood",
+                plural(not_understood, "entry holds", "entries hold"),
+                plural(not_understood, "it", "each"),
+                plural(not_understood, "its", "their"),
+            ),
+        }));
+    }
+    if not_exported > 0 {
+        reasons.push(json!({
+            "code": "ItemsNotExported",
+            "message": format!(
+                "{not_exported} {} not exported by Purview, as its report says: {} kind is \
+                 notExported, and exportError gives the reason",
+                plural(not_exported, "item was", "items were"),
+                plural(not_exported, "its", "their"),
+            ),
+        }));
+    }
+    reasons
+}
+
 /// A document record's `document`: its row's document fields, every key
 /// `null` without a row. `export read` gives the same.
 pub(crate) fn document_fields(row: Option<&ItemRow>) -> Value {
@@ -582,8 +652,8 @@ pub(crate) fn document_fields(row: Option<&ItemRow>) -> Value {
 }
 
 /// The exit-4 reasons, as `{"code", "message"}`, with counts only.
-fn reasons(tally: &Tally, join: Option<&Join>, left: Option<&Left>) -> Vec<Value> {
-    let mut reasons = Vec::new();
+fn reasons(tally: &Tally, left: Option<&Left>) -> Vec<Value> {
+    let mut reasons = unread_reasons(tally.not_understood, tally.not_exported);
     let mut add = |code: &str, message: String| {
         reasons.push(json!({"code": code, "message": message}));
     };
@@ -597,35 +667,8 @@ fn reasons(tally: &Tally, join: Option<&Join>, left: Option<&Left>) -> Vec<Value
             ),
         );
     }
-    if let (Some(join), Some(left)) = (join, left) {
-        let rows = left.unjoined + join.repeated + join.unusable;
-        if rows > 0 {
-            add(
-                "RowsUnjoined",
-                format!(
-                    "{rows} report {} no entry: {} not in {} part, {} {} an earlier row's \
-                     Target path, {} without a Target path that can be read",
-                    plural(rows, "row has", "rows have"),
-                    left.unjoined,
-                    plural(left.unjoined, "its", "their"),
-                    join.repeated,
-                    plural(join.repeated, "repeats", "repeat"),
-                    join.unusable
-                ),
-            );
-        }
-        if left.part_missing > 0 {
-            add(
-                "PartMissing",
-                format!(
-                    "{} report {} in {} {} not given",
-                    left.part_missing,
-                    plural(left.part_missing, "row is", "rows are"),
-                    left.parts_missing,
-                    plural(left.parts_missing, "part", "parts")
-                ),
-            );
-        }
+    for (code, message) in left.iter().flat_map(|left| left.reasons()) {
+        add(code, message);
     }
     if tally.unprinted > 0 {
         add(
@@ -642,6 +685,13 @@ fn reasons(tally: &Tally, join: Option<&Join>, left: Option<&Left>) -> Vec<Value
     reasons
 }
 
+/// What a run without `--report` cannot tell.
+pub(crate) const NO_REPORT: &str = "no --report: nothing shows whether the export is complete";
+/// Another: an entry not understood is known to be a Copilot conversation
+/// only from its row, and with a friendly name its entry is its title.
+pub(crate) const CLASS_UNKNOWN: &str =
+    "no --report: an entry not understood can be a Copilot conversation, listed by its name";
+
 fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
     if count == 1 {
         one
@@ -657,13 +707,19 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
         tally.listed,
         plural(tally.listed, "entry", "entries")
     );
-    if tally.documents > 0 {
-        let _ = write!(
-            log,
-            " ({} {})",
+    let kinds: Vec<String> = [
+        (
             tally.documents,
-            plural(tally.documents, "document", "documents")
-        );
+            plural(tally.documents, "document", "documents"),
+        ),
+        (tally.not_understood, "not understood"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, noun)| format!("{count} {noun}"))
+    .collect();
+    if !kinds.is_empty() {
+        let _ = write!(log, " ({})", kinds.join(", "));
     }
     if joining {
         let _ = write!(
@@ -672,15 +728,21 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
             tally.joined, tally.unjoined
         );
     }
-    if tally.skipped > 0 {
+    if tally.folders > 0 {
         let _ = write!(
             log,
-            "; {} other {} skipped",
-            tally.skipped,
-            plural(tally.skipped, "entry", "entries")
+            "; {} empty {} not listed",
+            tally.folders,
+            plural(tally.folders, "folder", "folders")
         );
     }
     let _ = writeln!(log);
+    if !joining {
+        let _ = writeln!(log, "  {NO_REPORT}");
+        if tally.not_understood > 0 {
+            let _ = writeln!(log, "  {CLASS_UNKNOWN}");
+        }
+    }
     if tally.copilot > 0 {
         let _ = writeln!(
             log,

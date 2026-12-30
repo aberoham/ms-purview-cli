@@ -1718,14 +1718,15 @@ Joins items zips to the report CSV through `Target path` (section 4.8), without 
 message. One JSONL record per entry: entry name, part, compressed and uncompressed size,
 `joined`, and the CSV fields of section 7.6.
 - Without `--report` it lists entries only. Records carry `joined: null`, and the command
-  exits 0 when every entry was listed.
-- With `--report`, it exits 4 if any entry or row stays unjoined, or a part is missing.
+  exits 0 when no entry is `notUnderstood`.
+- With `--report`, it exits 4 too if any item was not exported, any entry or row stays
+  unjoined, or a part is missing.
 
 Output is JSONL by default; `--json [--force-buffer]` as for `parse items`.
 
 Settled in PR 4.2:
 - A record is `{"entry", "part", "kind", "compressedSize", "size", "joined"}`, `kind`
-  `message` or `document` (PR 9.9), the sizes as the
+  `message`, `document`, `notUnderstood` or `notExported` (PRs 9.9 and 9.10), the sizes as the
   zip's central directory declares them, then the row's fields: `key`, `keyKind`, `class`,
   `date`, `sender`, `senderDomain`, `recipientCount`, `title`, `conversationType`,
   `workload`, `hasAttachment`, `immutableId`, `internetMessageId` (as `parse items` gives
@@ -1734,7 +1735,9 @@ Settled in PR 4.2:
   when the zip is opened.
 - An item entry is a `.msg`, in any case, outside `SharePoint/`: `Exchange/Items/` and 32
   hexadecimal digits, or, with friendly names, its folder path and a name made from its
-  subject (both Observed); other entries, such as directories, are counted and skipped. A zip given as an items zip that
+  subject (both Observed). Any other entry is listed with `kind` `notUnderstood` and makes the
+  run exit 4 with `ContentNotUnderstood` (PR 9.10; before, it was skipped and counted). An
+  empty entry whose name ends in `/` is a folder: counted, not listed. A zip given as an items zip that
   holds `Items_N_*.csv` or `Items_N-*.csv`, `Locations-`, `Statistics-`, `Summary-` or `Settings-*.csv` (in any ASCII case; `N` is
   digits), or a
   `.zip`, is refused: it is a report, an estimate or a whole export package.
@@ -1769,14 +1772,20 @@ Settled in PR 4.2:
 - Every zip is opened, and the report read whole, before any record or warning is
   written, so that a failure leaves stdout and stderr to its error alone; `--json` past
   10,000 entries without `--force-buffer` is refused then too.
-- Exit 4 reasons are `EntriesUnjoined`, `RowsUnjoined`, `PartMissing` and
-  `RedactionFailed`, with counts only, never a name. They go to stderr as `incomplete:
+- Exit 4 reasons are `ContentNotUnderstood`, `ItemsNotExported`, `EntriesUnjoined`,
+  `RowsUnjoined`, `PartMissing` and `RedactionFailed`, with counts only, never a name. They go to stderr as `incomplete:
   <code>: <message>`, after the summary; under `--json` the document also gains
   `outcome`, and is printed whole even under `--results-only`.
 - `limits.export_zip_entries` caps an items zip's entries, directories included. `export
   read` keeps the built-in 1,000,000, as it reads no configuration. A zip over its entry
   limit is refused without repeating the limit, which may be configured.
-- `exportStatus` is shown, not checked, and `--wrap-untrusted` wraps it.
+- A row whose `Status` is present and not `Successful` is an item Purview did not export (Observed: `Skipped` and `Retrieval error`, with the reason in
+  `Error detail`). After the entries it gets a record of its own, in the report's order:
+  `kind` `notExported`, `entry`, `part`, `joined` and the sizes `null`, the row's fields,
+  `exportStatus`, `exportError` and `document`; the run exits 4 with `ItemsNotExported`
+  (PR 9.10). It never counts as unjoined too, and never joins: an entry with its path is not shown to be
+  the whole item, and is unjoined. `--wrap-untrusted` wraps `exportStatus` and `exportError`. Without
+  `--report` the summary says that nothing shows whether the export is complete.
 - On the maintainer's private export (one part, 31 items), every entry joined, and an
   independent Python join agreed on the sizes and on every field of every record
   (Observed). That export's items zip held no directory entries.
@@ -1865,7 +1874,7 @@ Settled in the first `.msg` reader PR (PR 5.1 with the body selection of PR 5.2)
   item that could not be parsed (`entryTooLarge`, `entryUnreadable`, `cfbInvalid`) or
   printed (`redactionFailed`) has only `entry`, `part`, `error` and `errorDetail` (from PR
   5.2b, one that could not be parsed also has `joined` and the row's fields). An
-  entry that is not a `.msg` is skipped and counted. An entry over `--max-entry-bytes` is
+  entry that is not a `.msg` was skipped and counted; PR 9.10 lists it. An entry over `--max-entry-bytes` is
   `entryTooLarge`; one the zip cannot give is `entryUnreadable`.
 - `PidTagAttachSize` is absent from exported attachments (Observed), so an attachment's
   size is the length of its data stream, `__substg1.0_37010102`, read from the container's
@@ -1931,8 +1940,8 @@ Settled in PR 5.2a (the pipeline of section 4.11):
   maintainer's private export it was the same as before the pipeline for 1, 4 and 16
   (Observed).
 - A permit is taken for each `.msg` entry, before it is read, including one refused before
-  parsing (`entryTooLarge`, `entryUnreadable`); an entry that is not a `.msg` takes none
-  and is counted on the reader thread, so skipped entries queue nothing.
+  parsing (`entryTooLarge`, `entryUnreadable`), for each entry listed and not read, and for
+  each `notExported` record; an empty folder takes none.
 - A panic while an item is parsed gives that item `cfbInvalid` with a fixed `errorDetail`,
   and the run goes on. The panic's own message still goes to the process's stderr through
   Rust's panic hook, outside the redacting writer, as a panic in `html2text` did before.
@@ -1968,9 +1977,8 @@ Settled in PR 5.2b (the join, the selection and the thread options):
   only, on stderr as `incomplete: <code>: <message>` after the summary; under `--json` the
   document also gains `outcome`, and is printed whole even under `--results-only`, as for
   `export index`. Report rows with no item in the parts given, rows for parts not given,
-  and rows whose `Target path` repeats an earlier one's or cannot be read are counted in the
-  summary and do not change the exit code: a run may read one part on purpose. (PR 9.10
-  changes this: section 4.13, "Rows".)
+  and rows whose `Target path` repeats an earlier one's or cannot be read were counted in the
+  summary alone; since PR 9.10 they are exit-4 reasons.
 - The filters of `parse items` and `--immutable-id` need `--report`; they apply to the row
   before the item is read. An item with no row is still read, so that it is reported as
   unjoined. `--entry` names an entry as the zip writes it; `--entry` and `--immutable-id`
@@ -2212,9 +2220,25 @@ Settled in PR 7.2 (documents; section 4.11, "Documents"):
   text was read, and it is counted with the other unchecked records.
 - The summary counts documents on a line of their own, `documents: N, each from the
   zip's directory and its report row, not read`, with the `export document` command, and
-  not among the items read; the skipped entries are then "neither .msg nor documents". A
-  mail-only run's output is unchanged. Text extraction from Office files and PDFs is a
-  later item.
+  not among the items read. A mail-only run's output is unchanged. Text extraction from
+  Office files and PDFs is a later item.
+
+Settled in PR 9.10 (accounting for everything; section 4.13):
+- An entry that is neither a `.msg` nor a document, nor an empty folder, gets a record as a
+  document does, with `kind` `notUnderstood`, and the run exits 4 with
+  `ContentNotUnderstood`, which is its one reason even when it has no row.
+- After the last zip, each report row whose item Purview did not export gets a record as in
+  `export index`, with `subject` from the row's title, `internetMessageId`, `from` (the row's
+  sender as `address`, `name` `null`), `size` `null` and `document`. The run exits 4 with
+  `ItemsNotExported`.
+- Rows that no entry took are exit-4 reasons, `RowsUnjoined` and `PartMissing`, with
+  `export index`'s messages. Before, they were lines of the summary and the run exited 0.
+- With filters, only the rows that pass them count, and a row with no date that can be read
+  passes `--since` and `--until`, for an entry too. With `--entry` or `--immutable-id`, only the rows with that
+  entry or ID count, so an ID whose item is in a part not given is both `SelectionUnmatched`
+  and `PartMissing`. A Copilot conversation's row counts among those left out.
+- Every record gains `exportError`, the row's `Error detail`. `--match` marks the new
+  records `unchecked`, and `--thread-dedup` never drops one.
 
 #### Hold commands (phase 8; `hold list` and `hold get` built in PR 8.1)
 
@@ -4155,7 +4179,7 @@ copy per mailbox, and every row had `Status: Successful` in the observed run (Ob
 2. Items zips hold one flat folder, `Exchange/Items/<32 hex>.msg`, plus two directory entries
    (Observed in the prototype; the PR 4.1 export had none, Observed). With friendly names they
    keep their folder path (Observed). Section 3.5 (`export index`) says which entries are items
-   and documents; the rest are counted and skipped.
+   and documents, and what becomes of the rest.
 3. Every row matched exactly one file in the observed run (Observed).
 
 The join is a `HashMap` from (part, entry) to the row. A repeated `Target path` keeps the
@@ -4259,9 +4283,9 @@ An entry over the cap gets
  "matchCategory":null,"nearMatched":null,"error":null}
 ```
 
-`date`, `workload`, `conversationName`, `immutableId`, `locationId` and `exportStatus` come
-from the CSV; the other fields, `class` included, come from the `.msg` (decided for PR 5.2b:
-the `.msg`'s class is kept so that adding `--report` changes no field already written). Without `--report` the six CSV fields are `null` and `sent` and `received`, the message's own times, are the only times; the stderr summary says so, because a reader of a field test's output could not tell which field held the time (Observed, #57). `error` is one of `cfbInvalid`, `rtfOnly`, `attachmentOnly`, `emptyBody`, `noBody`,
+`date`, `workload`, `conversationName`, `immutableId`, `locationId`, `exportStatus` and
+`exportError` come from the CSV; the other fields, `class` included, come from the `.msg` (decided for PR 5.2b:
+the `.msg`'s class is kept so that adding `--report` changes no field already written). Without `--report` the seven CSV fields are `null` and `sent` and `received`, the message's own times, are the only times; the stderr summary says so, because a reader of a field test's output could not tell which field held the time (Observed, #57). `error` is one of `cfbInvalid`, `rtfOnly`, `attachmentOnly`, `emptyBody`, `noBody`,
 `bodyDecode`, `entryTooLarge`, `entryUnreadable`, `unsupportedClass`, with `errorDetail`
 explaining. Each attachment in `attachments` has `name`, `size`, `contentType`
 (`PidTagAttachMimeTag`, as the sender's client declared it) and `embedded` (an embedded
@@ -5241,7 +5265,8 @@ Purview leaves such files inside their email. The tool does not check that they 
 can name a member of an attached archive, and one name can stand for two files.
 
 A folder entry, one whose name ends in `/` and that is empty, holds nothing and is only counted;
-one that is not empty is `notUnderstood`. `export index` opens no message, but it reads each HTML
+one that is not empty is `notUnderstood`. An entry not understood that has no row either is
+counted as not understood alone. `export index` opens no message, but it reads each HTML
 file, under the item budget, to tell a transcript from a fragment, and lists the file once, with
 `messages`, how many it holds. A file with text outside its messages has the one state
 `not understood`, though the messages in it are written. `unjoined` applies only when a report is
@@ -5260,8 +5285,8 @@ asks for named items, and `SelectionUnmatched` reports each one not found, so th
 the selection are left out. A row of the selection still counts: a second row naming a selected
 entry, a row with a selected ID in a part not given, and, for an `--entry` that names a `.pst`
 without `--item`, every row in that `.pst`. An `--immutable-id` that Purview did not export gives that row's
-`notExported` record. A row with no date that can be read passes `--since` and `--until` here,
-since nothing shows that it falls outside them. With no report, both readers say on stderr that nothing shows whether
+`notExported` record. A row with no date that can be read passes `--since` and `--until`, whether
+or not its item is there, since nothing shows that it falls outside them. With no report, both readers say on stderr that nothing shows whether
 the export is complete.
 
 **Attached messages.** An attachment that is itself a message has `message` in its entry of

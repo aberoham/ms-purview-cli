@@ -150,6 +150,7 @@ pub const UNTRUSTED_KEYS: &[&str] = &[
     "conversationName",
     // `export index`: the report row's `Status`, as the file gives it.
     "exportStatus",
+    "exportError",
     // `export attachment`: the attachment's name and type as the sender's
     // client gave them.
     "attachmentName",

@@ -67,8 +67,6 @@ fn items_zip(dir: &Path, name: &str, items: &[u32]) -> PathBuf {
     for n in items {
         entries.push((entry(*n), vec![b'x'; *n as usize * 100]));
     }
-    // A file that is not an item, as a future export might hold.
-    entries.push(("Exchange/Items/notes.txt".to_owned(), b"x".to_vec()));
     zip_at(&dir.join(name), &entries)
 }
 
@@ -189,7 +187,8 @@ async fn without_a_report_every_entry_is_listed_with_joined_null() {
     }
     assert_eq!(
         run.stderr,
-        "export index: 3 entries listed; 3 other entries skipped\n"
+        "export index: 3 entries listed; 2 empty folders not listed\n  no --report: \
+         nothing shows whether the export is complete\n"
     );
 }
 
@@ -230,7 +229,7 @@ async fn with_a_report_each_entry_gets_its_rows_fields() {
     assert_eq!(records[1]["key"], "<m2@contoso.example>");
     assert_eq!(
         run.stderr,
-        "export index: 2 entries listed, 2 joined, 0 unjoined; 3 other entries skipped\n"
+        "export index: 2 entries listed, 2 joined, 0 unjoined; 2 empty folders not listed\n"
     );
 }
 
@@ -263,7 +262,7 @@ async fn unjoined_entries_and_rows_and_missing_parts_exit_4_with_their_counts() 
     assert_eq!(records[0]["title"], "Orders 1", "the first row is kept");
     assert_eq!(
         run.stderr,
-        "export index: 3 entries listed, 1 joined, 2 unjoined; 3 other entries skipped\n\
+        "export index: 3 entries listed, 1 joined, 2 unjoined; 2 empty folders not listed\n\
          incomplete: EntriesUnjoined: 2 entries have no row in the report\n\
          incomplete: RowsUnjoined: 3 report rows have no entry: 1 not in its part, 1 repeats \
          an earlier row's Target path, 1 without a Target path that can be read\n\
@@ -470,13 +469,13 @@ async fn bad_flags_and_limits_are_refused_without_repeating_values() {
 
     // limits.export_zip_entries caps the entries, counted with the
     // directories.
-    with_config(dir.path(), r#"{"limits": {"export_zip_entries": 5}}"#);
+    with_config(dir.path(), r#"{"limits": {"export_zip_entries": 4}}"#);
     let capped = run(dir.path(), &["--json", "export", "index", zip]).await;
     assert_eq!(capped.code, 1);
     let error = capped.document.unwrap()["error"].clone();
     assert_eq!(error["code"], "HostileZip");
-    assert!(!error["message"].as_str().unwrap().contains('5'), "{error}");
-    with_config(dir.path(), r#"{"limits": {"export_zip_entries": 6}}"#);
+    assert!(!error["message"].as_str().unwrap().contains('4'), "{error}");
+    with_config(dir.path(), r#"{"limits": {"export_zip_entries": 5}}"#);
     let fits = run(dir.path(), &["export", "index", zip]).await;
     assert_eq!(fits.code, 0, "{}", fits.stderr);
     with_config(dir.path(), r#"{"limits": {"export_zip_entries": "many"}}"#);
@@ -697,8 +696,9 @@ async fn a_part_of_a_pst_export_is_refused_as_pst() {
 #[tokio::test]
 async fn a_zip_with_msg_items_or_without_pst_files_is_not_refused_as_pst() {
     let dir = tempfile::tempdir().unwrap();
-    // A `.msg` item beside a `.pst` file is read as before, and so is a zip
-    // with neither, even when a file starts with the PST signature.
+    // A `.msg` item beside a `.pst` file is listed, and so is a zip with
+    // neither, even when a file starts with the PST signature. The other file
+    // is not understood.
     for (n, entries) in [
         vec![
             (entry(1), b"x".to_vec()),
@@ -711,7 +711,10 @@ async fn a_zip_with_msg_items_or_without_pst_files_is_not_refused_as_pst() {
     {
         let part = zip_at(&dir.path().join(format!("other{n}.zip")), &entries);
         let run = run(dir.path(), &["--json", "export", "index", path(&part)]).await;
-        assert_eq!(run.code, 0, "{n}: {}", run.stderr);
+        assert_eq!(run.code, 4, "{n}: {}", run.stderr);
+        let reasons = &run.document.unwrap()["outcome"]["reasons"];
+        assert_eq!(reasons.as_array().unwrap().len(), 1, "{reasons}");
+        assert_eq!(reasons[0]["code"], "ContentNotUnderstood");
     }
 }
 
@@ -792,7 +795,7 @@ async fn the_items_part_of_a_pst_export_is_refused_by_its_manifest_or_report() {
         ],
     );
     for (code, _, _) in both(dir.path(), &[path(&part)]).await {
-        assert_eq!(code, 0);
+        assert_eq!(code, 4);
     }
 
     // A part of PST files of another operation of the same case does not
@@ -811,7 +814,7 @@ async fn the_items_part_of_a_pst_export_is_refused_by_its_manifest_or_report() {
         ],
     );
     for (code, _, _) in both(dir.path(), &[path(&part)]).await {
-        assert_eq!(code, 0);
+        assert_eq!(code, 4);
     }
 
     // A part with `.msg` items is never refused for the manifest beside it
@@ -850,7 +853,7 @@ async fn the_items_part_of_a_pst_export_is_refused_by_its_manifest_or_report() {
     );
     // Given alone, it cannot be told from another part with no items.
     let out = run(alone.path(), &["--json", "export", "index", path(&part)]).await;
-    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.code, 4, "{}", out.stderr);
 }
 
 /// The stderr of `export index` on `part` without `--json`.
@@ -997,7 +1000,7 @@ async fn a_part_given_in_another_case_keeps_its_server_name() {
 }
 
 #[tokio::test]
-async fn a_csv_that_is_not_an_items_file_is_skipped_not_refused() {
+async fn a_csv_that_is_not_an_items_file_is_listed_not_refused() {
     let dir = tempfile::tempdir().unwrap();
     let zip = zip_at(
         &dir.path().join(PART),
@@ -1007,10 +1010,13 @@ async fn a_csv_that_is_not_an_items_file_is_skipped_not_refused() {
         ],
     );
     let run = run(dir.path(), &["export", "index", path(&zip)]).await;
-    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.code, 4, "{}", run.stderr);
     assert_eq!(
         run.stderr,
-        "export index: 1 entry listed; 1 other entry skipped\n"
+        "export index: 2 entries listed (1 not understood)\n  no --report: nothing shows whether \
+         the export is complete\n  no --report: an entry not understood can be a Copilot \
+         conversation, listed by its name\nincomplete: ContentNotUnderstood: 1 entry holds content that \
+         this tool does not read, so look at it: its kind is notUnderstood\n"
     );
 }
 

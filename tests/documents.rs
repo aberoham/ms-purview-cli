@@ -59,7 +59,6 @@ fn entries() -> Vec<(String, Vec<u8>)> {
         // A user's own `.msg` file is a document, never parsed as mail.
         (document(7, "msg"), note("Kept").build()),
         // Neither an item nor a document: it lies outside `SharePoint/`.
-        ("Exchange/Items/notes.tar.gz".to_owned(), b"x".to_vec()),
     ]
 }
 
@@ -176,8 +175,7 @@ async fn export_index_lists_and_joins_documents_beside_mail() {
     assert_eq!(fields["nativeSha256"], format!("{:064x}", 3));
     assert_eq!(
         run.stderr(),
-        "export index: 7 entries listed (5 documents), 7 joined, 0 unjoined; 1 other entry \
-         skipped\n"
+        "export index: 7 entries listed (5 documents), 7 joined, 0 unjoined\n"
     );
 }
 
@@ -304,8 +302,7 @@ async fn export_read_writes_document_records_with_metadata_only() {
     let stderr = run.stderr();
     assert!(
         stderr.starts_with(
-            "export read: 2 items read, 0 with an error; 1 entries that are neither .msg nor \
-             documents skipped\n  documents: 5, each from the zip's directory and its report \
+            "export read: 2 items read, 0 with an error\n  documents: 5, each from the zip's directory and its report \
              row, not read;"
         ),
         "{stderr}"
@@ -359,7 +356,11 @@ async fn export_read_selects_filters_and_marks_documents_and_never_drops_them_as
             "plan",
         ])
         .await;
-    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    // The report's other SharePoint rows pass the filter and are in no part.
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stderr());
+    assert!(run
+        .stderr()
+        .contains("incomplete: RowsUnjoined: 3 report rows have no entry: 3 not in their part"));
     let records = lines(&run);
     assert_eq!(records.len(), 2, "{}", run.stdout());
     for record in &records {
@@ -367,7 +368,7 @@ async fn export_read_selects_filters_and_marks_documents_and_never_drops_them_as
         assert_eq!(record["localMatch"], "unchecked");
         assert_eq!(record.get("copies"), None);
     }
-    assert!(run.stderr().contains("left out by the filters: 1"));
+    assert!(run.stderr().contains("left out by the filters: 2"));
 
     // An item read without a row is unjoined, a document too.
     let run = harness
@@ -377,7 +378,7 @@ async fn export_read_selects_filters_and_marks_documents_and_never_drops_them_as
     assert!(
         run.stderr().contains(
             "incomplete: ItemsUnjoined: 2 entries have no row in the report: 0 items read and \
-             2 documents"
+             2 listed"
         ),
         "{}",
         run.stderr()
@@ -402,7 +403,7 @@ async fn export_read_selects_filters_and_marks_documents_and_never_drops_them_as
     assert_eq!(run.outcome.exit_code, 4);
     assert_eq!(
         run.json()["outcome"]["reasons"][0]["message"],
-        "1 entry has no row in the report: 0 items read and 1 document"
+        "1 entry has no row in the report: 0 items read and 1 listed"
     );
 }
 

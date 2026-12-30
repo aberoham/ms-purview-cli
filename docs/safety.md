@@ -580,6 +580,14 @@ items part. None of them names a file in the error. A user's own
 `SharePoint/` is a document, and neither a `.pst` nor a report file there
 is taken for the export's own.
 
+`export index` and `export read` never leave part of an export out without
+saying so. Every entry of the zips given and every row of the report given
+is read, listed, left out because a flag asked for that, or counted under a
+reason that makes the run exit 4: content that no command reads
+(`ContentNotUnderstood`), an item Purview did not export
+(`ItemsNotExported`), and a row or an entry without its other half. Without
+`--report` nothing shows whether the export is complete, and both say so.
+
 `export document` and `export attachment` write every kind of file, with no
 refusal by kind (for `export attachment`, the maintainer's decision of 15
 December 2026), and mark each file they write as downloaded from elsewhere, as a browser marks

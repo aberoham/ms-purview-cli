@@ -5,12 +5,18 @@
 //! Documents lie below `SharePoint/` beside them (Observed). With friendly
 //! names, both keep their folder path and a readable name (Observed).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use sha2::{Digest, Sha256};
 
 use crate::export::untrusted_file::{acts_when_shown_in_folder, last_extension};
-use crate::report::items::ItemRow;
+use crate::report::items::{is_copilot_class, ItemRow};
+
+/// The `kind` of an entry whose content no reader reads.
+pub const NOT_UNDERSTOOD: &str = "notUnderstood";
+/// The `kind` of the record of a report row whose item Purview did not
+/// export.
+pub const NOT_EXPORTED: &str = "notExported";
 
 /// Whether an entry is an item, a `.msg` in any case that is not a
 /// document: `Exchange/Items/<32 hexadecimal digits>.msg`, or, in an export
@@ -22,13 +28,22 @@ pub fn is_item_entry(name: &str) -> bool {
     tail.is_some_and(|tail| tail.eq_ignore_ascii_case(".msg")) && !is_document_entry(name)
 }
 
-/// The `kind` of an item's or a document's record.
+/// The `kind` of the record of an entry that is not a folder: anything that
+/// is neither a document nor an item is `NOT_UNDERSTOOD`.
 pub fn kind(name: &str) -> &'static str {
     if is_document_entry(name) {
         "document"
-    } else {
+    } else if is_item_entry(name) {
         "message"
+    } else {
+        NOT_UNDERSTOOD
     }
+}
+
+/// Whether an entry is a folder, which holds nothing: its name ends in `/`
+/// and it is empty.
+pub fn is_folder_entry(name: &str, size: u64) -> bool {
+    name.ends_with('/') && size == 0
 }
 
 /// The longest extension `document_file_name` keeps. The observed
@@ -151,42 +166,117 @@ pub fn normalise_target_path(path: &str) -> Option<(String, String)> {
 #[derive(Debug, Default, Clone)]
 pub struct Join {
     rows: HashMap<(String, String), ItemRow>,
-    /// Rows whose `Target path` is a repeat of an earlier row's; the first
-    /// row is kept.
-    pub repeated: usize,
+    /// The rows whose items Purview did not export, in the report's order.
+    /// None joins: an entry one names is not shown to be the whole item.
+    not_exported: Vec<ItemRow>,
+    /// The entries that such rows name as Copilot conversations.
+    copilot_failed: HashSet<(String, String)>,
+    /// Rows whose `Target path` is a repeat of an earlier row's, which is
+    /// kept, each with its part.
+    repeated: Vec<(String, ItemRow)>,
     /// Rows with no `Target path`, or one that `normalise_target_path`
     /// cannot split.
-    pub unusable: usize,
+    unusable: Vec<ItemRow>,
     /// Rows in a part of PST files (`is_pst_part_name`): the report is a
     /// PST export's.
     pub in_pst_part: usize,
 }
 
-/// What was left after every given part was listed.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// What was left after every given part was listed. Each row left is counted
+/// once.
+#[derive(Debug, Default, Clone)]
 pub struct Left {
+    /// The rows whose items Purview did not export, in the report's order.
+    pub not_exported: Vec<ItemRow>,
     /// Rows for a given part whose entry the part does not hold.
     pub unjoined: usize,
     /// Rows for a part that was not given.
     pub part_missing: usize,
     /// The distinct parts not given.
     pub parts_missing: usize,
+    /// Rows for a given part that repeat an earlier row's `Target path`.
+    pub repeated: usize,
+    /// Rows without a `Target path` that can be read.
+    pub unusable: usize,
+}
+
+impl Left {
+    /// The exit-4 reasons for the rows with no entry, as codes and messages
+    /// with counts only.
+    pub fn reasons(&self) -> Vec<(&'static str, String)> {
+        let plural = |count: usize, one: &'static str, many: &'static str| match count {
+            1 => one,
+            _ => many,
+        };
+        let mut reasons = Vec::new();
+        let rows = self.unjoined + self.repeated + self.unusable;
+        if rows > 0 {
+            reasons.push((
+                "RowsUnjoined",
+                format!(
+                    "{rows} report {} no entry: {} not in {} part, {} {} an earlier row's \
+                     Target path, {} without a Target path that can be read",
+                    plural(rows, "row has", "rows have"),
+                    self.unjoined,
+                    plural(self.unjoined, "its", "their"),
+                    self.repeated,
+                    plural(self.repeated, "repeats", "repeat"),
+                    self.unusable
+                ),
+            ));
+        }
+        if self.part_missing > 0 {
+            reasons.push((
+                "PartMissing",
+                format!(
+                    "{} report {} in {} {} not given",
+                    self.part_missing,
+                    plural(self.part_missing, "row is", "rows are"),
+                    self.parts_missing,
+                    plural(self.parts_missing, "part", "parts")
+                ),
+            ));
+        }
+        reasons
+    }
 }
 
 impl Join {
     pub fn add(&mut self, row: ItemRow) {
-        let Some(key) = row.target_path.as_deref().and_then(normalise_target_path) else {
-            self.unusable += 1;
+        let key = row.target_path.as_deref().and_then(normalise_target_path);
+        let part = key.as_ref().map(|(part, _)| part.as_str());
+        self.in_pst_part += usize::from(part.is_some_and(is_pst_part_name));
+        if row.not_exported() {
+            if let (Some(key), true) =
+                (key, row.item.class.as_deref().is_some_and(is_copilot_class))
+            {
+                self.copilot_failed.insert(key);
+            }
+            self.not_exported.push(row);
+            return;
+        }
+        let Some(key) = key else {
+            self.unusable.push(row);
             return;
         };
-        if is_pst_part_name(&key.0) {
-            self.in_pst_part += 1;
-        }
         if self.rows.contains_key(&key) {
-            self.repeated += 1;
+            self.repeated.push((key.0, row));
             return;
         }
         self.rows.insert(key, row);
+    }
+
+    /// The rows whose items Purview did not export.
+    pub fn not_exported(&self) -> &[ItemRow] {
+        &self.not_exported
+    }
+
+    /// Whether a row that joins nothing, since Purview did not export its
+    /// item, says that `entry` of `part` is a Copilot conversation: what is
+    /// there of it can have its title as its name. The row is what is counted.
+    pub fn is_failed_copilot(&self, part: &str, entry: &str) -> bool {
+        let key = (part.to_owned(), entry.to_owned());
+        self.copilot_failed.contains(&key)
     }
 
     /// The rows kept.
@@ -204,19 +294,30 @@ impl Join {
         self.rows.remove(&(part.to_owned(), entry.to_owned()))
     }
 
-    /// Counts the rows not taken, against the parts that were given.
-    pub fn left(&self, parts: &BTreeSet<String>) -> Left {
+    /// The rows not taken, against the parts that were given, of those that
+    /// `wanted` says the run asked for.
+    pub fn left(self, parts: &BTreeSet<String>, mut wanted: impl FnMut(&ItemRow) -> bool) -> Left {
         let mut left = Left::default();
         let mut missing: BTreeSet<&str> = BTreeSet::new();
-        for (part, _) in self.rows.keys() {
-            if parts.contains(part) {
-                left.unjoined += 1;
-            } else {
+        let rows = self.rows.iter().map(|((part, _), row)| (part, row, false));
+        let repeated = self.repeated.iter().map(|(part, row)| (part, row, true));
+        for (part, row, repeat) in rows.chain(repeated) {
+            if !wanted(row) {
+                continue;
+            }
+            if !parts.contains(part) {
                 left.part_missing += 1;
                 missing.insert(part);
+            } else if repeat {
+                left.repeated += 1;
+            } else {
+                left.unjoined += 1;
             }
         }
         left.parts_missing = missing.len();
+        left.unusable = self.unusable.iter().filter(|row| wanted(row)).count();
+        left.not_exported = self.not_exported;
+        left.not_exported.retain(wanted);
         left
     }
 }

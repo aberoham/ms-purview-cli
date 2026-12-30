@@ -4,9 +4,10 @@
 //! central-directory order and never extracted. Records are JSON Lines on
 //! stdout, or one JSON document with `--json`; a terminal stdout is
 //! refused, because bodies are colleagues' and outside senders' mail.
-//! A document (`join::is_document_entry`) gets a record of its metadata
-//! alone, from the zip's directory and its report row; nothing of it is
-//! read.
+//! A document (`join::is_document_entry`), and an entry that no reader
+//! reads, get a record of their metadata alone, from the zip's directory and
+//! the report row; nothing of them is read. After the entries comes a record
+//! for each row whose item Purview did not export.
 //!
 //! Every zip is opened and the report read whole before anything is
 //! written, so that an input that cannot be read leaves stdout and stderr
@@ -37,9 +38,12 @@ use crate::env::Env;
 use crate::error::{PurviewError, Result};
 use crate::export::hits::{Category, Evidence, Field, Mark, Matcher, Unchecked};
 use crate::export::index::{
-    document_fields, read_report, refuse_pst_part, refuse_report_files, unreadable_zip, Parts,
+    document_fields, read_report, refuse_pst_part, refuse_report_files, unread_reasons,
+    unreadable_zip, Parts, CLASS_UNKNOWN, NO_REPORT,
 };
-use crate::export::join::{is_document_entry, is_item_entry, kind, Join, Left};
+use crate::export::join::{
+    is_folder_entry, kind, normalise_target_path, Join, Left, NOT_EXPORTED, NOT_UNDERSTOOD,
+};
 use crate::msg::body::Body;
 use crate::msg::{parse_msg_with, Mailbox, MsgItem, ParseOptions};
 use crate::output::OutputOptions;
@@ -69,9 +73,10 @@ const ROW_FIELDS: &[&str] = &[
     "immutableId",
     "locationId",
     "exportStatus",
+    "exportError",
 ];
 
-/// `ROW_FIELDS` as a list in words: `date, workload, … and exportStatus`.
+/// `ROW_FIELDS` as a list in words: `date, workload, … and exportError`.
 fn row_fields() -> String {
     let (last, rest) = ROW_FIELDS.split_last().expect("a field");
     format!("{} and {last}", rest.join(", "))
@@ -164,8 +169,11 @@ struct Tally {
     dedup: bool,
     /// Copilot conversations known only from the `.msg`, dropped unwritten.
     copilot: usize,
-    /// Document records written: metadata only, nothing read.
+    /// Records written of metadata only, nothing read: documents, entries
+    /// that no reader reads, and rows whose items Purview did not export.
     documents: usize,
+    not_understood: usize,
+    not_exported: usize,
     /// The items with an error, for the summary.
     unread: UnreadList,
     walked: Walked,
@@ -271,27 +279,23 @@ impl Unread {
 /// What the reader thread counted, sent once it has walked every zip.
 #[derive(Debug, Default)]
 struct Walked {
-    /// Entries that are neither a `.msg` nor a document.
-    skipped: usize,
+    /// Folders, which hold nothing.
+    folders: usize,
     /// Items with a report row, and without one, of those read.
     joined: usize,
     unjoined: usize,
-    /// Documents with no report row, of `unjoined`.
-    unjoined_documents: usize,
-    /// Items left out by the filters.
+    /// Entries listed and not read with no report row, of `unjoined`.
+    unjoined_listed: usize,
+    /// Items and rows left out by the filters.
     filtered: usize,
     /// Copilot conversations left out by their row's class, unread.
     copilot: usize,
-    /// Items not named by `--entry` or `--immutable-id`.
+    /// Items and rows not named by `--entry` or `--immutable-id`.
     unselected: usize,
     /// `--entry` and `--immutable-id` values that matched no item.
     unmatched: usize,
-    /// The report rows no item took.
+    /// The report rows that no entry took, of those the run asks for.
     left: Option<Left>,
-    /// Report rows whose `Target path` repeats an earlier row's, and rows
-    /// with none that can be read; neither can join.
-    repeated: usize,
-    unusable: usize,
 }
 
 /// A worker's mark of one item beyond its record: why it is `unchecked`,
@@ -335,7 +339,7 @@ struct Inputs {
     parts: Vec<(File, Arc<str>)>,
     join: Option<Join>,
     warnings: Vec<String>,
-    /// The `.msg` entries of every zip.
+    /// The entries of every zip that are not folders.
     items: usize,
 }
 
@@ -637,7 +641,7 @@ fn count_copies(
             let record = record?;
             let copilot = !request.filters.include_copilot
                 && record["class"].as_str().is_some_and(is_copilot_class);
-            if is_document(&record) {
+            if is_listed(&record) {
                 kept += 1;
                 if request.json && !request.force_buffer && kept > json_limit {
                     return Err(too_many(json_limit));
@@ -674,7 +678,7 @@ fn too_many(limit: usize) -> PurviewError {
 }
 
 /// Opens every items zip, names its part as `export index` does, checks
-/// that it is an items zip and counts its `.msg` entries; then reads the
+/// that it is an items zip and counts its entries; then reads the
 /// report whole, under the built-in report limits.
 fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
     let mut names = Parts::default();
@@ -694,7 +698,8 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
         items += zip
             .names()
             .iter()
-            .filter(|name| is_document_entry(name) || is_item_entry(name))
+            .enumerate()
+            .filter(|(at, name)| !is_folder_entry(name, declared_size(&zip, *at)))
             .count();
         parts.push((file, Arc::from(part)));
     }
@@ -712,6 +717,11 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
         warnings,
         items,
     })
+}
+
+/// The size the zip declares for entry `at`.
+fn declared_size(zip: &ZipReader, at: usize) -> u64 {
+    zip.declared_sizes(at).map_or(0, |(_, size)| size)
 }
 
 /// The reader thread's channels: the permits, the jobs for the workers,
@@ -756,17 +766,24 @@ fn read_zips(
             if stopped.load(Ordering::Relaxed) {
                 return;
             }
-            // A document is written from the zip's directory and its row
-            // alone, before the `.msg` test: a user's own `.msg` file is a
-            // document too.
-            let document = is_document_entry(&name);
-            if !document && !is_item_entry(&name) {
-                walked.skipped += 1;
+            // Anything but a message is listed, from the zip's directory and
+            // its row alone.
+            let size = declared_size(&zip, at);
+            if is_folder_entry(&name, size) {
+                walked.folders += 1;
                 continue;
             }
+            let listed = kind(&name) != "message";
             // The row is taken whether or not the item is then read, so
             // that it does not count as a row with no item.
             let row: Row = join.as_mut().map(|join| join.take(&part, &name));
+            let partial = |join: &Join| join.is_failed_copilot(&part, &name);
+            if matches!(row, Some(None))
+                && !request.filters.include_copilot
+                && join.as_ref().is_some_and(partial)
+            {
+                continue;
+            }
             if !request.entries.is_empty() || !request.immutable_ids.is_empty() {
                 let entry = request.entries.get(name.as_str());
                 let id = row
@@ -794,16 +811,18 @@ fn read_zips(
                     walked.copilot += 1;
                     continue;
                 }
-                if !request.filters.is_empty() && !request.filters.matches(row) {
+                if !request.filters.is_empty() && !request.filters.may_match(row) {
                     walked.filtered += 1;
                     continue;
                 }
             }
             match &row {
                 Some(Some(_)) => walked.joined += 1,
+                // What is not understood is a reason of its own.
+                Some(None) if kind(&name) == NOT_UNDERSTOOD => {}
                 Some(None) => {
                     walked.unjoined += 1;
-                    walked.unjoined_documents += usize::from(document);
+                    walked.unjoined_listed += usize::from(listed);
                 }
                 None => {}
             }
@@ -815,12 +834,11 @@ fn read_zips(
             if let Some(hook) = &probe.admitted {
                 hook(index);
             }
-            if document {
+            if listed {
                 if let Some(hook) = &probe.read {
                     hook(index);
                 }
-                let size = zip.declared_sizes(at).map(|(_, size)| size);
-                let record = document_record(&name, &part, &row, size);
+                let record = listed_record(&name, &part, &row, size);
                 if events
                     .send(Event::Record(index, at + 1, record, None))
                     .is_err()
@@ -859,13 +877,62 @@ fn read_zips(
             index += 1;
         }
     }
+    let selecting = !request.entries.is_empty() || !request.immutable_ids.is_empty();
+    let left = join.map(|join| {
+        join.left(&given, |row| {
+            // A message asked for by name is missed wherever its row says
+            // it is; of the others nothing was asked.
+            let (entry, id) = selected(request, row);
+            if selecting && entry.is_none() && id.is_none() {
+                walked.unselected += 1;
+                return false;
+            }
+            let class = row.item.class.as_deref();
+            let copilot = !request.filters.include_copilot && class.is_some_and(is_copilot_class);
+            let filtered = !request.filters.is_empty() && !request.filters.may_match(row);
+            if copilot {
+                walked.copilot += 1;
+            } else if filtered {
+                walked.filtered += 1;
+            }
+            // Left out, or given a record of its own, it is answered for; an
+            // item that is missing is asked for and not found.
+            if copilot || filtered || row.not_exported() {
+                entries_seen.extend(entry);
+                ids_seen.extend(id);
+            }
+            !copilot && !filtered
+        })
+    });
+    for (at, row) in left.iter().flat_map(|left| &left.not_exported).enumerate() {
+        if permits.recv().is_err() || stopped.load(Ordering::Relaxed) {
+            return;
+        }
+        let record = not_exported_record(row);
+        if events
+            .send(Event::Record(index, at + 1, record, None))
+            .is_err()
+        {
+            return;
+        }
+        index += 1;
+    }
     walked.unmatched = (request.entries.len() - entries_seen.len())
         + (request.immutable_ids.len() - ids_seen.len());
-    walked.left = join.as_ref().map(|join| join.left(&given));
-    if let Some(join) = &join {
-        (walked.repeated, walked.unusable) = (join.repeated, join.unusable);
-    }
+    walked.left = left;
     let _ = events.send(Event::Walked(walked));
+}
+
+/// The `--entry` and the `--immutable-id` that name a row.
+fn selected<'a>(request: &'a ReadRequest, row: &ItemRow) -> (Option<&'a str>, Option<&'a str>) {
+    let path = row.target_path.as_deref().and_then(normalise_target_path);
+    let id = row.item.immutable_id.as_deref();
+    (
+        path.and_then(|(_, entry)| request.entries.get(&entry))
+            .map(String::as_str),
+        id.and_then(|id| request.immutable_ids.get(id))
+            .map(String::as_str),
+    )
 }
 
 /// A worker thread: parses each item it is given. A panic while parsing
@@ -930,9 +997,9 @@ fn write_in_order(
         }
         while let Some(record) = waiting.remove(&next) {
             let (place, mut record, marked) = record?;
-            if is_document(&record) {
+            if is_listed(&record) {
                 let sink = (marker, probe, &mut *tally, &mut *buffered);
-                write_document(env, request, sink, record, place)?;
+                write_listed(env, request, sink, record, place)?;
                 if let Some(hook) = &probe.written {
                     hook(next);
                 }
@@ -1265,6 +1332,7 @@ fn base_record(entry: &str, part: &str, row: &Row) -> Map<String, Value> {
         let mut fields = row.record();
         fields["conversationName"] = json!(row.item.conversation_name);
         fields["exportStatus"] = json!(row.status);
+        fields["exportError"] = json!(row.export_error);
         fields
     });
     for key in ROW_FIELDS {
@@ -1278,11 +1346,11 @@ fn base_record(entry: &str, part: &str, row: &Row) -> Map<String, Value> {
     record
 }
 
-/// A document's record (`docs/SPEC.md` section 4.11, "Documents"): the
-/// fields every record has, the row's class, the size the zip declares and
-/// the row's document fields, and no error. Nothing of the document is
-/// read.
-fn document_record(entry: &str, part: &str, row: &Row, size: Option<u64>) -> Value {
+/// The record of an entry listed and not read, a document
+/// (`docs/SPEC.md` section 4.11, "Documents") or one that no reader reads:
+/// the fields every record has, the row's class, the size the zip declares
+/// and the row's document fields, and no error.
+fn listed_record(entry: &str, part: &str, row: &Row, size: u64) -> Value {
     let mut record = base_record(entry, part, row);
     let row = row.as_ref().and_then(Option::as_ref);
     record.insert(
@@ -1296,16 +1364,44 @@ fn document_record(entry: &str, part: &str, row: &Row, size: Option<u64>) -> Val
     Value::Object(record)
 }
 
-/// Whether a record is a document's: only `document_record` sets
-/// `document`.
-fn is_document(record: &Value) -> bool {
+/// The record of a row whose item Purview did not export: no entry, part or
+/// size, and what the row says of the item, a message or a file.
+fn not_exported_record(row: &ItemRow) -> Value {
+    let mut record = base_record("", "", &Some(Some(row.clone())));
+    for key in ["entry", "part", "joined"] {
+        record.insert(key.into(), Value::Null);
+    }
+    let item = &row.item;
+    let from = item
+        .sender
+        .as_deref()
+        .map(|address| json!({"name": null, "address": address}));
+    for (key, value) in [
+        ("kind", json!(NOT_EXPORTED)),
+        ("class", json!(item.class)),
+        ("subject", json!(item.title)),
+        ("internetMessageId", json!(item.internet_message_id)),
+        ("from", from.unwrap_or(Value::Null)),
+        ("size", Value::Null),
+        ("document", document_fields(Some(row))),
+        ("error", Value::Null),
+        ("errorDetail", Value::Null),
+    ] {
+        record.insert(key.into(), value);
+    }
+    Value::Object(record)
+}
+
+/// Whether a record is of metadata alone, with nothing read: only
+/// `listed_record` and `not_exported_record` set `document`.
+fn is_listed(record: &Value) -> bool {
     record.get("document").is_some()
 }
 
-/// Writes a document's record: marked `unchecked` when matching, as no
-/// text was read; never a repeat under `--thread-dedup`. A record the
+/// Writes a record of metadata alone: marked `unchecked` when matching, as
+/// no text was read; never a repeat under `--thread-dedup`. A record the
 /// writer refuses counts as an item with an error.
-fn write_document(
+fn write_listed(
     env: &mut Env,
     request: &ReadRequest,
     (marker, probe, tally, buffered): (Option<&str>, &ReadProbe, &mut Tally, &mut Vec<Value>),
@@ -1315,8 +1411,17 @@ fn write_document(
     if let Some(matcher) = &request.matcher {
         count_mark(tally, &mut record, None, matcher.weak_given());
     }
-    tally.documents += 1;
-    let part = tally.unread.part(&record);
+    let kind = record["kind"].as_str().unwrap_or_default();
+    *match kind {
+        NOT_EXPORTED => &mut tally.not_exported,
+        NOT_UNDERSTOOD => &mut tally.not_understood,
+        _ => &mut tally.documents,
+    } += 1;
+    // A row whose item was not exported is in no part.
+    let part = match kind {
+        NOT_EXPORTED => 0,
+        _ => tally.unread.part(&record),
+    };
     let mut unread = Unread::of(&record, place, part);
     if request.json {
         if !request.force_buffer && buffered.len() == probe.json_limit() {
@@ -1796,7 +1901,7 @@ fn category_lines(log: &mut dyn Write, tally: &Tally) {
 /// The exit-4 reasons, with counts only.
 fn reasons(tally: &Tally) -> Vec<Value> {
     let walked = &tally.walked;
-    let mut reasons = Vec::new();
+    let mut reasons = unread_reasons(tally.not_understood, tally.not_exported);
     let mut add = |code: &str, count: usize, one: &str, many: &str| {
         if count > 0 {
             let text = if count == 1 { one } else { many };
@@ -1809,24 +1914,18 @@ fn reasons(tally: &Tally) -> Vec<Value> {
         "item has an error",
         "items have an error",
     );
-    // Documents are listed, not read, so with any of them the count is of
-    // entries; a mail-only run keeps its wording.
+    // With any entry that is listed and not read, the count is of entries.
     let split = format!(
-        "no row in the report: {} {} read and {} {}",
-        walked.unjoined - walked.unjoined_documents,
-        if walked.unjoined - walked.unjoined_documents == 1 {
+        "no row in the report: {} {} read and {} listed",
+        walked.unjoined - walked.unjoined_listed,
+        if walked.unjoined - walked.unjoined_listed == 1 {
             "item"
         } else {
             "items"
         },
-        walked.unjoined_documents,
-        if walked.unjoined_documents == 1 {
-            "document"
-        } else {
-            "documents"
-        },
+        walked.unjoined_listed,
     );
-    let (one, many) = match walked.unjoined_documents {
+    let (one, many) = match walked.unjoined_listed {
         0 => (
             "item read has no row in the report".to_owned(),
             "items read have no row in the report".to_owned(),
@@ -1843,6 +1942,9 @@ fn reasons(tally: &Tally) -> Vec<Value> {
         "--entry or --immutable-id value matched no item",
         "--entry or --immutable-id values matched no item",
     );
+    for (code, message) in walked.left.iter().flat_map(Left::reasons) {
+        reasons.push(json!({"code": code, "message": message}));
+    }
     reasons
 }
 
@@ -1873,9 +1975,12 @@ fn unread_lines(log: &mut dyn Write, unread: &UnreadList) {
             .map_or(String::new(), |entry| format!(" ({entry})"));
         let _ = writeln!(
             log,
-            "    item {}{entry} in part {}: {}, {attachments}, {}, {}",
+            "    item {}{entry} {}: {}, {attachments}, {}, {}",
             item.item,
-            item.part,
+            match item.part {
+                0 => "of those not exported".to_owned(),
+                part => format!("in part {part}"),
+            },
             item.error,
             item.class,
             item.date.as_deref().unwrap_or("no date")
@@ -1901,12 +2006,10 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
         tally.read,
         if tally.read == 1 { "" } else { "s" },
         tally.failed,
-        match (walked.skipped, tally.documents) {
-            (0, _) => String::new(),
-            (skipped, 0) => format!("; {skipped} entries that are not .msg skipped"),
-            (skipped, _) => {
-                format!("; {skipped} entries that are neither .msg nor documents skipped")
-            }
+        match walked.folders {
+            0 => String::new(),
+            1 => "; 1 empty folder not listed".to_owned(),
+            folders => format!("; {folders} empty folders not listed"),
         }
     );
     if tally.documents > 0 {
@@ -1923,34 +2026,11 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
             "  joined to the report: {}; with no report row: {}",
             walked.joined, walked.unjoined
         );
-        if walked.repeated + walked.unusable > 0 {
-            let _ = writeln!(
-                log,
-                "  report rows that cannot join: {} repeat an earlier row's Target path, {} have \
-                 none that can be read",
-                walked.repeated, walked.unusable
-            );
+    } else {
+        let _ = writeln!(log, "  {NO_REPORT}");
+        if tally.not_understood > 0 {
+            let _ = writeln!(log, "  {CLASS_UNKNOWN}");
         }
-        if let Some(left) = &walked.left {
-            if left.unjoined > 0 {
-                let _ = writeln!(
-                    log,
-                    "  report rows with no item in the parts given: {}",
-                    left.unjoined
-                );
-            }
-            if left.part_missing > 0 {
-                let _ = writeln!(
-                    log,
-                    "  report rows for parts not given: {} (in {} part{})",
-                    left.part_missing,
-                    left.parts_missing,
-                    if left.parts_missing == 1 { "" } else { "s" }
-                );
-            }
-        }
-    }
-    if !joining {
         let _ = writeln!(
             log,
             "  no --report: {} are null in every record; sent and received are each message's \

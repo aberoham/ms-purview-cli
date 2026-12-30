@@ -96,6 +96,10 @@ impl OutputOptions {
 /// search's query, and operation file names, which embed case, search and
 /// export names (Observed).
 pub const UNTRUSTED_KEYS: &[&str] = &[
+    "dateText",
+    "reactions",
+    "fileLinks",
+    "messageLabel",
     "displayName",
     "description",
     "externalId",

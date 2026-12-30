@@ -727,7 +727,8 @@ output that anyone else will see.
   with that one `--entry` reads only that item: `entry` alone does not name
   an item of a `.pst` file, so keep both from its record.
 - `purview export index <items.zip> --report <Reports-…zip>` lists the
-  items and their rows without reading any message; of an item in a `.pst`
+  items and their rows without reading any message but those of Teams
+  transcripts, which it counts; of an item in a `.pst`
   file it reads the Internet message ID, to find its row.
 
 **Find the hits with `--match`.** A search with Teams context returns far
@@ -750,8 +751,9 @@ each person's messages look like a conversation of their own.
 - `notMatched` means only that the text of the item and its attached messages holds no term. It is
   not proof that Purview did not match it.
 - `matchedFields` says where the terms were found: `body`, `subject`,
-  `from`, `to`, `cc`, `bcc`, `attachmentNames` and `attachedMessage` (any
-  field of a message attached to it). The summary counts each record once as
+  `from`, `to`, `cc`, `bcc`, `attachmentNames`, `attachedMessage` (any
+  field of a message attached to it) and `reactions` (who reacted, in a
+  Teams transcript). The summary counts each record once as
   `bodyMatched`, `subjectOnly`, `attachedOnly`, `weakOnly`, `addressOnly`,
   `quotedOnly`, `unchecked` or `notMatched`, each split by whether the
   sender matched (`matchSummary` under `--json`). For a data subject
@@ -799,7 +801,10 @@ stderr ends with one line per reason, `incomplete: <code>: <message>`:
   or `cfbInvalid`;
 - `ItemsUnjoined`: items read had no report row;
 - `ContentNotUnderstood`: entries that nothing here reads, such as HTML
-  fragments; their records have `kind: "notUnderstood"`;
+  fragments; their records have `kind: "notUnderstood"`. It also counts
+  Teams transcripts with something outside their messages, or a message or
+  card that could not be read in full: their records have `fileNotUnderstood`
+  true;
 - `ItemsNotExported`: items that Purview's report says it did not export;
   their records have `kind: "notExported"`, no `entry`, and the reason in
   `exportError`;

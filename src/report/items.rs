@@ -532,6 +532,16 @@ impl Filters {
         undated.matches(row)
     }
 
+    /// The filters without those that ask for a sender, for an item whose
+    /// sender is not known.
+    pub fn for_any_sender(&self) -> Self {
+        Self {
+            senders: Default::default(),
+            sender_domains: Default::default(),
+            ..self.clone()
+        }
+    }
+
     pub fn matches(&self, row: &ItemRow) -> bool {
         let item = &row.item;
         if self.since.is_some() || self.until.is_some() {

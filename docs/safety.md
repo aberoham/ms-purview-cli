@@ -604,6 +604,12 @@ reason that makes the run exit 4: content that no command reads
 (`ItemsNotExported`), and a row or an entry without its other half. Without
 `--report` nothing shows whether the export is complete, and both say so.
 
+A Teams transcript, an HTML file, is read as text: nothing in it is run and
+nothing it links to is fetched. A person's message can imitate the parts of
+the file that Purview writes, such as a reaction, so a finding that rests on
+one should be checked in the file itself. Text outside its messages makes the
+run exit 4.
+
 `export document` and `export attachment` write every kind of file, with no
 refusal by kind (for `export attachment`, the maintainer's decision of 15
 December 2026), and mark each file they write as downloaded from elsewhere, as a browser marks

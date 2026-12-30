@@ -2693,7 +2693,8 @@ locationId are null, since which copy each is cannot be told.
 
 With --report, each item is joined to its row in the export's report, which \
 adds the row's date, workload, conversation name, ids and status, and the \
-filters of 'parse items' choose items by their rows. Without --report those \
+filters of 'parse items' choose items by their rows, and messages of a Teams \
+transcript by their own date and author. Without --report those \
 fields (date, workload, conversationName, immutableId, locationId and \
 exportStatus) are null in every record; sent and received are the message's \
 own times, read from the .msg. --entry and \
@@ -2709,7 +2710,8 @@ flag, the summary on stderr says how many records it would drop.
 A document from OneDrive or SharePoint (any file below SharePoint/) is not \
 read: its record gives the zip's size and, with \
 --report, its row's fields and document, as export index does. 'export \
-document' writes one out. An entry of any other kind is listed the same way, \
+document' writes one out. An HTML file of Teams messages gives one record \
+for each, with kind transcript, its position, reactions and fileLinks. An entry of any other kind is listed the same way, \
 with kind notUnderstood, since nothing here reads it. With --report, each \
 item that the report says Purview did not export gets a record too, after \
 the rest, with kind notExported, no entry, and the reason in exportError.
@@ -2734,9 +2736,9 @@ Examples:
         long_about = "\
 List each item in one or more Items.*.zip and PSTs.*.zip parts that \
 'purview download' or 'export create' wrote, with no sign-in and no message \
-read: its entry name (Exchange/Items/<32 hex digits>.msg, or its \
+but Teams transcripts read: its entry name (Exchange/Items/<32 hex digits>.msg, or its \
 folder path and a readable name), its \
-part, its kind (message, document, or notUnderstood for what nothing here reads), and its compressed and uncompressed \
+part, its kind (message, document, transcript for an HTML file of Teams messages, or notUnderstood for what nothing here reads), and its compressed and uncompressed \
 size. Documents from OneDrive and \
 SharePoint (any file below SharePoint/) are listed too, \
 and their records add document: the file name, extension, original path, \
@@ -4915,8 +4917,9 @@ fn export_index(env: &mut Env, output: &OutputOptions, args: ExportIndexArgs) ->
     let dir = configuration_dir(env)?;
     let stored = load_config(env, &dir)?;
     let report_limits = crate::report::ReportLimits::from_config(&stored.extra)?;
-    // Only the central directory is read, so no entry's bytes are.
-    let items_limits = crate::zipread::ZipLimits::export(&stored.extra, 0)?;
+    // Only the HTML entries are read, to count their messages.
+    let items_limits =
+        crate::zipread::ZipLimits::export(&stored.extra, crate::export::transcript::MAX_BYTES)?;
     let request = crate::export::index::IndexRequest {
         zips: args.zips,
         report: args.report,

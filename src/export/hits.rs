@@ -116,10 +116,12 @@ pub enum Field {
     /// The messages attached to the item, at any level: the subject, people,
     /// body and attachments' names of each.
     AttachedMessage,
+    /// Who reacted to a message of a transcript.
+    Reactions,
 }
 
 impl Field {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Body,
         Self::Subject,
         Self::From,
@@ -128,6 +130,7 @@ impl Field {
         Self::Bcc,
         Self::AttachmentNames,
         Self::AttachedMessage,
+        Self::Reactions,
     ];
 
     /// The name `matchedFields` gives it.
@@ -141,20 +144,27 @@ impl Field {
             Self::Bcc => "bcc",
             Self::AttachmentNames => "attachmentNames",
             Self::AttachedMessage => "attachedMessage",
+            Self::Reactions => "reactions",
         }
     }
 
-    fn bit(self) -> u8 {
+    fn bit(self) -> u16 {
         1 << self as u8
     }
 }
 
-/// The address fields.
-const ADDRESSES: [Field; 4] = [Field::From, Field::To, Field::Cc, Field::Bcc];
+/// The address fields, which name people.
+const ADDRESSES: [Field; 5] = [
+    Field::From,
+    Field::To,
+    Field::Cc,
+    Field::Bcc,
+    Field::Reactions,
+];
 
 /// A set of fields.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Fields(u8);
+pub struct Fields(u16);
 
 impl Fields {
     pub fn insert(&mut self, field: Field) {

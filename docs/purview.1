@@ -2506,13 +2506,17 @@ file, in one or more of an export's
 .Pa Items.*.zip
 and
 .Pa PSTs.*.zip
-parts, reading no message, and writing JSON Lines (JSONL) to standard
+parts, reading no message but the HTML files of Teams transcripts, and
+writing JSON Lines (JSONL) to standard
 output and a summary to standard error.
 Each record has
 .Li kind :
 .Li message ,
 .Li document ,
-or
+.Li transcript
+for an HTML file of Teams messages, with
+.Li messages ,
+how many it holds, or
 .Li notUnderstood
 for an entry of any other kind, which no command reads.
 An empty folder is counted and not listed.
@@ -2705,6 +2709,41 @@ marks it
 A
 .Pa .msg
 file among documents is a document.
+.Pp
+Each message of a Teams transcript, an HTML file, is a record with
+.Li kind transcript .
+It has the fields of an item, with
+.Li class
+from the report row, and adds
+.Li position
+.Pq from 1 ,
+.Li messages
+.Pq how many the file holds ,
+.Li fileNotUnderstood ,
+.Li messageLabel
+.Pq such as Dq Message edited ,
+.Li dateText
+.Pq the date as written ,
+.Li toCount
+.Pq how many recipients there are, as to lists at most ten ,
+.Li reactions ,
+.Li fileLinks
+and
+.Li hasPicture .
+One with a file link or a picture and no text has the error
+.Li attachmentOnly .
+A message without the known form has the error
+.Li transcriptUnreadable .
+A file with text or a picture outside its messages, or a card that cannot be
+read, counts as not understood, and its records have
+.Li fileNotUnderstood
+true.
+A message whose author has no address passes
+.Fl -sender
+and
+.Fl -sender-domain ,
+unless the report row gives the sender.
+.Pp
 An entry of any other kind has the same record with
 .Li kind notUnderstood ,
 and a row whose item Purview did not export has one as in
@@ -2735,6 +2774,7 @@ entry, or item of a
 .Pa .pst
 file, to read
 .Pq a larger one gets Li entryTooLarge .
+An HTML file of Teams messages is read to 8 MiB at most.
 Default:
 .Li 64MiB .
 .It Fl -max-body-chars Ar N
@@ -2787,6 +2827,8 @@ Repeatable.
 Keep items whose report sender matches
 .Ar ADDR ,
 ignoring case.
+For a message of a Teams transcript, this and the other filters on senders and
+dates use the message's own author and date.
 Requires
 .Fl -report .
 .It Fl -exclude-sender Ar ADDR
@@ -2845,8 +2887,8 @@ one, its conversation, date, and sender.
 The conversation is the report's
 .Li Conversation name ,
 else the normalised subject; the date is the report's, else the sent time.
-An item with an error, its own or that of a message attached to it, or one that
-did not join a row of the given
+A message of a Teams transcript, an item with an error, its own or that of a
+message attached to it, and one that did not join a row of the given
 .Fl -report ,
 is always kept.
 .Pp
@@ -2877,7 +2919,8 @@ with the terms found in
 .Li notMatched ;
 or
 .Li unchecked
-when no text was read, the item has attached files, which are not read, or
+when no text was read, the item has attached files, or the Teams message has a
+file link or a picture, which are not read, or it has
 attached messages that could not be read, or the
 query could match an item holding none of its terms.
 No record is left out because of its mark, and the summary counts the marks.
@@ -2907,10 +2950,12 @@ the fields a term was found in, in this order:
 .Li to ,
 .Li cc ,
 .Li bcc ,
-.Li attachmentNames
-and
+.Li attachmentNames ,
 .Li attachedMessage
-.Pq any of these in a message attached to the item, at any level .
+.Pq any of these in a message attached to the item, at any level
+and
+.Li reactions
+.Pq who reacted to a Teams message in a transcript .
 The summary counts each record in one category, the first of these that fits:
 .Bl -enum -compact
 .It
@@ -2938,7 +2983,7 @@ is
 .Li True .
 .It
 .Li addressOnly :
-a term is in from, to, cc or bcc alone.
+a term is in from, to, cc, bcc or reactions alone.
 .It
 .Li quotedOnly :
 a term was found only in the quoted history

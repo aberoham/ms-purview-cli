@@ -45,9 +45,10 @@ use crate::export::index::{
 };
 use crate::export::join::{
     is_folder_entry, is_pst_file, kind, normalise_target_path, Join, Left, Verdict, NOT_EXPORTED,
-    NOT_UNDERSTOOD,
+    NOT_UNDERSTOOD, TRANSCRIPT,
 };
 use crate::export::pst::{with_pst, Faults, Joined};
+use crate::export::transcript::{self, Chat};
 use crate::msg::body::Body;
 use crate::msg::{parse_msg_with, Attached, Mailbox, MsgItem, ParseOptions};
 use crate::output::OutputOptions;
@@ -282,6 +283,8 @@ struct Unread {
     item: usize,
     /// The item in its `.pst` file.
     nid: Option<String>,
+    /// The message in its transcript.
+    message: Option<u64>,
     /// The entry, only when it has the form exports give (`Exchange/Items/`
     /// and 32 hexadecimal digits, Observed), which holds no tenant text.
     entry: Option<String>,
@@ -301,6 +304,7 @@ impl Unread {
         Self {
             item,
             nid: record["item"].as_str().map(str::to_owned),
+            message: record["position"].as_u64(),
             entry: record["entry"]
                 .as_str()
                 .filter(|entry| ENTRY.is_match(entry))
@@ -350,6 +354,11 @@ struct Walked {
     /// PST items not asked for whose Internet message ID could not be read,
     /// so that `keyCopies` may leave them out.
     keys_skipped: usize,
+    /// Transcripts read, the messages in them, and those of the transcripts
+    /// with text or a picture outside its messages.
+    transcripts: usize,
+    messages: usize,
+    stray: usize,
     /// The items read, when the run stopped at the most it reads.
     full: Option<usize>,
 }
@@ -375,6 +384,18 @@ enum Content {
     /// A `.msg` file.
     Msg(Vec<u8>),
     Pst(Box<RawItem>),
+    /// A message of a transcript; `None` for one not of the form known.
+    Chat(Option<Box<transcript::Message>>),
+}
+
+/// Where a message is in its transcript.
+#[derive(Debug, Clone, Copy)]
+struct InFile {
+    /// From 1.
+    position: usize,
+    messages: usize,
+    /// `Transcript::stray`.
+    stray: bool,
 }
 
 /// Where an item is, and its place in the report.
@@ -383,6 +404,9 @@ struct Source {
     part: Arc<str>,
     /// Which item of the `.pst` file `entry` it is.
     item: Option<PstItem>,
+    /// Which message of the transcript `entry` it is, from 1, and how many
+    /// that holds.
+    message: Option<InFile>,
     row: Row,
 }
 
@@ -870,6 +894,9 @@ enum Halt {
 
 type Step = std::result::Result<(), Halt>;
 
+/// The error code and detail of an entry that could not be read.
+type Unreadable = Option<(&'static str, String)>;
+
 /// The reader thread: each zip in turn, each `.msg` entry and each item of a
 /// `.pst` file joined to its row, selected, filtered, then read once it holds
 /// a permit. An item refused before parsing gets its record here.
@@ -1044,6 +1071,34 @@ impl<'a> Walk<'a> {
         maybe: &[ItemRow],
     ) -> bool {
         let request = self.request;
+        if !self.asked_for(entry, nid, rows, maybe) {
+            return false;
+        }
+        if rows
+            .iter()
+            .any(|row| request.leaves_out(row.item.class.as_deref()))
+        {
+            self.walked.copilot += 1;
+            return false;
+        }
+        let filters = &request.filters;
+        if !rows.is_empty() && !filters.is_empty() && !rows.iter().any(|row| filters.may_match(row))
+        {
+            self.walked.filtered += 1;
+            return false;
+        }
+        true
+    }
+
+    /// Whether `--entry`, `--item` and `--immutable-id` ask for it.
+    fn asked_for(
+        &mut self,
+        entry: &str,
+        nid: Option<u32>,
+        rows: &[ItemRow],
+        maybe: &[ItemRow],
+    ) -> bool {
+        let request = self.request;
         if request.selects() {
             let named = request.entries.get(entry);
             self.entries_seen.extend(named.map(String::as_str));
@@ -1067,19 +1122,6 @@ impl<'a> Walk<'a> {
                 return false;
             }
             self.ids_seen.extend(ids.map(String::as_str));
-        }
-        if rows
-            .iter()
-            .any(|row| request.leaves_out(row.item.class.as_deref()))
-        {
-            self.walked.copilot += 1;
-            return false;
-        }
-        let filters = &request.filters;
-        if !rows.is_empty() && !filters.is_empty() && !rows.iter().any(|row| filters.may_match(row))
-        {
-            self.walked.filtered += 1;
-            return false;
         }
         true
     }
@@ -1105,32 +1147,52 @@ impl<'a> Walk<'a> {
         {
             return Ok(());
         }
-        if !self.wants(&name, None, row.all(), &[]) {
+        let mut source = Source {
+            entry: name,
+            part: part.clone(),
+            item: None,
+            message: None,
+            row,
+        };
+        let mut unread = None;
+        if transcript::is_html_entry(&source.entry) {
+            // The filters are asked of each message, since the row's date and
+            // sender are the first one's.
+            if !self.asked_for(&source.entry, None, source.row.all(), &[]) {
+                return Ok(());
+            }
+            match self.transcript(zip, at, source)? {
+                Ok(()) => return Ok(()),
+                Err((given, error)) => (source, unread) = (given, error),
+            }
+        }
+        let Source { entry, row, .. } = &source;
+        // The row says nothing of the messages of a file that was not read.
+        if unread.is_none() && !self.wants(entry, None, row.all(), &[]) {
             return Ok(());
         }
+        let not_understood = kind(entry) == NOT_UNDERSTOOD;
         if !listed {
             self.admit()?;
         }
-        match row.joined {
+        match source.row.joined {
             Some(true) => self.walked.joined += 1,
             // What is not understood is a reason of its own.
-            Some(false) if kind(&name) == NOT_UNDERSTOOD => {}
+            Some(false) if not_understood => {}
             Some(false) => {
                 self.walked.unjoined += 1;
                 self.walked.unjoined_listed += usize::from(listed);
             }
             None => {}
         }
-        let source = Source {
-            entry: name,
-            part: part.clone(),
-            item: None,
-            row,
-        };
         if listed {
             self.permit()?;
             self.was_read();
-            let record = listed_record(&source, declared_size(zip, at));
+            let mut record = listed_record(&source, declared_size(zip, at));
+            if let Some((code, detail)) = unread {
+                record["error"] = json!(code);
+                record["errorDetail"] = json!(detail);
+            }
             return self.record(at + 1, record);
         }
         let read = read_entry_bytes(zip, at, self.request.max_entry_bytes);
@@ -1139,6 +1201,90 @@ impl<'a> Walk<'a> {
             Ok(bytes) => self.job(at + 1, source, Content::Msg(bytes)),
             Err((code, detail)) => self.record(at + 1, failed(base_record(&source), code, &detail)),
         }
+    }
+
+    /// The messages of the HTML file at entry `at`; the source again when it
+    /// is not a transcript, and why it could not be read, if it could not.
+    fn transcript(
+        &mut self,
+        zip: &mut ZipReader,
+        at: usize,
+        source: Source,
+    ) -> std::result::Result<std::result::Result<(), (Source, Unreadable)>, Halt> {
+        let request = self.request;
+        let class = |row: &ItemRow| request.leaves_out(row.item.class.as_deref());
+        if source.row.all().iter().any(class) {
+            return Ok(Err((source, None)));
+        }
+        let max = request.max_entry_bytes.min(transcript::MAX_BYTES);
+        let read = match read_entry_bytes(zip, at, max) {
+            Ok(bytes) => catch_unwind(|| transcript::parse(&bytes))
+                .map_err(|_| ("entryUnreadable", "the file could not be read".to_owned())),
+            Err(error) => Err(error),
+        };
+        let read = match read {
+            Ok(read) => read,
+            Err(error) => return Ok(Err((source, Some(error)))),
+        };
+        let Some(read) = read else {
+            return Ok(Err((source, None)));
+        };
+        self.walked.transcripts += 1;
+        self.walked.stray += usize::from(read.stray);
+        let count = read.messages.len();
+        // For a message whose author has no address.
+        let any_sender = request.filters.for_any_sender();
+        let mut joined = source.row.joined;
+        for (position, message) in (1..).zip(read.messages) {
+            self.going()?;
+            let mut filters = &request.filters;
+            if let (Some(row), false) = (&source.row.shown, filters.is_empty()) {
+                let mut row = (**row).clone();
+                // Whose and when an unreadable one is, is not known.
+                if let Some(message) = &message {
+                    row.item.date = message.sent();
+                    row.date_unreadable = message.sent().is_none();
+                    // The row's sender is the first message's.
+                    let address = message.from_address().map(str::to_owned);
+                    if position > 1 || address.is_some() {
+                        row.item.sender = address;
+                    }
+                    if row.item.sender.is_none() {
+                        filters = &any_sender;
+                    }
+                }
+                if message.is_some() && !filters.may_match(&row) {
+                    self.walked.filtered += 1;
+                    continue;
+                }
+            }
+            self.admit()?;
+            self.walked.messages += 1;
+            // The file has one row, however many messages.
+            match std::mem::take(&mut joined) {
+                Some(true) => self.walked.joined += 1,
+                Some(false) if !read.stray => self.walked.unjoined += 1,
+                _ => {}
+            }
+            let source = Source {
+                entry: source.entry.clone(),
+                part: source.part.clone(),
+                item: None,
+                message: Some(InFile {
+                    position,
+                    messages: count,
+                    stray: read.stray,
+                }),
+                row: Row {
+                    joined: source.row.joined,
+                    shown: source.row.shown.clone(),
+                    shared: None,
+                },
+            };
+            self.was_read();
+            self.job(at + 1, source, Content::Chat(message))?;
+        }
+        Ok(Ok(()))
     }
 
     /// The items of the `.pst` file at entry `at`, the `position`th of its
@@ -1221,6 +1367,7 @@ impl<'a> Walk<'a> {
                         folder: item.folder.clone(),
                         copies,
                     }),
+                    message: None,
                     row,
                 };
                 // As the workers do, so that a panic costs one item.
@@ -1385,6 +1532,7 @@ fn parse_jobs(
             let code = match job.content {
                 Content::Msg(_) => "cfbInvalid",
                 Content::Pst(_) => pst_code,
+                Content::Chat(_) => TRANSCRIPT_UNREADABLE.0,
             };
             (failed(record, code, &detail), None)
         });
@@ -1553,6 +1701,10 @@ impl Threads {
     /// thread key. A record with an error, or with no row in the report
     /// given, is never dropped: it is what the exit code is about.
     fn see(&mut self, record: &Value) -> Seen {
+        // It has no identifier of its own: an ID on its row is the file's.
+        if record["kind"] == TRANSCRIPT {
+            return Seen::default();
+        }
         // An unjoined copy is kept whatever it repeats, and noted, so that a
         // later copy is a repeat of it. A copy with an error is kept and not
         // noted, so that a later readable copy is not lost.
@@ -1741,7 +1893,11 @@ fn class_label(class: Option<&str>) -> &'static str {
 fn base_record(source: &Source) -> Map<String, Value> {
     let mut record = Map::new();
     let item = source.item.as_ref();
-    let kind = item.map_or_else(|| kind(&source.entry), |_| "message");
+    let kind = match (item, source.message) {
+        (_, Some(_)) => TRANSCRIPT,
+        (Some(_), None) => "message",
+        (None, None) => kind(&source.entry),
+    };
     for (key, value) in [
         ("entry", json!(source.entry)),
         ("part", json!(&*source.part)),
@@ -1755,6 +1911,11 @@ fn base_record(source: &Source) -> Map<String, Value> {
         ("keyCopies", json!(item.and_then(|item| item.copies))),
     ] {
         record.insert(key.into(), value);
+    }
+    if let Some(file) = source.message {
+        record.insert("position".into(), json!(file.position));
+        record.insert("messages".into(), json!(file.messages));
+        record.insert("fileNotUnderstood".into(), json!(file.stray));
     }
     // Set by `mark` when matching; a record that could not be read is
     // marked `unchecked` by the writer.
@@ -1807,6 +1968,7 @@ fn not_exported_record(row: &ItemRow) -> Value {
         entry: String::new(),
         part: "".into(),
         item: None,
+        message: None,
         row: Row::taken(Some(Some(row.clone()))),
     });
     for key in ["entry", "part", "joined"] {
@@ -1892,8 +2054,17 @@ pub(crate) fn read_entry_bytes(
         return Err(("entryTooLarge", detail));
     }
     let bytes = zip.read_entry(index, |reader| {
+        use std::io::Read as _;
         let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).map_err(read_error)?;
+        let limit = max_entry_bytes.saturating_add(1);
+        reader
+            .take(limit)
+            .read_to_end(&mut bytes)
+            .map_err(read_error)?;
+        if bytes.len() as u64 > max_entry_bytes {
+            let detail = format!("an entry holds more than {max_entry_bytes} bytes");
+            return Err(PurviewError::HostileZip(detail));
+        }
         Ok(bytes)
     });
     bytes.map_err(|error| {
@@ -1923,18 +2094,45 @@ fn parse_item(
     redactor: &Redactor,
 ) -> (Value, Option<Marked>) {
     let mut record = base_record(&job.source);
+    let mut chat = None;
     let item = match &mut job.content {
         Content::Msg(bytes) => match parse_msg_with(bytes, request.options) {
             Ok(item) => item,
             Err(error) => return (failed(record, error.code(), error.detail()), None),
         },
         Content::Pst(raw) => std::mem::take(&mut **raw).finish(request.options),
+        Content::Chat(None) => {
+            let (code, detail) = TRANSCRIPT_UNREADABLE;
+            return (failed(record, code, detail), None);
+        }
+        Content::Chat(Some(message)) => {
+            let row = job.source.row.shown.as_deref();
+            let class = row.and_then(|row| row.item.class.clone());
+            let (item, read) = std::mem::take(&mut **message).finish(class, request.options);
+            chat_fields(&mut record, &read, redactor);
+            chat = Some(read);
+            item
+        }
     };
     fill(&mut record, &item, request, redactor);
     let mut marked = None;
     if let Some(matcher) = &request.matcher {
-        let rows = job.source.row.all();
-        let (mark, evidence) = mark(matcher, &item, rows, request.cut_quoted);
+        let mut rows = Cow::Borrowed(job.source.row.all());
+        if let Some(InFile { position, .. }) = job.source.message {
+            // The row's title and sender are the first message's. An author's
+            // own address comes before the row's.
+            let own = item
+                .from
+                .as_ref()
+                .is_some_and(|from| from.address.is_some());
+            for row in rows.to_mut() {
+                let first = |_: &String| position == 1;
+                row.item.sender = row.item.sender.take().filter(first).filter(|_| !own);
+                row.item.title = row.item.title.take().filter(first);
+            }
+        }
+        let cut = request.cut_quoted;
+        let (mark, evidence) = mark(matcher, &item, chat.as_ref(), &rows, cut);
         let unchecked = match mark {
             Mark::Unchecked(why) => Some(why),
             _ => None,
@@ -1954,7 +2152,13 @@ fn parse_item(
 /// text body before any cut, the HTML body's link targets, the attachments'
 /// names, each sender's and recipient's name and address, and the title,
 /// sender and conversation name of each report row that can be the item's.
-fn mark(matcher: &Matcher, item: &MsgItem, rows: &[ItemRow], cut: bool) -> (Mark, Evidence) {
+fn mark(
+    matcher: &Matcher,
+    item: &MsgItem,
+    chat: Option<&Chat>,
+    rows: &[ItemRow],
+    cut: bool,
+) -> (Mark, Evidence) {
     let text = item.match_body.as_ref().unwrap_or(&item.body).text();
     let links = item.link_targets.iter().map(String::as_str);
     let whole: Vec<&str> = text.into_iter().chain(links).collect();
@@ -1977,14 +2181,19 @@ fn mark(matcher: &Matcher, item: &MsgItem, rows: &[ItemRow], cut: bool) -> (Mark
         .into_iter()
         .flatten()
     }));
+    let files = chat.map_or(&[][..], |chat| &chat.files);
     let attachments: Vec<&str> = item
         .attachments
         .iter()
         .filter_map(|attachment| attachment.name.as_deref())
+        .chain(files.iter().flat_map(|file| file.name.as_deref()))
+        .chain(files.iter().map(|file| file.url.as_str()))
         .collect();
+    let reactions = chat.map_or(&[][..], |chat| &chat.reactions);
+    let reactions = names(reactions.iter().map(|reaction| &reaction.by));
     let (to, cc, bcc) = (names(&item.to), names(&item.cc), names(&item.bcc));
     let attached = AttachedText::of(item, cut);
-    let fields: [(Field, &[&str]); 8] = [
+    let fields: [(Field, &[&str]); 9] = [
         (Field::Body, &body),
         (Field::Subject, &subject),
         (Field::From, &from),
@@ -1993,6 +2202,7 @@ fn mark(matcher: &Matcher, item: &MsgItem, rows: &[ItemRow], cut: bool) -> (Mark
         (Field::Bcc, &bcc),
         (Field::AttachmentNames, &attachments),
         (Field::AttachedMessage, &attached.shown),
+        (Field::Reactions, &reactions),
     ];
     // The terms found anywhere: the whole body, and every field but the
     // body as cut. Without a cut the body field's hits are the whole body's.
@@ -2008,7 +2218,10 @@ fn mark(matcher: &Matcher, item: &MsgItem, rows: &[ItemRow], cut: bool) -> (Mark
         text_read: text.is_some(),
         // The `.msg` is the primary evidence: the row's `Has attachment`
         // counts only when the `.msg` lists no attachment at all.
-        files: attached.unread || (item.attachments.is_empty() && has_row_attachment),
+        files: attached.unread
+            || !files.is_empty()
+            || chat.is_some_and(|chat| chat.pictures)
+            || (item.attachments.is_empty() && has_row_attachment),
         ..Evidence::default()
     };
     for (field, values) in fields {
@@ -2201,6 +2414,46 @@ fn bodies_cut(record: &Value) -> usize {
             .sum::<usize>()
 }
 
+/// A transcript message that is not of the form known.
+const TRANSCRIPT_UNREADABLE: (&str, &str) = (
+    "transcriptUnreadable",
+    "the message does not have the form of a Teams transcript that is known",
+);
+
+/// The fields that only a transcript's message has.
+fn chat_fields(record: &mut Map<String, Value>, chat: &Chat, redactor: &Redactor) {
+    // The whole text is the address, spaces and all, so its query is cut here.
+    let url = |url: &str| {
+        let end = url.find(['?', '#']).unwrap_or(url.len());
+        let query = if url[end..].starts_with('?') {
+            "?REDACTED"
+        } else {
+            ""
+        };
+        crate::redact::urls_in_free_text(&url[..end], redactor) + query
+    };
+    let files = chat.files.iter();
+    let files = files.map(|file| json!({"name": file.name, "url": url(&file.url)}));
+    let reactions = chat.reactions.iter().map(|reaction| {
+        json!({
+            "name": reaction.by.name,
+            "address": reaction.by.address,
+            "reaction": reaction.reaction,
+            "dateText": reaction.date_text,
+        })
+    });
+    for (key, value) in [
+        ("messageLabel", json!(chat.label)),
+        ("dateText", json!(chat.date_text)),
+        ("toCount", json!(chat.to_count)),
+        ("reactions", reactions.collect()),
+        ("fileLinks", files.collect()),
+        ("hasPicture", json!(chat.pictures)),
+    ] {
+        record.insert(key.into(), value);
+    }
+}
+
 fn failed(mut record: Map<String, Value>, code: &str, detail: &str) -> Value {
     record.insert("error".into(), Value::String(code.to_owned()));
     record.insert("errorDetail".into(), Value::String(detail.to_owned()));
@@ -2385,6 +2638,8 @@ fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool
             "part",
             "kind",
             "item",
+            "position",
+            "messages",
             "localMatch",
             "matchedTerms",
             "matchedFields",
@@ -2476,7 +2731,7 @@ fn category_lines(log: &mut dyn Write, tally: &Tally) {
 /// The exit-4 reasons, with counts only.
 fn reasons(tally: &Tally) -> Vec<Value> {
     let walked = &tally.walked;
-    let mut reasons = unread_reasons(tally.not_understood, tally.not_exported);
+    let mut reasons = unread_reasons(tally.not_understood, walked.stray, tally.not_exported);
     let mut add = |code: &str, count: usize, one: &str, many: &str| {
         if count > 0 {
             let text = if count == 1 { one } else { many };
@@ -2558,9 +2813,10 @@ fn unread_lines(log: &mut dyn Write, unread: &UnreadList) {
             .entry
             .as_deref()
             .map_or(String::new(), |entry| format!(" ({entry})"));
-        let name = match &item.nid {
-            Some(nid) => format!("{nid} of PST file {}", item.item),
-            None => item.item.to_string(),
+        let name = match (&item.nid, item.message) {
+            (Some(nid), _) => format!("{nid} of PST file {}", item.item),
+            (None, Some(message)) => format!("{}, message {message},", item.item),
+            (None, None) => item.item.to_string(),
         };
         let _ = writeln!(
             log,
@@ -2612,6 +2868,16 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
             walked.pst_items,
             walked.psts,
             if walked.psts == 1 { "" } else { "s" }
+        );
+    }
+    if walked.transcripts > 0 {
+        let _ = writeln!(
+            log,
+            "  Teams transcripts: {} message{} in {} file{}",
+            walked.messages,
+            if walked.messages == 1 { "" } else { "s" },
+            walked.transcripts,
+            if walked.transcripts == 1 { "" } else { "s" }
         );
     }
     if walked.keys_skipped > 0 {

@@ -598,7 +598,8 @@ there and exits 4 with `TooManyItems`.
 A message attached to an item is read with it, to eight levels, all under the
 item's one `--max-entry-bytes`. One that is deeper (`attachedTooDeep`) or
 damaged has an `error` of its own and counts the item as one with an error,
-so the run exits 4. A link in its body loses its query as in any other.
+so the run exits 4. Damage that is found on opening a `.msg` file refuses the
+whole item, its attached messages with it. A link in its body loses its query as in any other.
 
 `export document` refuses a part of a PST export with `PstPart`, from its
 entry names and the `manifest.json` beside the zip, when it does

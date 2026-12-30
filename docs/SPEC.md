@@ -1874,9 +1874,23 @@ Settled in the first `.msg` reader PR (PR 5.1 with the body selection of PR 5.2)
   that the cap falls inside is dropped, so that a URL cut short is not read as a new one. A
   query already redacted (`?REDACTED`) is left as it is when the record is redacted again.
 - The container is refused as `cfbInvalid`, with a fixed `errorDetail`, when its header's
-  FAT, DIFAT or mini FAT sector counts do not fit in the item, before `cfb` reads it; so is
-  an item with a property stream that exists and cannot be read in full, and one whose
-  streams read add up to more than twice its size (streams sharing sectors).
+  FAT, DIFAT or mini FAT sector counts do not fit in the item, or its mini FAT takes more than
+  1 MiB and more than an eighth of the item, before `cfb` reads it; so is an item with a
+  property stream that exists and cannot be read in full, and one whose streams read add up
+  to more than twice its size.
+- `cfb` opens the container in its strict mode, so an item whose sector tables or directory
+  it finds broken, or with streams that share sectors, is `cfbInvalid`, also when the damage
+  is in a stream that is not needed or in an attached message, which is in the same
+  container. It also refuses an undamaged item that breaks a lesser rule of the format, such
+  as a time or class id on a stream, a start sector on a storage, a wrong count of FAT,
+  DIFAT or mini FAT sectors in the header, or two red entries in a row in the directory's tree (Derived). The other mode reads past such
+  damage, and can give an item with parts missing or changed and no error. Strict mode does
+  not find all damage on opening. A stream whose sectors end before its length is found only
+  when it is read, and a link that names a wrong but possible sector can go unseen
+  (Derived). About a thousand real items, mostly Teams messages
+  and mail, opened in strict mode with the content that `cfb` 0.16.0 gave (Observed);
+  meeting items were not among them, and whether any was large enough for DIFAT sectors
+  (about 7 MiB with sectors of 512 bytes) was not recorded.
 - An entry is `entryTooLarge`, without being read, when the size its zip declares passes
   `--max-entry-bytes`, and also when reading it passes the limit; one refused for its
   compression ratio, or unreadable for any other reason, is `entryUnreadable`.
@@ -1885,7 +1899,7 @@ Settled in the first `.msg` reader PR (PR 5.1 with the body selection of PR 5.2)
   `--wrap-untrusted`.
 - JSON Lines are prepared as every JSON document is: URLs redacted, `--wrap-untrusted` with
   one marker for the run and the notice on stderr, secrets redacted as values.
-- `cfb` 0.16.0 (released 2026-10-31) and `html2text` 0.17.4 (released 2026-10-18).
+- `cfb` 0.17.0 (released 2026-12-05) and `html2text` 0.17.4 (released 2026-10-18).
 - The cross-check is `tests/scripts/msg-crosscheck.py`, run by hand. On the maintainer's
   one private export of 31 items it agreed with `extract-msg` 0.55.0 on subject, sent time,
   body and To for every item and on CC for the 18 with CC recipients (Observed). Of the 29
@@ -2087,13 +2101,17 @@ the text for matching; the rest was settled in review:
   `subject:` value outside `NOT`. Each is refused before any zip is opened.
 - Under `--body none` and `--body html` the text body is read for matching in the same
   parse, as `--body text` would give it, and thrown away; the record is the same as
-  without matching apart from the two fields. A text that cannot be read makes the item
-  `unchecked`; under `--body none` its `error` stays `null`, as before.
+  without matching apart from the fields that matching sets, unless the plain-text or
+  HTML stream of a `.msg` cannot be read in full. Then the item is `unchecked` with the
+  error `cfbInvalid`; a `.pst` item that cannot be read has its own error. An item with no
+  text, or with text that cannot be decoded, is `unchecked` when no term is found in another
+  field; under `--body none` its `error` stays `null`.
 - The summary gains `marked by local match: N matched, N not matched, N unchecked (N with
   no text read, N with attachments not read, N where the query can match without a
   term)`, counting the records read after Copilot conversations are left out and before
   `--thread-dedup` drops repeats, and printed on every run with a match option, with
-  zeroes when nothing was read. The exit code does not change.
+  zeroes when nothing was read. The marks do not change the exit code; an item that fails
+  because a body was read for matching gives exit 4.
 - `matchedTerms` is in `UNTRUSTED_KEYS`: a query's terms are tenant text.
 - On the maintainer's private export (31 mail items), 14 items have attachments, 11 of
   them only image file names (by extension), so each of those 14 is `unchecked` unless it
@@ -4551,10 +4569,14 @@ does not show.
   "redactionFailed"}` alone, as before. A record for an item that could not be parsed
   has `localMatch` `unchecked` and `matchedTerms` `[]` on a matching run.
 - The text body is read only when a body made from it may be wanted: always under
-  `--body text`, under `--body html` when the HTML is only white space, and under either
-  of the others with a match option. A text stream that cannot be read fails the item as
-  `cfbInvalid`, so with a match option an item whose text stream is damaged fails under
-  `--body none` and `--body html` too, where without one it does not (open item). Link
+  `--body text`, under `--body html` when the HTML does not serve (there is none, it is
+  only white space, or it shows nothing and there is an RTF body), and under either of the
+  others with a match option. A text stream that cannot be read fails the item as
+  `cfbInvalid`, so with a match option an item whose text stream ends before its length fails
+  under `--body none` and `--body html` too, where without one it does not when the HTML
+  serves or no body is wanted (open item). The same holds under `--body none` for an HTML
+  stream, which matching reads too.
+  Damage that is found on opening the container fails the item in every case. Link
   targets decode every named character reference of HTML's table (`&eacute;`), through
   `markup5ever`, which `html2text` already uses.
 
@@ -5298,7 +5320,8 @@ what was read of it, such as its name, is kept. Its 8-bit text is in its own cod
 when it gives none, in that of the message it is in. `--wrap-untrusted` wraps every string
 below `attachments`, the attached message's `error` and times among them.
 An error there counts the item under `ItemsFailed`; the item's own `error` and content stay as
-they are. A Copilot conversation is left out by its own class or its row's; one attached to a
+they are, unless the damage is found on opening a `.msg`'s container, which holds the attached
+messages too. A Copilot conversation is left out by its own class or its row's; one attached to a
 mail item is read with the item, as its other attached messages are.
 `--match` searches its subject, people, body and attachments' names as one field,
 `attachedMessage`, in `matchedFields` and, for a weak term, `weakFields`. A record whose only

@@ -854,11 +854,11 @@ async fn json_documents_carry_the_marks() {
     assert_eq!(record["matchedFields"], json!(["body"]), "{document}");
 }
 
-/// Points the FAT entry of the sector where `marker` starts at a sector
-/// the file does not have, so that the stream holding it cannot be read.
+/// Sets the FAT entry of the sector where `marker` starts, which names the
+/// next sector of the stream holding it, to `next`.
 /// The sector size is named at 0x1E and the first FAT sector at 0x4C; the
 /// header fills the first sector of the file.
-fn break_chain(bytes: &mut [u8], marker: &str) {
+fn set_next_sector(bytes: &mut [u8], marker: &str, next: u32) {
     let at = bytes
         .windows(marker.len())
         .position(|window| window == marker.as_bytes())
@@ -871,23 +871,50 @@ fn break_chain(bytes: &mut [u8], marker: &str) {
     );
     let fat = u32::from_le_bytes(bytes[0x4C..0x50].try_into().unwrap()) as usize;
     let entry = size * (fat + 1) + 4 * sector;
-    bytes[entry..entry + 4].copy_from_slice(&0x00FF_FFF0_u32.to_le_bytes());
+    let now = u32::from_le_bytes(bytes[entry..entry + 4].try_into().unwrap());
+    assert!(now < 0xFFFF_FFFA, "the stream goes on after this sector");
+    bytes[entry..entry + 4].copy_from_slice(&next.to_le_bytes());
 }
 
-/// A text body that cannot be read changes nothing under `--body html`
-/// when the HTML serves: the text stream is read only when needed, as
-/// without matching.
-#[tokio::test]
-async fn an_unreadable_text_body_is_not_read_when_the_html_serves() {
-    let harness = Harness::new().await;
-    let mut bytes = Message::note("One")
+fn html_with_a_long_text_body() -> Vec<u8> {
+    Message::note("One")
         .with(
             HTML,
             P::Binary(b"<html><body><p>the invoice</p></body></html>".to_vec()),
         )
         .with(BODY, P::Unicode("z".repeat(20_000)))
-        .build();
-    break_chain(&mut bytes, &"z\0".repeat(256));
+        .build()
+}
+
+/// A sector table that names a sector the file does not have is damage to
+/// the container, so the item is refused whichever body is wanted.
+#[tokio::test]
+async fn a_damaged_sector_table_refuses_the_item_for_every_body() {
+    let harness = Harness::new().await;
+    let mut bytes = html_with_a_long_text_body();
+    set_next_sector(&mut bytes, &"z\0".repeat(256), 0x00FF_FFF0);
+    let zip = items(&harness, &[(1, bytes)]);
+    for body in ["text", "html", "none"] {
+        let run = harness.run(&["export", "read", &zip, "--body", body]).await;
+        assert_eq!(run.outcome.exit_code, 4, "{body}: {}", run.stdout());
+        let record = &lines(&run)[0];
+        assert_eq!(record["error"], "cfbInvalid", "{body}");
+        assert_eq!(
+            record["errorDetail"], "not a compound file that can be read",
+            "{body}"
+        );
+    }
+}
+
+/// A text body that cannot be read changes nothing under `--body html`
+/// when the HTML serves, nor under `--body none`: the text stream is read
+/// only when needed. Matching needs it, so then the item fails.
+#[tokio::test]
+async fn an_unreadable_text_body_is_not_read_when_the_html_serves() {
+    let harness = Harness::new().await;
+    let mut bytes = html_with_a_long_text_body();
+    // The stream ends early, so it is shorter than its length.
+    set_next_sector(&mut bytes, &"z\0".repeat(256), 0xFFFF_FFFE);
     let zip = items(&harness, &[(1, bytes)]);
     let text = harness.run(&["export", "read", &zip]).await;
     assert_eq!(lines(&text)[0]["error"], "cfbInvalid", "{}", text.stdout());
@@ -896,6 +923,82 @@ async fn an_unreadable_text_body_is_not_read_when_the_html_serves() {
             .run(&[&["export", "read", &zip][..], &args].concat())
             .await;
         assert_eq!(run.outcome.exit_code, 0, "{args:?}: {}", run.stdout());
+        let run = harness
+            .run(&[&["export", "read", &zip, "--match", "invoice"][..], &args].concat())
+            .await;
+        assert_eq!(run.outcome.exit_code, 4, "{args:?}: {}", run.stdout());
+        let record = &lines(&run)[0];
+        assert_eq!(record["error"], "cfbInvalid", "{args:?}: {record}");
+        assert_eq!(
+            record["errorDetail"], "a property stream of the item could not be read in full",
+            "{args:?}"
+        );
+        assert_eq!(record["localMatch"], "unchecked", "{args:?}: {record}");
+    }
+}
+
+/// The same for the HTML stream under `--body none`, which matching reads.
+#[tokio::test]
+async fn an_unreadable_html_body_is_read_under_body_none_only_for_matching() {
+    let harness = Harness::new().await;
+    let html = format!("<html><body><p>{}</p></body></html>", "z".repeat(20_000));
+    let mut bytes = note("One", "the invoice")
+        .with(HTML, P::Binary(html.into_bytes()))
+        .build();
+    set_next_sector(&mut bytes, &"z".repeat(512), 0xFFFF_FFFE);
+    let zip = items(&harness, &[(1, bytes)]);
+    let args = ["export", "read", &zip, "--body", "none"];
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let run = harness
+        .run(&[&args[..], &["--match", "invoice"]].concat())
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let record = &lines(&run)[0];
+    assert_eq!(record["error"], "cfbInvalid", "{record}");
+    assert_eq!(record["localMatch"], "unchecked", "{record}");
+}
+
+/// Damage in an attached message: a stream that ends early costs only that
+/// message, and a sector table that is broken costs the item, since both are
+/// in one container.
+#[tokio::test]
+async fn damage_in_an_attached_message_costs_the_item_only_when_found_on_opening() {
+    let harness = Harness::new().await;
+    let mut message = note("Outer", "the invoice");
+    message.embedded.push((
+        support::msggen::embedded_message("Forwarded"),
+        note("Inner", &"z".repeat(20_000)),
+    ));
+    message.embedded.push((
+        support::msggen::embedded_message("After"),
+        note("Next", "the order"),
+    ));
+    for (next, item_error) in [
+        (0xFFFF_FFFE, Value::Null),
+        (0x00FF_FFF0, json!("cfbInvalid")),
+    ] {
+        let mut bytes = message.build();
+        set_next_sector(&mut bytes, &"z\0".repeat(256), next);
+        let zip = items(&harness, &[(1, bytes)]);
+        let run = harness.run(&["export", "read", &zip]).await;
+        assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+        let record = &lines(&run)[0];
+        assert_eq!(record["error"], item_error, "{record}");
+        if !item_error.is_null() {
+            assert_eq!(
+                record["errorDetail"], "not a compound file that can be read",
+                "{record}"
+            );
+        } else {
+            assert_eq!(record["body"], "the invoice", "{record}");
+            let attached = &record["attachments"][0]["message"];
+            assert_eq!(attached["error"], "cfbInvalid", "{record}");
+            // The one after it is still read.
+            let next = &record["attachments"][1]["message"];
+            assert_eq!(next["error"], Value::Null, "{record}");
+            assert_eq!(next["body"], "the order", "{record}");
+        }
     }
 }
 

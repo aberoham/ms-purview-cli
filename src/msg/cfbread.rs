@@ -15,8 +15,9 @@ pub struct Container<'a> {
     unreadable: bool,
     /// Bytes every stream read may still take. A valid file stores each
     /// stream's data once, so the streams read cannot add up to more than
-    /// its size; streams that share sectors could, and are stopped at twice
-    /// the size.
+    /// its size, and are stopped at twice that. `cfb`'s strict mode refuses
+    /// streams that share sectors before this; it still bounds what reading
+    /// one stream more than once takes.
     budget: u64,
 }
 
@@ -28,7 +29,13 @@ const NOT_A_CONTAINER: &str = "not a compound file that can be read";
 impl<'a> Container<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self, MsgError> {
         check_header(bytes)?;
-        let file = cfb::CompoundFile::open(Cursor::new(bytes))
+        // Strict refuses what breaks the format, harmless or not, and is used
+        // because `open` reads past damage: with a broken link in the
+        // directory or a sector table, an item can come out with parts missing
+        // or changed and no error. What strict finds here refuses the item,
+        // also when it is in a stream that is not needed; a stream that ends
+        // before its length is found only when it is read.
+        let file = cfb::CompoundFile::open_strict(Cursor::new(bytes))
             .map_err(|_| MsgError::CfbInvalid(NOT_A_CONTAINER.into()))?;
         Ok(Self {
             file,
@@ -145,14 +152,23 @@ impl<'a> Container<'a> {
     }
 }
 
+/// The bytes a mini FAT may take in an item of any size that holds them.
+const MINI_FAT_ALWAYS: u64 = 1 << 20;
+
 /// The checks made on the header (MS-CFB 2.2) before `cfb` reads the
 /// file: the signature, a sector size of 512 or 4,096 bytes, and counts of
-/// FAT, DIFAT and mini FAT sectors that fit in the file. This refuses a
-/// header that declares more sectors than the item holds; it does not
-/// bound every allocation `cfb` makes, because in its permissive mode
-/// `cfb` builds the FAT from the DIFAT entries it finds and compares their
-/// number with the declared count only in strict mode (Derived from its
-/// source).
+/// FAT, DIFAT and mini FAT sectors that fit in the file. `cfb` 0.17 takes
+/// no memory by these counts, nor by that of the directory's sectors, which
+/// is not checked here: it builds its tables from sectors that are in the
+/// file, each read once for a table, and only compares the counts (Derived
+/// from its source).
+///
+/// The mini FAT has a second limit, `MINI_FAT_ALWAYS` or an eighth of the
+/// file, because `cfb` keeps a map of its entries, which for one of 64 MiB
+/// takes hundreds of MiB. An entry of 4 bytes stands for a sector of 64 bytes
+/// in the file, so the entries in use take at most a sixteenth of it. A
+/// writer can leave more sectors to the mini FAT than it uses, so a large
+/// item that can be read could be refused here; none is known.
 fn check_header(bytes: &[u8]) -> Result<(), MsgError> {
     const SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
     let invalid = || MsgError::CfbInvalid(NOT_A_CONTAINER.into());
@@ -178,6 +194,9 @@ fn check_header(bytes: &[u8]) -> Result<(), MsgError> {
         if count.saturating_mul(sector) > len {
             return Err(invalid());
         }
+    }
+    if u32_at(0x40).saturating_mul(sector) > MINI_FAT_ALWAYS.max(len / 8) {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -261,6 +280,86 @@ mod tests {
         }
         assert!(check_header(&header(1_024, 10)).is_err());
         assert!(check_header(&header(511, 9)).is_err());
+    }
+
+    #[test]
+    fn check_header_refuses_a_large_mini_fat_that_the_file_cannot_need() {
+        const MIB: usize = 1 << 20;
+        for (shift, sector) in [(9, 512), (12, 4_096)] {
+            // An eighth of a large file, and 1 MiB of a smaller one.
+            for (len, most) in [(16 * MIB, 2 * MIB), (2 * MIB, MIB)] {
+                let mut bytes = header(len, shift);
+                for (count, passes) in [(most / sector, true), (most / sector + 1, false)] {
+                    bytes[0x40..0x44].copy_from_slice(&(count as u32).to_le_bytes());
+                    assert_eq!(check_header(&bytes).is_ok(), passes, "{len} {count}");
+                }
+            }
+        }
+    }
+
+    /// A container of 4,096-byte sectors with one stream of one byte, whose
+    /// mini FAT has `sectors` sectors, all one chain.
+    fn with_mini_fat(sectors: u32) -> Vec<u8> {
+        const END: u32 = 0xFFFF_FFFE;
+        const FREE: u32 = 0xFFFF_FFFF;
+        let mut bytes = header(4_096, 12);
+        bytes[0x18] = 0x3E;
+        bytes[0x1A] = 4;
+        bytes[0x1C..0x1E].copy_from_slice(&0xFFFE_u16.to_le_bytes());
+        bytes[0x20] = 6;
+        // One directory sector and one FAT sector; the directory is sector
+        // 1; streams under 4,096 bytes are in the mini stream; the mini FAT
+        // starts at sector 2; no DIFAT sectors, and the FAT is sector 0.
+        let counts = [1, 1, 1, 0, 4_096, 2, sectors, END, 0, 0];
+        for (at, value) in (0x28..).step_by(4).zip(counts) {
+            bytes[at..at + 4].copy_from_slice(&u32::to_le_bytes(value));
+        }
+        bytes[0x50..0x200].fill(0xFF);
+        let mut fat = vec![FREE; 1_024];
+        fat[..2].copy_from_slice(&[0xFFFF_FFFD, END]);
+        for sector in 2..sectors + 2 {
+            let last = sector == sectors + 1;
+            fat[sector as usize] = if last { END } else { sector + 1 };
+        }
+        bytes.extend(fat.iter().flat_map(|entry| entry.to_le_bytes()));
+        let entries = sectors * 1_024;
+        let mut directory = vec![0_u8; 4_096];
+        for (at, (name, kind, child, start, len)) in [
+            ("Root Entry", 5, 1, END, entries * 64),
+            ("a", 2, FREE, 0, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let entry = &mut directory[at * 128..][..128];
+            for (at, unit) in name.encode_utf16().enumerate() {
+                entry[2 * at..2 * at + 2].copy_from_slice(&unit.to_le_bytes());
+            }
+            entry[64] = 2 * (name.len() as u8 + 1);
+            entry[66] = kind;
+            entry[67] = 1;
+            entry[68..76].fill(0xFF);
+            entry[76..80].copy_from_slice(&child.to_le_bytes());
+            entry[116..120].copy_from_slice(&start.to_le_bytes());
+            entry[120..124].copy_from_slice(&len.to_le_bytes());
+        }
+        for entry in directory.chunks_mut(128).skip(2) {
+            entry[68..80].fill(0xFF);
+        }
+        bytes.extend(directory);
+        let chain = (1..entries).chain([END]);
+        bytes.extend(chain.flat_map(|entry| entry.to_le_bytes()));
+        bytes
+    }
+
+    #[test]
+    fn a_container_that_cfb_accepts_is_refused_for_its_mini_fat() {
+        for (sectors, passes) in [(256, true), (257, false)] {
+            let bytes = with_mini_fat(sectors);
+            let strict = cfb::CompoundFile::open_strict(Cursor::new(&bytes[..]));
+            assert!(strict.is_ok(), "{:?}", strict.err());
+            assert_eq!(Container::open(&bytes).is_ok(), passes, "{sectors}");
+        }
     }
 
     #[test]

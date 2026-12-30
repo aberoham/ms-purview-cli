@@ -1235,3 +1235,58 @@ async fn attachments_of_pst_items_are_named_by_place_and_never_replaced() {
         );
     }
 }
+
+/// Damage in the item's text, which the attachment does not need, still
+/// refuses the item, with a fixed message, and nothing is written.
+#[tokio::test]
+async fn export_attachment_refuses_an_item_whose_container_is_damaged() {
+    const BODY: u16 = 0x1000;
+    let harness = Harness::new().await;
+    let message = with_attachments(
+        Message::note("Damaged").with(BODY, P::Unicode("z".repeat(20_000))),
+        vec![png(), png()],
+    );
+    let (zip, out) = setup(&harness, message.clone());
+    let out_text = out.to_string_lossy().into_owned();
+    let args = [
+        "export",
+        "attachment",
+        &zip,
+        "--entry",
+        ENTRY,
+        "--out",
+        &out_text,
+    ];
+    // The text's first sector names a sector that the file does not have.
+    let mut bytes = message.build();
+    let at = bytes
+        .windows(512)
+        .position(|window| window.chunks(2).all(|unit| unit == b"z\0"))
+        .unwrap();
+    let size = 1_usize << bytes[0x1E];
+    let fat = u32::from_le_bytes(bytes[0x4C..0x50].try_into().unwrap()) as usize;
+    let link = size * (fat + 1) + 4 * (at / size - 1);
+    let now = u32::from_le_bytes(bytes[link..link + 4].try_into().unwrap());
+    assert!(now < 0xFFFF_FFFA, "the text goes on after this sector");
+    bytes[link..link + 4].copy_from_slice(&0x00FF_FFF0_u32.to_le_bytes());
+    write_zip(
+        &harness,
+        "Items.1.001.export.zip",
+        items_zip(&[(ENTRY, bytes)]),
+    );
+    // Without an index the attachments are counted first, and two of them
+    // would ask for one; with an index the attachment is read at once.
+    for index in [&[][..], &["--index", "0"]] {
+        let run = harness.run(&[&args[..], index].concat()).await;
+        assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+        assert_eq!(
+            run.stderr().trim_end(),
+            "Error: the item cannot be read as a .msg (cfbInvalid)"
+        );
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    }
+    // The same item undamaged gives its attachment.
+    setup(&harness, message);
+    let run = harness.run(&[&args[..], &["--index", "0"]].concat()).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+}

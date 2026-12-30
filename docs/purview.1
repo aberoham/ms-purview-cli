@@ -3125,11 +3125,9 @@ An
 .Fl -entry
 that is not a document entry
 .Pq any file below Pa SharePoint/
-is refused before the zip is opened, and a part of a PST export with
-.Li PstPart ,
-as by
-.Cm export index ,
-before any entry is read.
+is refused before the zip is opened, and a part of a PST export that does not
+hold it with
+.Li PstPart .
 The bytes are written as the export holds them, whatever their kind, to a
 file named
 .Pa <32 hex>.<extension>

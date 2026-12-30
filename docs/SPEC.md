@@ -1724,7 +1724,8 @@ message. One JSONL record per entry: entry name, part, compressed and uncompress
 Output is JSONL by default; `--json [--force-buffer]` as for `parse items`.
 
 Settled in PR 4.2:
-- A record is `{"entry", "part", "compressedSize", "size", "joined"}`, the sizes as the
+- A record is `{"entry", "part", "kind", "compressedSize", "size", "joined"}`, `kind`
+  `message` or `document` (PR 9.9), the sizes as the
   zip's central directory declares them, then the row's fields: `key`, `keyKind`, `class`,
   `date`, `sender`, `senderDomain`, `recipientCount`, `title`, `conversationType`,
   `workload`, `hasAttachment`, `immutableId`, `internetMessageId` (as `parse items` gives
@@ -4152,8 +4153,9 @@ copy per mailbox, and every row had `Status: Successful` in the observed run (Ob
    (Observed). `normalise_target_path` splits off the first component (the part name, matched
    against the original server names of the given items zips) and turns `\` into `/`.
 2. Items zips hold one flat folder, `Exchange/Items/<32 hex>.msg`, plus two directory entries
-   (Observed in the prototype; the PR 4.1 export had none, Observed). Entry names that do not match `^Exchange/Items/[0-9a-fA-F]{32}\.msg$` are
-   counted and skipped.
+   (Observed in the prototype; the PR 4.1 export had none, Observed). With friendly names they
+   keep their folder path (Observed). Section 3.5 (`export index`) says which entries are items
+   and documents; the rest are counted and skipped.
 3. Every row matched exactly one file in the observed run (Observed).
 
 The join is a `HashMap` from (part, entry) to the row. A repeated `Target path` keeps the
@@ -4244,7 +4246,7 @@ An entry over the cap gets
 
 ```json
 {"entry":"Exchange/Items/0123456789abcdef0123456789abcdef.msg","part":"Items.1.001.export_2026_03_14_0930Z.zip",
- "joined":true,"class":"IPM.Note","date":"2025-03-02T09:14:00Z","workload":"Exchange",
+ "kind":"message","joined":true,"class":"IPM.Note","date":"2025-03-02T09:14:00Z","workload":"Exchange",
  "conversationName":null,"immutableId":"…","internetMessageId":"<…@contoso.example>",
  "subject":"Orders API cut-over",
  "from":{"name":"Alex Example","address":"alex@contoso.example"},
@@ -4336,7 +4338,8 @@ message, `PidTagAttachMethod` 5).
 6. Else `error: "noBody"`.
 
 Settled in the unread-items PR (backlog item F29): the stderr summary lists the items with
-an error, up to 20 by entry and part with their error, attachment count, class and date,
+an error, up to 20 by their place in their part, and by entry when it has the 32-digit form
+(a friendly name is a person's text), with their error, attachment count, class and date,
 then a count of the rest; it names no attachment, and offers `export attachment` when one
 of them has an attachment.
 
@@ -4416,8 +4419,8 @@ Writes one document of an export's items zip into `--out`, an existing directory
 not a link (on Windows, not a reparse point), with no sign-in; named by the maintainer on
 15 December 2026 (section 12.8). `--entry` must be a document entry (section 3.5, `export
 index`, "Settled in PR 7.2"), else it is refused before the zip is opened; the zip is
-then opened as `export attachment` opens it, a part of a PST export refused with
-`PstPart` before any entry is read, and the entry matched exactly, as given and with no
+then opened as `export attachment` opens it, a part of a PST export that does not hold the
+entry refused with `PstPart` (its items part holds documents, PR 9.9), and the entry matched exactly, as given and with no
 white space trimmed. On Windows a zip holding an entry whose name ends in a dot or a space
 is refused whole with `HostileZip` before any entry is read, since the zip reader's
 `enclosed_name` refuses such a name there (Observed in CI); the rule is unchanged and

@@ -800,7 +800,9 @@ Under `--json` the document has the same reasons in `outcome`. Report
 these counts to the requester with the findings.
 
 **Look at every item with an error before you remove the export.** The
-summary lists them by entry. They were not read, and they may be the hits:
+summary lists them by place in their part, and by entry unless the export
+has friendly names; `jq -c 'select(.error != null) | .entry'` on the output
+gives those. They were not read, and they may be the hits:
 Purview's index reads text inside images and attached files, and in one
 field test the search terms were in a screenshot and an attached text file
 that `export read` could not show. For an `attachmentOnly` item, write the
@@ -888,7 +890,7 @@ when it is opened, such as `.lnk`, `.url`, `.library-ms`, `.hta`, `.js`,
 a help file (`.chm`), a OneNote file (`.one`), an Office add-in (`.xll`)
 or a web query (`.iqy`): inspect it only from a terminal and
 do not browse the folder in Explorer or Finder. A document whose entry has
-no extension, a dotted one or a long one is still listed and joined; its
+no extension, an odd one or a long one is still listed and joined; its
 file is named without an extension (`extensionKept: false`),
 and `fileExtension` in its record says what it was. So is a shortcut, a
 theme or a search or library description, as for `export attachment`,

@@ -15,7 +15,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::csvread::{byte_field, Table};
+use super::csvread::{byte_field, raw_field, Table};
 use super::source::Source;
 use super::{Kind, ReportLimits};
 use crate::error::{PurviewError, Result};
@@ -309,7 +309,7 @@ impl ItemRow {
             subject,
             conversation_name,
             date_unreadable: date_text.is_some() && date.is_none(),
-            target_path: get(columns.target_path),
+            target_path: raw_field(record, columns.target_path),
             status: get(columns.status),
             document: DocumentFields::read(record, &columns.document),
         }

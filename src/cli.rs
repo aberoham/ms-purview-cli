@@ -2668,7 +2668,7 @@ converted to text when there is one, else the plain-text body. An item with \
 no body text gets error rtfOnly (only a compressed RTF body, not decoded), \
 attachmentOnly (its content is in its attachments, which 'export attachment' \
 writes out), emptyBody or noBody, and the summary lists each item with an \
-error by entry: it was not read, and may be what the search matched, since \
+error by its place in its part, and by entry unless that is a readable name: it was not read, and may be what the search matched, since \
 Purview's index reads text in images and attached files. Each zip is read in \
 memory through limits on entries and sizes, and nothing is extracted.
 
@@ -2798,7 +2798,7 @@ Write one document, a file from OneDrive or SharePoint that export index \
 and export read list by their report rows alone, out of an export's \
 Items.*.zip part into the directory --out names, with no sign-in. --entry is \
 the record's entry, a file below SharePoint/; any other entry is refused before the zip is opened, and a \
-part of a PST export with PstPart before any entry is read.
+part of a PST export that does not hold it with PstPart.
 
 The document's bytes are written as the export holds them, in a file named \
 from the entry (<32 hex digits>.<extension>, or document-<32 hex \

@@ -232,7 +232,7 @@ impl UnreadList {
 /// An item with an error, as the summary shows it.
 #[derive(Debug)]
 struct Unread {
-    /// Its place among the items read, from 1.
+    /// Its entry's place in its part, from 1.
     item: usize,
     /// The entry, only when it has the form exports give (`Exchange/Items/`
     /// and 32 hexadecimal digits, Observed), which holds no tenant text.
@@ -305,6 +305,8 @@ struct Marked {
 /// A `.msg` read into memory, for a worker to parse.
 struct Job {
     index: usize,
+    /// The entry's place in its zip, from 1.
+    place: usize,
     entry: String,
     part: Arc<str>,
     row: Row,
@@ -317,9 +319,9 @@ type Row = Option<Option<ItemRow>>;
 
 /// What reaches the output thread.
 enum Event {
-    /// The record of the item at `index`, and the worker's mark when it
-    /// marked the item.
-    Record(usize, Value, Option<Marked>),
+    /// The record of the item at `index`, its entry's place in its zip, from
+    /// 1, and the worker's mark when it marked the item.
+    Record(usize, usize, Value, Option<Marked>),
     /// The reader's counts, sent once, when it has walked every zip.
     Walked(Walked),
     /// An items zip that could not be opened again; the items before
@@ -624,7 +626,7 @@ fn count_copies(
     for event in events.iter() {
         match event {
             Event::Walked(_) => {}
-            Event::Record(index, record, _) => {
+            Event::Record(index, _, record, _) => {
                 waiting.insert(index, Ok(record));
             }
             Event::Failed(index, error) => {
@@ -819,7 +821,10 @@ fn read_zips(
                 }
                 let size = zip.declared_sizes(at).map(|(_, size)| size);
                 let record = document_record(&name, &part, &row, size);
-                if events.send(Event::Record(index, record, None)).is_err() {
+                if events
+                    .send(Event::Record(index, at + 1, record, None))
+                    .is_err()
+                {
                     return;
                 }
                 index += 1;
@@ -834,6 +839,7 @@ fn read_zips(
                 Ok(bytes) => jobs
                     .send(Job {
                         index,
+                        place: at + 1,
                         entry: name,
                         part: part.clone(),
                         row,
@@ -842,7 +848,9 @@ fn read_zips(
                     .is_ok(),
                 Err((code, detail)) => {
                     let record = failed(base_record(&name, &part, &row), code, &detail);
-                    events.send(Event::Record(index, record, None)).is_ok()
+                    events
+                        .send(Event::Record(index, at + 1, record, None))
+                        .is_ok()
                 }
             };
             if !sent {
@@ -885,7 +893,7 @@ fn parse_jobs(
             (record, None)
         });
         if events
-            .send(Event::Record(job.index, record, marked))
+            .send(Event::Record(job.index, job.place, record, marked))
             .is_err()
         {
             return;
@@ -908,23 +916,23 @@ fn write_in_order(
     let mut next = 0;
     // Records that arrived before an earlier one; the permits bound it to
     // the window.
-    let mut waiting: BTreeMap<usize, Result<(Value, Option<Marked>)>> = BTreeMap::new();
+    let mut waiting: BTreeMap<usize, Result<(usize, Value, Option<Marked>)>> = BTreeMap::new();
     let mut threads = Threads::default();
     for event in events.iter() {
         match event {
             Event::Walked(walked) => tally.walked = walked,
-            Event::Record(index, record, marked) => {
-                waiting.insert(index, Ok((record, marked)));
+            Event::Record(index, place, record, marked) => {
+                waiting.insert(index, Ok((place, record, marked)));
             }
             Event::Failed(index, error) => {
                 waiting.insert(index, Err(error));
             }
         }
         while let Some(record) = waiting.remove(&next) {
-            let (mut record, marked) = record?;
+            let (place, mut record, marked) = record?;
             if is_document(&record) {
                 let sink = (marker, probe, &mut *tally, &mut *buffered);
-                write_document(env, request, sink, record, next)?;
+                write_document(env, request, sink, record, place)?;
                 if let Some(hook) = &probe.written {
                     hook(next);
                 }
@@ -967,7 +975,7 @@ fn write_in_order(
             let part = tally.unread.part(&record);
             // Taken before the record is written, which moves it; a record
             // the writer refuses is shown with that error.
-            let mut unread = Unread::of(&record, next + 1, part);
+            let mut unread = Unread::of(&record, place, part);
             let counts = tally.by_class.entry(class).or_default();
             counts.0 += 1;
             tally.read += 1;
@@ -1302,14 +1310,14 @@ fn write_document(
     request: &ReadRequest,
     (marker, probe, tally, buffered): (Option<&str>, &ReadProbe, &mut Tally, &mut Vec<Value>),
     mut record: Value,
-    next: usize,
+    place: usize,
 ) -> Result<()> {
     if let Some(matcher) = &request.matcher {
         count_mark(tally, &mut record, None, matcher.weak_given());
     }
     tally.documents += 1;
     let part = tally.unread.part(&record);
-    let mut unread = Unread::of(&record, next + 1, part);
+    let mut unread = Unread::of(&record, place, part);
     if request.json {
         if !request.force_buffer && buffered.len() == probe.json_limit() {
             return Err(too_many(probe.json_limit()));

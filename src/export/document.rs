@@ -84,8 +84,10 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &DocumentRequest) -> 
         PurviewError::Io(io) => crate::export::index::unreadable_zip(io),
         other => other,
     })?;
-    crate::export::index::refuse_pst_part(zip.names(), in_pst_export)?;
+    // A PST export keeps its documents in an items part, so a part is refused
+    // as one of PST files only when it does not hold the document.
     let Some(at) = zip.names().iter().position(|name| *name == request.entry) else {
+        crate::export::index::refuse_pst_part(zip.names(), in_pst_export)?;
         return Err(PurviewError::message(
             "the items zip has no entry with the name given to --entry; 'purview export index' \
              lists its entries",

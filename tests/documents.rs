@@ -511,7 +511,7 @@ async fn export_document_refuses_other_entries_a_pst_part_and_a_bad_out() {
         message.contains("has no entry with the name given"),
         "{message}"
     );
-    // A part of a PST export, before any entry is read.
+    // A part of a PST export that does not hold the document.
     let pst = write(
         &harness,
         "PSTs.001.export.zip",
@@ -520,9 +520,13 @@ async fn export_document_refuses_other_entries_a_pst_part_and_a_bad_out() {
             (document(2, "pdf"), b"%PDF-1.7".to_vec()),
         ],
     );
-    let run = document_run(&harness, &pst, &document(2, "pdf"), &out).await;
+    let run = document_run(&harness, &pst, &document(3, "pdf"), &out).await;
     assert_eq!(run.outcome.exit_code, 1);
     assert_eq!(run.json()["error"]["code"], "PstPart");
+    // One that does hold it is a place for documents too.
+    let run = document_run(&harness, &pst, &document(2, "pdf"), &out).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    std::fs::remove_file(out.join(format!("{:032x}.pdf", 2))).unwrap();
     // An entry larger than --max-entry-bytes.
     let out_text = out.to_string_lossy().into_owned();
     let run = harness
@@ -884,6 +888,54 @@ async fn odd_document_entries_never_make_a_part_a_report_or_a_pst_export() {
             );
         }
     }
+}
+
+/// Two friendly names that differ in a space at the end are two files, each
+/// joined to its own row, and an unread item is shown by its place alone.
+#[tokio::test]
+async fn friendly_names_are_compared_whole_and_never_shown_on_stderr() {
+    let harness = Harness::new().await;
+    let entries = vec![
+        ("SharePoint/Team/Plan.pdf".to_owned(), b"1".to_vec()),
+        ("SharePoint/Team/Plan.pdf ".to_owned(), b"2".to_vec()),
+        ("Exchange/alex/Canary subject.msg".to_owned(), b"x".to_vec()),
+    ];
+    let row = |entry: &str, title: &str| {
+        format!(
+            "<a@contoso.example>,,IPM.Note,2026-07-01 08:00:00Z,alex@contoso.example,{title},,Mail,\
+             1,Exchange,False,L1,\"{PART}\\{}\",Successful,,,,,,,,\n",
+            entry.replace('/', "\\")
+        )
+    };
+    let rows = [
+        row(&entries[1].0, "Second"),
+        row(&entries[0].0, "First"),
+        row(&entries[2].0, "Third"),
+    ];
+    let zip = write(&harness, PART, &entries);
+    let report = harness.root.path().join("Reports-friendly.zip");
+    let csv = format!("{HEADER}\n{}", rows.concat()).into_bytes();
+    std::fs::write(&report, items_zip(&[("Items_0_2026-07-01.csv", csv)])).unwrap();
+    let report = report.to_string_lossy().into_owned();
+    let run = harness
+        .run(&["export", "index", &zip, "--report", &report])
+        .await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let titles: Vec<Value> = lines(&run)
+        .into_iter()
+        .map(|record| record["title"].clone())
+        .collect();
+    assert_eq!(titles, ["First", "Second", "Third"]);
+    let run = harness
+        .run(&["export", "read", &zip, "--report", &report])
+        .await;
+    assert_eq!(run.outcome.exit_code, 4);
+    assert!(
+        run.stderr().contains("item 3 in part 1: cfbInvalid"),
+        "{}",
+        run.stderr()
+    );
+    assert!(!run.stderr().contains("Canary"), "{}", run.stderr());
 }
 
 /// An export with friendly names: folder paths and readable names.

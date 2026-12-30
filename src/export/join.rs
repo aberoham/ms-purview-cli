@@ -59,8 +59,9 @@ fn hashed_parts(name: &str) -> Option<(&str, &str)> {
 /// The local file name `export document` gives a document entry, and
 /// whether it kept the extension. The stem is the entry's 32 hexadecimal
 /// digits, or `document-` and the first 32 of the SHA-256 of the whole entry
-/// when it has a friendly name, so that nothing of the owner's name is used
-/// and two entries never share one. The extension is kept when it is 1 to
+/// when it has a friendly name, so that nothing of the owner's name is used.
+/// Two entries with the same digits and no extension kept share a name, and
+/// the second is then refused, never written over the first. The extension is kept when it is 1 to
 /// `DOCUMENT_EXTENSION_MAX` ASCII letters and digits and not a kind a folder
 /// view acts on merely by showing it
 /// (`untrusted_file::acts_when_shown_in_folder`); after the digits, it must
@@ -133,10 +134,11 @@ pub fn is_pst_part_name(part: &str) -> bool {
 }
 
 /// A `Target path` split into the part name (its first component) and the
-/// entry, with `\` turned into `/`. `None` when either is empty, or the
-/// path has no `\`.
+/// entry, with `\` turned into `/`. The entry is kept as given: a friendly
+/// name can end in a space. `None` when either is empty, or the path has no
+/// `\`.
 pub fn normalise_target_path(path: &str) -> Option<(String, String)> {
-    let (part, entry) = path.trim().split_once('\\')?;
+    let (part, entry) = path.trim_start().split_once('\\')?;
     let entry = entry.replace('\\', "/");
     (!part.is_empty() && !entry.is_empty()).then(|| (part.to_owned(), entry))
 }
@@ -236,7 +238,7 @@ mod tests {
         );
         assert_eq!(
             normalise_target_path("  P.zip\\E  "),
-            Some(("P.zip".into(), "E".into()))
+            Some(("P.zip".into(), "E  ".into()))
         );
         assert_eq!(normalise_target_path("Exchange/Items/0a.msg"), None);
         assert_eq!(normalise_target_path("\\Exchange\\Items\\0a.msg"), None);

@@ -49,7 +49,7 @@ use crate::export::join::{
 };
 use crate::export::pst::{with_pst, Faults, Joined};
 use crate::msg::body::Body;
-use crate::msg::{parse_msg_with, Mailbox, MsgItem, ParseOptions};
+use crate::msg::{parse_msg_with, Attached, Mailbox, MsgItem, ParseOptions};
 use crate::output::OutputOptions;
 use crate::pst::{AttachmentError, PstError, RawItem};
 use crate::redact::Redactor;
@@ -238,8 +238,10 @@ const UNREAD_SHOWN: usize = 20;
 struct UnreadList {
     shown: Vec<Unread>,
     total: usize,
-    /// Whether any `.msg` among them has an attachment.
+    /// Whether any `.msg`, or any item of a `.pst` file, among them has an
+    /// attachment.
     attachments: bool,
+    pst_attachments: bool,
     /// The part names in the order the zips were given, so that a part is
     /// shown by its number: its name embeds the export's name.
     parts: Vec<String>,
@@ -260,7 +262,12 @@ impl UnreadList {
 
     fn note(&mut self, item: Unread) {
         self.total += 1;
-        self.attachments |= item.nid.is_none() && item.attachments.is_some_and(|count| count > 0);
+        if item.attachments.is_some_and(|count| count > 0) {
+            match item.nid {
+                Some(_) => self.pst_attachments = true,
+                None => self.attachments = true,
+            }
+        }
         if self.shown.len() < UNREAD_SHOWN {
             self.shown.push(item);
         }
@@ -299,7 +306,7 @@ impl Unread {
                 .filter(|entry| ENTRY.is_match(entry))
                 .map(str::to_owned),
             part,
-            error: record["error"].as_str().unwrap_or_default().to_owned(),
+            error: error_of(record).unwrap_or_default().into_owned(),
             attachments: record["attachments"].as_array().map(Vec::len),
             class: class_label(record["class"].as_str()),
             date: text(&record["date"])
@@ -1445,7 +1452,7 @@ fn write_in_order(
                 counts.0 += 1;
                 // Counted, but not listed: the command leaves the item out,
                 // so it offers nothing to look at.
-                if !record["error"].is_null() {
+                if error_of(&record).is_some() {
                     counts.1 += 1;
                     tally.failed += 1;
                 }
@@ -1460,7 +1467,7 @@ fn write_in_order(
                 count_mark(tally, &mut record, marked, matcher.weak_given());
             }
             let class = class_label(record["class"].as_str());
-            let mut failed = !record["error"].is_null();
+            let mut failed = error_of(&record).is_some();
             let part = tally.unread.part(&record);
             // Taken before the record is written, which moves it; a record
             // the writer refuses is shown with that error.
@@ -1474,7 +1481,7 @@ fn write_in_order(
             }
             let repeat = request.thread_dedup && seen.dropped.is_some();
             // A record with an error keeps its few fields and has no count.
-            if request.thread_dedup && !repeat && record["error"].is_null() {
+            if request.thread_dedup && !repeat && !failed {
                 record["copies"] = json!(copies.of(&seen));
             }
             if repeat {
@@ -1549,7 +1556,7 @@ impl Threads {
         // An unjoined copy is kept whatever it repeats, and noted, so that a
         // later copy is a repeat of it. A copy with an error is kept and not
         // noted, so that a later readable copy is not lost.
-        if !record["error"].is_null() {
+        if error_of(record).is_some() {
             return Seen::default();
         }
         let kept = record["joined"] == Value::Bool(false);
@@ -1976,7 +1983,8 @@ fn mark(matcher: &Matcher, item: &MsgItem, rows: &[ItemRow], cut: bool) -> (Mark
         .filter_map(|attachment| attachment.name.as_deref())
         .collect();
     let (to, cc, bcc) = (names(&item.to), names(&item.cc), names(&item.bcc));
-    let fields: [(Field, &[&str]); 7] = [
+    let attached = AttachedText::of(item, cut);
+    let fields: [(Field, &[&str]); 8] = [
         (Field::Body, &body),
         (Field::Subject, &subject),
         (Field::From, &from),
@@ -1984,21 +1992,23 @@ fn mark(matcher: &Matcher, item: &MsgItem, rows: &[ItemRow], cut: bool) -> (Mark
         (Field::Cc, &cc),
         (Field::Bcc, &bcc),
         (Field::AttachmentNames, &attachments),
+        (Field::AttachedMessage, &attached.shown),
     ];
     // The terms found anywhere: the whole body, and every field but the
     // body as cut. Without a cut the body field's hits are the whole body's.
     let whole_hits = matcher.hits(whole.iter().copied());
     let mut hits = whole_hits.clone();
+    // What a cut left out of an attached message's body.
+    let cut_hits = matcher.hits(attached.cut.iter().copied());
+    for (hit, found) in hits.iter_mut().zip(cut_hits) {
+        *hit |= found;
+    }
     let has_row_attachment = rows.iter().any(|row| row.item.has_attachment == Some(true));
     let mut evidence = Evidence {
         text_read: text.is_some(),
         // The `.msg` is the primary evidence: the row's `Has attachment`
         // counts only when the `.msg` lists no attachment at all.
-        files: item
-            .attachments
-            .iter()
-            .any(|attachment| !attachment.embedded)
-            || (item.attachments.is_empty() && has_row_attachment),
+        files: attached.unread || (item.attachments.is_empty() && has_row_attachment),
         ..Evidence::default()
     };
     for (field, values) in fields {
@@ -2031,9 +2041,7 @@ fn mark(matcher: &Matcher, item: &MsgItem, rows: &[ItemRow], cut: bool) -> (Mark
         Mark::Matched(found)
     } else if !evidence.text_read {
         Mark::Unchecked(Unchecked::NoText)
-    } else if !item.attachments.is_empty() || has_row_attachment {
-        // The report's `Has attachment` counts too: an attachment it lists
-        // and the `.msg` lacks may be where the hit was.
+    } else if evidence.files {
         Mark::Unchecked(Unchecked::Attachments)
     } else if !matcher.decidable() {
         Mark::Unchecked(Unchecked::Query)
@@ -2042,6 +2050,65 @@ fn mark(matcher: &Matcher, item: &MsgItem, rows: &[ItemRow], cut: bool) -> (Mark
     };
     evidence.unchecked = matches!(mark, Mark::Unchecked(_));
     (mark, evidence)
+}
+
+/// The text of the messages attached to an item, at every level.
+#[derive(Default)]
+struct AttachedText<'a> {
+    /// The strings of the field `attachedMessage`: each message's subject,
+    /// conversation topic, people, body as `--cut-quoted` writes it with its
+    /// link targets when nothing was cut, and attachments' names.
+    shown: Vec<&'a str>,
+    /// The whole bodies, with their link targets, that a cut shortened.
+    cut: Vec<&'a str>,
+    /// Whether a file is attached at any level, the item's own included, or
+    /// a message attached has no text that could be read.
+    unread: bool,
+}
+
+impl<'a> AttachedText<'a> {
+    fn of(item: &'a MsgItem, cut: bool) -> Self {
+        let mut text = Self::default();
+        text.add(item, cut);
+        text
+    }
+
+    /// Adds what is attached to `item`.
+    fn add(&mut self, item: &'a MsgItem, cut: bool) {
+        for attachment in &item.attachments {
+            let message = match attachment.message.as_deref() {
+                Some(Attached::Read(message)) => message,
+                _ => {
+                    self.unread = true;
+                    continue;
+                }
+            };
+            let subjects = [
+                message.subject.as_deref(),
+                message.conversation_topic.as_deref(),
+            ];
+            self.shown.extend(subjects.into_iter().flatten());
+            let people = message.from.iter().chain(&message.sender);
+            let people = people.chain(&message.to).chain(&message.cc);
+            self.shown.extend(names(people.chain(&message.bcc)));
+            let files = message.attachments.iter();
+            self.shown
+                .extend(files.filter_map(|file| file.name.as_deref()));
+            let body = message.match_body.as_ref().unwrap_or(&message.body);
+            let links = message.link_targets.iter().map(String::as_str);
+            match body.text() {
+                None => self.unread = true,
+                Some(text) => match cut.then(|| cut_quoted(text)).flatten() {
+                    Some(short) => {
+                        self.shown.push(short);
+                        self.cut.extend(std::iter::once(text).chain(links));
+                    }
+                    None => self.shown.extend(std::iter::once(text).chain(links)),
+                },
+            }
+            self.add(message, cut);
+        }
+    }
 }
 
 /// Each mailbox's name and address, those it has.
@@ -2107,6 +2174,22 @@ fn count_mark(tally: &mut Tally, record: &mut Value, marked: Option<Marked>, wea
     }
 }
 
+/// The error of a record, or of the first message attached to it, at any
+/// level, that has one.
+fn error_of(record: &Value) -> Option<Cow<'_, str>> {
+    if let Some(code) = record["error"].as_str() {
+        return Some(code.into());
+    }
+    let attachments = record["attachments"].as_array()?;
+    attachments.iter().find_map(|attachment| {
+        let code = error_of(&attachment["message"])?;
+        Some(match code {
+            Cow::Borrowed(code) => format!("{code} in an attached message").into(),
+            nested => nested,
+        })
+    })
+}
+
 fn failed(mut record: Map<String, Value>, code: &str, detail: &str) -> Value {
     record.insert("error".into(), Value::String(code.to_owned()));
     record.insert("errorDetail".into(), Value::String(detail.to_owned()));
@@ -2143,6 +2226,52 @@ fn cut_body(text: &str, max: usize) -> String {
         }
     }
     cut
+}
+
+/// The keys of a message attached to another, as those of an item.
+const ATTACHED_KEYS: &[&str] = &[
+    "class",
+    "subject",
+    "conversationTopic",
+    "internetMessageId",
+    "from",
+    "sender",
+    "to",
+    "cc",
+    "bcc",
+    "sent",
+    "received",
+    "attachments",
+    "body",
+    "bodySource",
+    "bodyTruncated",
+    "quotedCut",
+    "error",
+    "errorDetail",
+];
+
+/// An attachment's `message`: `null` for a file, else the attached message's
+/// fields, or its error alone.
+fn attached_message(
+    attached: Option<&Attached>,
+    request: &ReadRequest,
+    redactor: &Redactor,
+) -> Value {
+    let mut fields = Map::new();
+    match attached {
+        None => return Value::Null,
+        Some(Attached::Read(message)) => {
+            fill(&mut fields, message, request, redactor);
+            fields.retain(|key, _| ATTACHED_KEYS.contains(&key.as_str()));
+        }
+        Some(Attached::Unread { code, detail }) => {
+            for key in ATTACHED_KEYS {
+                fields.insert((*key).into(), Value::Null);
+            }
+            return failed(fields, code, detail);
+        }
+    }
+    Value::Object(fields)
 }
 
 fn fill(
@@ -2210,6 +2339,11 @@ fn fill(
                             "size": attachment.size,
                             "contentType": attachment.content_type,
                             "embedded": attachment.embedded,
+                            "message": attached_message(
+                                attachment.message.as_deref(),
+                                request,
+                                redactor,
+                            ),
                         })
                     })
                     .collect(),
@@ -2432,12 +2566,17 @@ fn unread_lines(log: &mut dyn Write, unread: &UnreadList) {
     if unread.total > unread.shown.len() {
         let _ = writeln!(log, "    and {} more", unread.total - unread.shown.len());
     }
-    if unread.attachments {
-        let _ = writeln!(
-            log,
-            "  'purview export attachment <items.zip> --entry <entry> --out <dir>' writes an \
-             attachment out; or open the .msg the entry names"
-        );
+    for (any, item, file) in [
+        (unread.attachments, "", ".msg"),
+        (unread.pst_attachments, "--item <item> ", ".pst file"),
+    ] {
+        if any {
+            let _ = writeln!(
+                log,
+                "  'purview export attachment <items.zip> --entry <entry> {item}--out <dir>' \
+                 writes an attachment out; or open the {file} the entry names"
+            );
+        }
     }
 }
 

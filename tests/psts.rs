@@ -137,7 +137,7 @@ fn an_attached_message_reads_and_so_does_what_it_holds() {
     };
     assert_eq!(subject(&[0]), Ok("Inner".to_owned()));
     assert_eq!(subject(&[0, 1]), Ok("Deeper".to_owned()));
-    assert_eq!(subject(&[0, 0]), Err(AttachmentError::NoData));
+    assert_eq!(subject(&[0, 0]), Err(AttachmentError::NotAMessage));
     assert_eq!(pst.attachment(nid, &[0], 0, MAX).unwrap().data, b"deep");
     assert_eq!(
         pst.attachment(nid, &[], 0, MAX),

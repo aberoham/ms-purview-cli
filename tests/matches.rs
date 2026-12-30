@@ -907,7 +907,7 @@ fn assert_record_categories(stdout: &str, stderr: &str) {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     let counts = category_counts(stderr);
-    assert_eq!(counts.len(), 7, "{stderr}");
+    assert_eq!(counts.len(), 8, "{stderr}");
     for (category, count) in &counts {
         let have = records
             .iter()
@@ -1014,6 +1014,7 @@ async fn matched_fields_name_where_each_term_was_found() {
     let expected = [
         category_line("bodyMatched", 2, 1),
         category_line("subjectOnly", 2, 0),
+        category_line("attachedOnly", 0, 0),
         category_line("weakOnly", 0, 0),
         category_line("addressOnly", 4, 1),
         category_line("quotedOnly", 0, 0),
@@ -1187,11 +1188,15 @@ async fn a_file_attachment_makes_an_address_match_unchecked() {
     let mut file = addressed("Nothing here");
     file.attachments.push(attachment("scan.pdf", &[1_u8; 32]));
     let mut forwarded = addressed("Nothing here");
-    forwarded.attachments.push(embedded_message("Fwd: plan"));
+    forwarded
+        .embedded
+        .push((embedded_message("Fwd: plan"), note("Plan", "Quiet")));
     let mut read = addressed("Brindlewick, see attached");
     read.attachments.push(attachment("scan.pdf", &[1_u8; 32]));
     let mut unaddressed = note("Five", "Nothing here");
-    unaddressed.attachments.push(embedded_message("Fwd: plan"));
+    unaddressed
+        .embedded
+        .push((embedded_message("Fwd: plan"), note("Plan", "Quiet")));
     let zip = items(
         &harness,
         &[
@@ -1211,17 +1216,88 @@ async fn a_file_attachment_makes_an_address_match_unchecked() {
     assert!(records[..4]
         .iter()
         .all(|record| record["localMatch"] == "matched"));
-    assert_eq!(records[4]["localMatch"], "unchecked");
+    // The attached message was read whole, and holds no term.
+    assert_eq!(records[4]["localMatch"], "notMatched");
     let stderr = run.stderr();
     for line in [
         category_line("bodyMatched", 1, 0),
         category_line("addressOnly", 2, 0),
-        category_line("unchecked", 2, 0),
-        category_line("notMatched", 0, 0),
+        category_line("unchecked", 1, 0),
+        category_line("notMatched", 1, 0),
     ] {
         assert!(stderr.contains(&line), "{line}{stderr}");
     }
     assert_record_categories(&run.stdout(), &run.stderr());
+}
+
+/// A term in an attached message, at any level and in any of its fields, is
+/// a match of its own kind; a file or a message there that was not read
+/// leaves a miss unchecked.
+#[tokio::test]
+async fn a_term_in_an_attached_message_is_found_and_told_apart() {
+    let harness = Harness::new().await;
+    let holding = |outer: &str, inner: Message| {
+        let mut message = note("Outer", outer);
+        message.embedded.push((embedded_message("Fwd"), inner));
+        message
+    };
+    let mut with_file = note("Inner", "Quiet");
+    with_file.attachments.push(attachment("scan.pdf", &[1; 32]));
+    let mut named = note("Inner", "Quiet");
+    named
+        .attachments
+        .push(attachment("brindlewick.pdf", &[1; 32]));
+    let quoted = "Hi\n\nFrom: Sam\nBrindlewick";
+    let zip = items(
+        &harness,
+        &[
+            (1, holding("Quiet", note("Inner", "Brindlewick")).build()),
+            (
+                2,
+                holding("Quiet", holding("Quiet", note("Brindlewick", "x"))).build(),
+            ),
+            (3, holding("Quiet", named).build()),
+            (
+                4,
+                holding("Brindlewick", note("Inner", "Brindlewick")).build(),
+            ),
+            (5, holding("Quiet", holding("Quiet", with_file)).build()),
+            (6, holding("Quiet", note("Inner", "Quiet")).build()),
+            (7, holding("Quiet", note("Inner", "Maybe later")).build()),
+            (8, holding("Quiet", note("Inner", quoted)).build()),
+        ],
+    );
+    let flags = ["--match", "brindlewick", "--match-weak", "maybe"];
+    let args = [&["export", "read", &zip], &flags[..]].concat();
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    let records = lines(&run);
+    let of = |key: &str| -> Vec<&Value> { records.iter().map(|record| &record[key]).collect() };
+    let categories = [
+        "attachedOnly",
+        "attachedOnly",
+        "attachedOnly",
+        "bodyMatched",
+        "unchecked",
+        "notMatched",
+        "weakOnly",
+        "attachedOnly",
+    ];
+    assert_eq!(of("matchCategory"), categories);
+    assert_eq!(records[0]["matchedFields"], json!(["attachedMessage"]));
+    assert_eq!(
+        records[3]["matchedFields"],
+        json!(["body", "attachedMessage"])
+    );
+    assert_eq!(records[6]["weakFields"], json!(["attachedMessage"]));
+    assert_eq!(records[4]["localMatch"], "unchecked");
+    assert_record_categories(&run.stdout(), &run.stderr());
+    // A cut applies to an attached message's body too.
+    let run = harness.run(&[&args[..], &["--cut-quoted"]].concat()).await;
+    let last = &lines(&run)[7];
+    assert_eq!(last["matchCategory"], "quotedOnly");
+    assert_eq!(last["localMatch"], "matched");
+    assert_eq!(last["attachments"][0]["message"]["quotedCut"], true);
 }
 
 /// Each category is split by whether the sender matched, and the `--json`
@@ -1272,7 +1348,7 @@ async fn the_counts_are_split_by_sender_and_in_the_json_document() {
     assert_eq!(split("addressOnly"), (1, 1), "{document}");
     assert_eq!(split("notMatched"), (0, 0), "{document}");
     let names: Vec<&String> = summary["categories"].as_object().unwrap().keys().collect();
-    assert_eq!(names.len(), 7, "{document}");
+    assert_eq!(names.len(), 8, "{document}");
     let stderr = run.stderr();
     assert!(
         stderr.contains(&category_line("bodyMatched", 2, 1)),
@@ -1431,7 +1507,9 @@ async fn a_row_attachment_counts_only_when_the_msg_lists_none() {
         message
     };
     let mut forwarded = addressed();
-    forwarded.attachments.push(embedded_message("Fwd: plan"));
+    forwarded
+        .embedded
+        .push((embedded_message("Fwd: plan"), note("Plan", "Quiet")));
     let zip = items(
         &harness,
         &[(1, forwarded.build()), (2, addressed().build())],

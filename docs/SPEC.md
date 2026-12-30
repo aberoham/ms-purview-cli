@@ -94,7 +94,8 @@ with a hold's site source or a team's group mailbox is an Assumption.
   "caseOperation resource type" lists the action). The tool never sends it.
 - **National clouds** (US Government Community Cloud High, Department of Defense, China).
 - **Rendering attachments, or extracting them in bulk.** `export read` reports each
-  attachment's name, size, `contentType` and whether it is embedded, not its content.
+  attachment's name, size, `contentType` and whether it is embedded, and not its content,
+  except that an attached message is read as the item is (section 4.13).
   `export attachment` writes one attachment of one item to disk, named by `--entry` (and
   `--index` when the item has more than one), whatever its kind.
 - **Anything specific to one organisation.** No tenant id, client id, organisation name,
@@ -4288,8 +4289,8 @@ An entry over the cap gets
 the `.msg`'s class is kept so that adding `--report` changes no field already written). Without `--report` the seven CSV fields are `null` and `sent` and `received`, the message's own times, are the only times; the stderr summary says so, because a reader of a field test's output could not tell which field held the time (Observed, #57). `error` is one of `cfbInvalid`, `rtfOnly`, `attachmentOnly`, `emptyBody`, `noBody`,
 `bodyDecode`, `entryTooLarge`, `entryUnreadable`, `unsupportedClass`, with `errorDetail`
 explaining. Each attachment in `attachments` has `name`, `size`, `contentType`
-(`PidTagAttachMimeTag`, as the sender's client declared it) and `embedded` (an embedded
-message, `PidTagAttachMethod` 5).
+(`PidTagAttachMimeTag`, as the sender's client declared it), `embedded` (an embedded
+message, `PidTagAttachMethod` 5) and `message`, that message as section 4.13 gives it, else `null`.
 
 **Parser choice.**
 
@@ -4367,14 +4368,15 @@ an error, up to 20 by their place in their part, and by entry when it has the 32
 then a count of the rest; it names no attachment, and offers `export attachment` when one
 of them has an attachment.
 
-#### `purview export attachment <items.zip> --entry <entry> [--index N] --out <dir>` (local)
+#### `purview export attachment <items.zip> --entry <entry> [--item <item>] [--index N] --out <dir>` (local)
 
 Writes one attachment of one `.msg` into `--out`, an existing directory that is not a link
 (on Windows, not a reparse point), with no sign-in. `--entry` is matched exactly, as given and with no white space
 trimmed, against the zip's entry names, and `--index` is the attachment's place in the record's `attachments`,
-from 0, needed when there is more than one. The entry is read under the limits of `export
+from 0, needed when there is more than one; `2.1` is attachment 1 of the message attached at
+2 (section 4.13). An item of a `.pst` is named by `--entry` and `--item` (section 4.12). The entry is read under the limits of `export
 read`, `--max-entry-bytes` included. Every kind of attachment is written, as the `.msg`
-holds it, with no refusal by kind; an embedded message and an attachment with no data are
+holds it, with no refusal by kind; an attached message, which `export read` reads, and an attachment with no data are
 refused, since neither is a file. The maintainer's decision of 15 December 2026:
 `export attachment` behaves as `export document` does, writing every kind and warning
 about the kinds worth a second look, so that a Word or Excel attachment, or a program an
@@ -4408,7 +4410,8 @@ gives it (no ACL is set, as for `config.json`, so the directory should be privat
 existing file is never replaced, and it is then marked as downloaded from elsewhere as
 `export document` marks a file (`export::untrusted_file::mark_origin`); a marker that cannot
 be set is a warning and `originMark.set: false`, and the file is kept. The result gives
-`entry`, `index`, `attachmentName` and `declaredType` (both wrapped by `--wrap-untrusted`),
+`entry`, `item` (`null` for a `.msg`), `index` (a number, or the path as text, such as `"2.1"`),
+`attachmentName` and `declaredType` (both wrapped by `--wrap-untrusted`),
 `type` (the kind recognised, `null` when none was), `size`, `sha256`, `path` (which can
 end in the extension the sender gave, such as `.exe`),
 `extensionKept` (whether the file has an extension), `originMark`, `activeKind`,
@@ -4585,26 +4588,26 @@ was found in, always listed in this order:
 gets one category, the first of these that fits:
 1. `bodyMatched`: a term is in `body`.
 2. `subjectOnly`: a term is in `subject` or `attachmentNames`.
-3. `weakOnly`: a weak term is in `body`, `subject` or `attachmentNames`.
-4. `unchecked`: no text body was read (an error, a record that could not be parsed, or a
-   text body that could not be read), or the item has an attachment that is not an
+3. `attachedOnly`: a term is in an attached message, at any level (section 4.13).
+4. `weakOnly`: a weak term is in `body`, `subject`, `attachmentNames` or an attached message.
+5. `unchecked`: no text body was read (an error, a record that could not be parsed, or a
+   text body that could not be read, of the item or of a message attached to it), or either has an attachment that is not an
    attached message (`embedded: false`), or the `.msg` lists no attachment while, with
    `--report`, its row's `Has attachment` is `True`, the attachment's kind unknown. The
    `.msg` is the primary evidence: a row's `Has attachment` does not make an item that
    lists only attached messages `unchecked`. A match in an address field alone does not
-   show what such an attachment says. An attached message alone does not make a record
-   `unchecked` here, as the issue defines the category, though this tool does not read
-   its text either; that is an open item.
-5. `addressOnly`: a term is in `from`, `to`, `cc` or `bcc` alone.
-6. `quotedOnly`: a term was found only in text `body` leaves out, which is the quoted
-   history `--cut-quoted` removed or the link targets of a body it cut. Without the cut it
+   show what such an attachment says. An attached message read whole, with no file attached
+   to it, does not make a record `unchecked`.
+6. `addressOnly`: a term is in `from`, `to`, `cc` or `bcc` alone.
+7. `quotedOnly`: a term was found only in text `body` leaves out, the item's or an attached
+   message's, which is the quoted history `--cut-quoted` removed or the link targets of a body it cut. Without the cut it
    does not occur. It outranks a weak term in an address field.
-7. `weakOnly`: no term was found anywhere, and a weak term is in an address field. A weak
+8. `weakOnly`: no term was found anywhere, and a weak term is in an address field. A weak
    term beside a term in the address fields changes nothing: a forename is in the display
    name of most mail to or from the person.
-8. `unchecked`: nothing was found and `localMatch` is `unchecked`: the item has an
-   attached message, or the query could match an item that holds none of its terms.
-9. `notMatched`.
+9. `unchecked`: nothing was found and `localMatch` is `unchecked`: the query could match an
+   item that holds none of its terms.
+10. `notMatched`.
 
 Each category is split by whether a term is in `from` (weak terms do not count), so that
 mail the person sent can be set aside. With `--cut-quoted`, a reply whose quoted history
@@ -4612,7 +4615,7 @@ names the person and whose addresses hold them is `addressOnly`, so that count i
 bound; without it, any quoted message naming them makes the reply `bodyMatched`, so the
 count is a lower bound (Derived). Either bound holds only for the terms given, the
 quote markers the cut recognises and the text read: quoted history in a style the cut
-does not recognise stays in `body` under the cut, an attached message is not read, and a
+does not recognise stays in `body` under the cut, and a
 form of the name not searched for, strong or weak, is not seen. `addressOnlyBound` says
 which of the two the count is, within those limits. Run both to bound the answer. The
 categories are computed in the parse workers with the mark, on each item alone, so they
@@ -4620,7 +4623,7 @@ are the same for every `--jobs`. Each record's `matchCategory` is the category i
 counted under, so the records of a category can be selected without repeating these
 rules: an address match whose `.msg` lists no attachment and whose row says it has one
 is `unchecked`, though its fields are those of an `addressOnly` record. The stderr
-summary lists the categories in the order `bodyMatched`, `subjectOnly`, `weakOnly`,
+summary lists the categories in the order `bodyMatched`, `subjectOnly`, `attachedOnly`, `weakOnly`,
 `addressOnly`, `quotedOnly`, `unchecked`, `notMatched`, which is not the order above.
 `matchSummary.categories` is a JSON object with one key per category; the order of its
 keys is not promised.
@@ -5166,8 +5169,8 @@ differences:
 
 **`export attachment` on a PST.** The same rules as section 4.11, with `--entry` naming
 the `.pst` and `--item` the item; `--item` is required for a `.pst` and refused for a
-`.msg`. The attachment's data is read under the item budget, and an embedded message is
-refused as today. Section 4.11's file name comes from the entry's stem and the index,
+`.msg`. The attachment's data is read under the item budget, and an attached message is
+refused as in section 4.11. Section 4.11's file name comes from the entry's stem and the index,
 which for a PST could hold the mailbox address and would repeat for every item of one `.pst`,
 so a PST attachment's file is
 `pst-<part number>-<position of the .pst in the part>-<item>-attachment-<index>`, with the
@@ -5176,7 +5179,7 @@ the digits after `PSTs.` in the part's name
 (`PSTs.001.…` gives `001`), never the rest of the name, which holds the export's name;
 positions restart in each part and node identifiers repeat across files, so both are
 needed. When the part's name (the manifest's server name, else the zip's own name) has no
-digits there, as after a rename with no usable manifest, the part number is the fixed
+digits there (one to nine), as after a rename with no usable manifest, the part number is the fixed
 `000`, never any part of the file's name. Two such parts written to one `--out` can then
 meet the same name: the file is created new, so the second is refused, never overwritten,
 with a message suggesting another `--out`. The result gains `item`, `null` for a `.msg`.
@@ -5291,9 +5294,12 @@ or not its item is there, since nothing shows that it falls outside them. With n
 the export is complete.
 
 **Attached messages.** An attachment that is itself a message has `message` in its entry of
-`attachments`: `class`, `subject`, the people, `sent`, `received`, `body`, `bodySource`,
-`error`, `errorDetail` and `attachments`, to eight levels, all under the item's one byte
-budget; past eight, `error` says so. An error there counts the item under `ItemsFailed`.
+`attachments`: the fields that an item's own content gives (`class`, `subject`,
+`conversationTopic`, `internetMessageId`, the people, `sent`, `received`, `body`, `bodySource`,
+`bodyTruncated`, `quotedCut`, `error`, `errorDetail` and `attachments`), to eight levels, all
+under the item's one byte budget; one deeper has the `error` `attachedTooDeep`. It is `null`
+for a file. An error there counts the item under `ItemsFailed`; the item's own `error` and
+content stay as they are.
 `--match` searches its subject, people, body and attachments' names as one field,
 `attachedMessage`, in `matchedFields` and, for a weak term, `weakFields`. A record whose only
 strong hit outside the address fields is there has the new `matchCategory` `attachedOnly`, which
@@ -5303,7 +5309,8 @@ hit `unchecked`, as an unread attachment does, and so does a file attached to it
 read whole, with no file, does not. A weak term there counts for `weakOnly` as one in `body` does. `--near`
 stays a measure of the item's own body. This is the one exception to "an attachment's content is
 not read" (sections 1 and 4.11). `export attachment --index` takes a
-path, `2.1`: attachment 1 of the message attached at 2. A `.msg` holds an attached message as
+path, `2.1`: attachment 1 of the message attached at 2; in the file's name it is written
+`2-1`, since what follows a dot reads as an extension. A `.msg` holds an attached message as
 a storage (Docs, MS-OXMSG 2.2.2.1), a `.pst` as a sub-node (Docs, MS-PST 2.4.6.2.2).
 
 **Teams transcripts.** One HTML file holds one or more messages of one conversation. Each
@@ -8073,7 +8080,7 @@ section 4.13 take the place of any line below that differs.
   message test; the PST
   memory test of section 4.12 (ignored by default).
 
-**PR 9.6: `export attachment` on PST parts.**
+**PR 9.6: `export attachment` on PST parts (built, with PR 9.11).**
 - Scope: `--item` and the item budget, the PST file name and `item` in the result; the
   remaining PST refusal removed, with the texts of section 4.12's "Refusals that stay",
   the Clap help included.
@@ -8116,7 +8123,7 @@ The PRs of section 4.13, each with tests of every state it adds:
   below `SharePoint`; `export document` writes them under a name of the tool's own.
 - **PR 9.10: accounting.** `ContentNotUnderstood`, `ItemsNotExported`, and `RowsUnjoined` and
   `PartMissing` in `export read`, with and without a filter.
-- **PR 9.11: attached messages**, in `.pst` and `.msg`.
+- **PR 9.11: attached messages**, in `.pst` and `.msg` (built, with PR 9.6).
 - **PR 9.12: Teams transcripts.**
 - **PR 9.13: several exports**, `--dedup` and `heldIn`.
 - **PR 9.14: the procedure for a data subject access request** in `SKILL.md`.

@@ -139,7 +139,7 @@ impl RawItem {
         for (index, attached) in self.attached {
             let attached = attached.map_or_else(
                 |unread| unread,
-                |raw| Attached::Read(raw.finish(options)),
+                |raw| Attached::Read(Box::new(raw.finish(options))),
             );
             item.attachments[index].message = Some(Box::new(attached));
         }

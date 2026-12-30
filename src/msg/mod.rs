@@ -189,7 +189,7 @@ pub struct AttachmentInfo {
 /// A message attached to another, or why it was not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Attached {
-    Read(MsgItem),
+    Read(Box<MsgItem>),
     Unread {
         code: &'static str,
         detail: &'static str,
@@ -381,8 +381,7 @@ fn read_message(
     bodies.choose(options, &mut item);
 
     for name in container.children(storage, "__recip_version1.0_#") {
-        let mut recipient =
-            Props::open(container, &within(storage, &name), Header::Recipient)?;
+        let mut recipient = Props::open(container, &within(storage, &name), Header::Recipient)?;
         recipient.set_string_codepage(string_codepage);
         let mailbox = Mailbox {
             name: recipient.string(id::DISPLAY_NAME),
@@ -442,7 +441,7 @@ fn read_attached(
         ..options
     };
     match read_message(container, &storage, options, level + 1) {
-        Ok(message) => Attached::Read(message),
+        Ok(message) => Attached::Read(Box::new(message)),
         Err(MsgError::CfbInvalid(_)) => {
             container.forgive();
             unread("the attached message could not be read in full")

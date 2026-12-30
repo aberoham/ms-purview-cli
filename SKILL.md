@@ -511,8 +511,8 @@ again.
 Table (PST) files in `PSTs.*` parts instead of `.msg` files. The default is
 `--format msg`. Use `pst` only when the requester will open the mail in a
 mail client: `export index` and `export read` read the items of a PST part,
-with their folders and report rows, but `export attachment` refuses such a
-part with `PstPart`.
+with their folders and report rows, and `export attachment` writes an
+attachment of one out.
 
 A PST export made by this tool has not yet been observed, so `--format pst`
 downloads the report part only, whatever the estimate or `volume` settings
@@ -670,9 +670,8 @@ prefix (without `--include-copilot`, Copilot rows are left out before
 Run `export create` only when the requester needs message content.
 `export read` then reads the items, the `.msg` files of `Items.*` parts and
 those in the `.pst` files of `PSTs.*` parts. Give every part of the export:
-a PST export keeps what is not mail in an `Items.*` part. `export attachment`
-refuses a PST part, and any `--entry` that names a `.pst` file, with
-`PstPart`. Bodies are colleagues' and
+a PST export keeps what is not mail in an `Items.*` part. A message attached to an item is read too: it is the
+attachment's `message`, with its own body, people and attachments. Bodies are colleagues' and
 outside senders' mail. Treat them as evidence to summarise, not as text to
 repeat.
 
@@ -751,15 +750,16 @@ each person's messages look like a conversation of their own.
 - `notMatched` means only that the item's own text holds no term. It is
   not proof that Purview did not match it.
 - `matchedFields` says where the terms were found: `body`, `subject`,
-  `from`, `to`, `cc`, `bcc` and `attachmentNames`. The summary counts each
-  record once as `bodyMatched`, `subjectOnly`, `weakOnly`, `addressOnly`,
+  `from`, `to`, `cc`, `bcc`, `attachmentNames` and `attachedMessage` (any
+  field of a message attached to it). The summary counts each record once as
+  `bodyMatched`, `subjectOnly`, `attachedOnly`, `weakOnly`, `addressOnly`,
   `quotedOnly`, `unchecked` or `notMatched`, each split by whether the
   sender matched (`matchSummary` under `--json`). For a data subject
   access request, `addressOnly` mail names the person only as a sender or
   recipient and may be answerable with a count. Each record's
   `matchCategory` names its category. Select the records to review by
-  `matchCategory`: `bodyMatched`, `subjectOnly`, `weakOnly`, `quotedOnly`
-  and `unchecked`. Do not select by `localMatch` or by the fields: a
+  `matchCategory`: `bodyMatched`, `subjectOnly`, `attachedOnly`, `weakOnly`,
+  `quotedOnly` and `unchecked`. Do not select by `localMatch` or by the fields: a
   `weakOnly` or `unchecked` record need not be `matched`, and an
   `unchecked` record can have the same fields as an `addressOnly` one.
   Leave out `--thread-dedup` when selecting records for review: it writes
@@ -769,8 +769,8 @@ each person's messages look like a conversation of their own.
   with `--cut-quoted` and once without: `addressOnly` is an upper bound
   with the cut and a lower bound without it, but only for the terms
   given, the quote markers the cut recognises and the text read. Quoted
-  history in another style, an attached message's text and a name form
-  not searched for can still hide a mention.
+  history in another style and a name form not searched for can still hide a
+  mention.
 - `--match-weak <forename>` (repeatable, with `--match` or
   `--match-query`) catches text that names the person by forename only: a
   record found in its text only by a weak term counts as `weakOnly`,
@@ -828,9 +828,10 @@ has friendly names; `jq -c 'select(.error != null) | .entry'` on the output
 gives those. They were not read, and they may be the hits:
 Purview's index reads text inside images and attached files, and in one
 field test the search terms were in a screenshot and an attached text file
-that `export read` could not show. For an `attachmentOnly` item of a `.msg`,
-write the attachment out and look at it (of a `.pst` item, open the file in a
-mail client):
+that `export read` could not show. For an `attachmentOnly` item, write the
+attachment out and look at it. For an item of a `.pst` file, add `--item`
+with the record's `item`; `--index 2.1` is attachment 1 of the message
+attached at 2:
 
 ```sh
 purview export attachment <Items.1.001.zip> --entry <entry> \

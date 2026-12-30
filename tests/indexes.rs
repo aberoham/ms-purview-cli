@@ -1019,30 +1019,24 @@ async fn a_csv_that_is_not_an_items_file_is_listed_not_refused() {
 }
 
 #[tokio::test]
-async fn the_pst_refusal_names_the_readers_and_export_create_format_msg() {
+async fn the_pst_refusal_names_the_commands_that_read_one() {
     let dir = tempfile::tempdir().unwrap();
     let part = zip_at(
         &dir.path().join("PSTs.001.export.zip"),
         &[("Exchange/mailbox.001.pst".to_owned(), b"!BDN".to_vec())],
     );
-    for (command, entry) in [("attachment", "a.msg"), ("document", "SharePoint/a.pdf")] {
-        let mut args = vec!["--json", "export", command, path(&part), "--entry", entry];
-        args.extend(["--out", path(dir.path())]);
-        if command == "attachment" {
-            args.extend(["--index", "1"]);
-        }
-        let run = run(dir.path(), &args).await;
-        assert_eq!(run.code, 1, "{command}");
-        let error = &run.document.unwrap()["error"];
-        assert_eq!(error["code"], "PstPart", "{command}");
-        assert_eq!(
-            error["message"],
-            "the items zip given belongs to a PST export: export index and export read read its \
-             items, and export attachment reads exports of .msg items only, as export document does \
-             unless the zip holds the document asked for. Make one with purview export create --format msg, the default",
-            "{command}"
-        );
-    }
+    let mut args = vec!["--json", "export", "document", path(&part)];
+    args.extend(["--entry", "SharePoint/a.pdf", "--out", path(dir.path())]);
+    let run = run(dir.path(), &args).await;
+    assert_eq!(run.code, 1);
+    let error = &run.document.unwrap()["error"];
+    assert_eq!(error["code"], "PstPart");
+    assert_eq!(
+        error["message"],
+        "the items zip given is a PST export's part that holds no document of that name: export \
+         index lists its items, export read reads them and export attachment writes an \
+         attachment of one"
+    );
 }
 
 #[tokio::test]

@@ -27,8 +27,8 @@ use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, WriteResponse};
 use crate::kql::GuardConfig;
 use crate::model::requests::{
-    ExportFormat, ExportOptions, ExportReportRequest, ExportResultRequest, PartiallyIndexed,
-    ResponsiveLocations, SearchHits, TeamsConversations,
+    ExportExtras, ExportFormat, ExportOptions, ExportReportRequest, ExportResultRequest,
+    PartiallyIndexed, ResponsiveLocations, SearchHits, TeamsConversations,
 };
 use crate::model::valid::{CaseKey, SearchKey, SearchRef};
 use crate::model::wire::{Action, OperationRecord, OperationStatus, Source};
@@ -70,9 +70,9 @@ const PARTIALLY_INDEXED_WARNING: &str =
 /// whether advanced indexing ran.
 const ADVANCED_INDEXING_WARNING: &str =
     "Graph may not show advancedIndexing when the export is read back (Docs: it needs a Prefer \
-     header this tool does not send). If it does not, the export's options are unverified and \
-     its items parts are not downloaded automatically: the command then exits 4 and names the \
-     'purview download' command for them.";
+     header this tool does not send). If it does not, the export's options are unverified, and \
+     a command that waits for the export does not download its items parts: it exits 4 and names \
+     the 'purview download' command for them.";
 /// The plan's warning when the default item limit applies to an export of
 /// partially indexed items (Derived: the limit is set from the estimate's
 /// `indexedItemCount`, which does not count them).
@@ -80,6 +80,21 @@ const LOW_DEFAULT_WARNING: &str =
     "The default item limit is set from the latest estimate's indexedItemCount, which does not \
      count partially indexed items, so it may be low and leave the items parts not downloaded; \
      --max-items replaces it.";
+/// The plan's warning for the options of `ExportExtras`.
+const EXTRAS_WARNING: &str =
+    "What Graph makes of these options is Not checked, so this command never downloads more than \
+     the export's report part. Of all the options sent, Graph may show only some when the export \
+     is read back (Docs), and once the export has succeeded, optionsEcho in the result of a run \
+     that waits for it says whether they could be confirmed.";
+/// The plan's warning under `--cloud-attachments`: linked files are not in
+/// Graph's estimate (Observed, issue #15).
+const CLOUD_ATTACHMENTS_WARNING: &str =
+    "The files that messages link to are not in the estimate, so the size compared with \
+     volume.max_export_size leaves them out: one user's exports came out 1.2 to 2.5 times their estimate.";
+/// Why an export with one of `ExportExtras` downloads its report part only.
+const EXTRAS_REPORT_ONLY: &str =
+    "an export with these additionalOptions downloads the report part only, until one made by \
+     this tool has been observed";
 /// The rows per estimated item seen in item reports with Teams context on
 /// (`docs/SPEC.md` section 6.6; Observed, one tenant).
 const ROWS_PER_ITEM: (u64, u64) = (10, 37);
@@ -152,6 +167,9 @@ pub struct ReportFlags {
     /// `--include-partially-indexed` and `--advanced-indexing`, which
     /// `export create` alone has; `Excluded` for `report`.
     pub partially_indexed: PartiallyIndexed,
+    /// `--html-transcripts` to `--split-by-location`, which `export create`
+    /// alone has; none for `report`.
+    pub extras: ExportExtras,
     pub timing: Timing,
     pub out: Option<PathBuf>,
 }
@@ -308,14 +326,24 @@ impl Report {
         ExportOptions {
             teams_context: self.teams_context(),
             partially_indexed: self.flags.partially_indexed,
+            extras: self.flags.extras,
         }
     }
 
-    /// Whether only the export's report part may be downloaded: `export
-    /// create --format pst`, until a PST export made by the tool is
-    /// observed (`docs/SPEC.md` section 3.5).
-    fn report_only(&self) -> bool {
+    fn is_pst(&self) -> bool {
         self.flags.collect == Collect::Export && self.flags.format == ExportFormat::Pst
+    }
+
+    fn has_extras(&self) -> bool {
+        self.flags.collect == Collect::Export && self.flags.extras.any()
+    }
+
+    /// Whether only the export's report part may be downloaded: `export
+    /// create --format pst`, or with one of `ExportExtras`, until such an
+    /// export made by the tool is observed (`docs/SPEC.md` sections 3.5 and
+    /// 4.13).
+    fn report_only(&self) -> bool {
+        self.is_pst() || self.has_extras()
     }
 
     /// The size factor for this run's export settings and `query`.
@@ -563,8 +591,8 @@ impl SizeFactor {
     /// The factor for a run with Teams context on or off: Teams context
     /// scales the size only when the query can match Teams items
     /// (`excludes_teams` false), the condition under which the plan says
-    /// it adds nothing. The tool never asks for cloud attachments, so no
-    /// factor for them exists.
+    /// it adds nothing. None exists for `--cloud-attachments`, and
+    /// the plan warns of that.
     pub fn of(volume: VolumeLimits, teams_context: bool, excludes_teams: bool) -> Self {
         match (teams_context, excludes_teams) {
             (true, false) => Self {
@@ -942,7 +970,7 @@ struct ExportRun {
     /// As for `row_warning`.
     growth: bool,
     /// This export's content parts are never downloaded by the command
-    /// (`--format pst`), so the content download is a later `purview
+    /// (`Report::report_only`), so the content download is a later `purview
     /// download`.
     report_only: bool,
     /// This run downloads the report part (not under `--no-download` or
@@ -998,7 +1026,7 @@ fn export_warnings(basis: &Basis, run: ExportRun) -> Vec<String> {
         "an export without Teams context held about one report row per estimated item in \
          field use, and the estimate can still undercount"
     };
-    let later = "a later 'purview download' of the PSTs.* and Items.* parts is large and holds \
+    let later = "a later 'purview download' of the parts beyond the report is large and holds \
                  message bodies and attachments: keep it in the data directory and remove it \
                  when the work is done";
     let download = if report_only && downloads {
@@ -1261,8 +1289,15 @@ impl WriteCommand for Report {
                 },
             )),
         }
-        if self.report_only() {
+        if self.is_pst() {
             warnings.push(PST_WARNING.into());
+        }
+        if self.has_extras() {
+            let options = self.flags.extras.values().join(", ");
+            warnings.push(format!("The export asks for {options}. {EXTRAS_WARNING}"));
+        }
+        if self.has_extras() && self.flags.extras.cloud_attachments {
+            warnings.push(CLOUD_ATTACHMENTS_WARNING.into());
         }
         if self.unindexed() {
             warnings.push(PARTIALLY_INDEXED_WARNING.into());
@@ -1273,10 +1308,14 @@ impl WriteCommand for Report {
             warnings.push(ADVANCED_INDEXING_WARNING.into());
         }
         warnings.push(EXPIRY_WARNING.into());
-        let report_only = self.report_only();
+        let (report_only, is_pst) = (self.report_only(), self.is_pst());
         self.gate = (collect == Collect::Export && self.downloads()).then(|| {
             if report_only {
-                return ItemsGate::report_only();
+                return if is_pst {
+                    ItemsGate::report_only()
+                } else {
+                    ItemsGate::report_only_because(EXTRAS_REPORT_ONLY)
+                };
             }
             items_gate(
                 &basis,
@@ -1348,15 +1387,22 @@ impl WriteCommand for Report {
                 let mut effects = vec![format!(
                     "Runs search {} over {}, and adds an export operation to case {case} that \
                      collects a copy of every item found, with its message body and \
-                     attachments: mail as .pst files in PSTs.* parts, and the item report \
-                     beside them.",
+                     attachments{}, and the item report beside them.",
                     search.id,
-                    checked.scope_text()
+                    checked.scope_text(),
+                    if self.is_pst() {
+                        ": mail as .pst files in PSTs.* parts"
+                    } else if self.flags.extras.html_transcripts {
+                        ", as .msg files (Teams conversations asked for as HTML transcripts, \
+                         documents in their own format)"
+                    } else {
+                        ", as .msg files (documents in their own format)"
+                    }
                 )];
                 if self.downloads() {
                     effects.push(
                         "Downloads the export's report part only, into the directory the result \
-                         names; the PSTs.* and Items.* parts stay in Purview until 'purview \
+                         names; its other parts stay in Purview until 'purview \
                          download' fetches them."
                             .into(),
                     );
@@ -1430,7 +1476,7 @@ impl WriteCommand for Report {
                         .map(|gate| Value::String(gate.plan_line())),
                 )
                 .chain(
-                    self.report_only()
+                    self.is_pst()
                         .then(|| Value::String("export format: pst (exportFormat pst)".into())),
                 )
                 .chain(self.unindexed().then(|| {
@@ -1599,7 +1645,7 @@ impl WriteCommand for Report {
             add: None,
             set_export: None,
             existed: Vec::new(),
-            export_echo: self.unindexed().then(|| {
+            export_echo: (self.unindexed() || self.has_extras()).then(|| {
                 let options = self.export_options();
                 ExportEcho {
                     criteria: options.criteria(),

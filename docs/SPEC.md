@@ -1027,7 +1027,10 @@ Required: exactly one of `--teams-context` and `--no-teams-context` (section 6.6
 Further flags: `--name`, `--no-download`, `--strict`, `--max-items N`, `--max-size SIZE`,
 `--format msg|pst` (built in PR 9.1; `--max-items` and `--max-size` are refused with
 `pst`), `--include-partially-indexed` and `--advanced-indexing` (built in PR 9.8, pending
-its live check; partially indexed items, below).
+its live check; partially indexed items, below), and `--html-transcripts`,
+`--cloud-attachments`, `--folder-paths`, `--condense-paths`, `--friendly-names` and
+`--split-by-location` (built in PR 9.15, pending its live check; section 4.13, "Making such
+an export").
 
 Body: `exportCriteria: searchHits`, `exportLocation: responsiveLocations`,
 `exportFormat: msg` (or `pst` with `--format pst`), `additionalOptions:
@@ -1120,10 +1123,9 @@ Settled in the export-unique-and-size PR (#79, #15):
   places, judged from the number's decimal text (`2.5e0` counts as 2.5), never with a float
   tolerance; a finer value such as `1.0000000005` is refused, not rounded, so that rounding
   cannot let a size pass. The scaled size is compared with the limit without saturating. The
-  recheck after approval uses the same factor. The tool never asks
-  for cloud attachments (`additionalOptions` is `teamsAndYammerConversations,includeReport`
-  or `includeReport` for an export, with `,advancedIndexing` under `--advanced-indexing`, `teamsAndYammerConversations` or nothing for a report),
-  so there is no factor for them.
+  recheck after approval uses the same factor. There is no
+  factor for the files that `--cloud-attachments` asks for: the plan warns that the size
+  compared leaves them out (section 4.13).
 - An export's result has `size`: `estimatedSize` (the plan's estimate, `null` when it had
   none), `estimatePartial`, `sizeFactor`, `scaledEstimate`, `downloadedSize` and `ratio`.
   `downloadedSize` is the total bytes of every downloaded file except the report parts, the zip files on disk,
@@ -1328,7 +1330,7 @@ is Observed for an export made by the tool.
 - **Item limit.** The default item limit is still `volume.export_items_per_estimated_item`
   times `indexedItemCount`, which does not count partially indexed items, so it may be low
   (Derived). When that default applies (the run downloads, no `--max-items`, not
-  `--format pst`), the plan warns so and names `--max-items`, which replaces it.
+  report-only), the plan warns so and names `--max-items`, which replaces it.
 - **Plan.** A preflight line gives `exportCriteria`, `additionalOptions` and
   `exportLocation` as sent, and says the size compared is `indexedItemsSize` plus
   `unindexedItemsSize`. A fixed warning says that what partially indexed items add to the
@@ -1355,14 +1357,15 @@ is Observed for an export made by the tool.
     their place, or both left out, cannot show whether both were applied: `unverified`.
     Any other `additionalOptions`, one of the two left out among them, is `mismatch`.
   - An `unverified` or `mismatch` export downloads its report part only, through the gate
-    `ItemsGate::options_unconfirmed`, and when it lists other parts exits 4 with
+    `ItemsGate::report_only_because`, and when it lists other parts exits 4 with
     `ItemsNotDownloaded`, whose message gives the reason and `purview download <case>
     <op>`. The plan under `--advanced-indexing` warns that this may happen.
   - Under `--no-download` nothing is fetched, but an `unverified` or `mismatch` export that
     lists parts beyond the report still exits 4 with `ItemsNotDownloaded`, whose message
     says its items were not checked against the options sent.
   - The result's `optionsEcho` is `verified`, `unverified` or `mismatch`. An export without
-    the flag is not held to its echo, as before, and has no `optionsEcho`.
+    the flag, or one of PR 9.15's (section 4.13), is not held to its echo, as before, and has
+    no `optionsEcho`.
 - **Stopped and resumed.** `--no-wait`, the wait deadline and Ctrl-C end before the check;
   their documents carry `sent` (`exportCriteria`, `exportLocation`, `additionalOptions`), or
   a `Sent:` line on stderr in human output. `operation get` (and `--check`) on an export
@@ -5424,7 +5427,9 @@ be compared. Reading attachments' content costs time, so only `--dedup` does it.
 for byte as before. What Graph makes of them is Not checked until the live check of PR 9.15; they
 are built before it, an exception to "only as each is observed" (section 3.5), because the check
 needs them. Until it passes, an export with any of them downloads its report part only, through
-the gate of `--format pst`, whatever its format. The echo
+the gate of `--format pst`, whatever its format, so `--max-items` and `--max-size` are refused
+with them before sign-in. The plan lists the options asked for as Not checked. Any of them may go
+with any other: Graph's reference gives no condition between them (Docs). The echo
 check is the one of section 3.5 (`action::ExportEcho`), which knows these values already:
 `additionalOptions` is `verified` as sent, or with its one hidden value read back as
 `unknownFutureValue` or left out; `unverified` when that stands for two or more hidden values
@@ -6449,7 +6454,7 @@ no other write.
 | `warn_location_share_min_hits` | 100 | the sum of the rows' `Count` | A floor, so that a search with a handful of hits does not warn (Assumption) |
 | `max_export_size` | `10GiB` | `indexedItemsSize`, plus `unindexedItemsSize` for `export create` and `review-set add` with `--include-partially-indexed` | The size threshold of the same team; an export held items on the order of gigabytes for a few thousand items (Observed) |
 | `export_items_per_estimated_item` | 10 | the export report's rows, against `indexedItemCount` | Exports with Teams context on held about 4 and 52 times the estimated count (Observed, two runs); 10 lets the first through and stops the second (section 3.5) |
-| `size_factor_teams_context` | 4 | multiplies `indexedItemsSize` for `report` and `export create` with Teams context on and a query that can match Teams items, before `max_export_size`; a number from 1 to 100 with at most three decimal places | One export with Teams context on held about four times its estimated item count, another about fifty-two times (Observed, two runs); using that count ratio as a size factor is an Assumption. Exports with cloud attachments on came out 1.2 to 2.5 times their estimated size (Observed by a user, #15), but the tool never asks for cloud attachments, so no factor exists for them |
+| `size_factor_teams_context` | 4 | multiplies `indexedItemsSize` for `report` and `export create` with Teams context on and a query that can match Teams items, before `max_export_size`; a number from 1 to 100 with at most three decimal places | One export with Teams context on held about four times its estimated item count, another about fifty-two times (Observed, two runs); using that count ratio as a size factor is an Assumption. Exports with cloud attachments on came out 1.2 to 2.5 times their estimated size (Observed by a user, #15); no factor exists for them, and the plan under `--cloud-attachments` says so |
 
 A value above its limit, not equal to it, passes it. Each limit passed is a line on stderr
 starting `warning: VOLUME:`, then one line on what to do; the lines give counts, never a
@@ -6906,8 +6911,12 @@ pub struct ExportResultRequest<'a> {
 /// "searchHits,partiallyIndexed" under --include-partially-indexed; and additionalOptions
 /// "teamsAndYammerConversations,includeReport" or "includeReport", with ",advancedIndexing"
 /// appended under --advanced-indexing, which only PartiallyIndexed::WithAdvancedIndexing
-/// sends.
-pub struct ExportOptions { pub teams_context: bool, pub partially_indexed: PartiallyIndexed }
+/// sends, then the values of `extras` (PR 9.15), one bool per flag.
+pub struct ExportOptions {
+    pub teams_context: bool,
+    pub partially_indexed: PartiallyIndexed,
+    pub extras: ExportExtras,
+}
 pub enum PartiallyIndexed { #[default] Excluded, Included, WithAdvancedIndexing }
 
 /// Built in PR 9.1. Serialises only as "msg" or "pst"; "eml" is deprecated (Docs) and never
@@ -8193,7 +8202,7 @@ The PRs of section 4.13, each with tests of every state it adds:
 - **PR 9.12: Teams transcripts** (built).
 - **PR 9.13: several exports**, `--dedup` and `heldIn`.
 - **PR 9.14: the procedure for a data subject access request** in `SKILL.md`.
-- **PR 9.15: `export create`'s options**, built with the plan's Not checked warning. Live
+- **PR 9.15: `export create`'s options** (built, pending its live check), with the plan's Not checked warning. Live
   check: a small named search exported with them, beside PR 9.0's. `--format pst` stays
   report-only until both pass.
 

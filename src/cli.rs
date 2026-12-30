@@ -2646,6 +2646,10 @@ compared. The default item limit counts indexed items only, so it may be \
 low then; --max-items replaces it. --advanced-indexing, valid only with \
 --include-partially-indexed, adds advancedIndexing to additionalOptions. \
 What partially indexed items add to the report's rows is not yet checked. \
+--html-transcripts, --cloud-attachments, --folder-paths, --condense-paths, \
+--friendly-names and --split-by-location each add a value to \
+additionalOptions; an export with any of them downloads its report part only, \
+as with --format pst, and refuses --max-items and --max-size. \
 --strict makes incomplete or unchecked exit 4. A stopped export resumes with 'operation get --wait \
 --check', which fetches only the report part and prints its counts; \
 'download' then fetches the items with no limit. The command waits by \
@@ -3236,6 +3240,48 @@ searchHits,partiallyIndexed); the size compared includes them"
 advancedIndexing); needs --include-partially-indexed"
     )]
     advanced_indexing: bool,
+    #[arg(
+        long,
+        help = "Ask for Teams conversations as HTML transcripts (additionalOptions \
+htmlTranscripts); as each of the five options after it, only the report part is then downloaded"
+    )]
+    html_transcripts: bool,
+    #[arg(
+        long,
+        help = "Ask for the files that messages link to (cloudAttachments); the estimate does not count \
+them"
+    )]
+    cloud_attachments: bool,
+    #[arg(
+        long,
+        help = "Ask for each item's folder path in the export (includeFolderAndPath)"
+    )]
+    folder_paths: bool,
+    #[arg(long, help = "Ask for long paths to be shortened (condensePaths)")]
+    condense_paths: bool,
+    #[arg(
+        long,
+        help = "Ask for file names made from subjects and file names (friendlyName)"
+    )]
+    friendly_names: bool,
+    #[arg(
+        long,
+        help = "Ask for the export to be split by location (splitSource)"
+    )]
+    split_by_location: bool,
+}
+
+impl ExportCreateArgs {
+    fn extras(&self) -> crate::model::requests::ExportExtras {
+        crate::model::requests::ExportExtras {
+            html_transcripts: self.html_transcripts,
+            cloud_attachments: self.cloud_attachments,
+            folder_paths: self.folder_paths,
+            condense_paths: self.condense_paths,
+            friendly_names: self.friendly_names,
+            split_by_location: self.split_by_location,
+        }
+    }
 }
 
 /// `export create --format`.
@@ -4162,6 +4208,7 @@ async fn run(
                 max_size: None,
                 format: crate::model::requests::ExportFormat::Msg,
                 partially_indexed: crate::model::requests::PartiallyIndexed::Excluded,
+                extras: crate::model::requests::ExportExtras::default(),
                 timing: poll::timing(
                     args.wait_timeout.as_deref(),
                     args.poll_interval.as_deref(),
@@ -4178,6 +4225,16 @@ async fn run(
             command: ExportCommand::Create(args),
         }) => {
             let collect = commands::report::Collect::Export;
+            let extras = args.extras();
+            if extras.any() && (args.max_items.is_some() || args.max_size.is_some()) {
+                return Err(PurviewError::message(
+                    "--max-items and --max-size cannot be used with --html-transcripts, \
+                     --cloud-attachments, --folder-paths, --condense-paths, --friendly-names or \
+                     --split-by-location: an export with any of them downloads its report part \
+                     only, until one made by this tool has been observed; 'purview download' \
+                     fetches the other parts",
+                ));
+            }
             if args.format == FormatArg::Pst
                 && (args.max_items.is_some() || args.max_size.is_some())
             {
@@ -4223,6 +4280,7 @@ async fn run(
                     (true, false) => crate::model::requests::PartiallyIndexed::Included,
                     (true, true) => crate::model::requests::PartiallyIndexed::WithAdvancedIndexing,
                 },
+                extras,
                 timing: poll::timing(
                     args.wait_timeout.as_deref(),
                     args.poll_interval.as_deref(),

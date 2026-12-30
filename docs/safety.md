@@ -434,8 +434,8 @@ and the factor uses that count ratio for size). The plan's preflight line shows 
 the scaled size. The factor is 1 without Teams context, and with Teams
 context on a query that cannot match Teams items, for which the plan already
 says Teams context adds nothing; the preflight line then says the query
-cannot match Teams items. The tool never asks
-for cloud attachments, so no factor exists for them. It refuses with
+cannot match Teams items. No factor exists for
+the files that `--cloud-attachments` asks for. It refuses with
 `TooLarge` when the scaled size is above the limit, and with `VolumeUnchecked` when no size can be compared: Graph has no
 estimate of the search or answers with no operation, the latest one is not
 finished or did not succeed, it only partly succeeded and its size is within
@@ -567,6 +567,18 @@ when the export lists parts beyond the report. The plan warns of this under
 `--advanced-indexing`. A `--no-wait`, deadline or Ctrl-C document carries
 what was sent under `sent`, and `operation get` on such an export shows
 `optionsEcho` (`read` or `unverified`) from the record alone.
+
+`export create --html-transcripts`, `--cloud-attachments`, `--folder-paths`,
+`--condense-paths`, `--friendly-names` and `--split-by-location` each add one
+value to `additionalOptions`. What Graph makes of them is not yet observed in
+an export made by the tool, so an export with any of them is report-only as
+with `--format pst`, `--max-items` and `--max-size` are refused before
+sign-in, and the operation must echo what was sent as under
+`--include-partially-indexed`. Linked files are not in Graph's estimate, so
+the size limit does not see them; the plan says so under
+`--cloud-attachments`. The names that `--friendly-names` asks for can hold
+what a sender wrote: every command that reads an export treats entry names as
+untrusted, and none uses one as a local file name.
 
 `export index` and `export read` open each `.pst` file in place inside the
 zip and write nothing of it to disk. The files are untrusted: every walk, size and
@@ -728,8 +740,8 @@ description and removes no single hold source. Whether Graph needs `Content-Leng
 case, has not been checked live; the release sends it. Phase 9's `export create --format` is built in report-only mode and
 described above; the live check that would let it download a PST export's other parts
 (PR 9.0) has not been done. `export create --include-partially-indexed` and
-`--advanced-indexing` (PR 9.8) are built and described above; their live check has not
-been done.
+`--advanced-indexing` (PR 9.8), and its six further options (PR 9.15), are built and
+described above; their live checks have not been done.
 
 ### Holds (phase 8)
 

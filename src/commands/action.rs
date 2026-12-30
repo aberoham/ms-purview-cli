@@ -1157,9 +1157,9 @@ pub struct ActionRun {
     pub gate: Option<ItemsGate>,
 }
 
-/// The `exportCriteria`, `exportLocation` and `additionalOptions` an export
-/// of partially indexed items sent (`export create
-/// --include-partially-indexed`, `docs/SPEC.md` section 3.5), which the
+/// The `exportCriteria`, `exportLocation` and `additionalOptions` that an
+/// export of partially indexed items, or with one of `ExportExtras`, sent
+/// (`docs/SPEC.md` sections 3.5 and 4.13), which the
 /// finished operation must echo, each compared as a set through
 /// `wire::option_set`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1206,9 +1206,9 @@ impl Echo {
     fn withheld(self) -> Option<&'static str> {
         match self {
             Self::Unverified => Some(
-                "the export's additionalOptions read back without includeReport and \
-                 advancedIndexing, which Graph hides on a read, so which options it ran with \
-                 is unverified",
+                "the export's additionalOptions read back without the values sent, such as \
+                 includeReport, which Graph hides on a read, so which options it ran with is \
+                 unverified",
             ),
             Self::OptionsMismatch => Some(
                 "the export's additionalOptions read back are not the ones the tool sent, so \
@@ -1287,7 +1287,7 @@ impl ExportEcho {
     /// out, as the hand-written fixture `operation-exportresult-succeeded.json`
     /// echoes `teamsAndYammerConversations` alone (Derived from the fixture
     /// and the Docs; neither shape checked live). With two such values sent
-    /// (`includeReport` and `advancedIndexing`), either shape cannot show
+    /// (`includeReport` and `advancedIndexing`, say), either shape cannot show
     /// whether both were applied: `Unverified`. Anything else is
     /// `OptionsMismatch`.
     pub fn check(&self, raw: &Value) -> Echo {
@@ -1344,8 +1344,8 @@ impl ExportEcho {
         }
         let _ = writeln!(
             session.env.stderr,
-            "Sent: exportCriteria {}, exportLocation {}, additionalOptions {}; the operation's \
-             own values are not yet checked against them",
+            "Sent: exportCriteria {}, exportLocation {}, additionalOptions {}; compare the \
+             operation's own values with them",
             self.criteria, self.location, self.additional
         );
         produced
@@ -1365,7 +1365,7 @@ pub struct ItemsGate {
     pub source: String,
     /// `--max-size`.
     pub max_size: Option<u64>,
-    /// Set only by `report_only`: no part beyond the report is downloaded,
+    /// Set only by `report_only_because`: no part beyond the report is downloaded,
     /// whatever the limits say.
     pub report_only: bool,
 }
@@ -1377,21 +1377,16 @@ impl ItemsGate {
     /// any limit is looked at, so that neither the latest estimate nor the
     /// `volume` settings can open the second fetch.
     pub fn report_only() -> Self {
-        Self {
-            max_items: None,
-            source: "--format pst downloads the report part only, until a PST export made by \
-                     this tool has been observed to list one report row per exported item"
-                .to_owned(),
-            max_size: None,
-            report_only: true,
-        }
+        Self::report_only_because(
+            "--format pst downloads the report part only, until a PST export made by this tool \
+             has been observed to list one report row per exported item",
+        )
     }
 
-    /// The gate of an export of partially indexed items whose
-    /// `additionalOptions` could not be verified (`Echo::Unverified` or
-    /// `Echo::OptionsMismatch`): the report part alone is downloaded, as
-    /// under `report_only`, for the reason given.
-    pub fn options_unconfirmed(why: &str) -> Self {
+    /// `report_only`'s gate for another reason: an export with one of
+    /// `ExportExtras`, or one whose `additionalOptions` could not be verified
+    /// (`Echo::Unverified` or `Echo::OptionsMismatch`).
+    pub fn report_only_because(why: &str) -> Self {
         Self {
             max_items: None,
             source: why.to_owned(),
@@ -1405,7 +1400,7 @@ impl ItemsGate {
         if self.report_only {
             return format!(
                 "items download: none; the report part alone is downloaded and counted, because \
-                 {}. The PSTs.* and Items.* parts are not downloaded: once the export has \
+                 {}. The parts beyond the report are not downloaded: once the export has \
                  finished, 'purview download <case> <op>' fetches them",
                 self.source
             );
@@ -2035,7 +2030,7 @@ impl ActionRun {
                 self.noun
             )));
         }
-        // An export of partially indexed items must echo the options sent:
+        // An export with an ExportEcho must echo the options sent:
         // otherwise its report may not hold what the plan asked for. An
         // echo that hides values behind unknownFutureValue cannot show them,
         // so only the report part is downloaded.
@@ -2055,12 +2050,11 @@ impl ActionRun {
             return Err(PurviewError::UnexpectedLocation(format!(
                 "operation {operation} of case {case}, which the {label}'s Location header \
                  named, does not echo the exportCriteria ({}) and exportLocation ({}) sent, \
-                 so it may not include the partially indexed items asked for; nothing was \
-                 downloaded. {hint}",
+                 so it may not be the export asked for; nothing was downloaded. {hint}",
                 echo.criteria, echo.location
             )));
         }
-        // For an export of partially indexed items, only a verified echo
+        // For such an export, only a verified echo
         // lets the ordinary gate decide: one not checked, because the export
         // did not succeed, or not verified downloads the report part only.
         let unconfirmed = match (&self.export_echo, options_echo) {
@@ -2069,7 +2063,7 @@ impl ActionRun {
             (Some(_), None) => Some(OPTIONS_NOT_CHECKED),
         };
         let gate = match unconfirmed {
-            Some(why) => Some(ItemsGate::options_unconfirmed(why)),
+            Some(why) => Some(ItemsGate::report_only_because(why)),
             None => self.gate.clone(),
         };
         // An add's review set and search cannot be read back (Observed, PR

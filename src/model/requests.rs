@@ -362,14 +362,54 @@ impl PartiallyIndexed {
     }
 }
 
+/// The further `additionalOptions` of an export, each asked for by a flag of
+/// `export create`; any of them may go with any other (Docs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExportExtras {
+    /// `--html-transcripts`.
+    pub html_transcripts: bool,
+    /// `--cloud-attachments`.
+    pub cloud_attachments: bool,
+    /// `--folder-paths`.
+    pub folder_paths: bool,
+    /// `--condense-paths`.
+    pub condense_paths: bool,
+    /// `--friendly-names`.
+    pub friendly_names: bool,
+    /// `--split-by-location`.
+    pub split_by_location: bool,
+}
+
+impl ExportExtras {
+    /// The values asked for, as sent.
+    pub fn values(self) -> Vec<&'static str> {
+        [
+            (self.html_transcripts, "htmlTranscripts"),
+            (self.cloud_attachments, "cloudAttachments"),
+            (self.folder_paths, "includeFolderAndPath"),
+            (self.condense_paths, "condensePaths"),
+            (self.friendly_names, "friendlyName"),
+            (self.split_by_location, "splitSource"),
+        ]
+        .into_iter()
+        .filter_map(|(asked, value)| asked.then_some(value))
+        .collect()
+    }
+
+    pub fn any(self) -> bool {
+        self != Self::default()
+    }
+}
+
 /// An export's `exportCriteria` and `additionalOptions`: the search's hits,
 /// with its partially indexed items when asked; the report always, the
 /// conversation around each Teams hit unless `--no-teams-context`, and
-/// advanced indexing when asked.
+/// advanced indexing and the further options when asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportOptions {
     pub teams_context: bool,
     pub partially_indexed: PartiallyIndexed,
+    pub extras: ExportExtras,
 }
 
 impl ExportOptions {
@@ -384,7 +424,8 @@ impl ExportOptions {
 
     /// `additionalOptions` as sent: `teamsAndYammerConversations,
     /// includeReport` (Observed) or `includeReport` (Observed, in field use
-    /// of v0.7.1), then `,advancedIndexing` under `--advanced-indexing`.
+    /// of v0.7.1), then `,advancedIndexing` under `--advanced-indexing` and
+    /// the further options asked for.
     pub fn additional(self) -> String {
         let mut options = String::from(if self.teams_context {
             "teamsAndYammerConversations,includeReport"
@@ -393,6 +434,10 @@ impl ExportOptions {
         });
         if self.partially_indexed == PartiallyIndexed::WithAdvancedIndexing {
             options.push_str(",advancedIndexing");
+        }
+        for value in self.extras.values() {
+            options.push(',');
+            options.push_str(value);
         }
         options
     }
@@ -526,6 +571,7 @@ mod tests {
             options: ExportOptions {
                 teams_context: true,
                 partially_indexed: PartiallyIndexed::Excluded,
+                extras: ExportExtras::default(),
             },
             export_location: ResponsiveLocations,
             export_format: ExportFormat::Msg,
@@ -547,6 +593,7 @@ mod tests {
             options: ExportOptions {
                 teams_context: false,
                 partially_indexed: PartiallyIndexed::Excluded,
+                extras: ExportExtras::default(),
             },
             export_location: ResponsiveLocations,
             export_format: ExportFormat::Msg,
@@ -565,6 +612,7 @@ mod tests {
                 options: ExportOptions {
                     teams_context: false,
                     partially_indexed: PartiallyIndexed::Excluded,
+                    extras: ExportExtras::default(),
                 },
                 export_location: ResponsiveLocations,
                 export_format: format,
@@ -595,6 +643,7 @@ mod tests {
                 options: ExportOptions {
                     teams_context,
                     partially_indexed,
+                    extras: ExportExtras::default(),
                 },
                 export_location: ResponsiveLocations,
                 export_format: ExportFormat::Msg,
@@ -631,6 +680,36 @@ mod tests {
             "teamsAndYammerConversations,includeReport,advancedIndexing"
         );
         assert_eq!(advanced.as_object().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn each_further_option_adds_its_own_value() {
+        let every = ExportExtras {
+            html_transcripts: true,
+            cloud_attachments: true,
+            folder_paths: true,
+            condense_paths: true,
+            friendly_names: true,
+            split_by_location: true,
+        };
+        let options = |extras| ExportOptions {
+            teams_context: false,
+            partially_indexed: PartiallyIndexed::Excluded,
+            extras,
+        };
+        assert_eq!(
+            options(every).additional(),
+            "includeReport,htmlTranscripts,cloudAttachments,includeFolderAndPath,condensePaths,\
+             friendlyName,splitSource"
+        );
+        assert!(!ExportExtras::default().any());
+        let one = ExportExtras {
+            friendly_names: true,
+            ..ExportExtras::default()
+        };
+        assert!(one.any());
+        assert_eq!(options(one).additional(), "includeReport,friendlyName");
+        assert_eq!(options(one).criteria(), "searchHits");
     }
 
     #[test]

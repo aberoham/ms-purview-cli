@@ -24,7 +24,8 @@ the binary has `purview version`, `purview auth login` (device code, or
 `--review-set-id`, `--name` and `--format msg|pst`),
 `case close`, `search create` (with `--person`, `--team`, `--with-onedrive` and
 `--site`), `search source add`, `estimate`, `report`, `export create` (with
-`--format msg|pst`, `--include-partially-indexed` and `--advanced-indexing`), `export index`, `export read`,
+`--format msg|pst`, `--include-partially-indexed`, `--advanced-indexing` and
+the six flags of `ExportExtras`, `--html-transcripts` to `--split-by-location`), `export index`, `export read`,
 `export attachment`, `export document`,
 `operation list` and
 `operation get` (with
@@ -63,12 +64,13 @@ placed and read back present in field use, while what Graph does after
 placement stays Not checked until they finish; released ahead of them by
 the maintainer's decision of 15 December 2026), PR 8.3 (`hold release`), PR 9.1 (`export create --format`, in
 report-only mode), PR 9.8 (`export create --include-partially-indexed`
-and `--advanced-indexing`, pending its live check), PR 10.1 (`review-set list` and `review-set get`,
+and `--advanced-indexing`, pending its live check), PR 9.15 (the flags of
+`ExportExtras`, pending its live check), PR 10.1 (`review-set list` and `review-set get`,
 read-only), PR 10.2 (`review-set create` and `review-set add`, with
 its live acceptance check) and PR 10.3 (`review-set export`, not yet run
 against a tenant) are
 built; the live checks PR 8.0b and 8.0c, PR 9.0 (the
-live check of a PST export made by the tool, which with PR 9.15's
+live check of a PST export made by the tool, which with that of PR 9.15
 would lift the report-only rule) and PR 10.4 are not. Reading PST exports, and
 accounting for everything an export holds (`docs/SPEC.md` sections 4.12 and
 4.13, issue #212), are being built, one pull request at a time. Until a pull request
@@ -659,12 +661,12 @@ run with `python3`.
   value Graph hides without `Prefer: include-unknown-enum-members`
   (`includeReport`) read back as `unknownFutureValue` or left out (Derived
   from the Docs and the fixture `operation-exportresult-succeeded.json`);
-  `Unverified` when that sentinel replaces, or both are left out of, two
-  such values
-  (`--advanced-indexing`, which `ADVANCED_INDEXING_WARNING` warns of); else
+  `Unverified` when that sentinel replaces, or all are left out of, two
+  or more such values (as with `--advanced-indexing`, which
+  `ADVANCED_INDEXING_WARNING` warns of, or `--friendly-names`); else
   `OptionsMismatch`. The last two, and an echo not checked because the
   export did not succeed (`OPTIONS_NOT_CHECKED`), set the gate to
-  `ItemsGate::options_unconfirmed` (report part only, other parts give
+  `ItemsGate::report_only_because` (report part only, other parts give
   `ItemsNotDownloaded`; under `--no-download`, the last two still give it
   when the export lists parts beyond the report), and the result's
   `optionsEcho` says which.
@@ -672,6 +674,12 @@ run with `python3`.
   `ActionRun::stopped_after`, the stopped documents; `operation get` adds
   `optionsEcho` (`read` or `unverified`, `action::recorded_echo`) to an
   export whose criteria include `partiallyIndexed`.
+  `model::requests::ExportExtras` holds the six options of PR 9.15, whose
+  values `ExportOptions::additional` appends. With any of them the export
+  is report-only as with `--format pst` (`Report::report_only`,
+  `EXTRAS_REPORT_ONLY`), is held to its echo, and is refused with
+  `--max-items` and `--max-size` in `cli`; the plan adds `EXTRAS_WARNING`
+  and, with `--cloud-attachments`, `CLOUD_ATTACHMENTS_WARNING`.
   `commands/parse.rs` is `parse locations|failures|coverage|
   summary|items|profile`, local (`coverage` reads several estimates of one
   query through `report::estimate::coverage`, where only a row with the status `Succeeded`, in a run whose collection

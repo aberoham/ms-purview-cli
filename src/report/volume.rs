@@ -41,10 +41,9 @@
 //!   field use: one export with Teams context on held about four times its
 //!   estimated item count (Observed, two runs: the other held about
 //!   fifty-two times), a count ratio used as a size factor. `estimate` does not
-//!   know the export settings and compares the size unscaled. The tool
-//!   never asks for cloud attachments (`additionalOptions` holds only
-//!   `teamsAndYammerConversations` and `includeReport`), so no factor for
-//!   them exists; exports with cloud attachments on came out 1.2 to 2.5
+//!   know the export settings and compares the size unscaled. No
+//!   factor exists for `export create --cloud-attachments`, and the plan
+//!   warns of that; exports with cloud attachments on came out 1.2 to 2.5
 //!   times their estimated size in field use (Observed by a user, #15).
 
 use std::collections::BTreeMap;

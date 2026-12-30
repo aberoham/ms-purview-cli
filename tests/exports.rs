@@ -2222,7 +2222,7 @@ async fn a_pst_plan_words_each_download_for_what_the_run_does() {
         assert_eq!(run.outcome.exit_code, 0, "{other} {}", run.stdout());
         let shown = warnings(&run);
         assert!(
-            shown.contains("a later 'purview download' of the PSTs.* and Items.* parts"),
+            shown.contains("a later 'purview download' of the parts beyond the report"),
             "{other} {shown}"
         );
         assert!(!shown.contains("this run downloads"), "{other} {shown}");
@@ -3049,4 +3049,153 @@ async fn operation_get_shows_the_options_echo_in_its_human_view() {
         })
         .await;
     assert!(!run.stdout().contains("Options echo"), "{}", run.stdout());
+}
+
+const EXTRAS: [(&str, &str); 6] = [
+    ("--html-transcripts", "htmlTranscripts"),
+    ("--cloud-attachments", "cloudAttachments"),
+    ("--folder-paths", "includeFolderAndPath"),
+    ("--condense-paths", "condensePaths"),
+    ("--friendly-names", "friendlyName"),
+    ("--split-by-location", "splitSource"),
+];
+
+#[tokio::test]
+async fn each_further_option_is_sent_and_downloads_the_report_part_only() {
+    let every: Vec<&str> = EXTRAS.iter().map(|(flag, _)| *flag).collect();
+    let values: Vec<&str> = EXTRAS.iter().map(|(_, value)| *value).collect();
+    let runs = EXTRAS
+        .iter()
+        .map(|(flag, value)| (vec![*flag], (*value).to_owned()))
+        .chain([(every, values.join(","))]);
+    for (flags, values) in runs {
+        let sent = format!("teamsAndYammerConversations,includeReport,{values}");
+        let setup = Setup::new().await;
+        setup
+            .ready_partial(json!("searchHits"), json!(sent.clone()))
+            .await;
+        let mut argv = vec!["--json", "--yes"];
+        argv.extend(&flags);
+        let run = setup.run(&argv).await;
+        assert_eq!(run.outcome.exit_code, 4, "{flags:?} {}", run.stdout());
+        let body = setup.post_body().await;
+        assert_eq!(body["additionalOptions"], sent, "{flags:?}");
+        assert_eq!(body["exportCriteria"], "searchHits");
+        assert_eq!(body["exportFormat"], "msg");
+        assert_eq!(setup.downloaded_keys().await, ["report"], "{flags:?}");
+        let document = run.json();
+        let reason = &document["outcome"]["reasons"][0];
+        assert_eq!(reason["code"], "ItemsNotDownloaded", "{document}");
+        let message = reason["message"].as_str().unwrap();
+        assert!(message.contains("until one made by this tool"), "{message}");
+        assert!(!message.contains("--format pst"), "{message}");
+        assert_eq!(document["results"]["result"]["optionsEcho"], "verified");
+        let plan = &document["results"]["plan"];
+        let warnings = plan["warnings"].to_string();
+        let asked = format!("asks for {}", values.replace(',', ", "));
+        assert!(warnings.contains(&asked), "{warnings}");
+        assert!(warnings.contains("Not checked"), "{warnings}");
+        assert_eq!(
+            warnings.contains("messages link to are not in the estimate"),
+            flags.contains(&"--cloud-attachments"),
+            "{warnings}"
+        );
+        assert!(
+            !warnings.contains("Mail is delivered as .pst"),
+            "{warnings}"
+        );
+        assert!(plan["effects"].to_string().contains(".msg files"));
+        assert!(!plan["preflight"].to_string().contains("format: pst"));
+    }
+}
+
+#[tokio::test]
+async fn a_further_option_must_be_echoed() {
+    let hidden = "teamsAndYammerConversations,unknownFutureValue";
+    let cases = [
+        // includeReport is hidden with it, so one value stands for both.
+        ("--friendly-names", hidden, 4, "unverified"),
+        (
+            "--friendly-names",
+            "teamsAndYammerConversations",
+            4,
+            "unverified",
+        ),
+        // cloudAttachments is not one that Graph hides.
+        ("--cloud-attachments", hidden, 4, "mismatch"),
+        (
+            "--cloud-attachments",
+            "teamsAndYammerConversations,cloudAttachments,unknownFutureValue",
+            4,
+            "verified",
+        ),
+    ];
+    for (flag, echoed, code, echo) in cases {
+        let setup = Setup::new().await;
+        setup
+            .ready_partial(json!("searchHits"), json!(echoed))
+            .await;
+        let run = setup.run(&["--json", "--yes", flag]).await;
+        assert_eq!(run.outcome.exit_code, code, "{flag} {}", run.stdout());
+        let result = &run.json()["results"]["result"];
+        assert_eq!(result["optionsEcho"], echo, "{flag} {echoed}");
+        assert_eq!(setup.downloaded_keys().await, ["report"]);
+    }
+    let setup = Setup::new().await;
+    setup
+        .ready_partial(json!("searchHits,partiallyIndexed"), json!(hidden))
+        .await;
+    let run = setup.run(&["--json", "--yes", "--folder-paths"]).await;
+    assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
+    assert_eq!(run.json()["error"]["code"], "UnexpectedLocation");
+    assert!(setup.downloads().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_further_option_takes_no_item_limit() {
+    let setup = Setup::new().await;
+    setup.ready().await;
+    for (flag, _) in EXTRAS {
+        for limit in [["--max-items", "5"], ["--max-size", "2GiB"]] {
+            let run = setup
+                .run(&["--json", "--dry-run", flag, limit[0], limit[1]])
+                .await;
+            assert_eq!(run.outcome.exit_code, 1, "{flag} {}", run.stdout());
+            let error = run.json()["error"].to_string();
+            assert!(error.contains(flag), "{error}");
+        }
+    }
+    let requests = setup.harness.graph.received_requests().await.unwrap();
+    assert!(requests.is_empty());
+    // A .msg plan names no PST part, and promises no download it will not make.
+    for others in [&[][..], &["--no-download"], &["--no-wait"]] {
+        let argv = [&["--json", "--dry-run", "--folder-paths"], others].concat();
+        let run = setup.run(&argv).await;
+        let plan = &run.json()["results"]["plan"];
+        assert!(!plan.to_string().contains("PSTs"), "{plan}");
+        assert!(
+            !plan["warnings"].to_string().contains("only the report"),
+            "{plan}"
+        );
+        assert_eq!(
+            plan.to_string()
+                .contains("Downloads the export's report part only"),
+            others.is_empty(),
+            "{plan}"
+        );
+    }
+    // With PST, both say so.
+    let run = setup
+        .run(&[
+            "--json",
+            "--dry-run",
+            "--format",
+            "pst",
+            "--html-transcripts",
+        ])
+        .await;
+    let plan = &run.json()["results"]["plan"];
+    assert_eq!(plan["body"]["exportFormat"], "pst");
+    assert!(plan["warnings"].to_string().contains("htmlTranscripts"));
+    assert!(plan["preflight"].to_string().contains("export format: pst"));
 }

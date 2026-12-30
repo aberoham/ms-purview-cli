@@ -240,6 +240,12 @@
 .Op Fl -max-size Ar SIZE
 .Op Fl -format Cm msg | pst
 .Op Fl -include-partially-indexed Op Fl -advanced-indexing
+.Op Fl -html-transcripts
+.Op Fl -cloud-attachments
+.Op Fl -folder-paths
+.Op Fl -condense-paths
+.Op Fl -friendly-names
+.Op Fl -split-by-location
 .Ar CASE Ar SEARCH
 .Nm
 .Cm export index
@@ -2456,7 +2462,8 @@ alone read back as
 .Li unknownFutureValue
 or left out;
 .Li unverified
-when that value replaces, or both are left out of,
+when that value replaces, or all are left out of, two or more values Graph
+hides, such as
 .Li includeReport
 and
 .Li advancedIndexing ;
@@ -2496,6 +2503,58 @@ Graph may not show it when the export is read back, so the items parts may not
 be downloaded automatically; the plan warns of this.
 Requires
 .Fl -include-partially-indexed .
+.It Fl -html-transcripts
+Add
+.Li htmlTranscripts
+to the
+.Li additionalOptions
+sent: Teams conversations as HTML transcripts, which
+.Cm export read
+reads.
+.Pp
+This option and the five below go together in any combination.
+What Graph makes of them has not been checked with an export made by this tool,
+so an export with any of them downloads its
+.Pa Reports-*.zip
+part only and exits 4 with
+.Li ItemsNotDownloaded
+and the
+.Cm download
+command when it lists any other part, unless
+.Fl -no-download
+or
+.Fl -no-wait
+is given.
+Each is refused with
+.Fl -max-items
+or
+.Fl -max-size .
+An operation that succeeded is checked against what was sent, as under
+.Fl -include-partially-indexed ,
+and the result has
+.Li optionsEcho .
+.It Fl -cloud-attachments
+Add
+.Li cloudAttachments :
+the files that messages link to.
+The estimate does not count them, so the size compared leaves them out.
+.It Fl -folder-paths
+Add
+.Li includeFolderAndPath :
+each item under its folder's path.
+.It Fl -condense-paths
+Add
+.Li condensePaths :
+long paths shortened.
+.It Fl -friendly-names
+Add
+.Li friendlyName :
+files named from subjects and file names.
+Such a name can hold what a sender wrote.
+.It Fl -split-by-location
+Add
+.Li splitSource :
+the export split by location.
 .El
 .It Cm export index Ar ITEMS_ZIP ...
 Local command.

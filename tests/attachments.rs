@@ -1244,7 +1244,7 @@ async fn export_attachment_refuses_an_item_whose_container_is_damaged() {
     let harness = Harness::new().await;
     let message = with_attachments(
         Message::note("Damaged").with(BODY, P::Unicode("z".repeat(20_000))),
-        vec![png()],
+        vec![png(), png()],
     );
     let (zip, out) = setup(&harness, message.clone());
     let out_text = out.to_string_lossy().into_owned();
@@ -1272,21 +1272,19 @@ async fn export_attachment_refuses_an_item_whose_container_is_damaged() {
         "Items.1.001.export.zip",
         items_zip(&[(ENTRY, bytes)]),
     );
-    // Without an index the attachments are counted first; with one the
-    // attachment is read at once.
+    // Without an index the attachments are counted first, and two of them
+    // would ask for one; with an index the attachment is read at once.
     for index in [&[][..], &["--index", "0"]] {
         let run = harness.run(&[&args[..], index].concat()).await;
         assert_eq!(run.outcome.exit_code, 1, "{}", run.stdout());
-        assert!(
-            run.stderr()
-                .contains("the item cannot be read as a .msg (cfbInvalid)"),
-            "{}",
-            run.stderr()
+        assert_eq!(
+            run.stderr().trim_end(),
+            "Error: the item cannot be read as a .msg (cfbInvalid)"
         );
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
     }
     // The same item undamaged gives its attachment.
     setup(&harness, message);
-    let run = harness.run(&args).await;
+    let run = harness.run(&[&args[..], &["--index", "0"]].concat()).await;
     assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
 }

@@ -176,3 +176,42 @@ jobs:
           uv run tests/scripts/msg-crosscheck.py "${dir}/Items.1.001.zip" "${dir}/read.jsonl" \
             --strict \
             --expect-error Exchange/Items/0000000000000000000000000000000c.msg=unsupportedClass
+
+  # docs/SPEC.md section 4.12, question 7: the same for the generated .pst
+  # files, against libpff. The script prints counts only.
+  pst-crosscheck:
+    name: Cross-check .pst reading against libpff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup installs the release named in rust-toolchain.toml.
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Generate the fixtures
+        run: cargo test --locked --test generated -- --ignored
+        env:
+          PURVIEW_FIXTURES_DIR: ${{ runner.temp }}/fixtures
+      # A debug build: this job compares what is read, not speed.
+      - run: cargo build --locked
+      - name: Read the items with export read
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/fixtures"
+          target/debug/purview export read "${dir}/PSTs.001.zip" --headers >"${dir}/pst.jsonl"
+      - name: Compare with libpff
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/fixtures"
+          uv run tests/scripts/pst-crosscheck.py "${dir}/PSTs.001.zip" "${dir}/pst.jsonl" --strict

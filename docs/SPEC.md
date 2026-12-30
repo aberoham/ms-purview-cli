@@ -3477,7 +3477,8 @@ contrib/
   install.sh, resign.sh   from entra, identifier com.aberoham.purview
 tests/
   scripts/msg-crosscheck.py  development only: uv script with extract-msg pinned (phase 5)
-  generated.rs   ignored: writes the fixtures of msg-crosscheck and the release smoke test
+  scripts/pst-crosscheck.py  development only: uv script with libpff-python pinned (phase 9)
+  generated.rs   ignored: writes the fixtures of both cross-checks and the release smoke test
   suite.rs       the integration tests' one program: lists the files below and the rest
   cli.rs         assert_cmd: offline process contracts only
   flows.rs       in-process flows through cli::execute_with against wiremock origins
@@ -5167,19 +5168,22 @@ differences:
   Its 1.2.0 cannot read embedded-message attachments or messages without a sub-node tree
   (above), and `Store::root_hierarchy_table` can deadlock, so the comparison covers the
   other cases only and starts from the IPM subtree's entry id. Embedded messages and
-  messages with neither recipients nor attachments are checked against libpff or
-  `readpst` in PR 9.7.
+  messages with neither recipients nor attachments are checked against libpff (PR 9.7).
   A writer crate such as `outlook-pst-rw` or `pstsmith` is not needed: a writer from the
   same lineage as the checking reader would share its reading of the specification.
-- **Development-only cross-check against libpff or `readpst`**, as `msg-crosscheck.py`
-  does with `extract-msg`: a script, `tests/scripts/pst-crosscheck.py` (or a shell script
-  around `pffexport` or `readpst` if libpff's Python binding does not install under `uv`;
-  Assumption), reads a PST with the C tool and compares it with `export read`'s JSON
-  Lines. It prints counts only, never a value. CI runs it on generated PSTs with the C
-  tool from the runner's package manager (Assumption: available on the Linux runner); a
-  maintainer runs it by hand on a private export and publishes only ratios or orders of
-  magnitude. Neither tool
-  ships, so their licences do not reach the binary.
+- **Development-only cross-check against libpff**, as `msg-crosscheck.py` does with
+  `extract-msg`: `tests/scripts/pst-crosscheck.py` reads each `.pst` of a part with libpff's
+  Python binding, pinned under `uv`, and compares it with `export read`'s JSON Lines: the
+  items each lists, and each item's folder, class, Internet message ID, subject, from and
+  sender, recipients in order, times, headers, attachments (name, size but for a message, whether a message) and body
+  words. The binding does not open an attached message, but gives the block of its
+  properties, which must hold the class, subject and ID our reader gives; a message attached
+  to that one is checked by `pstgen` only. A body from RTF is counted apart. It prints counts
+  only, never a value. CI runs it with `--strict` on the generated PSTs, one of each
+  encoding, whose RTF is stored uncompressed (`src/msg/rtf.rs` covers the
+  compressed form); a maintainer runs it by hand on a private export and publishes only ratios or
+  orders of magnitude. On two real exports the readers agreed on every field of every item
+  (Observed). It does not ship, so its licence does not reach the binary.
 
 **`export attachment` on a PST.** The same rules as section 4.11, with `--entry` naming
 the `.pst` and `--item` the item; `--item` is required for a `.pst` and refused for a
@@ -7308,6 +7312,8 @@ runs are never cancelled.
   the generated fixtures, so that a pull request finds what a tagged release would. The
   release build uses `lto = "thin"` and 16 codegen units, except on a release tag, which
   uses the release profile as shipped.
+- **`pst-crosscheck`** (from PR 9.7): as `msg-crosscheck`, on the generated `.pst` files with
+  `tests/scripts/pst-crosscheck.py --strict` (section 4.12, question 7).
 - **`msg-crosscheck`** (from PR 5.3): Ubuntu, `astral-sh/setup-uv` pinned by SHA and `uv`
   by version; generates the items zip (`cargo test --test generated -- --ignored`), runs
   a debug build's `purview export read` on it, which must exit 4, and runs
@@ -8110,7 +8116,7 @@ section 4.13 take the place of any line below that differs.
   overwritten; `export read`'s stderr advice gives the PST form with `--item`; the
   `PstPart` message test.
 
-**PR 9.7: CI cross-check.**
+**PR 9.7: CI cross-check (built).**
 - Scope: `tests/scripts/pst-crosscheck.py` (development only), a CI job that runs it on
   generated PSTs, and the release smoke test reading a generated PST export.
 

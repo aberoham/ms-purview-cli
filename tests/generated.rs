@@ -1,8 +1,10 @@
 //! Writes the generated fixtures under `$PURVIEW_FIXTURES_DIR`: an export
 //! (`Items.1.001.zip`, `msggen` items covering the body and address cases
 //! of `docs/SPEC.md` section 8.7, and its report zip, one row per item) and
-//! an estimate zip. The `msg-crosscheck` CI job reads the items zip; the
-//! release smoke test runs the `parse` and `export` commands on all three.
+//! an estimate zip, and a PST export (`PSTs.001.zip`, `pstgen` files, and its
+//! report zip). The `msg-crosscheck` and `pst-crosscheck` CI jobs read the
+//! items zips; the release smoke test runs the `parse` and `export` commands
+//! on all of them.
 //! Ignored by default; both run it with `--ignored`. Every value is
 //! synthetic.
 
@@ -10,10 +12,16 @@ mod support;
 
 use std::path::PathBuf;
 
-use support::msggen::{items_zip, recipient, uncompressed_rtf, Message, Value as P};
+use support::msggen::{
+    attachment, embedded_message, items_zip, recipient, uncompressed_rtf, Message, Value as P,
+};
+use support::pstgen::{Crypt, Folder, Pst};
 
 /// The items part, under the name the report's `Target path` gives it.
 const PART: &str = "Items.1.001.zip";
+
+/// The items part of the PST export.
+const PST_PART: &str = "PSTs.001.zip";
 
 const REPORT_HEADER: &str = "Internet message ID,Immutable ID,Item class,Date,Sender,\
                              Subject/Title,Conversation name,Conversation type,\
@@ -162,6 +170,125 @@ fn report_row(n: usize, stem: &str, class: &str) -> String {
     )
 }
 
+/// The folders of one `.pst` file: between them, its messages have each
+/// form of body and of attachment, and a message with nothing below it.
+fn mailbox(photo: usize) -> Vec<Folder> {
+    let id = |message: Message, name: &str| {
+        message.with(0x1035, P::Unicode(format!("<{name}@contoso.example>")))
+    };
+    let text =
+        |subject: &str, body: &str| Message::note(subject).with(BODY, P::Unicode(body.to_owned()));
+    let mut people = Message::note("Orders API cut-over")
+        .with(
+            HTML,
+            P::Binary(b"<p>Moving <b>orders-api</b> caf\xe9 on Monday.</p>".to_vec()),
+        )
+        .with(CODEPAGE, P::Long(1252))
+        .with(HEADERS, P::Unicode("X-Test: one\r\n".into()));
+    let kim = recipient("Kim Example", "kim@fabrikam.example", 2);
+    let lee = recipient("Lee Example", "lee@contoso.example", 3);
+    // The order within a kind is the table's.
+    let robin = recipient("Robin Example", "robin@contoso.example", 2);
+    let dana = recipient("Dana Example", "dana@contoso.example", 1);
+    people.recipients.extend([kim, lee, robin, dana]);
+    let people = people
+        .with(0x0C1A, P::Unicode("Dana Example".into()))
+        .with(0x5D01, P::Unicode("dana@contoso.example".into()));
+    let cyrillic = Message::note("Cyrillic")
+        .with(HTML, P::Binary(b"<p>\xcf\xf0\xe8\xe2\xe5\xf2</p>".to_vec()))
+        .with(CODEPAGE, P::Long(1251));
+    let mut files = text("Три файла", "Приложения");
+    files.attachments = vec![
+        attachment("orders.csv", b"id,total\r\n1,2\r\n"),
+        attachment("photo.jpg", &vec![0xA5; photo]),
+        attachment("empty.txt", b""),
+    ];
+    let mut inner = id(text("Quote", "The quote."), "inner");
+    inner.attachments.push(attachment("quote.txt", b"ten"));
+    let mut middle = id(text("Fwd: Quote", "See attached."), "middle");
+    middle
+        .embedded
+        .push((embedded_message("Quote"), inner.clone()));
+    let mut outer = text("Fwd: Fwd: Quote", "Both attached.");
+    outer.attachments.push(attachment("note.txt", b"note"));
+    outer
+        .embedded
+        .push((embedded_message("Fwd: Quote"), middle));
+    outer.embedded.push((embedded_message("Quote"), inner));
+    let mut alone = text("", "No subject and nobody.");
+    alone.recipients.clear();
+    let rich = b"{\\rtf1\\ansi\\ansicpg1252 Rich caf\\'e9 text}";
+    let rich = Message::note("Rich").with(RTF, P::Binary(uncompressed_rtf(rich)));
+    // Past what a heap holds in one item, and past one block.
+    let long = text("Long", &"A long line of words. ".repeat(3_000));
+    let many = (1..=400).map(|n| id(text(&format!("Status {n}"), "Fine."), &format!("s{n}")));
+    let mut inbox = Folder::new("Inbox")
+        .message(id(people, "people"))
+        .message(id(files, "files"))
+        .message(id(outer, "outer"))
+        .message(id(cyrillic, "cyrillic"))
+        .folder(Folder::new("Projects").folder(Folder::new("Été").message(id(rich, "rich"))));
+    inbox.messages.push(id(alone, "alone"));
+    let mut status = Folder::new("Status");
+    status.messages.extend(many);
+    vec![
+        inbox,
+        status,
+        Folder::new("Sent Items").message(id(long, "long")),
+    ]
+}
+
+/// The PST export's part, a file of each encoding, and its report.
+fn pst_export() -> (Vec<u8>, Vec<u8>) {
+    let kinds = [Crypt::Permute, Crypt::Cyclic, Crypt::None];
+    // Not `alex.001.pst`: the public-data lint reads that as a domain.
+    let names: Vec<String> = (1..=kinds.len())
+        .map(|n| ["Exchange/alex.00", &n.to_string(), ".pst"].concat())
+        .collect();
+    let folders = mailbox(100_000);
+    let files: Vec<(&str, Vec<u8>)> = names
+        .iter()
+        .zip(kinds)
+        .map(|(name, kind)| {
+            // In one file, enough for a data tree of two levels of blocks.
+            let large = mailbox(9_000_000);
+            let folders = match kind {
+                Crypt::None => &large,
+                _ => &folders,
+            };
+            (name.as_str(), Pst::new(folders).crypt(kind).build())
+        })
+        .collect();
+    fn rows(folder: &Folder, path: &str, out: &mut String) {
+        let path = format!("{path}\\{}", folder.name);
+        for (n, message) in folder.messages.iter().enumerate() {
+            let text = |id: u16| match message.props.0.iter().find(|(have, _)| *have == id) {
+                Some((_, P::Unicode(text))) => text.clone(),
+                _ => String::new(),
+            };
+            out.push_str(&format!(
+                "{},IMM{n},IPM.Note,2026-01-05 09:00:00Z,\
+                 \"Alex Example <alex@contoso.example>\",{},,Mail,1,Exchange,False,\
+                 00000000-0000-4000-8000-000000000001,{path}\\{n},Successful\r\n",
+                text(0x1035),
+                text(0x0037),
+            ));
+        }
+        for held in &folder.folders {
+            rows(held, &path, out);
+        }
+    }
+    let mut csv = format!("\u{feff}{REPORT_HEADER}\r\n");
+    for name in &names {
+        let path = format!("{PST_PART}\\{}", name.replace('/', "\\"));
+        for folder in &folders {
+            rows(folder, &path, &mut csv);
+        }
+    }
+    let report = items_zip(&[("Items_0_2026-01-05.csv", csv.into_bytes())]);
+    (items_zip(&files), report)
+}
+
 /// An estimate zip with a succeeded and a failed location.
 fn estimate_zip() -> Vec<u8> {
     let files = [
@@ -220,4 +347,7 @@ fn write_the_generated_fixtures() {
     let report = items_zip(&[("Items_0_2026-01-05.csv", rows.into_bytes())]);
     std::fs::write(dir.join("Reports-generated-export.zip"), report).unwrap();
     std::fs::write(dir.join("estimate.zip"), estimate_zip()).unwrap();
+    let (part, report) = pst_export();
+    std::fs::write(dir.join(PST_PART), part).unwrap();
+    std::fs::write(dir.join("Reports-generated-pst-export.zip"), report).unwrap();
 }

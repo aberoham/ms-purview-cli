@@ -33,6 +33,7 @@ Also run every check that applies to what you changed:
 - **Public-data lint:** `cargo test --test fixture_lint` (always required, including documentation-only changes).
 - **Manual page:** `cargo test --test man_page` and `mandoc -T lint docs/purview.1` (required for any change to commands, flags or [docs/purview.1](docs/purview.1)).
 - **`.msg` cross-check:** when changing `src/msg/` or `export read`, run `uv run tests/scripts/msg-crosscheck.py` on generated fixtures (`PURVIEW_FIXTURES_DIR=<dir> cargo test --test generated -- --ignored`, then `purview export read`, using the flags in `.github/workflows/ci.yml`), or on an export the user may read with `--include-copilot`.
+- **`.pst` cross-check:** when changing `src/pst/`, do the same with `uv run tests/scripts/pst-crosscheck.py`, which compares with libpff and needs records read with `--headers`.
 - **Other areas:** for workflows, shell scripts, `contrib/create-purview-app.sh` or the macOS signing helper, run the checks listed under "Verification" in [AGENTS.md](AGENTS.md).
 - **Diff check:** run `git diff --check` and inspect the full diff to confirm no credentials, tenant identifiers or real data were added.
 

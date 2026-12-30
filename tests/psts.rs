@@ -492,6 +492,8 @@ fn a_table_whose_rows_and_index_disagree_is_not_read_as_whole() {
         // A row the index leaves out, and an indexed row that is not there.
         (vec![folder, 0x9002], vec![folder]),
         (vec![], vec![folder]),
+        // Nothing at all, though the file holds the folder.
+        (vec![], vec![]),
         (vec![folder], vec![folder, 0x9002]),
         // A row under another id.
         (vec![0x9002], vec![folder]),
@@ -499,10 +501,12 @@ fn a_table_whose_rows_and_index_disagree_is_not_read_as_whole() {
         let mut file = good.clone();
         file.replace_table(children, &rows, &indexed);
         let listing = list(&file).1;
-        // The item is still found, with no folder.
+        // The item is still found, with no folder. The folder that no other
+        // led to counts, and so does its parent when its table is damaged.
+        let unread = 1 + usize::from(rows != indexed);
         assert_eq!(
             (listing.items.len(), listing.folders_unread),
-            (1, 1),
+            (1, unread),
             "{rows:X?} {indexed:X?}"
         );
         assert_eq!(listing.items[0].folder, None);
@@ -552,6 +556,39 @@ fn a_file_that_lists_two_messages_under_one_id_is_refused() {
     file.node_mut(ids[1]).nid = ids[0];
     let mut pst = open(file.build()).unwrap();
     assert!(matches!(pst.list(), Err(PstError::Unreadable(_))));
+}
+
+#[test]
+fn a_sub_node_tree_that_names_nothing_is_refused() {
+    let (mut file, nid) = one(note("One"));
+    let sub = file.node_mut(nid).sub;
+    file.block_mut(sub)[2..4].copy_from_slice(&[0, 0]);
+    unreadable(read(&mut list(&file).0, nid));
+}
+
+#[test]
+fn a_file_that_gives_two_places_for_one_block_is_refused() {
+    let mut file = one(note("One")).0;
+    let copy = file.blocks[0].clone();
+    file.blocks.push(copy);
+    let mut pst = open(file.build()).unwrap();
+    assert!(matches!(pst.list(), Err(PstError::Unreadable(_))));
+}
+
+#[test]
+fn hidden_items_are_counted_whether_or_not_the_file_holds_them() {
+    let mut file = one(note("One")).0;
+    let folder = file.nodes.iter().map(|node| node.nid);
+    let folder = folder.filter(|nid| nid & 0x1F == 2).max().unwrap();
+    let mut table = *file.node_mut((folder & !0x1F) | 0x0E);
+    table.nid = (folder & !0x1F) | 0x0F;
+    file.nodes.push(table);
+    file.replace_table(table.nid, &[0x8008, 0x8028], &[0x8008, 0x8028]);
+    let mut held = *file.node_mut(0x122);
+    held.nid = 0x8008;
+    file.nodes.push(held);
+    let listing = list(&file).1;
+    assert_eq!((listing.hidden, listing.folders_unread), (2, 0));
 }
 
 #[test]

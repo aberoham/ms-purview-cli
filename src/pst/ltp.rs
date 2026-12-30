@@ -164,7 +164,7 @@ impl Heap {
                 return Err(malformed);
             }
             if level == 0 {
-                if records.len() / size >= MAX_RECORDS {
+                if (records.len() + item.len()) / size > MAX_RECORDS {
                     return Err(PstError::TooLarge);
                 }
                 records.extend_from_slice(&item);
@@ -484,10 +484,13 @@ impl Table {
         let (count, each) = (order.len(), BLOCK_DATA / row_size);
         let whole = match &rows {
             Rows::None => true,
-            Rows::Heap(bytes) => bytes.len() == count * row_size,
+            Rows::Heap(bytes) => Some(bytes.len()) == count.checked_mul(row_size),
             Rows::Tree(tree) => {
                 let full = tree.blocks.len().saturating_sub(1);
-                let last = tree.blocks.last().map_or(Ok(0), |last| ndb.size(*last))?;
+                let last = tree
+                    .blocks
+                    .last()
+                    .map_or(Ok(0), |last| ndb.size(*last, budget))?;
                 full * each + last / row_size == count
             }
         };

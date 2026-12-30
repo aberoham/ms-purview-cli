@@ -54,6 +54,7 @@ const ATTACHMENT: u32 = 0x05;
 const HIDDEN_MESSAGE: u32 = 0x08;
 const HIERARCHY_TABLE: u32 = 0x0D;
 const CONTENTS_TABLE: u32 = 0x0E;
+const ASSOCIATED_TABLE: u32 = 0x0F;
 const ATTACHMENT_TABLE: u32 = 0x11;
 const RECIPIENT_TABLE: u32 = 0x12;
 /// The root folder.
@@ -166,6 +167,7 @@ impl<R: Read + Seek> Pst<R> {
         let mut listing = Listing::default();
         let mut classes: HashSet<Arc<str>> = HashSet::new();
         let mut listed = HashSet::new();
+        let mut associated: HashSet<u32> = HashSet::new();
         let mut seen = HashSet::from([ROOT_FOLDER]);
         let mut left: Vec<(u32, Option<Arc<str>>, usize)> = vec![(ROOT_FOLDER, None, 0)];
         while let Some((nid, parent, depth)) = left.pop() {
@@ -178,8 +180,15 @@ impl<R: Read + Seek> Pst<R> {
                 }
             };
             let mut whole = true;
-            match self.contents(nid, &path, &mut classes, &mut listed, budget) {
+            let room = MAX_ITEMS - listing.items.len();
+            match self.contents(nid, &path, room, &mut classes, &mut listed, budget) {
                 Ok(items) => listing.items.extend(items),
+                Err(PstError::Io(error)) => return Err(PstError::Io(error)),
+                Err(PstError::TooLarge) => return Err(PstError::TooLarge),
+                Err(_) => whole = false,
+            }
+            match self.associated(nid, budget) {
+                Ok(ids) => associated.extend(ids),
                 Err(PstError::Io(error)) => return Err(PstError::Io(error)),
                 Err(_) => whole = false,
             }
@@ -206,13 +215,11 @@ impl<R: Read + Seek> Pst<R> {
                 Err(_) => whole = false,
             }
             listing.folders_unread += usize::from(!whole);
-            if listing.items.len() > MAX_ITEMS {
-                return Err(PstError::TooLarge);
-            }
         }
-        // Every message in the file, in id order, that no folder gave.
+        // Every message in the file, in id order, that no folder gave, and
+        // every folder that no folder led to.
         let mut loose = Vec::new();
-        let hidden = &mut listing.hidden;
+        let (hidden, unread) = (&mut listing.hidden, &mut listing.folders_unread);
         let mut nodes = 0_usize;
         self.ndb.every_node(|nid| match kind(nid) {
             MESSAGE if !listed.contains(&nid) => {
@@ -221,9 +228,15 @@ impl<R: Read + Seek> Pst<R> {
                     loose.push(nid);
                 }
             }
-            HIDDEN_MESSAGE => *hidden += 1,
+            HIDDEN_MESSAGE => {
+                associated.remove(&nid);
+                *hidden += 1;
+            }
+            FOLDER if !seen.contains(&nid) => *unread += 1,
             _ => {}
         })?;
+        // Those a folder lists and the file does not hold.
+        *hidden += associated.len();
         if listing.items.len() + nodes > MAX_ITEMS {
             return Err(PstError::TooLarge);
         }
@@ -274,11 +287,24 @@ impl<R: Read + Seek> Pst<R> {
         Table::open(&mut self.ndb, node, budget)?.checked_ids(&mut self.ndb, budget)
     }
 
-    /// The items the folder's table lists, all of them or none.
+    /// The hidden items the folder's other table lists, such as its rules and
+    /// views; none when it has no such table.
+    fn associated(&mut self, nid: u32, budget: &mut Budget) -> Result<Vec<u32>, PstError> {
+        match self.ndb.node(sibling(nid, ASSOCIATED_TABLE))? {
+            Some(node) => {
+                Table::open(&mut self.ndb, node, budget)?.checked_ids(&mut self.ndb, budget)
+            }
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The items the folder's table lists, all of them or none; more than
+    /// `room` are `TooLarge`.
     fn contents(
         &mut self,
         nid: u32,
         path: &Arc<str>,
+        room: usize,
         classes: &mut HashSet<Arc<str>>,
         listed: &mut HashSet<u32>,
         budget: &mut Budget,
@@ -286,7 +312,7 @@ impl<R: Read + Seek> Pst<R> {
         let node = self.node(sibling(nid, CONTENTS_TABLE))?;
         let mut table = Table::open(&mut self.ndb, node, budget)?;
         let ids = table.ids().to_vec();
-        if ids.len() > MAX_ITEMS {
+        if ids.len() > room {
             return Err(PstError::TooLarge);
         }
         let mut items = Vec::with_capacity(ids.len());

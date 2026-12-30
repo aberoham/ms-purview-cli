@@ -284,15 +284,32 @@ impl<R: Read + Seek> Ndb<R> {
         }))
     }
 
-    /// Calls `each` with the id of every node of the file, in order. The ids
-    /// must rise from first to last, so no node is listed twice, and a page
-    /// met twice ends the walk at once.
+    /// Calls `each` with the id of every node of the file, in order, once
+    /// both indexes are known to give each node and each block once.
     pub fn every_node(&mut self, mut each: impl FnMut(u32)) -> Result<(), PstError> {
+        self.every_key(self.blocks, BLOCK_TREE, |_| {})?;
+        // A node's key is its id, in 8 bytes.
+        self.every_key(self.nodes, NODE_TREE, |key| each(key as u32))
+    }
+
+    /// Calls `each` with every key of the tree from `root`, in order. The
+    /// keys must rise from first to last, so none is there twice, and a page
+    /// met twice ends the walk at once.
+    fn every_key(
+        &mut self,
+        root: Bref,
+        kind: u8,
+        mut each: impl FnMut(u64),
+    ) -> Result<(), PstError> {
+        let (leaf, mask) = match kind {
+            BLOCK_TREE => (24, !1),
+            _ => (32, u64::from(u32::MAX)),
+        };
         let mut last = None;
-        let mut left = vec![(self.nodes, None)];
+        let mut left = vec![(root, None)];
         while let Some((from, parent)) = left.pop() {
-            let page = self.page(from, NODE_TREE)?;
-            let (level, count, size) = Self::entries(&page, parent, 32)?;
+            let page = self.page(from, kind)?;
+            let (level, count, size) = Self::entries(&page, parent, leaf)?;
             if count == 0 && parent.is_some() {
                 return Err(PstError::Unreadable("an index page is empty"));
             }
@@ -307,19 +324,20 @@ impl<R: Read + Seek> Ndb<R> {
                 continue;
             }
             for at in (0..count).map(|index| index * size) {
-                let nid = u32_at(&page, at).unwrap_or_default();
-                if last.is_some_and(|last| nid <= last) {
-                    return Err(PstError::Unreadable("the index of nodes is out of order"));
+                let key = u64_at(&page, at).unwrap_or_default() & mask;
+                if last.is_some_and(|last| key <= last) {
+                    return Err(PstError::Unreadable("an index is out of order"));
                 }
-                last = Some(nid);
-                each(nid);
+                last = Some(key);
+                each(key);
             }
         }
         Ok(())
     }
 
     /// Where block `bid` is and its size, from the file's index.
-    fn place(&mut self, bid: u64) -> Result<(u64, usize), PstError> {
+    fn place(&mut self, bid: u64, budget: &mut Budget) -> Result<(u64, usize), PstError> {
+        budget.charge(LOOKUP)?;
         let entry = self
             .find::<24>(self.blocks, BLOCK_TREE, plain(bid))?
             .ok_or(PstError::Unreadable("a block is not in the file's index"))?;
@@ -339,20 +357,20 @@ impl<R: Read + Seek> Ndb<R> {
     }
 
     /// The size of block `bid`, without reading it.
-    pub fn size(&mut self, bid: u64) -> Result<usize, PstError> {
-        Ok(self.place(bid)?.1)
+    pub fn size(&mut self, bid: u64, budget: &mut Budget) -> Result<usize, PstError> {
+        Ok(self.place(bid, budget)?.1)
     }
 
-    /// The bytes of block `bid`, checked and decoded. A small block is charged
-    /// as `LOOKUP`, for finding it.
+    /// The bytes of block `bid`, checked and decoded, charged the same from
+    /// the cache.
     pub fn block(&mut self, bid: u64, budget: &mut Budget) -> Result<Arc<[u8]>, PstError> {
         let bid = plain(bid);
         if let Some(data) = self.data.get(&bid) {
-            budget.charge(LOOKUP.max(data.len() as u64))?;
+            budget.charge(LOOKUP + data.len() as u64)?;
             return Ok(data.clone());
         }
-        let (at, size) = self.place(bid)?;
-        budget.charge(LOOKUP.max(size as u64))?;
+        let (at, size) = self.place(bid, budget)?;
+        budget.charge(size as u64)?;
         let whole = (size + TRAILER).next_multiple_of(64);
         let mut bytes = self.read(at, whole)?;
         let trailer = whole - TRAILER;
@@ -380,7 +398,9 @@ impl<R: Read + Seek> Ndb<R> {
     /// apart from offset 8.
     fn tree_block(block: &[u8], kind: u8, level: u8, size: usize) -> Result<usize, PstError> {
         let count = usize::from(u16_at(block, 2).unwrap_or_default());
-        if block.first() != Some(&kind)
+        // A tree that names nothing would hide what it should name.
+        if count == 0
+            || block.first() != Some(&kind)
             || block.get(1) != Some(&level)
             || block.len() < 8 + count * size
         {
@@ -398,10 +418,9 @@ impl<R: Read + Seek> Ndb<R> {
             return Ok(DataTree::default());
         }
         if !is_internal(bid) {
-            budget.charge(LOOKUP)?;
             return Ok(DataTree {
                 blocks: vec![bid],
-                total: self.place(bid)?.1 as u64,
+                total: self.size(bid, budget)? as u64,
             });
         }
         let root = self.block(bid, budget)?;
@@ -433,9 +452,8 @@ impl<R: Read + Seek> Ndb<R> {
             return Err(PstError::Unreadable("a block tree uses a block twice"));
         }
         let mut sum = 0;
-        budget.charge(LOOKUP * blocks.len() as u64)?;
         for block in &blocks {
-            sum += self.place(*block)?.1 as u64;
+            sum += self.size(*block, budget)? as u64;
         }
         if sum != total {
             return Err(PstError::Unreadable("a block tree declares the wrong size"));
@@ -443,15 +461,12 @@ impl<R: Read + Seek> Ndb<R> {
         Ok(DataTree { blocks, total })
     }
 
-    /// The whole of the data of `bid`, in one piece. Its declared size is
-    /// charged before it is allocated.
+    /// The whole of the data of `bid`, in one piece.
     pub fn whole(&mut self, bid: u64, budget: &mut Budget) -> Result<Vec<u8>, PstError> {
         let tree = self.tree(bid, budget)?;
-        budget.charge(tree.total)?;
-        let mut whole = Vec::with_capacity(tree.total as usize);
+        let mut whole = Vec::new();
         for block in &tree.blocks {
-            let mut one = Budget::new(BLOCK_DATA as u64);
-            whole.extend_from_slice(&self.block(*block, &mut one)?);
+            whole.extend_from_slice(&self.block(*block, budget)?);
             if whole.len() as u64 > tree.total {
                 break;
             }

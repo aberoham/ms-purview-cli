@@ -286,3 +286,33 @@ async fn marks_are_compared_and_reports_must_differ() {
         .await;
     assert_eq!(run.outcome.exit_code, 1);
 }
+
+/// Should an item be read differently the second time, whether or not it has
+/// copies, nothing that rests on the first is written after it.
+#[tokio::test]
+async fn a_second_pass_that_differs_stops_the_run() {
+    let harness = Harness::new().await;
+    let folder = Folder::new("Inbox")
+        .message(note("m1", "The order", b"one"))
+        .message(note("m2", "Alone", b"one"))
+        .message(note("m1", "The order", b"one"));
+    let part = write(
+        &harness,
+        "PSTs.1.001.export_2026_07_01_0900Z.zip",
+        items_zip(&[("Exchange/alex.pst", Pst::new(&[folder]).build())]),
+    );
+    for item in 0..3 {
+        // The first pass runs no hook.
+        let hook: ms_purview_cli::export::read::ItemHook = std::sync::Arc::new(move |index| {
+            assert_ne!(index, item, "a synthetic failure");
+        });
+        let run = harness
+            .run_with(&["export", "read", &part, "--dedup"], |env, _| {
+                env.export_read_probe.reading_pst = Some(hook.clone());
+            })
+            .await;
+        assert_eq!(run.outcome.exit_code, 1, "{item}");
+        assert!(run.stderr().contains("same way twice"), "{}", run.stderr());
+        assert_eq!(lines(&run).len(), item);
+    }
+}

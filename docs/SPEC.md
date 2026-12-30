@@ -5404,9 +5404,9 @@ A message is not compared when a property of it is an error in place of a value 
 
 Each message written has `heldIn`: itself first, and for each copy its `part`, `entry`, `item`, `folder` and
 `locationId`, the last `null` when its row does not settle it. `heldIn` is `null` without
-the flag, and in the record of a transcript message, a document or a row not exported. The run reads the items twice, as `--thread-dedup` does: the first pass keeps one SHA-256
-per item, and the places of the copies of items that repeat. Should the second pass not read
-a copy or its kept message as the first did, the run stops with exit 1. `--json`'s limit of
+the flag, and in the record of a transcript message, a document, an entry not understood or a row not exported. The run reads the items twice, as `--thread-dedup` does: the first pass keeps one SHA-256
+per item, and the places of the copies of items that repeat. Should the second pass not meet
+the same items, each with an error or none as before, the run stops with exit 1. `--json`'s limit of
 10,000 counts the records written, so a run can pass it with `--dedup` that would not without. `--dedup` and `--thread-dedup`
 exclude each other. The summary counts the copies left out and the messages that could not
 be compared. Reading attachments' content costs time, so only `--dedup` does it.

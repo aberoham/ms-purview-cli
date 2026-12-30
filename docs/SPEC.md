@@ -2096,10 +2096,11 @@ the text for matching; the rest was settled in review:
   `subject:` value outside `NOT`. Each is refused before any zip is opened.
 - Under `--body none` and `--body html` the text body is read for matching in the same
   parse, as `--body text` would give it, and thrown away; the record is the same as
-  without matching apart from the fields that matching sets, unless a body's stream
-  cannot be read in full. Then the item is `unchecked` with the error `cfbInvalid`, or
-  `pstItemUnreadable` for a `.pst` item. An item with no text, or with text that cannot be
-  decoded, is `unchecked` too; under `--body none` its `error` stays `null`.
+  without matching apart from the fields that matching sets, unless the plain-text or
+  HTML stream of a `.msg` cannot be read in full. Then the item is `unchecked` with the
+  error `cfbInvalid`; a `.pst` item that cannot be read has its own error. An item with no
+  text, or with text that cannot be decoded, is `unchecked` when no term is found in another
+  field; under `--body none` its `error` stays `null`.
 - The summary gains `marked by local match: N matched, N not matched, N unchecked (N with
   no text read, N with attachments not read, N where the query can match without a
   term)`, counting the records read after Copilot conversations are left out and before

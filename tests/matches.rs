@@ -948,6 +948,10 @@ async fn damage_in_an_attached_message_costs_the_item_only_when_found_on_opening
         support::msggen::embedded_message("Forwarded"),
         note("Inner", &"z".repeat(20_000)),
     ));
+    message.embedded.push((
+        support::msggen::embedded_message("After"),
+        note("Next", "the order"),
+    ));
     for (next, item_error) in [
         (0xFFFF_FFFE, Value::Null),
         (0x00FF_FFF0, json!("cfbInvalid")),
@@ -963,6 +967,10 @@ async fn damage_in_an_attached_message_costs_the_item_only_when_found_on_opening
             assert_eq!(record["body"], "the invoice", "{record}");
             let attached = &record["attachments"][0]["message"];
             assert_eq!(attached["error"], "cfbInvalid", "{record}");
+            // The one after it is still read.
+            let next = &record["attachments"][1]["message"];
+            assert_eq!(next["error"], Value::Null, "{record}");
+            assert_eq!(next["body"], "the order", "{record}");
         }
     }
 }

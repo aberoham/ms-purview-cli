@@ -2713,7 +2713,8 @@ in every other record.
 is true for a message that has an attachment according to its report row and
 lists none, and
 .Li null
-when the report does not say.
+when the report does not say, for a message that could not be read, for a
+Teams transcript and for a record that is not a message.
 In a
 .Pa .pst
 file, a copy can be named for the attachment of another copy with the same
@@ -2827,8 +2828,8 @@ and
 from the row.
 Exits 4 when any item has an error, an entry is not understood, or, under
 .Fl -report ,
-an item was not exported, an entry has no row, a row has no entry, or a row
-names a part not given; the filters choose the rows that count.
+an item was not exported, a message lacks an attachment its row gives it, an
+entry has no row, a row has no entry, or a row names a part not given; the filters choose the rows that count.
 Also exits 4 when an
 .Fl -entry ,
 .Fl -item

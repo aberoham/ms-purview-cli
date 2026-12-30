@@ -856,7 +856,8 @@ shortcut, a theme or a search or library description (`.lnk`, `.pif`,
 `.deskthemepack`) is written with no extension and a warning, because a file browser acts
 on those merely by showing them; text named `.url` is still written as
 `.txt`. Never add the extension back. An
-`rtfOnly` item's text is not decoded yet.
+`rtfOnly` item has a Rich Text Format (RTF) body that could not be decoded:
+open the item in a mail client.
 
 **Be careful with every file it writes.** Each came from a colleague or an
 outside sender. Look at it raw before anything opens it: `file <path>`,

@@ -1,8 +1,9 @@
 //! Body selection (`docs/SPEC.md` section 4.11): the HTML body, decoded
 //! with the item's code page, cleaned and converted to text; else the
-//! plain-text body; else, for an item with only a compressed RTF body or
-//! none, the reason there is no body.
+//! plain-text body; else, for an item with neither, whose compressed RTF
+//! body `rtf` reads, the reason there is no body.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use encoding_rs::Encoding;
@@ -37,7 +38,9 @@ pub enum Body {
     NotRead,
     /// From `PidTagBody`.
     Text(String),
-    /// Only `PidTagRtfCompressed`, which is not decompressed yet.
+    /// From `PidTagRtfCompressed`, whose RTF was not made from HTML.
+    Rtf(String),
+    /// Only a `PidTagRtfCompressed` that cannot be read.
     RtfOnly,
     /// A Teams system message with no body (Observed: `extract-msg` fails on
     /// these too).
@@ -56,18 +59,21 @@ pub enum Body {
 }
 
 impl Body {
-    /// `bodySource`: `html` or `text`, else `None`.
+    /// `bodySource`: `html`, `text` or `rtf`, else `None`.
     pub fn source(&self) -> Option<&'static str> {
         match self {
             Self::Html(_) | Self::HtmlSource(_) => Some("html"),
             Self::Text(_) => Some("text"),
+            Self::Rtf(_) => Some("rtf"),
             _ => None,
         }
     }
 
     pub fn text(&self) -> Option<&str> {
         match self {
-            Self::Html(text) | Self::HtmlSource(text) | Self::Text(text) => Some(text),
+            Self::Html(text) | Self::HtmlSource(text) | Self::Text(text) | Self::Rtf(text) => {
+                Some(text)
+            }
             _ => None,
         }
     }
@@ -77,7 +83,7 @@ impl Body {
         match self {
             Self::RtfOnly => Some((
                 "rtfOnly",
-                "the only body is compressed RTF, which this release does not decode",
+                "the text may be in the compressed RTF body, which could not be decoded",
             )),
             Self::AttachmentOnly => Some((
                 "attachmentOnly",
@@ -90,7 +96,9 @@ impl Body {
             }
             Self::Missing => Some(("noBody", "the item has no body property")),
             Self::Unconvertible => Some(("bodyDecode", "the HTML body could not be converted")),
-            Self::Html(_) | Self::HtmlSource(_) | Self::Text(_) | Self::NotRead => None,
+            Self::Html(_) | Self::HtmlSource(_) | Self::Text(_) | Self::Rtf(_) | Self::NotRead => {
+                None
+            }
         }
     }
 }
@@ -302,7 +310,7 @@ fn references_decoded(text: &str) -> String {
 
 /// `text` with each `%XX` escape decoded, read as UTF-8 with any byte that
 /// is not replaced.
-fn percent_decoded(text: &str) -> String {
+pub(super) fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -322,8 +330,46 @@ fn percent_decoded(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Whether HTML shows no text, so that a body in another form is read.
+pub(crate) fn shows_nothing(html: &str) -> bool {
+    static MARKUP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<!--.*?(?:-->|\z)|<[^>]*>").expect("a valid pattern"));
+    let shown = REMOVED_HTML.replace_all(html, "");
+    references_decoded(&MARKUP.replace_all(&shown, ""))
+        .trim()
+        .is_empty()
+}
+
+/// `html` without the tags of quotes and lists more than `MAX_QUOTES` deep.
+/// The converter starts each line with a mark for every one it is in, so
+/// that without a limit the text would grow with the square of the HTML.
+fn without_deep_quotes(html: &str) -> Cow<'_, str> {
+    const MAX_QUOTES: usize = 64;
+    static QUOTES: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)<(/?)(?:blockquote|[uod]l|li|d[dt]|h[1-6])\b[^>]*>")
+            .expect("a valid pattern")
+    });
+    let mut depth = 0_usize;
+    QUOTES.replace_all(html, |tag: &regex::Captures<'_>| {
+        let ends = !tag[1].is_empty();
+        let kept = depth < MAX_QUOTES + usize::from(ends);
+        depth = match ends {
+            true => depth.saturating_sub(1),
+            false => depth + 1,
+        };
+        match kept {
+            true => tag[0].to_owned(),
+            // Items whose ends are left out are not deep, only many, and
+            // stay on lines of their own.
+            false if ends => String::new(),
+            false => "<br>".to_owned(),
+        }
+    })
+}
+
 pub fn html_to_text(html: &str) -> Option<String> {
     let cleaned = REMOVED_HTML.replace_all(html, "");
+    let cleaned = without_deep_quotes(&cleaned);
     let cleaned = VML_STYLE.replace_all(&cleaned, "");
     let cleaned = HR.replace_all(&cleaned, "<p>---</p>");
     let cleaned = cleaned.into_owned();
@@ -379,6 +425,34 @@ mod tests {
             link_targets(r#"<a href="/r?id=1&quota=5&amp=1&gtm=2&amplitude=3&amp;x=4">"#),
             ["/r?id=1&quota=5&amp=1&gtm=2&amplitude=3&x=4"]
         );
+    }
+
+    /// Text that a sender nests has no more marks for it than its size allows,
+    /// and a list whose items are never ended keeps a line for each.
+    #[test]
+    fn deep_nesting_does_not_multiply_the_text() {
+        for tag in [
+            "blockquote",
+            "ul><li",
+            "ol><li",
+            "dl><dd",
+            "dd><section",
+            "h1><section",
+        ] {
+            let html = format!("<{tag}>x<br>").repeat(3000);
+            let text = html_to_text(&html).unwrap();
+            assert_eq!(text.matches('x').count(), 3000, "{tag}");
+            assert!(text.len() < 64 * html.len(), "{tag}: {}", text.len());
+        }
+        let list: String = (0..200).map(|item| format!("<li>item{item}")).collect();
+        let text = html_to_text(&format!("<ul>{list}</ul>")).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        assert_eq!(lines.len(), 200, "{text}");
+        assert!(shows_nothing("<p>&nbsp;<!-- a --></p><style>p {}</style>"));
+        assert!(!shows_nothing("<p>a</p>"));
     }
 
     #[test]

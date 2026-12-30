@@ -95,6 +95,17 @@ impl<'c, 'a> Props<'c, 'a> {
             .stream(&self.storage, &format!("__substg1.0_{id:04X}{kind:04X}"))
     }
 
+    /// A binary property that the item can be read without: `None` too when it
+    /// exists and cannot be read.
+    pub fn optional_binary(&mut self, id: u16) -> Option<Vec<u8>> {
+        let whole = !self.container.unreadable();
+        let bytes = self.binary(id);
+        if whole {
+            self.container.forgive();
+        }
+        bytes
+    }
+
     /// A string property, from its UTF-16LE stream or, failing that, its
     /// 8-bit stream in the message's code page. A trailing NUL is dropped,
     /// and an empty value is `None`.
@@ -117,6 +128,10 @@ impl<'c, 'a> Props<'c, 'a> {
             return Some(Html::Bytes(bytes));
         }
         self.string(id).map(Html::Text)
+    }
+
+    pub fn binary(&mut self, id: u16) -> Option<Vec<u8>> {
+        self.variable(id, PT_BINARY)
     }
 
     /// Whether any stream holds property `id`, of any type.

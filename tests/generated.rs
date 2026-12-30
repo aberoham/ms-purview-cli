@@ -10,7 +10,7 @@ mod support;
 
 use std::path::PathBuf;
 
-use support::msggen::{items_zip, recipient, Message, Value as P};
+use support::msggen::{items_zip, recipient, uncompressed_rtf, Message, Value as P};
 
 /// The items part, under the name the report's `Target path` gives it.
 const PART: &str = "Items.1.001.zip";
@@ -103,11 +103,15 @@ fn items() -> Vec<(&'static str, Message)> {
         ),
         ("8-bit", eight_bit()),
         (
-            "rtf-plain",
-            Message::note("Rich plain").with(
+            "rtf-html",
+            Message::note("Rich").with(
                 RTF,
                 P::Binary(uncompressed_rtf(
-                    b"{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Arial;}}\\f0 Plain rich text.\\par}",
+                    b"{\\rtf1\\ansi\\ansicpg1252\\fromhtml1 \\deff0{\\fonttbl{\\f0\\fswiss Arial;}}\\uc1\\pard\\f0 \
+                      {\\*\\htmltag19 <html>}{\\*\\htmltag50 <body>}{\\*\\htmltag64 <p>}\\htmlrtf {\\htmlrtf0 \
+                      Caf\\'e9 {\\*\\htmltag84 <b>}\\htmlrtf {\\b\\htmlrtf0 rich\\htmlrtf }\\htmlrtf0 \
+                      {\\*\\htmltag92 </b>} text{\\*\\htmltag72 </p>}\\htmlrtf\\par}\\htmlrtf0 \
+                      {\\*\\htmltag58 </body>}{\\*\\htmltag27 </html>}}",
                 )),
             ),
         ),
@@ -140,18 +144,6 @@ fn eight_bit() -> Message {
         .with(0x39FE, P::String8(b"sam@contoso.example".to_vec()))
         .with(0x0C15, P::Long(1))];
     message.with(0x3FFD, P::Long(1252))
-}
-
-/// `rtf` as a compressed RTF stream of the uncompressed kind (MS-OXRTFCP
-/// 2.1.3.1: `COMPTYPE` "MELA", the data stored as it is).
-fn uncompressed_rtf(rtf: &[u8]) -> Vec<u8> {
-    let mut stream = Vec::new();
-    stream.extend_from_slice(&(rtf.len() as u32 + 12).to_le_bytes());
-    stream.extend_from_slice(&(rtf.len() as u32).to_le_bytes());
-    stream.extend_from_slice(b"MELA");
-    stream.extend_from_slice(&[0; 4]);
-    stream.extend_from_slice(rtf);
-    stream
 }
 
 /// The entry name of item `n`: 32 hexadecimal digits, as exports name
@@ -206,8 +198,8 @@ fn write_the_generated_fixtures() {
         PathBuf::from(std::env::var_os("PURVIEW_FIXTURES_DIR").expect("set PURVIEW_FIXTURES_DIR"));
     std::fs::create_dir_all(&dir).unwrap();
     let items = items();
-    // The msg-crosscheck job names these two by entry (`--expect-error`).
-    assert_eq!(items[10].0, "rtf-plain");
+    // The msg-crosscheck job names the last by entry (`--expect-error`).
+    assert_eq!(items[10].0, "rtf-html");
     assert_eq!(items[11].0, "teams-system");
     assert_eq!(items.len(), 12);
     let mut entries = Vec::new();

@@ -2046,9 +2046,9 @@ Settled in PR 5.3 (the CI cross-check):
   ignored test, writes `Items.1.001.zip` of `msggen` items to `$PURVIEW_FIXTURES_DIR`,
   with the export's report and an estimate zip for the release smoke test (section 10).
   Entries are named with 32 hexadecimal digits, as exports name them; the job names items
-  11 (RTF) and 12 (Teams) by entry.
+  12 (Teams) by entry.
   The job runs it with `--ignored`, then `purview export read` on the zip, which must exit
-  4 exactly (two items have an error, `rtfOnly` and `unsupportedClass`), then the script. The items
+  4 exactly (one item has an error, `unsupportedClass`), then the script. The items
   cover an HTML body with CC recipients, a text body, both bodies with different words, a
   cp1252 HTML body, a Windows-1251 HTML body with no charset declaration, VML style
   rules in a `<style>` element and a conditional comment (the VML text left in visible
@@ -2056,7 +2056,7 @@ Settled in PR 5.3 (the CI cross-check):
   rule into the script), an HTML body with no text beside a text body, an HTML
   reply of one emoji, a message sent on
   behalf of another mailbox, a message whose strings are all 8-bit, an RTF-only body
-  without HTML, and a Teams system message.
+  made from HTML, and a Teams system message.
 - `extract-msg` 0.55.0 read `msggen` items as it reads exported ones, with three
   differences found in the generator's first items (Observed, 29 November 2026):
   - A message sent on behalf of another mailbox with no transport headers: `extract-msg`
@@ -2067,11 +2067,9 @@ Settled in PR 5.3 (the CI cross-check):
     subject. The item's strings are therefore all 8-bit; the mixed case stays covered by
     `tests/msgs.rs` alone.
   - An RTF-only body (`PidTagRtfCompressed`): `extract-msg` takes a body from RTF that
-    encapsulates HTML (`\fromhtml1`), which `export read` gives as `rtfOnly` (`noBody` before
-    the unread-items PR), because RTF is
-    not decompressed. RTF without encapsulated HTML gives no body in either reader, so
-    only that item is in the fixture. Reading RTF is a later PR of its own (Abe's decision,
-    29 November 2026); it adds the encapsulated item to the fixture.
+    encapsulates HTML (`\fromhtml1`), as `export read` does, and the fixture holds such an
+    item. From other RTF it takes none, where `export read` gives the text, so that is
+    covered by the tests of `src/msg/rtf.rs` alone.
 - The script reads each field on its own, so a field `extract-msg` cannot read is counted
   and the other fields are still compared. The body it compares is the HTML body's text
   unless it is only white space, else the text body, as `export read` chooses. A binary HTML body is
@@ -2089,8 +2087,8 @@ Settled in PR 5.3 (the CI cross-check):
   `--strict`, under which the generated bodies must be equal, every field must agree on
   at least one item, and no item may be counted apart for a reason only real exports
   explain (a sender with no SMTP address or in another domain, recipients without
-  addresses). It also passes `--expect-error` for the two items with an error (`rtfOnly`
-  for the RTF item, `unsupportedClass` for the Teams one), so that any other item with an
+  addresses). It also passes `--expect-error` for the one item with an error
+  (`unsupportedClass`, the Teams one), so that any other item with an
   error fails it, and an entry it names that is not in the zip fails it too.
   On the maintainer's private export it gave the counts recorded for the first `.msg`
   reader PR and exited 0 (Observed).
@@ -4352,8 +4350,14 @@ message, `PidTagAttachMethod` 5) and `message`, that message as section 4.13 giv
    - convert with `html2text` at a width larger than the HTML, so nothing wraps;
    - set `bodySource: "html"`.
 2. Else `PidTagBody`, with `bodySource: "text"`.
-3. Else `PidTagRtfCompressed` only: `error: "rtfOnly"`. Decompressing it (MS-OXRTFCP and
-   MS-OXRTFEX) waits until such an item turns up in real data.
+3. Else `PidTagRtfCompressed`, which is read only when neither of the others holds text
+   (Observed: messages attached to mail in real exports, whose RTF was made from HTML). It is
+   decompressed (MS-OXRTFCP), its size and checksum checked, to at most 64 MiB. RTF made
+   from HTML (`\fromhtml`, MS-OXRTFEX) gives that HTML, which is then a body as in 1, with
+   `bodySource: "html"`; any other gives its text, with `bodySource: "rtf"`: hidden text is
+   kept, and pictures, embedded objects and the document's tables of fonts and styles are left
+   out. The targets of its links are read for matching, as those of HTML are. RTF that cannot
+   be read is `error: "rtfOnly"`. The reader is our own (`src/msg/rtf.rs`).
 4. Else, when the item has an attachment: `error: "attachmentOnly"`. In the v0.5.0 field
    test such items were Teams posts of a screenshot or an attached text file, and the
    search's terms were inside them (Observed), so Purview's index reads text in images and
@@ -6923,7 +6927,7 @@ pub struct MsgItem {
     pub headers: Option<String>, pub body: Option<Body>, pub attachments: Vec<AttachmentInfo>,
 }
 pub struct Mailbox { pub name: Option<String>, pub address: Option<String> }
-pub enum Body { Html(String), Text(String), RtfOnly }
+pub enum Body { Html(String), Text(String), Rtf(String), RtfOnly }
 pub struct AttachmentInfo { pub name: Option<String>, pub size: Option<u64> }
 pub fn parse_msg(bytes: &[u8]) -> Result<MsgItem, MsgError>; // pure, no I/O
 ```
@@ -7408,8 +7412,9 @@ Order changed on 28 November 2026: PR 4.1 comes next, then PR 5.1 with the body 
 PR 5.2 and the smallest form of `export read`. PRs 2.5 to 3.2, PR 4.2 and the rest of PR 5.2
 follow later. Also on 28 November 2026, the rest of PR 5.2 was split into PR 5.2a (the
 admission window and reorder buffer) and PR 5.2b (the report join and the thread options).
-Compressed-RTF decompression is left out until an item with only a compressed RTF body turns
-up in real data: the maintainer's private export of 31 items had none (Observed).
+Compressed-RTF decompression was left out until an item with only a compressed RTF body turned
+up in real data: the maintainer's private export of 31 items had none, and later ones hold
+messages attached to mail that do (Observed). Section 4.11, "Body selection", describes it.
 
 ### Phase 0: scaffold
 
@@ -8393,8 +8398,7 @@ that does not depend on whether the claim is true. The table says which:
 10. Zip64 and compression methods in large exports. One small export is observed in
     `docs/api-notes.md` (PR 4.1); a multi-gigabyte one is not.
 11. Numbering of `Items.1.NNN` parts. Only `.001` has been seen.
-12. Teams message bodies in `.msg` form, HTML or text (PR 5.2), and compressed-RTF-only
-    items.
+12. Teams message bodies in `.msg` form, HTML or text (PR 5.2).
 13. Whether the Summary date format follows locale.
 14. Hold reads at scale and case types beyond Premium. PR 6.1 was dropped with phase 6;
     no planned command depends on them.

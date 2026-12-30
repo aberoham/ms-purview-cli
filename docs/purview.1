@@ -2645,8 +2645,11 @@ and
 in every other record.
 By default converts HyperText Markup Language (HTML) bodies to plain text
 .Pq stripping link targets and URL queries ,
-falling back to plain-text bodies, and marks unread items with
-.Li rtfOnly ,
+falling back to plain-text bodies and then to Rich Text Format (RTF) ones
+.Pq the HTML such a body was made from, or else its text, with Li bodySource rtf ,
+and marks unread items with
+.Li rtfOnly
+.Pq an RTF body that cannot be decoded ,
 .Li attachmentOnly ,
 .Li emptyBody ,
 .Li noBody ,
@@ -2819,9 +2822,9 @@ omitted and counted by default.
 .It Fl -body Cm text | html | none
 Body mode:
 .Cm text
-.Pq HTML converted to text, else plain text ,
+.Pq HTML converted to text, else plain text, else the RTF body ,
 .Cm html
-.Pq raw HTML with URL query redaction, which has known gaps; else plain text ,
+.Pq raw HTML with URL query redaction, which has known gaps; else as Cm text ,
 or
 .Cm none
 .Pq no body read .
@@ -6112,9 +6115,7 @@ asks Purview to leave them out; that is documented and not yet observed to take
 effect.
 .It
 .Cm export read
-does not decompress Rich Text Format (RTF) bodies
-.Pq Li rtfOnly
-and does not extract text from attachments
+does not extract text from attachments
 .Pq Li attachmentOnly ,
 which Purview's index can still match.
 URL query redaction under

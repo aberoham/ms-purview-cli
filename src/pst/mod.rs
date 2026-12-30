@@ -115,7 +115,8 @@ pub struct RawItem {
     item: MsgItem,
     html: Option<Html>,
     text: Option<String>,
-    rtf: bool,
+    rtf: Option<Vec<u8>>,
+    has_rtf: bool,
     has_body: bool,
     codepage: Option<u32>,
     /// The messages attached to it, each by its place in `item`'s
@@ -136,6 +137,7 @@ impl RawItem {
             html,
             text: self.text,
             rtf: self.rtf,
+            has_rtf: self.has_rtf,
             present: self.has_body,
         };
         let mut item = self.item;
@@ -563,7 +565,7 @@ impl<R: Read + Seek> Pst<R> {
         )?
         .or_else(|| sender.clone());
         let mut raw = RawItem {
-            rtf: message.exists(id::RTF_COMPRESSED),
+            has_rtf: message.exists(id::RTF_COMPRESSED),
             has_body: message.exists(id::BODY) || message.exists(id::HTML),
             codepage: message.long(id::INTERNET_CODEPAGE),
             ..RawItem::default()
@@ -586,6 +588,16 @@ impl<R: Read + Seek> Pst<R> {
         }
         if wanted {
             raw.text = message.string(ndb, id::BODY, budget)?;
+        }
+        if raw.has_rtf && options.wants_rtf(None, raw.text.as_deref()) {
+            let html = raw.html.take().map(|html| decode_html(html, raw.codepage));
+            if options.wants_rtf(html.as_deref(), None) {
+                // One that cannot be read is `rtfOnly`, as one that cannot be
+                // decoded is.
+                let rtf = message.binary(ndb, id::RTF_COMPRESSED, budget);
+                raw.rtf = rtf.unwrap_or_default();
+            }
+            raw.html = html.map(Html::Text);
         }
         raw.item = MsgItem {
             class: message.string(ndb, id::MESSAGE_CLASS, budget)?,

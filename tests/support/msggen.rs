@@ -237,3 +237,15 @@ pub fn items_zip(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
     }
     buffer.into_inner()
 }
+
+/// `rtf` as a compressed RTF stream of the uncompressed kind (MS-OXRTFCP
+/// 2.1.3.1: `COMPTYPE` "MELA", the data stored as it is).
+pub fn uncompressed_rtf(rtf: &[u8]) -> Vec<u8> {
+    let mut stream = Vec::new();
+    stream.extend_from_slice(&(rtf.len() as u32 + 12).to_le_bytes());
+    stream.extend_from_slice(&(rtf.len() as u32).to_le_bytes());
+    stream.extend_from_slice(b"MELA");
+    stream.extend_from_slice(&[0; 4]);
+    stream.extend_from_slice(rtf);
+    stream
+}

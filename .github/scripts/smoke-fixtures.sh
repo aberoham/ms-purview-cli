@@ -88,15 +88,14 @@ lines "${out}/index.jsonl" 12
 count "${out}/index.jsonl" '"joined":true' 12
 
 # v0.5.0: export read, written to a file. Every item joins its row, and only
-# items 11 (RTF only) and 12 (a Teams system message) have an error, so the
-# run exits 4.
+# item 12 (a Teams system message) has an error, so the run exits 4.
 run 4 "${out}/read.jsonl" export read "$items" --report "$report"
 lines "${out}/read.jsonl" 12
 count "${out}/read.jsonl" '"joined":true' 12
-count "${out}/read.jsonl" '"error":null' 10
+count "${out}/read.jsonl" '"error":null' 11
 record "${out}/read.jsonl" Exchange/Items/00000000000000000000000000000001.msg \
   '"body":"Moving orders-api on Monday."'
-record "${out}/read.jsonl" Exchange/Items/0000000000000000000000000000000b.msg '"error":"rtfOnly"'
+record "${out}/read.jsonl" Exchange/Items/0000000000000000000000000000000b.msg 'rich text"'
 record "${out}/read.jsonl" Exchange/Items/0000000000000000000000000000000c.msg \
   '"error":"unsupportedClass"'
 

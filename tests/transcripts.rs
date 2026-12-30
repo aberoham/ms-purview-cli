@@ -306,7 +306,37 @@ async fn what_is_not_understood_makes_the_run_exit_4() {
             0,
             "ContentNotUnderstood",
         ),
+        (
+            page(&message(
+                ALEX,
+                "8:07 AM",
+                "One<div class=\"message__content\">Two</div>",
+                "",
+            )),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
+        // A link to a file inside another.
+        (
+            page(&message(
+                ALEX,
+                "8:07 AM",
+                "One",
+                "<p><span class=\"file__link\">https://contoso.example/a?x=1 \
+                 <span class=\"file__link\">https://contoso.example/b</span></span></p>",
+            )),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
         // A comment that a browser ends sooner.
+        (
+            page(&(known.clone() + "<!--a---!>Shown<!--b-->")),
+            "transcript",
+            0,
+            "ContentNotUnderstood",
+        ),
         (
             page(&(known.clone() + "<!--a--!>Shown<!--b-->")),
             "transcript",
@@ -466,12 +496,19 @@ async fn files_pictures_and_cards_leave_nothing_unsaid() {
     let shown = json!({"body": [
         {"type": "TextBlock", "text": "https://contoso.example/contract", "maxLines": 2},
         {"type": "Input.Number", "label": "Amount", "value": 4200},
-        {"type": "Action.OpenUrl", "title": "Open", "url": "https://contoso.example/open"}]});
+        {"type": "Action.OpenUrl", "title": "Open",
+         "url": "https://contoso.example/Shared Documents/a?sig=canary-sig-0002"}]});
+    let named = format!(
+        "<span>Note{}</span><p>{}</p>",
+        link(spaced),
+        link("https://contoso.example/c")
+    );
     let pages = [
         message(ALEX, "8:07 AM", "Two", &files),
         message(ALEX, "8:08 AM", "", &FILE.replace("8:07", "8:08")),
         message(ALEX, "8:09 AM", "<img src=\"x\">", ""),
         message(ALEX, "8:10 AM", &card(&shown), ""),
+        message(ALEX, "8:11 AM", "Three", &named),
     ];
     let zip = part(&harness, &pages.map(|message| page(&message)));
     let run = harness

@@ -315,6 +315,17 @@ impl<'a> Page<'a> {
                 cards.push((tag.start..tag.end, text));
             }
         }
+        // The template has each of these once, so one of two can be markup
+        // that the sender wrote. The second stays in the body.
+        let within = container + 1..end;
+        let count = |class| {
+            within
+                .clone()
+                .filter(|at| self.has_class(*at, class))
+                .count()
+        };
+        whole_cards &= PARTS.iter().all(|class| count(class) < 2);
+        let links = count("file__link");
         let mut at = container + 1;
         while at < end {
             let tag = &self.tags[at];
@@ -344,10 +355,6 @@ impl<'a> Page<'a> {
             } else if self.has_class(at, "message__content") && !has_content {
                 has_content = true;
                 spans.clear();
-            } else if PARTS.iter().any(|class| self.has_class(at, class)) {
-                // The template has each once, so one of them can be markup
-                // that the sender wrote; it stays in the body.
-                whole_cards = false;
             } else if let [_, ..] = &self.find(within, "message__reactions")[..] {
                 let mut shown = Vec::new();
                 for reaction in self.find(within, "reaction") {
@@ -391,7 +398,9 @@ impl<'a> Page<'a> {
                     url: url(link),
                 }));
             }
-            if is_span && known.last().is_none_or(|known| known.start != tag.start) {
+            // A link's own text is never a file's name.
+            let names = is_span && self.find(within, "file__link").is_empty();
+            if names && known.last().is_none_or(|known| known.start != tag.start) {
                 spans.push((whole, self.text(at, within.1)));
             } else if tag.starts {
                 spans.clear();
@@ -401,6 +410,8 @@ impl<'a> Page<'a> {
         if !has_header {
             return None;
         }
+        // One inside another, or in the message's own text.
+        whole_cards &= links == message.chat.files.len();
         let known = known.into_iter().map(|range| (range, String::new()));
         let mut changed: Vec<_> = known.chain(cards).collect();
         changed.sort_by_key(|(range, _)| range.start);
@@ -488,10 +499,7 @@ fn card(encoded: &str) -> Option<(String, bool)> {
                 .iter()
                 .any(|end| key.ends_with(end))
     };
-    let is_address = |text: &str| {
-        let web = text.starts_with("https://") || text.starts_with("http://");
-        web && !text.contains(char::is_whitespace)
-    };
+    let is_address = |text: &str| text.starts_with("https://") || text.starts_with("http://");
     let encoded: String = encoded.split_whitespace().collect();
     let bytes = STANDARD.decode(encoded).ok()?;
     let card: Value = serde_json::from_slice(&bytes).ok()?;
@@ -505,8 +513,8 @@ fn card(encoded: &str) -> Option<(String, bool)> {
             Value::String(_) | Value::Number(_) if FORM.contains(&key) => {}
             // What a link or a picture leads to; an address under another key
             // is text that the card shows.
-            Value::String(text) if is_address(text) && is_target(key) => {
-                let url = escaped(text);
+            Value::String(text) if is_target(key) && is_address(text) => {
+                let url = escaped(&text.replace(char::is_whitespace, "%20"));
                 html.push_str(&format!("<a href=\"{url}\"></a>"));
             }
             Value::Number(number) => {
@@ -544,17 +552,13 @@ fn escaped(text: &str) -> String {
 /// Where the comment that `html` starts with ends, as a browser ends one:
 /// `--!>` does too, and `<!-->` is whole.
 fn comment_end(html: &str) -> Option<usize> {
-    if let Some(short) = ["<!-->", "<!--->"]
-        .iter()
-        .find(|short| html.starts_with(**short))
-    {
-        return Some(short.len());
-    }
-    let dashes = html[4..].match_indices("--").map(|(at, _)| at + 6);
-    dashes
-        .flat_map(|at| [(at, ">"), (at, "!>"), (at, "->")])
-        .find(|(at, end)| html[*at..].starts_with(end))
-        .map(|(at, end)| at + end.len())
+    let bytes = html.as_bytes();
+    let ends = html.match_indices('>').map(|(at, _)| at);
+    let ends = ends.filter(|end| {
+        let inside = bytes.get(4..*end).unwrap_or_default();
+        *end == 4 || inside == b"-" || inside.ends_with(b"--") || inside.ends_with(b"--!")
+    });
+    ends.map(|end| end + 1).next()
 }
 
 /// Where the tag that `html` starts with ends. A `>` in a quoted value does

@@ -488,7 +488,7 @@ count (`volume.export_items_per_estimated_item`), or at most `--max-items
 N` when given. `--max-size SIZE` also limits their total size. The plan's
 preflight shows the limit.
 
-The limit counts report rows, one per file to download. The stderr line
+The limit counts report rows, one per item to download. The stderr line
 and `items.uniqueItems` also give the unique items, keyed as `parse items`
 keys them, with Copilot conversations left out. Give the requester the
 unique count as the number of distinct items. When `items.uniqueHashKeyed`
@@ -505,7 +505,7 @@ Past the limit the command exits 4 with `ItemsNotDownloaded`. Its result's
 requester agrees to the real size. Otherwise narrow the search and export
 again.
 
-## PST exports: the report part only
+## PST exports
 
 `export create --format pst` asks Purview for the mail as Personal Storage
 Table (PST) files in `PSTs.*` parts instead of `.msg` files. The default is
@@ -514,23 +514,32 @@ mail client: `export index` and `export read` read the items of a PST part,
 with their folders and report rows, and `export attachment` writes an
 attachment of one out.
 
-A PST export made by this tool has not yet been observed, so `--format pst`
-downloads the report part only, whatever the estimate or `volume` settings
-would allow, and exits 4 with `ItemsNotDownloaded` when the export lists
-other parts. `--max-items` and `--max-size` are refused with it. Show the
-requester the report's counts, then run the `purview download` command the
-message names only when they agree.
+Its parts are downloaded within the same limits as a `.msg` export's. An
+export also holds JSON files of the class `IPM.File.TeamsConversation`, one
+for each Teams conversation: Purview's own summary of messages. The local
+readers list them as `notUnderstood` and exit 4 with `ContentNotUnderstood`.
+In a field check every message they named was in the same export, so their
+text repeats what `export read` gave, but say that they were not read.
 
 ## Partially indexed items in an export
 
 `export create --include-partially-indexed` exports the search's partially
 indexed items too: items Purview could not fully index. Add `--advanced-indexing`, which needs it, to ask Purview to
-index them further first. The size checked then adds the estimate's
-`unindexedItemsSize`; an estimate without it refuses with `VolumeUnchecked`.
-The default item limit counts indexed items only, so pass `--max-items`
-when the plan warns that it may be low. What these items add to the report
-has not yet been checked live, so tell the requester the counts may differ
-from the estimate.
+index them further first.
+
+These items need not match the query or its dates. In one field check
+without `--advanced-indexing` they came to about one item for every four
+found, none within the query's dates, and an export seven times its estimate.
+With it, the same export held only what the query found. So use both flags
+unless the requester wants the others too, and say which you used.
+
+This tool's estimates do not count partially indexed items, and say 0 for
+them. Their size is therefore not known before the export, and the plan is
+refused with `VolumeUnchecked` (or `TooLarge`, when the indexed items alone
+pass the limit) until you pass `--allow-large --reason`: tell
+the requester that the export can be many times its estimate first. The
+default item limit counts indexed items only, so pass `--max-items` when the
+plan warns that it may be low.
 
 After the export, its operation must show the `exportCriteria` and
 `exportLocation` sent. If either differs, the command exits 1 with
@@ -548,13 +557,16 @@ requester agrees. `operation get` on such an export shows `Options echo`.
 `export create` also takes `--html-transcripts` (Teams conversations as HTML
 files, which `export read` reads), `--cloud-attachments` (the files that
 messages link to), `--folder-paths`, `--condense-paths`, `--friendly-names`
-and `--split-by-location`, in any combination. What Purview makes of them has
-not been checked with an export made by this tool, so an export with any of
-them downloads its report part only and exits 4 with `ItemsNotDownloaded`
-when it lists other parts (not under `--no-download` or `--no-wait`);
-`--max-items` and `--max-size` are refused with them. Show the requester the
-report's counts, then run the `purview download` command the message names
-when they agree. The estimate does not count linked files, so with
+and `--split-by-location`, in any combination. In a
+field check of all six together, and of `--cloud-attachments` alone, every
+exported file had its report row, and `export read` gave as many Teams messages from
+the transcripts as from `.msg` files. Some linked files were not exported
+(`Failed to download item`), which `export index` lists as `notExported`. With `--format pst` and any of them,
+which has not been checked, only the report part is downloaded, the command
+exits 4 with `ItemsNotDownloaded` when there are other parts, and
+`--max-items` and `--max-size` are refused: show the requester the report's
+counts, then run the `purview download` command the message names when they
+agree. The estimate does not count linked files, so with
 `--cloud-attachments` tell the requester the export can be much larger.
 
 ## Check `collection` before you trust a count

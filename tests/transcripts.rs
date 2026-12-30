@@ -288,6 +288,49 @@ async fn a_file_that_its_row_leaves_out_gives_no_error() {
     }
 }
 
+/// Pictures in the file do not count towards what is read of it, and text is
+/// never taken for one.
+#[tokio::test]
+async fn a_file_that_is_large_for_its_pictures_is_read() {
+    let harness = Harness::new().await;
+    let picture = "QUJD".repeat(3 * 1024 * 1024);
+    let shown = format!("Before<img src=\"data:image/png;base64,{picture}\">After");
+    let written = "&lt;img src=\"data:image/png;base64,QUJD\" \
+                   <textarea><img src=\"data:image/png;base64,REVG\"></textarea>\
+                   <img alt='src=\"data:image/png;base64,R0hJ\"' src=\"cid:x\">\
+                   <img alt=a\u{a0}src=data:image/png;base64,SktM src=cid:x>\
+                   <img alt=\u{a0}\"\"src=data:image/png;base64,TU5P src=cid:x>";
+    let large =
+        page(&(message(ALEX, "8:07 AM", &shown, "") + &message(ALEX, "8:08 AM", written, "")));
+    let long = page(&message(
+        ALEX,
+        "8:07 AM",
+        &"Text ".repeat(2 * 1024 * 1024),
+        "",
+    ));
+    let zip = part(&harness, &[large, long]);
+    let run = harness.run(&["export", "read", &zip]).await;
+    let records = lines(&run);
+    assert_eq!(records.len(), 3);
+    let body = records[0]["body"].as_str().unwrap();
+    assert!(body.contains("Before") && body.contains("After"), "{body}");
+    let body = records[1]["body"].as_str().unwrap();
+    for kept in [
+        "base64,QUJD",
+        "base64,REVG",
+        "base64,R0hJ",
+        "base64,SktM",
+        "base64,TU5P",
+    ] {
+        assert!(body.contains(kept), "{kept}: {body}");
+    }
+    assert_eq!(records[2]["error"], "entryTooLarge");
+    assert_eq!(run.outcome.exit_code, 4);
+    let run = harness.run(&["export", "index", &zip]).await;
+    let kinds: Vec<Value> = lines(&run).iter().map(|one| one["kind"].clone()).collect();
+    assert_eq!(kinds, ["transcript", "notUnderstood"]);
+}
+
 /// What is not a transcript, or not all of one, is never passed over.
 #[tokio::test]
 async fn what_is_not_understood_makes_the_run_exit_4() {
@@ -504,6 +547,7 @@ async fn hostile_transcripts_end() {
         "<div class=\"message__header\">",
         "<swift b64=\"\">",
         "\"RecipientsPreview\":",
+        "<i class=file__link>x</i>",
     ]
     .iter()
     .flat_map(|tag| {

@@ -1791,7 +1791,8 @@ volume.size_factor_teams_context when Teams context is on and the query can \
 match Teams items, is within volume.max_export_size, else --allow-large \
 with --reason. --include-partially-indexed adds partially indexed items, \
 and the size compared then adds the estimate's unindexedItemsSize; an \
-estimate without it is refused (VolumeUnchecked) unless --allow-large. \
+estimate without it, or one that did not count them, as this tool's do not, \
+is refused (VolumeUnchecked) unless --allow-large. \
 Choose Teams context with exactly one of --teams-context and \
 --no-teams-context. An add to a review set in the case not yet finished may \
 be a duplicate, and needs --allow-concurrent, or --after-running to wait for \
@@ -2626,7 +2627,7 @@ the items parts are downloaded only if the report lists at most --max-items \
 items, else volume.export_items_per_estimated_item (10) times the latest \
 estimate's count, and they total at most --max-size when given; otherwise \
 the command exits 4 with ItemsNotDownloaded and names the 'download' \
-command that fetches them. The limit counts report rows, one per file to \
+command that fetches them. The limit counts report rows, one per item to \
 download; the unique items, keyed as 'parse items' keys them and without \
 Copilot conversations, are shown beside them in result.items. With Teams \
 context on, exports held about 4 and 52 times the estimated count. Once \
@@ -2635,21 +2636,21 @@ ratio to the estimate's size. The report part's Locations file gives \
 collection: complete when every location was searched, incomplete when one \
 failed, and unchecked when the report was not read. Item content is never \
 printed. --format pst asks for mail as .pst files in PSTs.* parts instead, \
-which export index, export read and export attachment read; until a \
-PST export made by this tool has been observed, only its report part is \
-downloaded, the command exits 4 with ItemsNotDownloaded when there are other \
-parts, and --max-items and --max-size are refused with it. \
+which export index, export read and export attachment read. \
 --include-partially-indexed adds the search's partially indexed items \
 (exportCriteria searchHits,partiallyIndexed), and the size compared then \
-adds the estimate's unindexedItemsSize; an estimate without it cannot be \
-compared. The default item limit counts indexed items only, so it may be \
+adds the estimate's unindexedItemsSize. This tool's estimates do not count \
+these items, so without --allow-large the plan is refused with \
+VolumeUnchecked, or TooLarge when the indexed items alone pass the limit. They need not match the query or its dates; \
+--advanced-indexing asks Purview to index them further first. The default item limit counts indexed items only, so it may be \
 low then; --max-items replaces it. --advanced-indexing, valid only with \
 --include-partially-indexed, adds advancedIndexing to additionalOptions. \
-What partially indexed items add to the report's rows is not yet checked. \
 --html-transcripts, --cloud-attachments, --folder-paths, --condense-paths, \
 --friendly-names and --split-by-location each add a value to \
-additionalOptions; an export with any of them downloads its report part only, \
-as with --format pst, and refuses --max-items and --max-size. \
+additionalOptions. With --format pst and any of them, only the report part is \
+downloaded, until such an export made by this tool has been observed: the \
+command exits 4 with ItemsNotDownloaded when there are other parts, and \
+--max-items and --max-size are refused. \
 --strict makes incomplete or unchecked exit 4. A stopped export resumes with 'operation get --wait \
 --check', which fetches only the report part and prints its counts; \
 'download' then fetches the items with no limit. The command waits by \
@@ -3224,7 +3225,7 @@ minutes, then 60s after 10)"
         value_name = "FORMAT",
         default_value_t = FormatArg::Msg,
         help = "msg (the default) for .msg files, or pst for .pst files \
-in PSTs.* parts, of which only the report part is downloaded"
+in PSTs.* parts"
     )]
     format: FormatArg,
     #[arg(
@@ -3243,7 +3244,8 @@ advancedIndexing); needs --include-partially-indexed"
     #[arg(
         long,
         help = "Ask for Teams conversations as HTML transcripts (additionalOptions \
-htmlTranscripts); as each of the five options after it, only the report part is then downloaded"
+htmlTranscripts); with --format pst and this or one of the five options after it, only the \
+report part is downloaded"
     )]
     html_transcripts: bool,
     #[arg(
@@ -4226,22 +4228,16 @@ async fn run(
         }) => {
             let collect = commands::report::Collect::Export;
             let extras = args.extras();
-            if extras.any() && (args.max_items.is_some() || args.max_size.is_some()) {
-                return Err(PurviewError::message(
-                    "--max-items and --max-size cannot be used with --html-transcripts, \
-                     --cloud-attachments, --folder-paths, --condense-paths, --friendly-names or \
-                     --split-by-location: an export with any of them downloads its report part \
-                     only, until one made by this tool has been observed; 'purview download' \
-                     fetches the other parts",
-                ));
-            }
             if args.format == FormatArg::Pst
+                && extras.any()
                 && (args.max_items.is_some() || args.max_size.is_some())
             {
                 return Err(PurviewError::message(
-                    "--max-items and --max-size cannot be used with --format pst: a PST export \
-                     downloads its report part only, until a PST export made by this tool has \
-                     been observed; 'purview download' fetches the other parts",
+                    "--max-items and --max-size cannot be used with --format pst and any of \
+                     --html-transcripts, --cloud-attachments, --folder-paths, --condense-paths, \
+                     --friendly-names and --split-by-location: such an export downloads its \
+                     report part only, until such an export has been observed; 'purview \
+                     download' fetches the other parts",
                 ));
             }
             let reason = args

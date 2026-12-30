@@ -1458,6 +1458,7 @@ impl WriteCommand for ReviewSetAdd {
             add: Some(check.clone()),
             set_export: None,
             existed: self.existed.clone(),
+            export_format: None,
             export_echo: None,
             list_hint: "",
             no_wait: self.flags.no_wait,

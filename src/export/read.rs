@@ -1384,12 +1384,7 @@ impl<'a> Walk<'a> {
             return Ok(Err((source, None)));
         }
         let max = request.max_entry_bytes.min(transcript::MAX_BYTES);
-        let read = match read_entry_bytes(zip, at, max) {
-            Ok(bytes) => caught(|| transcript::parse(&bytes))
-                .map_err(|_| ("entryUnreadable", "the file could not be read".to_owned())),
-            Err(error) => Err(error),
-        };
-        let read = match read {
+        let read = match read_entry_bytes(zip, at, max).and_then(transcript::read) {
             Ok(read) => read,
             Err(error) => return Ok(Err((source, Some(error)))),
         };

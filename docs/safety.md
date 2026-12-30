@@ -507,9 +507,9 @@ counts the rows left out). `uniqueHashKeyed` counts the items keyed by a
 hash of their fields, for rows with no Internet message ID or Immutable ID;
 when it is above zero the stderr line says the count is approximate. When that count cannot be completed it is `null`
 with `uniqueItemsReason`, never a partial number. The items limit still
-counts rows, not unique items: a row is one file in the items parts, so rows
+counts rows, not unique items: a row is one item in the items parts, so rows
 measure what is downloaded, and several mailbox copies of one item are
-several files. A unique count that fails (more than 2,000,000 unique items)
+several rows. A unique count that fails (more than 2,000,000 unique items)
 does not change the limit's decision, and neither does a report part with no
 `Item class` column, which leaves `uniqueItems` `null` because Copilot rows
 cannot be told apart. Once every file the operation lists is named and downloaded,
@@ -528,14 +528,9 @@ to delete the folder in File Explorer). Remove the folder when
 the work is done.
 
 `export create --format pst` asks Graph for the mail as `.pst` files in
-`PSTs.*` parts; the default, `--format msg`, sends the body as before. How
-many files one mailbox fills is not yet observed, and neither is whether a
-PST export's report still counts one row per exported item. Until a live
-check confirms that, `--format pst` downloads only the report part, whatever
-the latest estimate or the `volume` settings would allow: its gate refuses
-every other part before it looks at any limit, and the command exits 4 with
-`ItemsNotDownloaded` and the `download` command for the rest. `--max-items`
-and `--max-size` are refused with it, before sign-in. The plan says that
+`PSTs.*` parts; the default, `--format msg`, sends the body as before. A
+live check found one report row for each exported item, so the item and size
+limits apply to a PST export as to a `.msg` one. The plan says that
 `export index` lists what PST parts hold, `export read` reads it and
 `export attachment` writes an attachment out, and that `case close` counts a `PSTs.*` part as message content.
 
@@ -545,10 +540,12 @@ adds `advancedIndexing` to `additionalOptions`; without them the body is
 unchanged. With the flag the size limit compares the latest estimate's
 `indexedItemsSize` plus `unindexedItemsSize`, before the plan and again
 after approval, and an estimate without `unindexedItemsSize` refuses with
-`VolumeUnchecked` unless `--allow-large`. The default item limit counts
-indexed items only, so the plan warns that it may be low and names
-`--max-items`, and that what partially indexed items add to the report is
-not yet observed. After an export that succeeded, in full or in part, and
+`VolumeUnchecked` unless `--allow-large`. So does an estimate that gives 0
+without having been asked to count these items, as the tool's own estimates
+do (`TooLarge` when the indexed items alone pass the limit). These items need not match the query or its dates, and the plan says
+so: in a live check without `--advanced-indexing` the export held many from
+outside the query's dates (Observed). The default item limit counts indexed items only, so the plan warns that
+it may be low and names `--max-items`. After an export that succeeded, in full or in part, and
 before any file is fetched, the operation must echo the criteria and location
 sent, compared as sets that keep every member; otherwise the command exits 1
 with `UnexpectedLocation` and downloads nothing. An export that did not
@@ -556,8 +553,8 @@ succeed keeps its own failure and downloads its report part only, since its
 options were not checked. Graph is documented to read `includeReport` and `advancedIndexing`
 back as `unknownFutureValue` without a `Prefer` header the tool does not send.
 `includeReport` alone read back that way, or left out as the tool's own
-hand-written fixture shows it, is unambiguous and accepted (neither shape is
-checked live). With `--advanced-indexing` both collapse to one
+hand-written fixture shows it, is unambiguous and accepted. In a live check
+Graph gave every value by name. With `--advanced-indexing` both collapse to one
 `unknownFutureValue` or are both left out, which cannot show whether advanced
 indexing ran (`optionsEcho: unverified`), and any other
 difference in `additionalOptions` is `optionsEcho: mismatch`: in both cases
@@ -570,11 +567,14 @@ what was sent under `sent`, and `operation get` on such an export shows
 
 `export create --html-transcripts`, `--cloud-attachments`, `--folder-paths`,
 `--condense-paths`, `--friendly-names` and `--split-by-location` each add one
-value to `additionalOptions`. What Graph makes of them is not yet observed in
-an export made by the tool, so an export with any of them is report-only as
-with `--format pst`, `--max-items` and `--max-size` are refused before
-sign-in, and the operation must echo what was sent as under
-`--include-partially-indexed`. Linked files are not in Graph's estimate, so
+value to `additionalOptions`. In a live check of all six together, of all but
+`--cloud-attachments`, and of that one alone, with `--format msg`, every
+exported item had one report row, so the same limits apply. The operation must
+echo what was sent as under `--include-partially-indexed`. With `--format pst`
+and any of them, which is not yet observed, the export is report-only: its gate
+refuses every part beyond the report before it looks at any limit, the command
+exits 4 with `ItemsNotDownloaded` and the `download` command for the rest, and
+`--max-items` and `--max-size` are refused before sign-in. Linked files are not in Graph's estimate, so
 the size limit does not see them; the plan says so under
 `--cloud-attachments`. The names that `--friendly-names` asks for can hold
 what a sender wrote: every command that reads an export treats entry names as
@@ -739,11 +739,8 @@ back with its URL, and accepts a team's group mailbox as a hold's user source is
 Assumption, each such plan says so, and the result exits 4 when a source does not read
 present. The tool changes no hold's query or
 description and removes no single hold source. Whether Graph needs `Content-Length: 0` on the release, as it did on the close of a
-case, has not been checked live; the release sends it. Phase 9's `export create --format` is built in report-only mode and
-described above; the live check that would let it download a PST export's other parts
-(PR 9.0) has not been done. `export create --include-partially-indexed` and
-`--advanced-indexing` (PR 9.8), and its six further options (PR 9.15), are built and
-described above; their live checks have not been done.
+case, has not been checked live; the release sends it. Phase 9's `export create` options are described
+above; `--format pst` together with one of the six further options has not been checked live.
 
 ### Holds (phase 8)
 

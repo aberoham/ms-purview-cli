@@ -9,8 +9,9 @@
 //! report's `Locations` file read for the collection check. An export's
 //! report is its `Reports-…zip` part; its `Items.*.zip` and `PSTs.*.zip`
 //! parts are item content, downloaded and never read here. With `--format
-//! pst` only the report part is downloaded (`ItemsGate::report_only`). `report --profile` then reads
-//! the report's items for `report::profile`.
+//! pst` and one of `ExportExtras` only the report part is downloaded
+//! (`ItemsGate::report_only_because`). `report --profile` then reads the
+//! report's items for `report::profile`.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -20,7 +21,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 use super::action::{
-    active_operations, check_search, resume_check, started_since, ActionRun, Active, Checked,
+    check_search, list_operations, resume_check, started_since, ActionRun, Active, Checked,
     ExportEcho, Finished, ItemsGate, Sent, EXPORT_ACTIONS,
 };
 use crate::error::{PurviewError, Result};
@@ -31,7 +32,7 @@ use crate::model::requests::{
     PartiallyIndexed, ResponsiveLocations, SearchHits, TeamsConversations,
 };
 use crate::model::valid::{CaseKey, SearchKey, SearchRef};
-use crate::model::wire::{Action, OperationRecord, OperationStatus, Source};
+use crate::model::wire::{option_set, Action, OperationRecord, OperationStatus, Source};
 use crate::naming::{Naming, Values};
 use crate::poll::Timing;
 use crate::report::estimate::Collection;
@@ -60,19 +61,27 @@ const PST_WARNING: &str = "Mail is delivered as .pst files in PSTs.* parts. expo
 /// The plan's warning for `export create --include-partially-indexed`
 /// (`docs/SPEC.md` section 3.5).
 const PARTIALLY_INDEXED_WARNING: &str =
-    "The export includes the search's partially indexed items (exportCriteria \
-     searchHits,partiallyIndexed). What they add to the report's rows and the items parts, with \
-     advanced indexing on or off, is Not checked.";
-/// The plan's warning under `--advanced-indexing`: Graph returns
-/// `advancedIndexing` and `includeReport` on a read only with `Prefer:
-/// include-unknown-enum-members` (Docs), which the tool does not send, so
-/// the two may read back as one `unknownFutureValue` that cannot show
-/// whether advanced indexing ran.
+    "The export asks for partially indexed items too (exportCriteria \
+     searchHits,partiallyIndexed), which need not match the query or its dates: in one live \
+     check they added about one item for every four found, none within the query's dates, and \
+     made the export about seven times its estimate. With --advanced-indexing the same export \
+     held only what the query found.";
+/// The same under `--advanced-indexing`.
+const PARTIALLY_INDEXED_ADVANCED_WARNING: &str =
+    "The export asks for partially indexed items too (exportCriteria \
+     searchHits,partiallyIndexed), which Purview indexes further first. In one live check it \
+     then held only what the query found; without --advanced-indexing it held many items \
+     outside the query's dates.";
+/// The plan's warning under `--advanced-indexing`: Graph is documented to
+/// return `advancedIndexing` and `includeReport` on a read only with `Prefer:
+/// include-unknown-enum-members`, which the tool does not send. It returned
+/// both without it (Observed, PR 9.8), but if it did not, the two would read
+/// as one `unknownFutureValue` that cannot show whether advanced indexing ran.
 const ADVANCED_INDEXING_WARNING: &str =
     "Graph may not show advancedIndexing when the export is read back (Docs: it needs a Prefer \
-     header this tool does not send). If it does not, the export's options are unverified, and \
-     a command that waits for the export does not download its items parts: it exits 4 and names \
-     the 'purview download' command for them.";
+     header this tool does not send; in one live check it was shown). If it does not, the \
+     export's options are unverified, and a command that waits for the export does not download \
+     its items parts: it exits 4 and names the 'purview download' command for them.";
 /// The plan's warning when the default item limit applies to an export of
 /// partially indexed items (Derived: the limit is set from the estimate's
 /// `indexedItemCount`, which does not count them).
@@ -82,19 +91,18 @@ const LOW_DEFAULT_WARNING: &str =
      --max-items replaces it.";
 /// The plan's warning for the options of `ExportExtras`.
 const EXTRAS_WARNING: &str =
-    "What Graph makes of these options is Not checked, so this command never downloads more than \
-     the export's report part. Of all the options sent, Graph may show only some when the export \
-     is read back (Docs), and once the export has succeeded, optionsEcho in the result of a run \
-     that waits for it says whether they could be confirmed.";
+    "Graph is documented to show only some options when an export is read back. Once the export \
+     has succeeded, optionsEcho in the result of a run that waits for it says whether they could \
+     be confirmed; if not, the parts beyond the report stay in Purview.";
 /// The plan's warning under `--cloud-attachments`: linked files are not in
 /// Graph's estimate (Observed, issue #15).
 const CLOUD_ATTACHMENTS_WARNING: &str =
     "The files that messages link to are not in the estimate, so the size compared with \
      volume.max_export_size leaves them out: one user's exports came out 1.2 to 2.5 times their estimate.";
-/// Why an export with one of `ExportExtras` downloads its report part only.
-const EXTRAS_REPORT_ONLY: &str =
-    "an export with these additionalOptions downloads the report part only, until one made by \
-     this tool has been observed";
+/// Why a PST export with one of `ExportExtras` downloads its report part only.
+const REPORT_ONLY: &str =
+    "--format pst with these additionalOptions downloads the report part only, until such an \
+     export made by this tool has been observed";
 /// The rows per estimated item seen in item reports with Teams context on
 /// (`docs/SPEC.md` section 6.6; Observed, one tenant).
 const ROWS_PER_ITEM: (u64, u64) = (10, 37);
@@ -159,7 +167,7 @@ pub struct ReportFlags {
     /// `--profile`, which `report` alone has.
     pub profile: bool,
     /// `--max-items` and `--max-size`, which `export create` alone has;
-    /// `cli` refuses both with `--format pst`.
+    /// `cli` refuses both with `--format pst` and one of `ExportExtras`.
     pub max_items: Option<u64>,
     pub max_size: Option<u64>,
     /// `--format`, which `export create` alone has; `msg` for `report`.
@@ -187,6 +195,8 @@ pub struct Report {
     /// What the plan sends to, and when preflight ended, for
     /// reconciliation.
     planned: Option<(CaseId, SearchId, DateTime<Utc>)>,
+    /// The ids of the case's operations as last listed before the request.
+    existed: Vec<String>,
     /// The query, the verdict and the estimate the plan showed.
     shown: Option<Shown>,
     /// The items gate the plan showed, for an export that downloads.
@@ -306,6 +316,7 @@ impl Report {
             volume: None,
             profile_settings: None,
             planned: None,
+            existed: Vec::new(),
             shown: None,
             gate: None,
         }
@@ -339,11 +350,11 @@ impl Report {
     }
 
     /// Whether only the export's report part may be downloaded: `export
-    /// create --format pst`, or with one of `ExportExtras`, until such an
-    /// export made by the tool is observed (`docs/SPEC.md` sections 3.5 and
-    /// 4.13).
+    /// create --format pst` with one of `ExportExtras`, until such an
+    /// export made by the tool is observed. Each was observed without the
+    /// other (`docs/SPEC.md` sections 3.5 and 4.13).
     fn report_only(&self) -> bool {
-        self.is_pst() || self.has_extras()
+        self.is_pst() && self.has_extras()
     }
 
     /// The size factor for this run's export settings and `query`.
@@ -398,6 +409,9 @@ pub(crate) enum Basis {
         size: u64,
         /// A partial success: its size is at least this.
         partial: bool,
+        /// Asked for with its partially indexed items, which it did not
+        /// count: its size is at least this.
+        uncounted: bool,
     },
     /// Why no size can be compared; `operation` when one was read.
     Unknown {
@@ -421,7 +435,8 @@ impl Basis {
 /// Graph, such as a sign-in that cannot be refreshed, is the command's.
 /// With `unindexed` (`review-set add --include-partially-indexed`) the size
 /// is `indexedItemsSize` plus `unindexedItemsSize`, both properties of an
-/// estimate (Docs), and a missing one leaves no size to compare.
+/// estimate (Docs). A missing one leaves no size to compare, and with a 0
+/// from an estimate that did not count them the size is a lower bound.
 pub(crate) async fn latest_estimate(
     graph: &GraphClient,
     case: CaseId,
@@ -534,6 +549,12 @@ pub(crate) async fn latest_estimate(
             "its latest estimate has no indexedItemsSize".into(),
         ));
     };
+    // An estimate counts them only when asked to (Docs); one that was not
+    // gives 0 (Observed), as the estimates of this tool do.
+    let uncounted = unindexed
+        && detail.unindexed_items_size == Some(0)
+        && !option_set(record.raw.get("statisticsOptions"))
+            .is_some_and(|options| options.contains("includeUnindexedStats"));
     let size =
         if unindexed {
             match detail
@@ -564,6 +585,7 @@ pub(crate) async fn latest_estimate(
         items: detail.indexed_item_count,
         size,
         partial,
+        uncounted,
     })
 }
 
@@ -647,9 +669,13 @@ pub(crate) fn size_check(
             operation,
             size,
             partial,
+            uncounted,
             ..
         } if scaled_exact(*size, factor.thousandths) > u128::from(limit) => {
-            let at_least = if *partial { "at least " } else { "" };
+            let at_least = match *partial || *uncounted {
+                true => "at least ",
+                false => "",
+            };
             // Rounded alike, the two would read as equal. A scaled size past
             // u64 is shown as more than the largest, never as that value.
             let (scaled_shown, limit_text) =
@@ -693,6 +719,31 @@ pub(crate) fn size_check(
             } else {
                 (Some(Blocked::TooLarge(message)), None, line)
             }
+        }
+        Basis::Sized {
+            operation,
+            size,
+            uncounted: true,
+            partial,
+            ..
+        } => {
+            // Another estimate of this tool would not count them either.
+            let partly = match partial {
+                true => "only partly succeeded and ",
+                false => "",
+            };
+            let why = format!(
+                "its latest estimate ({operation}) {partly}did not count partially indexed items, as \
+                 this tool's estimates do not, so its {} is a lower bound",
+                size_text(*size)
+            );
+            let on = match partial {
+                true => format!("leave out --include-partially-indexed and {rerun}"),
+                false => "leave out --include-partially-indexed, or pass --allow-large --reason \
+                          to collect them anyway"
+                    .to_owned(),
+            };
+            unknown_verdict(&why, &limit_text, &on, allow_large, search)
         }
         Basis::Sized {
             operation,
@@ -776,11 +827,17 @@ fn unknown_verdict(
 /// part was downloaded, their total bytes and its ratio to the estimate,
 /// so that the factors can be tuned (`docs/SPEC.md` section 3.5). The
 /// ratio needs an estimate that succeeded in full with a size above zero:
-/// a partial success's size is a lower bound.
+/// the size of a partial success, or of one that did not count the
+/// partially indexed items asked for, is a lower bound.
 fn export_size(basis: &Basis, factor: SizeFactor, complete: bool, files: &[Value]) -> Value {
-    let (estimated, partial) = match basis {
-        Basis::Sized { size, partial, .. } => (Some(*size), *partial),
-        Basis::Unknown { .. } => (None, false),
+    let (estimated, partial, uncounted) = match basis {
+        Basis::Sized {
+            size,
+            partial,
+            uncounted,
+            ..
+        } => (Some(*size), *partial, *uncounted),
+        Basis::Unknown { .. } => (None, false, false),
     };
     let downloaded = complete.then(|| {
         files
@@ -794,7 +851,7 @@ fn export_size(basis: &Basis, factor: SizeFactor, complete: bool, files: &[Value
             .fold(0u64, u64::saturating_add)
     });
     let ratio = match (downloaded, estimated) {
-        (Some(downloaded), Some(estimated)) if estimated > 0 && !partial => {
+        (Some(downloaded), Some(estimated)) if estimated > 0 && !partial && !uncounted => {
             Some(hundredths(downloaded, estimated) as f64 / 100.0)
         }
         _ => None,
@@ -845,9 +902,15 @@ fn every_file_downloaded(record: &OperationRecord, files: &[Value]) -> bool {
 
 /// The stderr line for `size`, once the items parts were downloaded.
 /// `unindexed` says that the estimate's size includes its partially
-/// indexed items (`--include-partially-indexed`).
-fn size_line(operation: &OperationId, size: &Value, unindexed: bool) -> Option<String> {
-    let what = if unindexed {
+/// indexed items (`--include-partially-indexed`), and `uncounted` that it
+/// did not count them.
+fn size_line(
+    operation: &OperationId,
+    size: &Value,
+    unindexed: bool,
+    uncounted: bool,
+) -> Option<String> {
+    let what = if unindexed && !uncounted {
         "indexed and partially indexed size"
     } else {
         "indexed size"
@@ -863,6 +926,11 @@ fn size_line(operation: &OperationId, size: &Value, unindexed: bool) -> Option<S
         (Some(estimated), None) if size["estimatePartial"] == true => format!(
             "; the latest estimate only partly succeeded, so its {what} ({}) is a lower bound \
              and no ratio is given",
+            size_text(estimated)
+        ),
+        (Some(estimated), None) if uncounted => format!(
+            "; the latest estimate did not count partially indexed items, so its {what} ({}) is \
+             a lower bound and no ratio is given",
             size_text(estimated)
         ),
         _ => "; the latest estimate gave no size above zero to compare it with".into(),
@@ -995,6 +1063,7 @@ fn export_warnings(basis: &Basis, run: ExportRun) -> Vec<String> {
         Basis::Sized {
             items: Some(items),
             size,
+            uncounted: false,
             ..
         } if unindexed => format!(
             "; the latest estimate counted {} indexed items ({} with its partially indexed items)",
@@ -1010,7 +1079,11 @@ fn export_warnings(basis: &Basis, run: ExportRun) -> Vec<String> {
             grouped(*items),
             size_text(*size)
         ),
-        Basis::Sized { size, .. } if unindexed => format!(
+        Basis::Sized {
+            size,
+            uncounted: false,
+            ..
+        } if unindexed => format!(
             "; the latest estimate found {} with its partially indexed items",
             size_text(*size)
         ),
@@ -1193,7 +1266,10 @@ impl WriteCommand for Report {
         let active = match listed {
             Some(active) => active,
             None => {
-                active_operations(preflight.graph, case, &EXPORT_ACTIONS, preflight.log).await?
+                let (active, listed) =
+                    list_operations(preflight.graph, case, &EXPORT_ACTIONS, preflight.log).await?;
+                self.existed.extend(listed);
+                active
             }
         };
         let basis = latest_estimate(
@@ -1300,7 +1376,11 @@ impl WriteCommand for Report {
             warnings.push(CLOUD_ATTACHMENTS_WARNING.into());
         }
         if self.unindexed() {
-            warnings.push(PARTIALLY_INDEXED_WARNING.into());
+            let advanced = PartiallyIndexed::WithAdvancedIndexing;
+            warnings.push(match self.flags.partially_indexed == advanced {
+                true => PARTIALLY_INDEXED_ADVANCED_WARNING.into(),
+                false => PARTIALLY_INDEXED_WARNING.into(),
+            });
         }
         if self.flags.collect == Collect::Export
             && self.flags.partially_indexed == PartiallyIndexed::WithAdvancedIndexing
@@ -1308,14 +1388,10 @@ impl WriteCommand for Report {
             warnings.push(ADVANCED_INDEXING_WARNING.into());
         }
         warnings.push(EXPIRY_WARNING.into());
-        let (report_only, is_pst) = (self.report_only(), self.is_pst());
+        let report_only = self.report_only();
         self.gate = (collect == Collect::Export && self.downloads()).then(|| {
             if report_only {
-                return if is_pst {
-                    ItemsGate::report_only()
-                } else {
-                    ItemsGate::report_only_because(EXTRAS_REPORT_ONLY)
-                };
+                return ItemsGate::report_only_because(REPORT_ONLY);
             }
             items_gate(
                 &basis,
@@ -1383,7 +1459,7 @@ impl WriteCommand for Report {
                  hold."
                     .into(),
             ],
-            Collect::Export if self.report_only() => {
+            Collect::Export => {
                 let mut effects = vec![format!(
                     "Runs search {} over {}, and adds an export operation to case {case} that \
                      collects a copy of every item found, with its message body and \
@@ -1399,27 +1475,14 @@ impl WriteCommand for Report {
                         ", as .msg files (documents in their own format)"
                     }
                 )];
-                if self.downloads() {
+                if self.downloads() && self.report_only() {
                     effects.push(
                         "Downloads the export's report part only, into the directory the result \
                          names; its other parts stay in Purview until 'purview \
                          download' fetches them."
                             .into(),
                     );
-                }
-                effects.push("Changes no mailbox and places no hold.".into());
-                effects
-            }
-            Collect::Export => {
-                let mut effects = vec![format!(
-                    "Runs search {} over {}, and adds an export operation to case {case} that \
-                     collects a copy of every item found, with its message body and \
-                     attachments, as .msg files (documents in their own format), and the item \
-                     report beside them.",
-                    search.id,
-                    checked.scope_text()
-                )];
-                if self.downloads() {
+                } else if self.downloads() {
                     effects.push(
                         "Downloads the export's report part, then its items parts if the \
                          item limit in preflight allows, into the directory the result names: \
@@ -1595,14 +1658,16 @@ impl WriteCommand for Report {
             return Err(changed("its latest estimate is not the one shown"));
         }
         if !self.flags.allow_concurrent {
-            let active = active_operations(preflight.graph, case, &EXPORT_ACTIONS, preflight.log)
-                .await
-                .map_err(|error| {
-                    error.context(format!(
-                        "listing the operations of case {case} again after approval; \
+            let (active, listed) =
+                list_operations(preflight.graph, case, &EXPORT_ACTIONS, preflight.log)
+                    .await
+                    .map_err(|error| {
+                        error.context(format!(
+                            "listing the operations of case {case} again after approval; \
                              nothing was sent"
-                    ))
-                })?;
+                        ))
+                    })?;
+            self.existed.extend(listed);
             if !active.is_empty() {
                 return Err(PurviewError::ConcurrentOperation(format!(
                     "an item report or export of case {case} was started after the plan was \
@@ -1644,7 +1709,8 @@ impl WriteCommand for Report {
             evidence_of: Some(EvidenceOf::Report),
             add: None,
             set_export: None,
-            existed: Vec::new(),
+            existed: self.existed.clone(),
+            export_format: (collect == Collect::Export).then_some(self.flags.format),
             export_echo: (self.unindexed() || self.has_extras()).then(|| {
                 let options = self.export_options();
                 ExportEcho {
@@ -1726,7 +1792,9 @@ impl WriteCommand for Report {
                 complete,
                 &finished.files,
             );
-            if let Some(line) = size_line(&finished.operation, &size, self.unindexed()) {
+            let uncounted = matches!(shown.basis, Basis::Sized { uncounted, .. } if uncounted);
+            let line = size_line(&finished.operation, &size, self.unindexed(), uncounted);
+            if let Some(line) = line {
                 let _ = writeln!(after.session.env.stderr, "{line}");
             }
             result["items"] = items;
@@ -1841,6 +1909,7 @@ mod tests {
             items: Some(120),
             size,
             partial,
+            uncounted: false,
         }
     }
 
@@ -1865,6 +1934,34 @@ mod tests {
         );
         assert!(blocked.is_none() && warning.is_none(), "{blocked:?}");
         assert!(line.contains("within"), "{line}");
+    }
+
+    #[test]
+    fn a_size_without_the_partially_indexed_items_is_a_lower_bound() {
+        let basis = Basis::Sized {
+            operation: "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001".into(),
+            items: Some(120),
+            size: GIB,
+            partial: false,
+            uncounted: true,
+        };
+        for (limit, too_large) in [(10 * GIB, false), (GIB / 2, true)] {
+            let (blocked, _, _) = size_check(&basis, limit, SizeFactor::NONE, false, search());
+            let blocked = blocked.unwrap();
+            assert_eq!(matches!(blocked, Blocked::TooLarge(_)), too_large);
+            assert_eq!(matches!(blocked, Blocked::VolumeUnchecked(_)), !too_large);
+        }
+        let files = [json!({"fileName": "Items.1.001.zip", "size": 7 * GIB})];
+        let size = export_size(&basis, SizeFactor::NONE, true, &files);
+        assert_eq!(size["estimatePartial"], false);
+        assert_eq!(size["ratio"], Value::Null);
+        let operation = OperationId::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001").unwrap();
+        let line = size_line(&operation, &size, true, true).unwrap();
+        assert!(
+            line.contains("did not count partially indexed items"),
+            "{line}"
+        );
+        assert!(!line.contains("partly succeeded"), "{line}");
     }
 
     #[test]
@@ -2013,6 +2110,7 @@ mod tests {
         let line = size_line(
             &OperationId::parse("aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001").unwrap(),
             &size,
+            false,
             false,
         )
         .unwrap();

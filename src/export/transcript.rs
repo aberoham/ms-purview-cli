@@ -20,8 +20,57 @@ use super::join::is_document_entry;
 use crate::msg::body::{plain_text, Body};
 use crate::msg::{Bodies, Mailbox, MsgItem, ParseOptions};
 
-/// The largest HTML file read; those observed are far below 1 MiB.
-pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// The largest HTML file read. Pictures in the file can fill most of it: some
+/// observed are above 8 MiB, with under 1 MiB of anything else.
+pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The most of a file, as UTF-8, that is read beside its pictures.
+const MAX_TEXT: usize = 8 * 1024 * 1024;
+
+/// Reads a file. One above `MAX_TEXT` is read without the data of its
+/// pictures, of which a record says only that there are some.
+pub fn read(bytes: Vec<u8>) -> Result<Option<Transcript>, (&'static str, String)> {
+    crate::panics::caught(|| {
+        let (html, _, _) = encoding_rs::UTF_8.decode(&bytes);
+        if html.len() <= MAX_TEXT {
+            return Ok(parse(&html));
+        }
+        let kept = without_pictures(&html).ok_or_else(|| {
+            let detail = format!("the file holds more than {MAX_TEXT} bytes beside its pictures");
+            ("entryTooLarge", detail)
+        })?;
+        Ok(parse(&kept))
+    })
+    .unwrap_or_else(|_| Err(("entryUnreadable", "the file could not be read".to_owned())))
+}
+
+/// The page without the pictures that its images hold in their own address.
+/// Only an address is cut, never what the page shows. `None` when more than
+/// `MAX_TEXT` is left.
+fn without_pictures(html: &str) -> Option<String> {
+    let mut kept = String::new();
+    let mut from = 0;
+    let mut keep = |part: &str| {
+        let fits = kept.len() + part.len() <= MAX_TEXT;
+        fits.then(|| kept.push_str(part))
+    };
+    for tag in Scan::new(html).filter(|tag| tag.starts && tag.name == "img") {
+        let address = attribute(&html[tag.start..tag.end], "src").unwrap_or_default();
+        let picture = address
+            .get(..11)
+            .filter(|start| start.eq_ignore_ascii_case("data:image/"))
+            .and_then(|_| address.split_once(','))
+            .map(|(_, picture)| picture);
+        if let Some(picture) = picture {
+            // The picture is a part of `html`.
+            let start = picture.as_ptr() as usize - html.as_ptr() as usize;
+            keep(&html[from..start])?;
+            from = start + picture.len();
+        }
+    }
+    keep(&html[from..])?;
+    Some(kept)
+}
 
 /// Whether an entry can be a transcript: an HTML file that is not a document.
 pub fn is_html_entry(name: &str) -> bool {
@@ -107,14 +156,13 @@ impl Message {
     }
 }
 
-/// Reads a file; `None` when it holds no message of the form known.
-pub fn parse(bytes: &[u8]) -> Option<Transcript> {
-    let (html, _, _) = encoding_rs::UTF_8.decode(bytes);
+/// Reads a page; `None` when it holds no message of the form known.
+fn parse(html: &str) -> Option<Transcript> {
     // Most HTML files of an export are fragments of messages.
     if !html.contains("message__header") {
         return None;
     }
-    let page = Page::new(&html);
+    let page = Page::new(html);
     let mut read = Transcript {
         stray: page.cut_short,
         ..Transcript::default()
@@ -170,17 +218,31 @@ struct Page<'a> {
     cut_short: bool,
 }
 
-impl<'a> Page<'a> {
+/// The page's tags in order, in one pass.
+struct Scan<'a> {
+    html: &'a str,
+    from: usize,
+    /// Whether the page ended inside a tag.
+    cut_short: bool,
+}
+
+impl<'a> Scan<'a> {
     fn new(html: &'a str) -> Self {
-        let mut page = Self {
+        Self {
             html,
-            tags: Vec::new(),
+            from: 0,
             cut_short: false,
-        };
+        }
+    }
+}
+
+impl<'a> Iterator for Scan<'a> {
+    type Item = Tag<'a>;
+
+    fn next(&mut self) -> Option<Tag<'a>> {
+        let html = self.html;
         let bytes = html.as_bytes();
-        let mut open: HashMap<Cow<'a, str>, Vec<u32>> = HashMap::new();
-        let mut from = 0;
-        while let Some(start) = html[from..].find('<').map(|at| from + at) {
+        while let Some(start) = html[self.from..].find('<').map(|at| self.from + at) {
             let rest = &html[start..];
             let starts = bytes.get(start + 1).is_some_and(u8::is_ascii_alphabetic);
             let ends = bytes.get(start + 1) == Some(&b'/');
@@ -192,13 +254,14 @@ impl<'a> Page<'a> {
                 }
                 // A `<` that is text.
                 _ => {
-                    from = start + 1;
+                    self.from = start + 1;
                     continue;
                 }
             };
             let Some(mut end) = end.map(|end| start + end) else {
-                page.cut_short = true;
-                break;
+                self.cut_short = true;
+                self.from = html.len();
+                return None;
             };
             let name = match (starts, ends) {
                 (true, _) => &rest[1..],
@@ -211,25 +274,50 @@ impl<'a> Page<'a> {
                 true => Cow::Owned(name.to_ascii_lowercase()),
                 false => name,
             };
-            let index = page.tags.len();
-            if starts && (["script", "style"].contains(&&*name) || HIDING.contains(&&*name)) {
+            if starts && holds_no_tags(&name) {
                 // Its content goes with it, up to its end tag.
                 end = raw_end(html, end, &name);
-            } else if starts {
-                open.entry(name.clone()).or_default().push(index as u32);
-            } else if let Some(start) = open.get_mut(&name).and_then(Vec::pop) {
-                page.tags[start as usize].close = Some(index);
             }
-            page.tags.push(Tag {
+            self.from = end;
+            return Some(Tag {
                 name,
                 start,
                 end,
                 starts,
                 close: None,
             });
-            from = end;
         }
-        page
+        None
+    }
+}
+
+/// Whether an element's content is text, whatever is in it.
+fn holds_no_tags(name: &str) -> bool {
+    ["script", "style"].contains(&name) || HIDING.contains(&name)
+}
+
+impl<'a> Page<'a> {
+    fn new(html: &'a str) -> Self {
+        let mut tags: Vec<Tag<'a>> = Vec::new();
+        let mut open: HashMap<Cow<'a, str>, Vec<u32>> = HashMap::new();
+        let mut scan = Scan::new(html);
+        for tag in &mut scan {
+            let index = tags.len();
+            if tag.starts && !holds_no_tags(&tag.name) {
+                open.entry(tag.name.clone()).or_default().push(index as u32);
+            } else if tag.starts {
+                // Its end tag is a part of it.
+            } else if let Some(start) = open.get_mut(&tag.name).and_then(Vec::pop) {
+                tags[start as usize].close = Some(index);
+            }
+            tags.push(tag);
+        }
+        let cut_short = scan.cut_short;
+        Self {
+            html,
+            tags,
+            cut_short,
+        }
     }
 
     /// Whether the page shows text at `range`, which holds no tag.
@@ -419,11 +507,15 @@ impl<'a> Page<'a> {
         }
         // One anywhere else, such as in the message's own text: its address
         // still goes out as a file's alone.
+        // None of these is in another, so only the last one that starts before
+        // a link can hold it.
+        known.sort_by_key(|known| known.start);
+        let parts = known.len();
         for link in self.find((container + 1, end), "file__link") {
             let range = self.tags[link.0].start..self.tags[link.1].end;
-            let inside =
-                |known: &Range<usize>| known.start <= range.start && range.end <= known.end;
-            if !known.iter().any(inside) {
+            let before = known[..parts].partition_point(|known| known.start <= range.start);
+            let holder = before.checked_sub(1).map(|at| &known[at]);
+            if holder.is_none_or(|known| known.end < range.end) {
                 whole_cards = false;
                 message.chat.files.push(FileLink {
                     name: None,
@@ -636,11 +728,16 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let mut rest = tag.get(1..tag.len() - 1)?;
     loop {
         let (before, after) = rest.split_once('=')?;
-        let given = before.split_whitespace().next_back().unwrap_or_default();
-        let after = after.trim_start();
+        let given = before
+            .split_ascii_whitespace()
+            .next_back()
+            .unwrap_or_default();
+        let after = after.trim_ascii_start();
         let (value, next) = match after.chars().next() {
             Some(quote @ ('"' | '\'')) => after[1..].split_once(quote)?,
-            _ => after.split_once(char::is_whitespace).unwrap_or((after, "")),
+            _ => after
+                .split_once(|c: char| c.is_ascii_whitespace())
+                .unwrap_or((after, "")),
         };
         if given.eq_ignore_ascii_case(name) {
             return Some(value);

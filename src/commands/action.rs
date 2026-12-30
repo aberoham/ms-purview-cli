@@ -15,6 +15,7 @@ use super::{case_id_quietly, matched_line, resolve_search_quietly, Produced};
 use crate::error::{PurviewError, Result};
 use crate::graph::{GraphClient, WriteResponse};
 use crate::kql::{enforce, GuardConfig, Override};
+use crate::model::requests::ExportFormat;
 use crate::model::valid::{CaseKey, SearchKey, SearchRef};
 use crate::model::wire::{Action, OperationDetail, OperationRecord, OperationStatus, Source};
 use crate::output::sanitize;
@@ -97,7 +98,7 @@ pub fn copilot_warning(query: &str) -> Option<String> {
 }
 
 /// `copilot_warning` for a plan whose run downloads no content part
-/// (`export create --format pst`): Purview still collects the
+/// (`Report::report_only`): Purview still collects the
 /// conversations into the export, and only a later explicit `purview
 /// download` would bring them to this computer.
 pub fn copilot_warning_in(query: &str, report_only: bool) -> Option<String> {
@@ -667,15 +668,28 @@ pub async fn active_operations(
     actions: &[&str],
     log: &mut (dyn Write + Send),
 ) -> Result<Vec<Active>> {
+    let (active, _) = list_operations(graph, case, actions, log).await?;
+    Ok(active)
+}
+
+/// `active_operations`, and the ids of every operation listed.
+pub async fn list_operations(
+    graph: &GraphClient,
+    case: CaseId,
+    actions: &[&str],
+    log: &mut (dyn Write + Send),
+) -> Result<(Vec<Active>, Vec<String>)> {
     let items = graph
         .list(&ReadRoute::Operations(case), &Query::new(), log)
         .await?
         .complete()
         .map_err(|error| error.context("listing the case's operations"))?;
-    Ok(active_among(items, actions)
+    let listed = listed_ids(&items);
+    let active = active_among(items, actions)
         .into_iter()
         .map(|(active, _)| active)
-        .collect())
+        .collect();
+    Ok((active, listed))
 }
 
 /// The ids of an operation list's entries, as Graph gave them.
@@ -1142,6 +1156,8 @@ pub struct ActionRun {
     /// approval, when the command listed them: an operation that existed
     /// before the request was sent is never the one the request started.
     pub existed: Vec<String>,
+    /// The `exportFormat` an export sent, which its operation must have.
+    pub export_format: Option<ExportFormat>,
     /// The options an export of partially indexed items sent, which its
     /// operation must echo; `None` for every other run.
     pub export_echo: Option<ExportEcho>,
@@ -1371,21 +1387,12 @@ pub struct ItemsGate {
 }
 
 impl ItemsGate {
-    /// The gate of `export create --format pst` until a PST export made by
-    /// the tool is observed (`docs/SPEC.md` section 3.5): the report part
-    /// is downloaded and counted, and every other part is refused before
-    /// any limit is looked at, so that neither the latest estimate nor the
-    /// `volume` settings can open the second fetch.
-    pub fn report_only() -> Self {
-        Self::report_only_because(
-            "--format pst downloads the report part only, until a PST export made by this tool \
-             has been observed to list one report row per exported item",
-        )
-    }
-
-    /// `report_only`'s gate for another reason: an export with one of
-    /// `ExportExtras`, or one whose `additionalOptions` could not be verified
-    /// (`Echo::Unverified` or `Echo::OptionsMismatch`).
+    /// The gate of a PST export with one of `ExportExtras`, or of an export
+    /// whose `additionalOptions` could not be verified (`Echo::Unverified` or
+    /// `Echo::OptionsMismatch`): the report part is downloaded and counted,
+    /// and every other part is refused before any limit is looked at, so that
+    /// neither the latest estimate nor the `volume` settings can open the
+    /// second fetch.
     pub fn report_only_because(why: &str) -> Self {
         Self {
             max_items: None,
@@ -1682,7 +1689,7 @@ impl ExportCount {
     /// (`TooManyUnique` past `max_unique`) leaves the rows counted, so
     /// that it never changes what the items gate decides.
     fn count_parts(&mut self, paths: &[&std::path::Path], limits: ReportLimits, max_unique: usize) {
-        use crate::report::items::{Dedup, Filters};
+        use crate::report::items::{Dedup, Filters, COLUMNS};
         // Copilot rows are counted apart and kept out of the unique count,
         // as `parse items` does by default; every row still counts.
         let filters = Filters::default();
@@ -1704,6 +1711,14 @@ impl ExportCount {
                 Ok(())
             });
             match read {
+                // An items file without a header, so with no rows to count.
+                Ok(tally)
+                    if tally.missing_columns.len() + tally.missing_export_columns.len()
+                        == COLUMNS.len() =>
+                {
+                    self.set_unknown("a report part's items file has none of its columns");
+                    return;
+                }
                 Ok(tally) => {
                     items = items.saturating_add(tally.rows);
                     copilot = copilot.saturating_add(tally.copilot);
@@ -2029,6 +2044,17 @@ impl ActionRun {
                  is not {}; nothing was downloaded. {hint}",
                 self.noun
             )));
+        }
+        // Another format is another export, whose parts the plan did not show.
+        if let Some(format) = self.export_format {
+            let given = record.raw.get("exportFormat").unwrap_or(&Value::Null);
+            if !given.is_null() && *given != json!(format) {
+                return Err(PurviewError::UnexpectedLocation(format!(
+                    "operation {operation} of case {case}, which the {label}'s Location header \
+                     named, does not have the exportFormat sent, so it may not be the export \
+                     asked for; nothing was downloaded. {hint}"
+                )));
+            }
         }
         // An export with an ExportEcho must echo the options sent:
         // otherwise its report may not hold what the plan asked for. An
@@ -2899,7 +2925,7 @@ mod tests {
 
     #[test]
     fn a_report_only_gate_refuses_every_part_beyond_the_report_before_any_limit() {
-        let gate = ItemsGate::report_only();
+        let gate = ItemsGate::report_only_because("of a test reason");
         // Counts and sizes that any limit would allow change nothing.
         let counted = ExportCount {
             items: Some(1),
@@ -2908,17 +2934,14 @@ mod tests {
             ..Default::default()
         };
         let why = gate.refusal(&counted).unwrap();
-        assert!(
-            why.contains("--format pst downloads the report part only"),
-            "{why}"
-        );
+        assert_eq!(why, "of a test reason");
         // Nothing beyond the report: nothing to refuse.
         assert_eq!(gate.refusal(&ExportCount::default()), None);
         // A limit that would allow the parts does not open them either.
         let limited = ItemsGate {
             max_items: Some(10),
             max_size: None,
-            ..ItemsGate::report_only()
+            ..gate.clone()
         };
         assert_eq!(limited.refusal(&counted), Some(why));
         let line = gate.plan_line();

@@ -1485,6 +1485,94 @@ search (each point Observed unless labelled otherwise):
   files in full: the `Content-Length` check, the zip central-directory check and the size
   limits passed, and the files were published.
 
+### PR 9.0 and PR 9.15: PST exports and the further options
+
+In field use, one small search over a person's mailbox and OneDrive was exported several
+times with the tool: twice with `--format pst` (with and without Teams context), and as
+`.msg` with all six further options, with all but `--cloud-attachments`, and with
+`--cloud-attachments` alone. Every part was downloaded and read with `export index` and
+`export read`. Each point is Observed on these exports unless labelled otherwise.
+
+**The request and its echo**
+- Graph accepted every body, and each export reached `succeeded` with `collection`
+  `complete`.
+- Read back without the `Prefer` header, `additionalOptions` gave every value sent, in
+  another order: `includeReport` and the values from `htmlTranscripts` on by name, none as
+  `unknownFutureValue`. So `optionsEcho` was `verified` for each export with a further
+  option; the tool does not check it for the others.
+
+**Rows and parts**
+- Each part was a `Reports-` file, an `Items.1.001.<export>.zip`, or a `PSTs.001.<export>.zip`
+  for PST. Every entry is stored, not deflated.
+- Every exported file or `.pst` item had exactly one report row, and every row an item or a
+  reason it was not exported, in all of them. The rows of an export without Teams context
+  were as many as the estimate's items; Teams context added about 1%.
+- The parts came to 1.1 times the estimate's size, 1.5 times with `--cloud-attachments`
+  alone and 1.3 times with all six.
+
+**PST**
+- One mailbox gave one `Exchange.001.pst`, with no address in its name, `wVer` 23 and
+  `bCryptMethod` 1 (Unicode and permute). All items are in one folder, `Items`; the
+  mailbox's own folders are not kept.
+- Teams messages and Copilot conversations are items of the `.pst`, with the classes
+  `IPM.SkypeTeams.Message`, `IPM.SkypeTeams.SystemMessage` and
+  `IPM.SkypeTeams.Message.Copilot.*`. In exports made in the portal they were in the
+  `Items.` part.
+- Each item has `PidTagInternetMessageId`, exactly as in its row, and no id repeated, so
+  what copies of one id share is still not shown (Not checked). The row's `Target path` has
+  `Items` and one more segment after the `.pst` name.
+- More than 99% of the recipients had an address.
+- `export read` and libpff gave the same items, and agreed on every field libpff gives.
+  libpff's Python binding gives no recipients or attachments for a Teams item.
+- The `.msg` export with Teams context held the same items. Read by this tool, they had the
+  same people, times, attachments and bodies in both formats. Where an item has no subject,
+  Purview writes `(No Subject)` in the `.pst`.
+
+**The further options**
+- With `htmlTranscripts`, Teams messages come as HTML files of one or more messages.
+  `export read` gave as many messages from them as the other exports have Teams items.
+- A transcript can hold its pictures as `data:` addresses. Two were above 8 MiB, with
+  under 1 MiB beside the pictures.
+- With `cloudAttachments`, linked files come below `SharePoint` with a row each. Some rows had
+  no file and the reason `Failed to download item`.
+- With both, pictures and HTML fragments of cards (`ac-adaptivecard`) come as files of their
+  own with the class `IPM.SkypeTeams.Message`. Neither option alone gave any.
+- With the four that set names and folders, entries are deeper and named from subjects and
+  file names.
+
+**JSON files in the `Items.` part**
+- Every export, PST included, had a JSON file of the class `IPM.File.TeamsConversation` for
+  each of many Teams conversations, and a few of the class `IPM.File.UIO`, about a meeting.
+- The first holds `content`, the text of messages, and `properties`, with their
+  Internet message IDs, senders, times, mentions and links. Every id listed was the id of an
+  item in the PST export, so their messages are read from there. `export read` lists the
+  files as `notUnderstood`.
+
+**Not checked:** `--format pst` with one of the six options; each option other than
+`cloudAttachments` on its own; a mailbox large enough for a second `.pst`.
+
+### PR 9.8: partially indexed items in an export
+
+The search of the section above, exported as `.msg` without Teams context, once with
+`--include-partially-indexed` and once with `--advanced-indexing` too (each point Observed
+unless labelled otherwise).
+
+- Graph accepted both bodies. Read back without the `Prefer` header, `exportCriteria` was
+  `searchHits,partiallyIndexed`, and `additionalOptions` gave `includeReport` and
+  `advancedIndexing` by name.
+- **Without advanced indexing** the report had every row of the plain export and about one
+  more for every four. None of these was within the query's dates; they spanned several years.
+  So the export holds the partially indexed items of the locations, not those the query might
+  match (Derived). They were mail, meetings and OneDrive files, `Successful` like any other.
+  The parts were about seven times the estimate's size.
+- **With advanced indexing** the report had the rows of the plain export and no other. So
+  Purview exported only what the query found once it had indexed them (Derived).
+- The estimate gave 0 for `unindexedItemCount` and `unindexedItemsSize`. The tool sends
+  `statisticsOptions: includeQueryStats`; the documentation has `includeUnindexedStats` for
+  these. That an estimate with it gives their size is Not checked.
+- The default item limit of ten rows for each estimated item allowed both.
+- `export read` accounted for every row and entry of both.
+
 ### Downloading a file twice
 
 In field use of the tool built from `main` (#188), from a case already closed: an

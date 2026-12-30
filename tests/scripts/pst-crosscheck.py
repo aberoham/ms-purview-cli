@@ -16,7 +16,8 @@ same items, and each item's folder, class, Internet message ID, subject,
 from and sender, recipients in order, times, attachments (name, size but
 for a message, and whether it is one), transport headers (so `export read` needs --headers, and
 --include-copilot when it holds such conversations), and the
-words of its body. libpff gives a body taken from RTF as RTF only, so that one
+words of its body. libpff gives no recipients or attachments for an item whose class
+it does not know, such as a Teams message, which is counted apart. libpff gives a body taken from RTF as RTF only, so that one
 is counted apart, when libpff finds an RTF property too. Its binding does not open
 an attached message, but gives the first block of its properties: the class,
 subject and ID that `export read` gives for the message must be in it. That
@@ -212,7 +213,7 @@ def body(message, found):
     entry = found.get(0x1013)
     if entry is not None and entry.data:
         if entry.value_type == 0x102:
-            shown = decoded(message.html_body, number(found, 0x3FDE, 65001))
+            shown = decoded(entry.data, number(found, 0x3FDE, 65001))
         else:
             shown = text(found, 0x1013) or ""
         shown = html_text(shown)
@@ -229,8 +230,11 @@ def read_message(message, folder):
     if subject and subject[0] == "\x01":
         # Two characters that say how long the prefix is.
         subject = subject[2:] or None
-    kinds = recipients(message, codepage)
-    listed, blocks = attachments(message, codepage)
+    # An item of a class libpff does not know, such as a Teams message, has
+    # its properties and neither recipients nor attachments.
+    whole = isinstance(message, pypff.message)
+    kinds = recipients(message, codepage) if whole else dict.fromkeys((1, 2, 3))
+    listed, blocks = attachments(message, codepage) if whole else (None, None)
     shown, only_rtf = body(message, found)
     sender = [text(found, 0x0C1A), text(found, 0x5D01, 0x0C1F)]
     named = [text(found, 0x42), text(found, 0x5D02, 0x65)]
@@ -346,7 +350,9 @@ def compare(record, theirs, blocks, counts, exact):
         if field in ("body", "attached messages", "headers"):
             continue
         a, b = ours.get(field), theirs[field]
-        if not a and not b or a == b == [None, None]:
+        if field in ("to", "cc", "bcc", "attachments") and b is None:
+            counts[f"{field}: not given by libpff"] += 1
+        elif not a and not b or a == b == [None, None]:
             counts[f"{field}: empty in both"] += 1
         else:
             tally(
@@ -357,7 +363,7 @@ def compare(record, theirs, blocks, counts, exact):
     else:
         counts["headers: empty in both"] += 1
     attached = [a["message"] for a in record.get("attachments") or [] if a["embedded"]]
-    for block, message in zip_longest(blocks, attached):
+    for block, message in zip_longest(blocks, attached) if blocks is not None else ():
         counts[f"attached messages: {holds(block, message)}"] += 1
     ours_body = record.get("body")
     if is_cut(record):

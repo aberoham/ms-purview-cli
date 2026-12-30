@@ -287,9 +287,8 @@ pub fn run(
             let left_out = row.as_ref().is_some_and(copilot);
             let read = match &mut zip {
                 Some(zip) if is_html_entry(name) && !left_out => {
-                    let bytes = read_entry_bytes(zip, entry.index, transcript::MAX_BYTES).ok();
-                    let read = |bytes: Vec<u8>| crate::panics::caught(|| transcript::parse(&bytes));
-                    bytes.and_then(|bytes| read(bytes).unwrap_or_default())
+                    let bytes = read_entry_bytes(zip, entry.index, transcript::MAX_BYTES);
+                    bytes.and_then(transcript::read).ok().flatten()
                 }
                 _ => None,
             };

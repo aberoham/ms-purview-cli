@@ -390,6 +390,7 @@ impl WriteCommand for Estimate {
             add: None,
             set_export: None,
             existed: Vec::new(),
+            export_format: None,
             export_echo: None,
             list_hint: "--action estimate",
             no_wait: self.flags.no_wait,

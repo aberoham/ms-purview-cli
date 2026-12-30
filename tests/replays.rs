@@ -464,26 +464,30 @@ const HOLD_GET: [&str; 6] = [
     "--json",
 ];
 
-/// The mock servers answer in the order the requests arrive, which for two
-/// sent at the same time can be either one.
+/// The two requests are sent here one after the other, so that the order in
+/// which they arrive is not left to chance.
 #[tokio::test]
 async fn requests_sent_together_replay_in_either_order() {
-    for swapped in [false, true] {
+    for (first, second) in [
+        ("userSources", "siteSources"),
+        ("siteSources", "userSources"),
+    ] {
         let mut flow = hold_get_flow();
         let exchanges = flow["exchanges"].as_array_mut().unwrap();
-        let last = exchanges.len() - 1;
-        if swapped {
-            exchanges.swap(last - 1, last);
+        exchanges.drain(..exchanges.len() - 2);
+        let replay = Replay::from_text(&flow.to_string()).await;
+        for list in [first, second] {
+            let url = format!(
+                "{}/v1.0/security/cases/ediscoveryCases/{CASE}/legalHolds/{}/{list}",
+                replay.harness.graph.uri(),
+                HOLD_GET[4]
+            );
+            let answer = reqwest::get(url).await.unwrap();
+            assert_eq!(answer.status(), 200, "{list} after {first}");
+            let context = answer.json::<Value>().await.unwrap()["@odata.context"].to_string();
+            assert!(context.contains(list), "{context}");
         }
-        exchanges[last - 1]["together"] = json!(false);
-        exchanges[last]["together"] = json!(true);
-        let run = Replay::from_text(&flow.to_string())
-            .await
-            .run(&HOLD_GET)
-            .await;
-        let result = &run.json()["results"];
-        assert_eq!(result["userSources"][0]["includedSources"], "mailbox");
-        assert!(result["siteSources"][0]["site"]["webUrl"].is_string());
+        assert_eq!(replay.problems(), Vec::<String>::new());
     }
 }
 

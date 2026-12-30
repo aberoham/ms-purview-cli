@@ -8192,7 +8192,7 @@ The PRs of section 4.13, each with tests of every state it adds:
 - **PR 9.11: attached messages**, in `.pst` and `.msg` (built, with PR 9.6).
 - **PR 9.12: Teams transcripts** (built).
 - **PR 9.13: several exports**, `--dedup` and `heldIn`.
-- **PR 9.14: the procedure for a data subject access request** in `SKILL.md`.
+- **PR 9.14: the procedure for a data subject access request** in `SKILL.md` (built).
 - **PR 9.15: `export create`'s options**, built with the plan's Not checked warning. Live
   check: a small named search exported with them, beside PR 9.0's. `--format pst` stays
   report-only until both pass.

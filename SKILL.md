@@ -948,3 +948,89 @@ requester:
 Do not quote a body. Do not forward attachments or links. If the requester
 needs the exact words, give the references, and let them open the `.msg`
 that `entry` names in the items zip.
+
+## Answer a data subject access request
+
+A data subject access request (DSAR) asks for the personal data that an
+organisation holds about one person. The tool finds, exports and reads
+messages and accounts for what it could not read. People decide what is
+relevant, what is exempt and what is redacted: never decide, and never leave
+an item out for one of these reasons without saying so.
+
+1. **Agree the scope in writing** before you create a case: the person, the
+   period, whose mail, chats and files are in scope, and the topics. List
+   every form the person is written in: addresses old and new, name with and
+   without a middle name, initials, a nickname, an employee number. Ask which
+   people have left. A person `search create` does not find has not been
+   searched, so report them as not searched, never as holding nothing.
+2. **Make two searches over named sources** ("Search named people and
+   teams"). The first covers the person's own mailbox and OneDrive, with the
+   period and topics only, since their own messages need not name them. The
+   second covers the other people and teams, and needs a form of the
+   person's name or address and, when the requester agreed topics, a topic.
+3. **Estimate each search** and read `collection` and the failed locations
+   ("Check `collection` before you trust a count"). `parse coverage` shows
+   what several runs searched in full. Show the counts to the requester
+   before you go on, and narrow a search that returns far more than people
+   can review.
+4. **Run `report` with `--profile`** and check that the senders, dates and
+   conversations are the ones expected, before any message is exported.
+5. **Export each search** and download every part. Use Teams context when
+   chats are in scope: a hit alone often cannot be understood.
+6. **Account for the export** before you read it. Give every part of every
+   export, and `--report` once for each export:
+
+   ```sh
+   purview --wrap-untrusted export index <part.zip>... \
+     --report <Reports-…zip> --report <Reports-…zip> > <data-dir>/index.jsonl
+   ```
+
+   Exit 4 names what is missing. Settle each reason: fetch a part not given
+   (`PartMissing`), and list for the requester the items that Purview did not
+   export (`ItemsNotExported`, with the reason in `exportError`) and the
+   entries that nothing here reads (`ContentNotUnderstood`).
+7. **Read it once**, with every form of the person's name, and with the same
+   parts and reports:
+
+   ```sh
+   purview --wrap-untrusted export read <part.zip>... \
+     --report <Reports-…zip> --report <Reports-…zip> --dedup \
+     --match <address> --match <full name> --match-weak <forename> \
+     > <data-dir>/items.jsonl
+   ```
+
+   Use no filter and no `--cut-quoted` here: this file is the record of what
+   the export holds. `--dedup` writes one message for all its copies, and
+   `heldIn` names each mailbox that has it.
+8. **Look at everything that was not read**, not only at the hits:
+
+   - `error` is set, on the record or on a message attached to it: open the
+     item another way, or list it as not read.
+   - `kind` is `document`: a file from OneDrive or SharePoint. `export
+     document` writes it out for a person to open.
+   - An attachment that is a file: its name is matched and its content is
+     not, so the record is `unchecked`. `export attachment` writes it out.
+   - `kind` is `notExported` or `notUnderstood`, or `fileNotUnderstood` is
+     true.
+
+9. **Sort the records for review by `matchCategory`** ("Find the hits with
+   `--match`"). In the export of the person's own sources, everything is
+   theirs, so review all of it. Read the messages around each hit in a Teams
+   conversation as well.
+10. **Give the account with the answer.** Count both files by kind; this
+    prints no message text:
+
+    ```sh
+    jq -rs 'group_by(.kind)[] | [.[0].kind, length, (map(.heldIn // [0] | length) | add), (map(select(any(.. | .error?; . != null))) | length)] | @tsv' items.jsonl
+    ```
+
+    The columns are the kind, the records, the copies they stand for, and the
+    records with an error. The copies of `message` equal the `message`
+    records in `index.jsonl`, unless Copilot conversations were left out,
+    which `export read` counts on stderr. The records of `transcript` equal
+    the sum of `messages` there. Do not send the account while a difference
+    has no cause. Then hand over the case record ("Hand over a case with its
+    record") with these counts, the locations that failed, the people not
+    found, and the lists from steps 6 and 8.
+11. **Close the case** when the requester accepts the answer, and remove the
+    exported files.

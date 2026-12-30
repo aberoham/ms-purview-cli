@@ -1266,6 +1266,8 @@ async fn export_attachment_refuses_an_item_whose_container_is_damaged() {
     let size = 1_usize << bytes[0x1E];
     let fat = u32::from_le_bytes(bytes[0x4C..0x50].try_into().unwrap()) as usize;
     let link = size * (fat + 1) + 4 * (at / size - 1);
+    let now = u32::from_le_bytes(bytes[link..link + 4].try_into().unwrap());
+    assert!(now < 0xFFFF_FFFA, "the text goes on after this sector");
     bytes[link..link + 4].copy_from_slice(&0x00FF_FFF0_u32.to_le_bytes());
     write_zip(
         &harness,

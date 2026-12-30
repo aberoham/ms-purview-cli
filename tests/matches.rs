@@ -937,6 +937,28 @@ async fn an_unreadable_text_body_is_not_read_when_the_html_serves() {
     }
 }
 
+/// The same for the HTML stream under `--body none`, which matching reads.
+#[tokio::test]
+async fn an_unreadable_html_body_is_read_under_body_none_only_for_matching() {
+    let harness = Harness::new().await;
+    let html = format!("<html><body><p>{}</p></body></html>", "z".repeat(20_000));
+    let mut bytes = note("One", "the invoice")
+        .with(HTML, P::Binary(html.into_bytes()))
+        .build();
+    set_next_sector(&mut bytes, &"z".repeat(512), 0xFFFF_FFFE);
+    let zip = items(&harness, &[(1, bytes)]);
+    let args = ["export", "read", &zip, "--body", "none"];
+    let run = harness.run(&args).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stdout());
+    let run = harness
+        .run(&[&args[..], &["--match", "invoice"]].concat())
+        .await;
+    assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
+    let record = &lines(&run)[0];
+    assert_eq!(record["error"], "cfbInvalid", "{record}");
+    assert_eq!(record["localMatch"], "unchecked", "{record}");
+}
+
 /// Damage in an attached message: a stream that ends early costs only that
 /// message, and a sector table that is broken costs the item, since both are
 /// in one container.
@@ -963,7 +985,12 @@ async fn damage_in_an_attached_message_costs_the_item_only_when_found_on_opening
         assert_eq!(run.outcome.exit_code, 4, "{}", run.stdout());
         let record = &lines(&run)[0];
         assert_eq!(record["error"], item_error, "{record}");
-        if item_error.is_null() {
+        if !item_error.is_null() {
+            assert_eq!(
+                record["errorDetail"], "not a compound file that can be read",
+                "{record}"
+            );
+        } else {
             assert_eq!(record["body"], "the invoice", "{record}");
             let attached = &record["attachments"][0]["message"];
             assert_eq!(attached["error"], "cfbInvalid", "{record}");

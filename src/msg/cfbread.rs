@@ -15,8 +15,9 @@ pub struct Container<'a> {
     unreadable: bool,
     /// Bytes every stream read may still take. A valid file stores each
     /// stream's data once, so the streams read cannot add up to more than
-    /// its size; streams that share sectors could, and are stopped at twice
-    /// the size.
+    /// its size, and are stopped at twice that. `cfb`'s strict mode refuses
+    /// streams that share sectors before this; it still bounds what reading
+    /// one stream more than once takes.
     budget: u64,
 }
 
@@ -28,7 +29,8 @@ const NOT_A_CONTAINER: &str = "not a compound file that can be read";
 impl<'a> Container<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self, MsgError> {
         check_header(bytes)?;
-        // Strict, because `open` reads past damage: with a broken link in the
+        // Strict refuses what breaks the format, harmless or not, and is used
+        // because `open` reads past damage: with a broken link in the
         // directory or a sector table, an item can come out with parts missing
         // or changed and no error. What strict finds here refuses the item,
         // also when it is in a stream that is not needed; a stream that ends
@@ -157,6 +159,12 @@ impl<'a> Container<'a> {
 /// is not checked here: it builds its tables from sectors that are in the
 /// file, each read once for a table, and only compares the counts (Derived
 /// from its source).
+///
+/// The mini FAT has a second limit. An entry of 4 bytes stands for a sector
+/// of 64 bytes in the file, so a sound one takes at most a sixteenth of the
+/// file, rounded up to a sector; twice that is let through. `cfb` keeps a map
+/// of the entries in use, which for a mini FAT of 64 MiB takes hundreds of
+/// MiB.
 fn check_header(bytes: &[u8]) -> Result<(), MsgError> {
     const SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
     let invalid = || MsgError::CfbInvalid(NOT_A_CONTAINER.into());
@@ -182,6 +190,9 @@ fn check_header(bytes: &[u8]) -> Result<(), MsgError> {
         if count.saturating_mul(sector) > len {
             return Err(invalid());
         }
+    }
+    if u32_at(0x40).saturating_mul(sector) > len / 8 + 2 * sector {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -265,6 +276,16 @@ mod tests {
         }
         assert!(check_header(&header(1_024, 10)).is_err());
         assert!(check_header(&header(511, 9)).is_err());
+    }
+
+    #[test]
+    fn check_header_refuses_a_mini_fat_too_large_for_the_file() {
+        // 64 sectors of 512 bytes: a sound mini FAT has at most 4 of them.
+        let mut bytes = header(64 * 512, 9);
+        for (count, sound) in [(4_u32, true), (10, true), (11, false)] {
+            bytes[0x40..0x44].copy_from_slice(&count.to_le_bytes());
+            assert_eq!(check_header(&bytes).is_ok(), sound, "{count}");
+        }
     }
 
     #[test]

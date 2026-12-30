@@ -2726,7 +2726,7 @@ Examples:
   purview export read <items.zip> --report <Reports-…zip> --since 2026-03-01 --sender alex@contoso.example > items.jsonl
   purview export read <items.zip> --json --wrap-untrusted > items.json"
     )]
-    Read(ExportReadArgs),
+    Read(Box<ExportReadArgs>),
     #[command(
         about = "List the items in an export's items zips and join them to its report, as JSON Lines",
         long_about = "\
@@ -4212,7 +4212,7 @@ async fn run(
         Command::Kql(query) => kql(env, output, query),
         Command::Export(ExportArgs {
             command: ExportCommand::Read(args),
-        }) => export_read(env, output, args),
+        }) => export_read(env, output, *args),
         Command::Export(ExportArgs {
             command: ExportCommand::Index(args),
         }) => export_index(env, output, args),

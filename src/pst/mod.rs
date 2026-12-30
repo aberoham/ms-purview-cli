@@ -13,6 +13,7 @@ mod crypt;
 mod ltp;
 mod ndb;
 
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::io::{Read, Seek};
 use std::sync::Arc;
@@ -543,6 +544,10 @@ impl<R: Read + Seek> Pst<R> {
         let mut message = Properties::open(ndb, node, budget)?;
         let codepage = message.long(id::MESSAGE_CODEPAGE).or(outer);
         message.set_codepage(codepage);
+        let lost = PstError::Unreadable("a property is an error in place of a value");
+        if options.digest && !message.whole() {
+            return Err(lost);
+        }
         let sender = mailbox(
             ndb,
             &mut message,
@@ -608,6 +613,9 @@ impl<R: Read + Seek> Pst<R> {
         if let Some(node) = only(&message.sub, RECIPIENT_TABLE)? {
             let mut table = Table::open(ndb, node, budget)?;
             table.set_codepage(codepage);
+            if options.digest && !table.whole() {
+                return Err(lost);
+            }
             for index in 0..table.ids().len() {
                 budget.charge(size_of::<Mailbox>() as u64)?;
                 let row = table.row(ndb, index, budget)?;
@@ -626,7 +634,13 @@ impl<R: Read + Seek> Pst<R> {
         for (index, node) in nodes.into_iter().enumerate() {
             let mut info = AttachmentInfo::default();
             match self.attachment_info(node, codepage, &mut info, budget) {
+                Ok(attachment) if options.digest && !attachment.whole() => return Err(lost),
                 Ok(attachment) if info.embedded => embedded.push((index, attachment)),
+                Ok(mut attachment) if options.digest => {
+                    let data = attachment.binary(&mut self.ndb, id::ATTACH_DATA, budget);
+                    let data = data.ok().flatten();
+                    info.content = data.map(|data| Sha256::digest(data).into());
+                }
                 Ok(_) => {}
                 // What was read of it is kept, and the rest of the item is
                 // still read.
@@ -634,8 +648,9 @@ impl<R: Read + Seek> Pst<R> {
             }
             raw.item.attachments.push(info);
         }
-        // After the rest, so that a message that cannot be read, or that takes what is
-        // left of the item's budget, costs nothing of the one that holds it.
+        // After the rest, so that a message that cannot be read, or that takes
+        // what is left of the item's budget, costs nothing of the one that
+        // holds it.
         for (index, attachment) in embedded {
             let attached = self.attached(attachment, options, (level, codepage), budget);
             raw.attached.push((index, attached));

@@ -854,6 +854,7 @@ async fn a_text_only_item_under_body_html_is_read_once() {
     let body = format!("{} the invoice", "words ".repeat(100));
     let bytes = note("One", &body).build();
     let options = ParseOptions {
+        digest: false,
         body: BodyWanted::Html,
         headers: false,
         match_text: true,

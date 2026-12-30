@@ -22,6 +22,7 @@
 //! every `--jobs`.
 
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
@@ -102,13 +103,16 @@ pub struct ReadRequest {
     pub force_buffer: bool,
     /// Parse threads, 1 to `MAX_JOBS`.
     pub jobs: usize,
-    /// The export's report: its `Reports-…zip` part, or an `Items_N_*.csv`
+    /// Each export's report: its `Reports-…zip` part, or an `Items_N_*.csv`
     /// file taken out of it.
-    pub report: Option<PathBuf>,
+    pub reports: Vec<PathBuf>,
     /// The body wanted and whether to read the transport headers.
     pub options: ParseOptions,
     pub cut_quoted: bool,
     pub thread_dedup: bool,
+    /// `--dedup`: write once a message that several mailboxes or exports
+    /// hold the same copy of.
+    pub dedup: bool,
     /// On the report's rows; empty without `--report`.
     pub filters: Filters,
     /// `--entry`: read only these entries.
@@ -198,6 +202,10 @@ struct Tally {
     repeats: usize,
     /// Whether `--thread-dedup` was given.
     dedup: bool,
+    /// Copies dropped by `--dedup`, and whether it was given.
+    copies: usize,
+    uncompared: usize,
+    comparing: bool,
     /// Copilot conversations known only from the `.msg`, dropped unwritten.
     copilot: usize,
     /// Records written of metadata only, nothing read: documents, entries
@@ -383,7 +391,8 @@ struct Job {
 enum Content {
     /// A `.msg` file.
     Msg(Vec<u8>),
-    Pst(Box<RawItem>),
+    /// The item, and when copies are looked for, all of it.
+    Pst(Box<RawItem>, Option<Box<RawItem>>),
     /// A message of a transcript; `None` for one not of the form known.
     Chat(Option<Box<transcript::Message>>),
 }
@@ -460,8 +469,9 @@ impl Row {
 /// What reaches the output thread.
 enum Event {
     /// The record of the item at `index`, its place as `Unread::item` has it,
-    /// and the worker's mark when it marked the item.
-    Record(usize, usize, Value, Option<Marked>),
+    /// and the worker's mark when it marked the item; when copies are looked
+    /// for, a digest of it that only a copy has.
+    Record(usize, usize, Value, Option<Marked>, Option<[u8; 32]>),
     /// The reader's counts, sent once, when it has walked every zip.
     Walked(Box<Walked>),
     /// An items zip that could not be opened again; the items before
@@ -500,7 +510,8 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     let selecting = !request.entries.is_empty()
         || !request.immutable_ids.is_empty()
         || !request.filters.is_empty()
-        || request.thread_dedup;
+        || request.thread_dedup
+        || request.dedup;
     let json_limit = env.export_read_probe.json_limit();
     if request.json && !request.force_buffer && !selecting && inputs.items > json_limit {
         return Err(too_many(json_limit));
@@ -530,6 +541,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
     let mut tally = Tally {
         marking: request.matcher.is_some(),
         dedup: request.thread_dedup,
+        comparing: request.dedup,
         cut_quoted: request.cut_quoted,
         near_within: request.matcher.as_ref().and_then(Matcher::within),
         ..Tally::default()
@@ -541,38 +553,46 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         .iter()
         .map(|(_, name)| name.to_string())
         .collect();
-    // Under `--thread-dedup` every item is read twice: a kept record says
-    // how many copies it stands for, and the later copies are known only
-    // once they are read. The first pass counts and writes nothing; it
+    // Under `--thread-dedup` and `--dedup` every item is read twice: a kept
+    // record says how many copies it stands for, or where they are, and the
+    // later copies are known only once they are read. The first pass counts and writes nothing; it
     // reads the same open files and its own copy of the report's rows,
     // and runs no test hook.
-    let copies = if request.thread_dedup {
+    let mut copies = Copies::default();
+    // A zip written to meanwhile could differ in what no record shows.
+    let state = |(file, _): &(File, Arc<str>)| {
+        let now = file.metadata().map_err(unwatched)?;
+        Ok((now.len(), now.modified().map_err(unwatched)?))
+    };
+    let states =
+        |parts: &[(File, Arc<str>)]| -> Result<Vec<_>> { parts.iter().map(state).collect() };
+    let before = states(&inputs.parts)?;
+    if request.thread_dedup || request.dedup {
         let parts = inputs
             .parts
             .iter()
-            .map(|(file, part)| (Opened::Shared(file), part.clone()))
+            .map(|(file, part)| (file, part.clone()))
             .collect();
         let source = (limits, parts, inputs.join.clone());
         let quiet = ReadProbe {
             max_items: probe.max_items,
             ..ReadProbe::default()
         };
-        pipeline(
+        copies = pipeline(
             request,
             source,
             &redactor,
             &quiet,
-            jobs,
+            (jobs, request.dedup),
             |events, permits| count_copies(request, json_limit, events, permits),
-        )?
-    } else {
-        Copies::default()
-    };
+        )?;
+        tally.uncompared = copies.uncompared;
+    }
     let mut buffered: Vec<Value> = Vec::new();
     let parts = inputs
         .parts
-        .into_iter()
-        .map(|(file, part)| (Opened::Owned(file), part))
+        .iter()
+        .map(|(file, part)| (file, part.clone()))
         .collect();
     let source = (limits, parts, inputs.join);
     let written = pipeline(
@@ -580,7 +600,7 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         source,
         &redactor,
         &probe,
-        jobs,
+        (jobs, false),
         |events, permits| {
             let sink = (marker.as_deref(), &probe, &copies);
             write_in_order(
@@ -595,6 +615,9 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
         },
     );
     written?;
+    if request.dedup && states(&inputs.parts)? != before {
+        return Err(read_differently());
+    }
     let reasons = reasons(&tally);
     let exit_code = if reasons.is_empty() { 0 } else { 4 };
     if request.json {
@@ -633,25 +656,9 @@ pub fn run(env: &mut Env, output: &OutputOptions, request: &ReadRequest) -> Resu
 }
 
 /// What a pass reads: the zip limits, each items zip's open file and part
-/// name, and the report's rows.
-type Inputted<'a> = (ZipLimits, Vec<(Opened<'a>, Arc<str>)>, Option<Join>);
-
-/// An items zip's open file: the pass's own, or the one the next pass
-/// will read, which gets a second handle only when its part is reached,
-/// so that the counting pass never holds two handles for every part.
-enum Opened<'a> {
-    Owned(File),
-    Shared(&'a File),
-}
-
-impl Opened<'_> {
-    fn file(self) -> std::io::Result<File> {
-        match self {
-            Self::Owned(file) => Ok(file),
-            Self::Shared(file) => file.try_clone(),
-        }
-    }
-}
+/// name, and the report's rows. A pass takes a handle of its own only when it
+/// reaches the part, so that there are never two for every part.
+type Inputted<'a> = (ZipLimits, Vec<(&'a File, Arc<str>)>, Option<Join>);
 
 /// One pass over the items: the reader thread and `jobs` workers, with
 /// `consume` on the calling thread taking the events and returning each
@@ -661,7 +668,7 @@ fn pipeline<T>(
     (limits, parts, join): Inputted<'_>,
     redactor: &Redactor,
     probe: &ReadProbe,
-    jobs: usize,
+    (jobs, compare): (usize, bool),
     consume: impl FnOnce(Receiver<Event>, Sender<()>) -> Result<T>,
 ) -> Result<T> {
     let window = 2 * jobs;
@@ -688,7 +695,15 @@ fn pipeline<T>(
             std::thread::Builder::new()
                 .spawn_scoped(scope, move || {
                     let channels = (&permit_rx, &job_tx, &event_tx);
-                    read_zips(request, limits, parts, join, probe, stopped, channels)
+                    read_zips(
+                        (request, compare),
+                        limits,
+                        parts,
+                        join,
+                        probe,
+                        stopped,
+                        channels,
+                    )
                 })
                 .map(drop)
                 .map_err(refused)
@@ -700,7 +715,7 @@ fn pipeline<T>(
             let (job_rx, event_tx) = (job_rx.clone(), event_tx.clone());
             started = std::thread::Builder::new()
                 .spawn_scoped(scope, move || {
-                    parse_jobs(request, redactor, probe, &job_rx, &event_tx)
+                    parse_jobs((request, compare), redactor, probe, &job_rx, &event_tx)
                 })
                 .map(drop)
                 .map_err(refused);
@@ -726,6 +741,99 @@ fn pipeline<T>(
 struct Copies {
     ids: HashMap<[u8; 32], u64>,
     keys: HashMap<[u8; 32], u64>,
+    /// Under `--dedup`, the records dropped, and where the other copies are
+    /// of each record that has any, by index.
+    dropped: HashSet<usize>,
+    held: HashMap<usize, Vec<Held>>,
+    /// Under `--dedup`, a digest of each record's place: the second pass
+    /// must see the same ones.
+    places: Vec<u64>,
+    /// Messages of which too little could be read to compare them.
+    uncompared: usize,
+}
+
+/// The most places that one record names under `--dedup`.
+pub const MAX_HELD_IN: usize = 1_000;
+
+/// A record, and the digest that only a copy of its message shares.
+type Compared = (Value, Option<[u8; 32]>);
+
+/// Texts that many copies share, each held once.
+type Shared = HashSet<Arc<str>>;
+
+/// Where a copy of a message is.
+struct Held([Option<Arc<str>>; 5]);
+
+impl Held {
+    const KEYS: [&str; 5] = ["part", "entry", "item", "folder", "locationId"];
+
+    fn of(record: &Value, shared: &mut Shared) -> Self {
+        Self(Self::KEYS.map(|key| {
+            let text = record[key].as_str()?;
+            if let Some(text) = shared.get(text) {
+                return Some(text.clone());
+            }
+            let text: Arc<str> = text.into();
+            shared.insert(text.clone());
+            Some(text)
+        }))
+    }
+
+    fn json(&self) -> Value {
+        let texts = self.0.iter().map(|text| json!(text.as_deref()));
+        Value::Object(
+            Self::KEYS
+                .map(str::to_owned)
+                .into_iter()
+                .zip(texts)
+                .collect(),
+        )
+    }
+}
+
+/// A digest of what names one record of the run, and of its error, or that of
+/// a message attached to it.
+fn place(record: &Value) -> u64 {
+    let mut hash = Sha256::new();
+    for key in ["kind", "part", "entry", "item", "position"] {
+        hash.update(record[key].to_string());
+        hash.update([0]);
+    }
+    hash.update(error_of(record).unwrap_or_default().as_bytes());
+    let digest: [u8; 32] = hash.finalize().into();
+    u64::from_le_bytes(*digest.first_chunk().expect("a digest has 32 bytes"))
+}
+
+/// Why `--dedup` stopped: the passes read the same open files, and should the
+/// second read them differently, dropping a copy could lose the message.
+fn read_differently() -> PurviewError {
+    PurviewError::message(
+        "the items were not read the same way twice, so --dedup stopped; do not use what it \
+         wrote, and run it again",
+    )
+}
+
+fn unwatched(error: std::io::Error) -> PurviewError {
+    PurviewError::message(format!("an items zip could not be read: {}", error.kind()))
+}
+
+/// What two records must share, beside the message, for one to stand for
+/// both: how `--match` marked them, which can rest on their rows.
+fn same_marks(digest: [u8; 32], record: &Value) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(digest);
+    for key in [
+        "localMatch",
+        "matchedTerms",
+        "matchedFields",
+        "weakFields",
+        "matchCategory",
+        "nearMatched",
+    ] {
+        hash.update(record[key].to_string());
+        hash.update([0]);
+    }
+    hash.finalize().into()
 }
 
 impl Copies {
@@ -765,20 +873,25 @@ fn count_copies(
     let mut copies = Copies::default();
     let mut next = 0;
     let mut kept = 0usize;
-    let mut waiting: BTreeMap<usize, Result<Value>> = BTreeMap::new();
+    let mut waiting = BTreeMap::<usize, Result<Compared>>::new();
     let mut threads = Threads::default();
+    let mut firsts: HashMap<[u8; 32], usize> = HashMap::new();
+    let mut shared = Shared::new();
     for event in events.iter() {
         match event {
             Event::Walked(_) => {}
-            Event::Record(index, _, record, _) => {
-                waiting.insert(index, Ok(record));
+            Event::Record(index, _, record, _, digest) => {
+                waiting.insert(index, Ok((record, digest)));
             }
             Event::Failed(index, error) => {
                 waiting.insert(index, Err(error));
             }
         }
         while let Some(record) = waiting.remove(&next) {
-            let record = record?;
+            let (record, digest) = record?;
+            if request.dedup {
+                copies.places.push(place(&record));
+            }
             let copilot = !request.filters.include_copilot
                 && record["class"].as_str().is_some_and(is_copilot_class);
             if is_listed(&record) {
@@ -787,8 +900,40 @@ fn count_copies(
                     return Err(too_many(json_limit));
                 }
             } else if !copilot {
-                let seen = threads.see(&record);
-                if seen.dropped.is_none() {
+                // The same as `Threads::see` does, a record that the exit
+                // code is about is never dropped.
+                let compared = digest.filter(|_| {
+                    let id = text(&record["internetMessageId"]).is_some();
+                    id && error_of(&record).is_none() && record["joined"] != Value::Bool(false)
+                });
+                let mut dropped = false;
+                let message = request.dedup && record["kind"] == "message";
+                copies.uncompared += usize::from(message && compared.is_none());
+                if let Some(digest) = compared {
+                    match firsts.entry(same_marks(digest, &record)) {
+                        Entry::Vacant(first) => {
+                            first.insert(next);
+                        }
+                        Entry::Occupied(mut first) => {
+                            let held = Held::of(&record, &mut shared);
+                            let others = copies.held.entry(*first.get()).or_default();
+                            // Each record is written whole, so what it names
+                            // is bounded; the next copy starts another.
+                            if others.len() + 1 < MAX_HELD_IN {
+                                others.push(held);
+                                copies.dropped.insert(next);
+                                dropped = true;
+                            } else {
+                                first.insert(next);
+                            }
+                        }
+                    }
+                }
+                let seen = match request.dedup {
+                    true => Seen::default(),
+                    false => threads.see(&record),
+                };
+                if seen.dropped.is_none() && !dropped {
                     kept += 1;
                     if request.json && !request.force_buffer && kept > json_limit {
                         return Err(too_many(json_limit));
@@ -846,7 +991,7 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
             .count();
         for name in zip.names().iter().filter(|name| is_pst_file(name)) {
             named_psts += usize::from(request.entries.contains(name));
-            if request.report.is_some() {
+            if !request.reports.is_empty() {
                 psts.push((part.clone(), name.clone()));
             }
         }
@@ -860,11 +1005,11 @@ fn open_inputs(request: &ReadRequest, limits: ZipLimits) -> Result<Inputs> {
         ));
     }
     let mut warnings = names.warnings();
-    let join = match &request.report {
-        None => None,
-        Some(path) => {
+    let join = match &request.reports[..] {
+        [] => None,
+        reports => {
             let limits = ReportLimits::from_config(&BTreeMap::new())?;
-            Some(read_report(path, limits, psts, &mut warnings)?)
+            Some(read_report(reports, limits, psts, &mut warnings)?)
         }
     };
     Ok(Inputs {
@@ -901,9 +1046,9 @@ type Unreadable = Option<(&'static str, String)>;
 /// `.pst` file joined to its row, selected, filtered, then read once it holds
 /// a permit. An item refused before parsing gets its record here.
 fn read_zips(
-    request: &ReadRequest,
+    (request, compare): (&ReadRequest, bool),
     limits: ZipLimits,
-    parts: Vec<(Opened<'_>, Arc<str>)>,
+    parts: Vec<(&File, Arc<str>)>,
     join: Option<Join>,
     probe: &ReadProbe,
     stopped: &AtomicBool,
@@ -911,6 +1056,7 @@ fn read_zips(
 ) {
     let mut walk = Walk {
         request,
+        compare,
         probe,
         stopped,
         channels,
@@ -934,6 +1080,8 @@ fn read_zips(
 /// The reader thread's state.
 struct Walk<'a> {
     request: &'a ReadRequest,
+    /// Whether copies are looked for in this pass.
+    compare: bool,
     probe: &'a ReadProbe,
     stopped: &'a AtomicBool,
     channels: Channels<'a>,
@@ -954,13 +1102,13 @@ impl<'a> Walk<'a> {
     fn zips(
         &mut self,
         limits: ZipLimits,
-        parts: Vec<(Opened<'_>, Arc<str>)>,
+        parts: Vec<(&File, Arc<str>)>,
         mut join: Option<Join>,
     ) -> Step {
         let given: BTreeSet<String> = parts.iter().map(|(_, part)| part.to_string()).collect();
         for (number, (file, part)) in (1..).zip(parts) {
             self.going()?;
-            let opened = file.file().map_err(PurviewError::Io);
+            let opened = file.try_clone().map_err(PurviewError::Io);
             let mut zip = match opened.and_then(|file| ZipReader::from_file(file, limits)) {
                 Ok(zip) => zip,
                 Err(error) => {
@@ -1038,7 +1186,7 @@ impl<'a> Walk<'a> {
 
     fn record(&mut self, place: usize, record: Value) -> Step {
         let (_, _, events) = self.channels;
-        let event = Event::Record(self.index, place, record, None);
+        let event = Event::Record(self.index, place, record, None, None);
         events.send(event).map_err(|_| Halt::Stopped)?;
         self.index += 1;
         Ok(())
@@ -1298,6 +1446,7 @@ impl<'a> Walk<'a> {
         part: &Arc<str>,
         join: &mut Option<Join>,
     ) -> Step {
+        let compare = self.compare;
         let request = self.request;
         // A file that holds nothing asked for is not opened, and its rows
         // stay in the join, where the selection leaves them out.
@@ -1377,11 +1526,22 @@ impl<'a> Walk<'a> {
                     }
                     pst.item(item.nid, &[], request.options, max)
                 }));
+                // What it takes to compare it never fails it.
+                let whole = (compare && matches!(read, Ok(Ok(_))))
+                    .then(|| {
+                        let whole = || pst.item(item.nid, &[], ParseOptions::DIGEST, max).ok();
+                        catch_unwind(AssertUnwindSafe(whole)).unwrap_or_default()
+                    })
+                    .flatten();
                 self.was_read();
                 let error = match read {
                     Ok(Ok(raw)) => {
                         self.walked.no_key += usize::from(no_key);
-                        self.job(position, source, Content::Pst(Box::new(raw)))?;
+                        self.job(
+                            position,
+                            source,
+                            Content::Pst(Box::new(raw), whole.map(Box::new)),
+                        )?;
                         continue;
                     }
                     Ok(Err(error)) => pst_item_error(error, max),
@@ -1513,13 +1673,27 @@ const PANICKED_PST: (&str, Cow<'static, str>) = (
 /// A worker thread: parses each item it is given. A panic while parsing
 /// becomes that item's error rather than ending the run.
 fn parse_jobs(
-    request: &ReadRequest,
+    (request, compare): (&ReadRequest, bool),
     redactor: &Redactor,
     probe: &ReadProbe,
     jobs: &Receiver<Job>,
     events: &Sender<Event>,
 ) {
     for mut job in jobs.iter() {
+        // Read apart from the record, which is then the one the second pass
+        // makes.
+        let digest = catch_unwind(AssertUnwindSafe(|| match &mut job.content {
+            Content::Msg(bytes) if compare => {
+                let item = parse_msg_with(bytes, ParseOptions::DIGEST);
+                item.ok().and_then(|item| item.digest())
+            }
+            Content::Pst(_, whole) => {
+                let whole = whole.take()?;
+                whole.finish(ParseOptions::DIGEST).digest()
+            }
+            _ => None,
+        }));
+        let digest = digest.unwrap_or_default();
         let parsed = catch_unwind(AssertUnwindSafe(|| {
             if let Some(hook) = &probe.parsing {
                 hook(job.index);
@@ -1531,13 +1705,13 @@ fn parse_jobs(
             let (pst_code, detail) = PANICKED_PST;
             let code = match job.content {
                 Content::Msg(_) => "cfbInvalid",
-                Content::Pst(_) => pst_code,
+                Content::Pst(..) => pst_code,
                 Content::Chat(_) => TRANSCRIPT_UNREADABLE.0,
             };
             (failed(record, code, &detail), None)
         });
         if events
-            .send(Event::Record(job.index, job.place, record, marked))
+            .send(Event::Record(job.index, job.place, record, marked, digest))
             .is_err()
         {
             return;
@@ -1565,7 +1739,7 @@ fn write_in_order(
     for event in events.iter() {
         match event {
             Event::Walked(walked) => tally.walked = *walked,
-            Event::Record(index, place, record, marked) => {
+            Event::Record(index, place, record, marked, _) => {
                 waiting.insert(index, Ok((place, record, marked)));
             }
             Event::Failed(index, error) => {
@@ -1573,10 +1747,13 @@ fn write_in_order(
             }
         }
         while let Some(record) = waiting.remove(&next) {
-            let (place, mut record, marked) = record?;
+            let (position, mut record, marked) = record?;
+            if request.dedup && copies.places.get(next) != Some(&place(&record)) {
+                return Err(read_differently());
+            }
             if is_listed(&record) {
                 let sink = (marker, probe, &mut *tally, &mut *buffered);
-                write_listed(env, request, sink, record, place)?;
+                write_listed(env, request, sink, record, position)?;
                 if let Some(hook) = &probe.written {
                     hook(next);
                 }
@@ -1619,15 +1796,29 @@ fn write_in_order(
             let part = tally.unread.part(&record);
             // Taken before the record is written, which moves it; a record
             // the writer refuses is shown with that error.
-            let mut unread = Unread::of(&record, place, part);
+            let mut unread = Unread::of(&record, position, part);
             let counts = tally.by_class.entry(class).or_default();
             counts.0 += 1;
             tally.read += 1;
-            let seen = threads.see(&record);
+            let seen = match request.dedup {
+                true => Seen::default(),
+                false => threads.see(&record),
+            };
             if seen.dropped.is_some() {
                 tally.repeats += 1;
             }
-            let repeat = request.thread_dedup && seen.dropped.is_some();
+            let copy = copies.dropped.contains(&next);
+            tally.copies += usize::from(copy);
+            let repeat = copy || request.thread_dedup && seen.dropped.is_some();
+            // Each message written names every place it is in.
+            if request.dedup && record["kind"] == "message" {
+                let own = Held::of(&record, &mut Shared::new());
+                let others = copies.held.get(&next).into_iter().flatten();
+                record["heldIn"] = std::iter::once(&own)
+                    .chain(others)
+                    .map(Held::json)
+                    .collect();
+            }
             // A record with an error keeps its few fields and has no count.
             if request.thread_dedup && !repeat && !failed {
                 record["copies"] = json!(copies.of(&seen));
@@ -1655,6 +1846,9 @@ fn write_in_order(
             let _ = permits.send(());
             next += 1;
         }
+    }
+    if request.dedup && next != copies.places.len() {
+        return Err(read_differently());
     }
     if waiting.is_empty() {
         Ok(())
@@ -1909,6 +2103,7 @@ fn base_record(source: &Source) -> Map<String, Value> {
         ),
         ("joined", json!(source.row.joined)),
         ("keyCopies", json!(item.and_then(|item| item.copies))),
+        ("heldIn", Value::Null),
     ] {
         record.insert(key.into(), value);
     }
@@ -2100,7 +2295,7 @@ fn parse_item(
             Ok(item) => item,
             Err(error) => return (failed(record, error.code(), error.detail()), None),
         },
-        Content::Pst(raw) => std::mem::take(&mut **raw).finish(request.options),
+        Content::Pst(raw, _) => std::mem::take(&mut **raw).finish(request.options),
         Content::Chat(None) => {
             let (code, detail) = TRANSCRIPT_UNREADABLE;
             return (failed(record, code, detail), None);
@@ -2646,6 +2841,7 @@ fn write_line(env: &mut Env, marker: Option<&str>, record: Value) -> Result<bool
             "weakFields",
             "matchCategory",
             "nearMatched",
+            "heldIn",
         ],
     )
 }
@@ -2949,7 +3145,21 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
         );
         category_lines(log, tally);
     }
-    if tally.repeats > 0 && tally.dedup {
+    if tally.comparing {
+        let _ = writeln!(
+            log,
+            "  copies dropped by --dedup, each named in heldIn: {}",
+            tally.copies
+        );
+        if tally.uncompared > 0 {
+            let _ = writeln!(
+                log,
+                "  messages not compared, each written: {} (no Internet message ID or report row, \
+                 or not all of it could be read)",
+                tally.uncompared
+            );
+        }
+    } else if tally.repeats > 0 && tally.dedup {
         let _ = writeln!(
             log,
             "  repeats dropped by --thread-dedup: {}",

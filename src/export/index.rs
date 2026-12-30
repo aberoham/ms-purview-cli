@@ -11,15 +11,18 @@
 
 use std::collections::BTreeSet;
 use std::io::Write;
+use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
 use super::join::{
     is_document_entry, is_folder_entry, is_pst_file, is_pst_part_name, kind, Join, Left, Verdict,
-    NOT_EXPORTED, NOT_UNDERSTOOD,
+    NOT_EXPORTED, NOT_UNDERSTOOD, TRANSCRIPT,
 };
 use super::pst::{with_pst, Faults, Joined};
+use super::read::read_entry_bytes;
+use super::transcript::{self, is_html_entry};
 use crate::commands::parse::JSON_MAX_RECORDS;
 use crate::commands::Produced;
 use crate::download::manifest::Manifest;
@@ -87,7 +90,7 @@ struct Listing {
     entries: Vec<Entry>,
     /// The number of folders, which are not among them.
     folders: usize,
-    /// The zip's own open file, when it holds `.pst` files to read.
+    /// The zip's own open file, when it holds `.pst` or HTML files to read.
     file: Option<std::fs::File>,
 }
 
@@ -110,6 +113,11 @@ struct Tally {
     folders: usize,
     /// Entries listed whose content no reader reads.
     not_understood: usize,
+    /// Teams transcripts listed, the messages in them, and those of them
+    /// with text or a picture outside its messages.
+    transcripts: usize,
+    messages: usize,
+    stray: usize,
     /// Rows listed whose items Purview did not export.
     not_exported: usize,
     /// Documents listed, of `listed`.
@@ -276,6 +284,16 @@ pub fn run(
                 continue;
             }
             let row = join.as_mut().and_then(|join| join.take(part, name));
+            let left_out = row.as_ref().is_some_and(copilot);
+            let read = match &mut zip {
+                Some(zip) if is_html_entry(name) && !left_out => {
+                    let bytes = read_entry_bytes(zip, entry.index, transcript::MAX_BYTES).ok();
+                    let read = |bytes: Vec<u8>| catch_unwind(|| transcript::parse(&bytes));
+                    bytes.and_then(|bytes| read(bytes).unwrap_or_default())
+                }
+                _ => None,
+            };
+            let not_understood = kind(name) == NOT_UNDERSTOOD && read.is_none();
             let partial = |join: &Join| join.is_failed_copilot(part, name);
             if row.is_none() && !request.include_copilot && join.as_ref().is_some_and(partial) {
                 continue;
@@ -288,17 +306,24 @@ pub fn run(
             match joined {
                 Value::Bool(true) => tally.joined += 1,
                 // What is not understood is a reason of its own.
-                Value::Bool(false) if kind(name) != NOT_UNDERSTOOD => tally.unjoined += 1,
+                Value::Bool(false) if !not_understood => tally.unjoined += 1,
                 _ => {}
             }
-            if row.as_ref().is_some_and(copilot) {
+            if left_out {
                 tally.copilot += 1;
                 continue;
             }
             tally.listed += 1;
             tally.documents += usize::from(is_document_entry(name));
-            tally.not_understood += usize::from(kind(name) == NOT_UNDERSTOOD);
-            let record = record(name, part, sizes, joined, row.as_ref());
+            tally.not_understood += usize::from(not_understood);
+            let mut record = record(name, part, sizes, joined, row.as_ref());
+            if let Some(read) = read {
+                tally.transcripts += 1;
+                tally.messages += read.messages.len();
+                tally.stray += usize::from(read.stray);
+                record["kind"] = json!(TRANSCRIPT);
+                record["messages"] = json!(read.messages.len());
+            }
             write(env, &mut tally, &mut buffered, record)?;
         }
     }
@@ -360,7 +385,7 @@ fn too_many() -> PurviewError {
 }
 
 /// Opens each zip once, names its part and lists it, then closes it unless
-/// it holds a `.pst`, so that an export of many parts of messages holds one
+/// it holds a `.pst` or an HTML file, so that an export of many parts of messages holds one
 /// file open at a time. The part's
 /// name is the name the service gave it, from the `manifest.json` beside
 /// the file when that lists the file under its name, or under another name
@@ -379,7 +404,7 @@ fn open_parts(
     let mut parts = Parts::default();
     for given in zips {
         let (file, _part, _) = parts.open(given)?;
-        // A second handle, closed with the listing: a part with a `.pst` in
+        // A second handle, closed with the listing: a part with such a file in
         // it keeps its first until its turn to be read.
         let listed = file.try_clone().map_err(unreadable_zip)?;
         let zip = open_zip(listed, limits)?;
@@ -399,11 +424,12 @@ fn open_parts(
                 });
             }
         }
-        let holds_pst = entries.iter().any(|entry| is_pst_file(&entry.name));
+        let reads = |entry: &Entry| is_pst_file(&entry.name) || is_html_entry(&entry.name);
+        let holds_read = entries.iter().any(reads);
         listings.push(Listing {
             entries,
             folders,
-            file: holds_pst.then_some(file),
+            file: holds_read.then_some(file),
         });
     }
     warnings.extend(parts.warnings());
@@ -782,7 +808,11 @@ fn not_exported_record(row: &ItemRow) -> Value {
 
 /// The exit-4 reasons for what no reader reads and what Purview did not
 /// export, with counts only.
-pub(crate) fn unread_reasons(not_understood: usize, not_exported: usize) -> Vec<Value> {
+pub(crate) fn unread_reasons(
+    not_understood: usize,
+    stray: usize,
+    not_exported: usize,
+) -> Vec<Value> {
     let mut reasons = Vec::new();
     if not_understood > 0 {
         reasons.push(json!({
@@ -793,6 +823,19 @@ pub(crate) fn unread_reasons(not_understood: usize, not_exported: usize) -> Vec<
                 plural(not_understood, "entry holds", "entries hold"),
                 plural(not_understood, "it", "each"),
                 plural(not_understood, "its", "their"),
+            ),
+        }));
+    }
+    if stray > 0 {
+        reasons.push(json!({
+            "code": "ContentNotUnderstood",
+            "message": format!(
+                "{stray} Teams {} text or a picture outside {} messages that this tool does not \
+                 read, so look at {}: {} kind is transcript",
+                plural(stray, "transcript holds", "transcripts hold"),
+                plural(stray, "its", "their"),
+                plural(stray, "it", "each"),
+                plural(stray, "its", "their"),
             ),
         }));
     }
@@ -818,7 +861,7 @@ pub(crate) fn document_fields(row: Option<&ItemRow>) -> Value {
 
 /// The exit-4 reasons, as `{"code", "message"}`, with counts only.
 fn reasons(tally: &Tally, left: Option<&Left>) -> Vec<Value> {
-    let mut reasons = unread_reasons(tally.not_understood, tally.not_exported);
+    let mut reasons = unread_reasons(tally.not_understood, tally.stray, tally.not_exported);
     let mut add = |code: &str, message: String| {
         reasons.push(json!({"code": code, "message": message}));
     };
@@ -927,6 +970,10 @@ fn summary(log: &mut dyn Write, tally: &Tally, joining: bool, reasons: &[Value])
         (
             tally.documents,
             plural(tally.documents, "document", "documents"),
+        ),
+        (
+            tally.transcripts,
+            plural(tally.transcripts, "Teams transcript", "Teams transcripts"),
         ),
         (tally.not_understood, "not understood"),
     ]

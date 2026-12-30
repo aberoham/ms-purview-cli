@@ -18,6 +18,8 @@ pub const NOT_UNDERSTOOD: &str = "notUnderstood";
 /// The `kind` of the record of a report row whose item Purview did not
 /// export.
 pub const NOT_EXPORTED: &str = "notExported";
+/// The `kind` of a Teams transcript, known by its content alone.
+pub const TRANSCRIPT: &str = "transcript";
 
 /// Whether an entry is an item, a `.msg` in any case that is not a
 /// document: `Exchange/Items/<32 hexadecimal digits>.msg`, or, in an export

@@ -333,7 +333,7 @@ pub fn link_targets(html: &str) -> Vec<String> {
 fn references_decoded(text: &str) -> String {
     use markup5ever::data::NAMED_ENTITIES;
     static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)&(?:#x([0-9a-f]{1,6});?|#([0-9]{1,7});?|([a-z][a-z0-9]{0,31};?))")
+        Regex::new(r"(?i)&(?:#x0*([0-9a-f]{1,6});?|#0*([0-9]{1,7});?|([a-z][a-z0-9]{0,31};?))")
             .expect("a valid pattern")
     });
     REFERENCE
@@ -388,9 +388,22 @@ pub(super) fn percent_decoded(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Whether HTML shows no text, or none that can be read, so that a body in another form is read.
+/// What a tag has after its name. A `>` in a quoted value does not end the tag.
+const ATTRIBUTES: &str = r#"(?:=\s*(?:"[^"]*"|'[^']*')|[^>])*"#;
+
+/// Whether HTML shows no text, or none that can be read, so that a body in
+/// another form is read.
 pub(crate) fn shows_nothing(html: &str) -> bool {
     html_to_text(html).is_none_or(|text| text.is_empty())
+}
+
+/// The text between the tags of `html`, with nothing in their place.
+pub(crate) fn plain_text(html: &str) -> String {
+    static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
+        let pattern = format!(r"(?s)<!--.*?(?:-->|\z)|</?[A-Za-z!]{ATTRIBUTES}>");
+        Regex::new(&pattern).expect("a valid pattern")
+    });
+    references_decoded(&MARKUP.replace_all(html, ""))
 }
 
 /// `html` with what its parser would do again for each element taken out:
@@ -398,8 +411,6 @@ pub(crate) fn shows_nothing(html: &str) -> bool {
 /// every formatting tag left open is opened again in each paragraph. `None`
 /// with more tags open at once than any message has.
 pub(crate) fn without_open_tags(html: &str) -> Option<Cow<'_, str>> {
-    /// A `>` in a quoted value does not end the tag.
-    const ATTRIBUTES: &str = r#"(?:=\s*(?:"[^"]*"|'[^']*')|[^>])*"#;
     const MAX_OPEN: usize = 8192;
     const MAX_FORMATS: usize = 64;
     static TAG: LazyLock<Regex> = LazyLock::new(|| {

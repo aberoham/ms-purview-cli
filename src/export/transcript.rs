@@ -1,0 +1,480 @@
+//! Teams transcripts (`docs/SPEC.md` section 4.13): an export's HTML file of
+//! one or more messages of one conversation, as Purview's template writes it
+//! (Observed).
+//!
+//! The file is untrusted, and a message's own HTML is its sender's. It is
+//! read in one pass over its tags, never run, and nothing it links to is
+//! fetched. A message's body is the part of its container that nothing here
+//! recognises, so that what is not known is shown and not lost.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use chrono::{DateTime, NaiveDateTime, Utc};
+use serde_json::Value;
+
+use super::join::is_document_entry;
+use crate::msg::body::plain_text;
+use crate::msg::{Bodies, Mailbox, MsgItem, ParseOptions};
+
+/// The largest HTML file read; those observed are far below 1 MiB.
+pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Whether an entry can be a transcript: an HTML file that is not a document.
+pub fn is_html_entry(name: &str) -> bool {
+    let tail = name.len().checked_sub(5).and_then(|at| name.get(at..));
+    tail.is_some_and(|tail| tail.eq_ignore_ascii_case(".html")) && !is_document_entry(name)
+}
+
+/// The messages of one file, in its order.
+#[derive(Debug, Default)]
+pub struct Transcript {
+    /// `None` for one that does not have the form known.
+    pub messages: Vec<Option<Message>>,
+    /// Whether the file has text or a picture outside its messages.
+    pub stray: bool,
+}
+
+/// One message, its body as the file's HTML.
+#[derive(Debug, Clone, Default)]
+pub struct Message {
+    item: MsgItem,
+    html: String,
+    pub chat: Chat,
+}
+
+/// What a transcript says of a message beside what every item has.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Chat {
+    /// What the template writes before the author, such as `Message edited`.
+    pub label: Option<String>,
+    /// The date and time as written.
+    pub date_text: String,
+    /// How many recipients the file says there are; it can list fewer.
+    pub to_count: Option<u64>,
+    pub reactions: Vec<Reaction>,
+    pub files: Vec<FileLink>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reaction {
+    pub by: Mailbox,
+    pub reaction: String,
+    pub date_text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileLink {
+    pub name: Option<String>,
+    pub url: String,
+}
+
+impl Message {
+    pub fn sent(&self) -> Option<DateTime<Utc>> {
+        self.item.sent
+    }
+
+    pub fn from_address(&self) -> Option<&str> {
+        self.item.from.as_ref()?.address.as_deref()
+    }
+
+    /// The message as an item of class `class`, its body as `options` ask.
+    pub fn finish(self, class: Option<String>, options: ParseOptions) -> (MsgItem, Chat) {
+        let mut item = self.item;
+        item.class = class;
+        let bodies = Bodies {
+            html: Some(self.html),
+            text: None,
+            rtf: None,
+            has_rtf: false,
+            present: true,
+        };
+        bodies.choose(options, &mut item);
+        (item, self.chat)
+    }
+}
+
+/// Reads a file; `None` when it holds no message of the form known.
+pub fn parse(bytes: &[u8]) -> Option<Transcript> {
+    let (html, _, _) = encoding_rs::UTF_8.decode(bytes);
+    // Most HTML files of an export are fragments of messages.
+    if !html.contains("message__header") {
+        return None;
+    }
+    let page = Page::new(&html);
+    let mut read = Transcript {
+        stray: page.cut_short,
+        ..Transcript::default()
+    };
+    let mut at = 0;
+    let mut text = 0;
+    while let Some(tag) = page.tags.get(at) {
+        read.stray |= page.shows(text..tag.start);
+        text = tag.end;
+        let inside = tag.close.filter(|_| {
+            let head = ["head", "title"].contains(&&*tag.name);
+            head || page.has_class(at, "message")
+        });
+        if page.has_class(at, "message") {
+            let message = tag.close.and_then(|close| page.message(at, close));
+            read.messages.push(message);
+        }
+        read.stray |= tag.name == "img";
+        if let Some(close) = inside {
+            at = close;
+            text = page.tags[close].end;
+        }
+        at += 1;
+    }
+    read.stray |= page.shows(text..html.len());
+    read.messages.iter().any(Option::is_some).then_some(read)
+}
+
+/// A tag of the page.
+struct Tag {
+    /// In lower case; an end tag's too.
+    name: String,
+    start: usize,
+    end: usize,
+    /// Whether it starts an element, and the tag that ends that element.
+    starts: bool,
+    close: Option<usize>,
+}
+
+/// The page's tags. Comments and what scripts and styles hold are tags of
+/// their own, with no text.
+struct Page<'a> {
+    html: &'a str,
+    tags: Vec<Tag>,
+    /// Whether it ends inside a tag.
+    cut_short: bool,
+}
+
+impl<'a> Page<'a> {
+    fn new(html: &'a str) -> Self {
+        let mut page = Self {
+            html,
+            tags: Vec::new(),
+            cut_short: false,
+        };
+        let bytes = html.as_bytes();
+        let mut open: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut from = 0;
+        while let Some(start) = html[from..].find('<').map(|at| from + at) {
+            let rest = &html[start..];
+            let starts = bytes.get(start + 1).is_some_and(u8::is_ascii_alphabetic);
+            let ends = bytes.get(start + 1) == Some(&b'/');
+            let end = match rest {
+                _ if rest.starts_with("<!--") => rest.find("-->").map(|at| at + 3),
+                _ if starts => tag_end(rest.as_bytes()),
+                _ if ends || rest.starts_with("<!") || rest.starts_with("<?") => {
+                    rest.find('>').map(|at| at + 1)
+                }
+                // A `<` that is text.
+                _ => {
+                    from = start + 1;
+                    continue;
+                }
+            };
+            let Some(mut end) = end.map(|end| start + end) else {
+                page.cut_short = true;
+                break;
+            };
+            let name = match (starts, ends) {
+                (true, _) => &rest[1..],
+                (_, true) => &rest[2..],
+                _ => "",
+            };
+            let stop = name.find(|c: char| c.is_whitespace() || c == '/' || c == '>');
+            let name = name[..stop.unwrap_or(name.len())].to_ascii_lowercase();
+            let index = page.tags.len();
+            if starts && ["script", "style"].contains(&&*name) {
+                // Its content goes with it, up to its end tag.
+                end = raw_end(html, end, &name);
+            } else if starts {
+                open.entry(name.clone()).or_default().push(index);
+            } else if let Some(start) = open.get_mut(&name).and_then(Vec::pop) {
+                page.tags[start].close = Some(index);
+            }
+            page.tags.push(Tag {
+                name,
+                start,
+                end,
+                starts,
+                close: None,
+            });
+            from = end;
+        }
+        page
+    }
+
+    /// Whether the page shows text at `range`, which holds no tag.
+    fn shows(&self, range: Range<usize>) -> bool {
+        !plain_text(&self.html[range]).trim().is_empty()
+    }
+
+    fn has_class(&self, tag: usize, class: &str) -> bool {
+        let tag = &self.tags[tag];
+        if !tag.starts || tag.name == "script" || tag.name == "style" {
+            return false;
+        }
+        let source = &self.html[tag.start..tag.end];
+        attribute(source, "class")
+            .is_some_and(|classes| classes.split_whitespace().any(|given| given == class))
+    }
+
+    /// The elements of class `class` between two tags, none inside another,
+    /// each by its tags.
+    fn find(&self, (first, last): (usize, usize), class: &str) -> Vec<(usize, usize)> {
+        let mut found = Vec::new();
+        let mut at = first;
+        while at <= last {
+            match self.tags[at].close {
+                Some(close) if close <= last && self.has_class(at, class) => {
+                    found.push((at, close));
+                    at = close;
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        found
+    }
+
+    /// The text of the first element of class `class` between two tags.
+    fn text_of(&self, within: (usize, usize), class: &str) -> Option<String> {
+        let (start, close) = *self.find(within, class).first()?;
+        Some(self.text(start, close))
+    }
+
+    /// An element's text, by its tags, on one line.
+    fn text(&self, start: usize, close: usize) -> String {
+        let html = &self.html[self.tags[start].end..self.tags[close].start];
+        let text = plain_text(html);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The message in the container that starts and ends at these tags.
+    fn message(&self, container: usize, end: usize) -> Option<Message> {
+        let mut message = Message::default();
+        let mut has_header = false;
+        let mut preview = Vec::new();
+        // The spans just before, which name a file when its link follows.
+        let mut spans: Vec<(Range<usize>, String)> = Vec::new();
+        // What is not the message's own text.
+        let mut known: Vec<Range<usize>> = Vec::new();
+        let mut at = container + 1;
+        while at < end {
+            let tag = &self.tags[at];
+            let close = tag.close.filter(|close| *close < end);
+            let within = (at, close.unwrap_or(at));
+            let whole = tag.start..self.tags[within.1].end;
+            let is_span = tag.name == "span" && close.is_some();
+            if tag.name == "script" {
+                preview.extend(recipients_preview(&self.html[whole.clone()]));
+                known.push(whole.clone());
+            } else if self.has_class(at, "message__header") && !has_header {
+                has_header = true;
+                let author = self.text_of(within, "message__author")?;
+                (message.chat.label, message.item.from) = author_of(&author);
+                message.chat.date_text = self.date_of(within, "message")?;
+                known.push(whole.clone());
+            } else if self.has_class(at, "message__recepient") {
+                let to = close.map(|close| self.text(at, close)).unwrap_or_default();
+                let to = to.split(';').filter(|to| !to.trim().is_empty());
+                message.item.to = to.map(mailbox_of).collect();
+                known.push(whole.clone());
+            } else if self.has_class(at, "message__content") {
+                spans.clear();
+            } else if let [_, ..] = &self.find(within, "message__reactions")[..] {
+                let reactions = self.find(within, "reaction");
+                message
+                    .chat
+                    .reactions
+                    .extend(reactions.into_iter().map(|reaction| {
+                        Reaction {
+                            by: self
+                                .text_of(reaction, "reaction__author")
+                                .map(|by| mailbox_of(&by))
+                                .unwrap_or_default(),
+                            reaction: self
+                                .text_of(reaction, "reaction__content")
+                                .unwrap_or_default(),
+                            date_text: self.date_of(reaction, "reaction").unwrap_or_default(),
+                        }
+                    }));
+                known.push(whole.clone());
+            } else if let [link] = self.find(within, "file__link")[..] {
+                let name = spans.pop().map(|(range, name)| {
+                    known.push(range);
+                    name
+                });
+                if let Some((range, _)) = spans.pop().filter(|(_, label)| label.ends_with(':')) {
+                    known.push(range);
+                }
+                let url = self.text(link.0, link.1);
+                message.chat.files.push(FileLink { name, url });
+                known.push(whole.clone());
+            }
+            if is_span && known.last().is_none_or(|known| known.start != tag.start) {
+                spans.push((whole, self.text(at, within.1)));
+            } else if tag.starts {
+                spans.clear();
+            }
+            at = within.1 + 1;
+        }
+        if !has_header {
+            return None;
+        }
+        known.sort_by_key(|range| range.start);
+        let mut from = self.tags[container].end;
+        for range in known {
+            message.html.push_str(&self.html[from..range.start]);
+            from = range.end;
+        }
+        message
+            .html
+            .push_str(&self.html[from..self.tags[end].start]);
+        message.item.sent = date(&message.chat.date_text);
+        // Twice, one of them can be the sender's own text.
+        if let [(to, count)] = &mut preview[..] {
+            message.chat.to_count = *count;
+            if message.item.to.is_empty() {
+                message.item.to = std::mem::take(to);
+            }
+        }
+        Some(message)
+    }
+
+    /// The date and time that the template writes with these classes.
+    fn date_of(&self, within: (usize, usize), prefix: &str) -> Option<String> {
+        let date = self.text_of(within, &format!("{prefix}__date"))?;
+        let time = self.text_of(within, &format!("{prefix}__time"))?;
+        Some(format!("{date} {time}").trim().to_owned())
+    }
+}
+
+/// Where the tag that `html` starts with ends. A `>` in a quoted value does
+/// not end it.
+fn tag_end(html: &[u8]) -> Option<usize> {
+    let mut at = 1;
+    loop {
+        match *html.get(at)? {
+            b'>' => return Some(at + 1),
+            b'=' => {
+                at += 1;
+                while html.get(at).is_some_and(u8::is_ascii_whitespace) {
+                    at += 1;
+                }
+                if let Some(quote @ (b'"' | b'\'')) = html.get(at) {
+                    at += 2 + html[at + 1..].iter().position(|byte| byte == quote)?;
+                }
+            }
+            _ => at += 1,
+        }
+    }
+}
+
+/// Where the script or style that starts before `from` ends, its end tag
+/// included; the end of the page without one.
+fn raw_end(html: &str, from: usize, name: &str) -> usize {
+    let bytes = html.as_bytes();
+    let mut at = from;
+    while let Some(found) = html[at..].find("</").map(|found| at + found) {
+        let tail = &bytes[found + 2..];
+        if tail
+            .get(..name.len())
+            .is_some_and(|given| given.eq_ignore_ascii_case(name.as_bytes()))
+        {
+            let end = html[found..].find('>');
+            return end.map_or(html.len(), |end| found + end + 1);
+        }
+        at = found + 2;
+    }
+    html.len()
+}
+
+/// The value of attribute `name` in a start tag's source.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag.get(1..tag.len() - 1)?;
+    loop {
+        let (before, after) = rest.split_once('=')?;
+        let given = before.split_whitespace().next_back().unwrap_or_default();
+        let after = after.trim_start();
+        let (value, next) = match after.chars().next() {
+            Some(quote @ ('"' | '\'')) => after[1..].split_once(quote)?,
+            _ => after.split_once(char::is_whitespace).unwrap_or((after, "")),
+        };
+        if given.eq_ignore_ascii_case(name) {
+            return Some(value);
+        }
+        rest = next;
+    }
+}
+
+/// What stands before the author's name, and the author.
+fn author_of(text: &str) -> (Option<String>, Option<Mailbox>) {
+    let (label, author) = match text.split_once(": ") {
+        Some((label, author)) if label.starts_with("Message ") => (Some(label.to_owned()), author),
+        _ => (None, text),
+    };
+    (
+        label,
+        (!author.trim().is_empty()).then(|| mailbox_of(author)),
+    )
+}
+
+/// `Name <address>`, or a name alone.
+fn mailbox_of(text: &str) -> Mailbox {
+    let text = text.trim();
+    let named = text
+        .strip_suffix('>')
+        .and_then(|text| text.rsplit_once('<'))
+        .filter(|(_, address)| address.contains('@'));
+    let given = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+    match named {
+        Some((name, address)) => Mailbox {
+            name: given(name),
+            address: given(address),
+        },
+        None => Mailbox {
+            name: given(text),
+            address: None,
+        },
+    }
+}
+
+/// The dates are month first, in UTC (Derived: they match the `Date` of the
+/// file's report row to the minute).
+fn date(text: &str) -> Option<DateTime<Utc>> {
+    NaiveDateTime::parse_from_str(text, "%m/%d/%Y %I:%M %p")
+        .ok()
+        .map(|time| time.and_utc())
+}
+
+/// The recipients in a message's metadata, a script of nearly-JSON that
+/// Purview writes with its quotes decoded (Observed), so that only this key
+/// is read of it; and how many it says there are.
+fn recipients_preview(script: &str) -> Vec<(Vec<Mailbox>, Option<u64>)> {
+    const KEY: &str = "\"RecipientsPreview\":";
+    let parse = |(at, _): (usize, &str)| {
+        let mut values = serde_json::Deserializer::from_str(&script[at + KEY.len()..]).into_iter();
+        let text: String = values.next()?.ok()?;
+        let preview: Value = serde_json::from_str(&text).ok()?;
+        let text = |value: &Value| {
+            let text = value.as_str().map(str::trim);
+            text.filter(|text| !text.is_empty()).map(str::to_owned)
+        };
+        let recipients = preview["Recipients"].as_array()?;
+        let recipients = recipients.iter().map(|recipient| Mailbox {
+            name: text(&recipient["Name"]),
+            address: text(&recipient["EmailAddress"]),
+        });
+        Some((recipients.collect(), preview["RecipientsCount"].as_u64()))
+    };
+    let mut found = script.match_indices(KEY);
+    match (found.next(), found.next()) {
+        (Some(one), None) => parse(one).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}

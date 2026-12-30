@@ -64,7 +64,9 @@ count() {
 
 # record <file> <entry> <text>: the record of the entry holds the text.
 record() {
-  if ! grep -F -- "\"entry\":\"$2\"" "$1" | grep -qF -- "$3"; then
+  local found
+  found="$(grep -F -- "\"entry\":\"$2\"" "$1" || true)"
+  if ! grep -qF -- "$3" <<<"$found"; then
     echo "$(basename "$1"): the record of $2 lacks $3" >&2
     exit 1
   fi

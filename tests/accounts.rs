@@ -217,14 +217,15 @@ async fn a_run_asked_for_less_answers_for_what_it_was_asked() {
     assert_eq!((code, kinds.as_str(), why.len()), (4, "", 2));
 }
 
-/// A row whose date cannot be read may be the one asked for.
+/// An item whose row has a date that cannot be read may be the one asked for.
 #[tokio::test]
-async fn a_date_filter_never_hides_an_undated_row_that_is_missing() {
+async fn a_date_filter_never_hides_an_undated_row() {
     let harness = Harness::new().await;
     let zip = write(&harness, PART, &[(&mail(1), note(1))]);
-    let undated = row(4, "IPM.Note", PART, "", "Skipped,").replace("2026-07-04 08:00:00Z", "");
+    let no_date = |row: String| row.replace("08:00:00Z", "").replace("2026-07-0", "x");
+    let undated = no_date(row(4, "IPM.Note", PART, "", "Skipped,"));
     let rows = [
-        row(1, "IPM.Note", PART, &mail(1), "Successful,"),
+        no_date(row(1, "IPM.Note", PART, &mail(1), "Successful,")),
         undated.clone(),
         undated.replace("Exchange,False", "SharePoint,False"),
     ];
@@ -244,6 +245,49 @@ async fn a_date_filter_never_hides_an_undated_row_that_is_missing() {
         .await;
     assert_eq!(run.outcome.exit_code, 4);
     assert_eq!(kinds(&lines(&run)), ["message", "notExported"]);
+}
+
+/// An entry whose row says that the export of it failed may be a part of
+/// the item, so it is not joined to that row and both are reasons.
+#[tokio::test]
+async fn an_entry_whose_own_row_says_it_failed_is_not_taken_as_whole() {
+    let harness = Harness::new().await;
+    let zip = write(&harness, PART, &[(&mail(1), note(1))]);
+    let failed = row(1, "IPM.Note", PART, &mail(1), "Retrieval error,Timed out");
+    let report = report(&harness, &[failed]);
+    for command in ["index", "read"] {
+        let run = harness
+            .run(&["export", command, &zip, "--report", &report])
+            .await;
+        let records = lines(&run);
+        assert_eq!(kinds(&records), ["message", "notExported"]);
+        assert_eq!(records[0]["joined"], false);
+        assert_eq!(reasons(&run).len(), 2, "{}", run.stderr());
+    }
+}
+
+#[tokio::test]
+async fn one_entry_or_row_is_one_reason() {
+    let harness = Harness::new().await;
+    // A fragment with no row, and Copilot rows that are left out.
+    let zip = write(&harness, PART, &[(HTML, b"x".to_vec())]);
+    let report = report(
+        &harness,
+        &[
+            row(1, COPILOT, OTHER_PART, &mail(1), "Successful,"),
+            row(2, COPILOT, PART, "", "Successful,"),
+        ],
+    );
+    for command in ["index", "read"] {
+        let run = harness
+            .run(&["export", command, &zip, "--report", &report])
+            .await;
+        assert_eq!(run.outcome.exit_code, 4);
+        let why = reasons(&run);
+        assert_eq!(why.len(), 1, "{why:?}");
+        assert!(why[0].starts_with("ContentNotUnderstood: 1 "), "{why:?}");
+        assert!(run.stderr().contains("Copilot conversations"));
+    }
 }
 
 /// Two rows can name one entry when Purview tried an item twice.

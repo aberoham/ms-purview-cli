@@ -5,7 +5,6 @@
 //! Documents lie below `SharePoint/` beside them (Observed). With friendly
 //! names, both keep their folder path and a readable name (Observed).
 
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 
 use sha2::{Digest, Sha256};
@@ -166,16 +165,16 @@ pub fn normalise_target_path(path: &str) -> Option<(String, String)> {
 /// The rows of an export's report, by part and entry.
 #[derive(Debug, Default, Clone)]
 pub struct Join {
-    /// Each with its place in the report.
-    rows: HashMap<(String, String), (usize, ItemRow)>,
-    /// Rows whose `Target path` is a repeat of an earlier row's; the first
-    /// row is kept in `rows`, unless Purview did not export its item.
-    repeated: Vec<(usize, ItemRow)>,
+    rows: HashMap<(String, String), ItemRow>,
+    /// The rows whose items Purview did not export, in the report's order.
+    /// None joins: an entry one names is not shown to be the whole item.
+    not_exported: Vec<ItemRow>,
+    /// Rows whose `Target path` is a repeat of an earlier row's, which is
+    /// kept, each with its part.
+    repeated: Vec<(String, ItemRow)>,
     /// Rows with no `Target path`, or one that `normalise_target_path`
     /// cannot split.
-    unusable: Vec<(usize, ItemRow)>,
-    /// The rows added.
-    added: usize,
+    unusable: Vec<ItemRow>,
     /// Rows in a part of PST files (`is_pst_part_name`): the report is a
     /// PST export's.
     pub in_pst_part: usize,
@@ -193,7 +192,7 @@ pub struct Left {
     pub part_missing: usize,
     /// The distinct parts not given.
     pub parts_missing: usize,
-    /// Rows that repeat an earlier row's `Target path`.
+    /// Rows for a given part that repeat an earlier row's `Target path`.
     pub repeated: usize,
     /// Rows without a `Target path` that can be read.
     pub unusable: usize,
@@ -242,25 +241,27 @@ impl Left {
 
 impl Join {
     pub fn add(&mut self, row: ItemRow) {
-        let place = self.added;
-        self.added += 1;
-        let Some(key) = row.target_path.as_deref().and_then(normalise_target_path) else {
-            self.unusable.push((place, row));
+        let key = row.target_path.as_deref().and_then(normalise_target_path);
+        let part = key.as_ref().map(|(part, _)| part.as_str());
+        self.in_pst_part += usize::from(part.is_some_and(is_pst_part_name));
+        if row.not_exported() {
+            self.not_exported.push(row);
+            return;
+        }
+        let Some(key) = key else {
+            self.unusable.push(row);
             return;
         };
-        if is_pst_part_name(&key.0) {
-            self.in_pst_part += 1;
+        if self.rows.contains_key(&key) {
+            self.repeated.push((key.0, row));
+            return;
         }
-        match self.rows.entry(key) {
-            Entry::Vacant(slot) => {
-                slot.insert((place, row));
-            }
-            // The entry is the item of the row that was exported.
-            Entry::Occupied(mut slot) if slot.get().1.not_exported() && !row.not_exported() => {
-                self.repeated.push(slot.insert((place, row)));
-            }
-            Entry::Occupied(_) => self.repeated.push((place, row)),
-        }
+        self.rows.insert(key, row);
+    }
+
+    /// The rows whose items Purview did not export.
+    pub fn not_exported(&self) -> &[ItemRow] {
+        &self.not_exported
     }
 
     /// The rows kept.
@@ -275,46 +276,33 @@ impl Join {
     /// The row for `entry` of `part`, taken out of the join so that it is
     /// counted as joined.
     pub fn take(&mut self, part: &str, entry: &str) -> Option<ItemRow> {
-        self.rows
-            .remove(&(part.to_owned(), entry.to_owned()))
-            .map(|(_, row)| row)
+        self.rows.remove(&(part.to_owned(), entry.to_owned()))
     }
 
     /// The rows not taken, against the parts that were given, of those that
-    /// `wanted` says the run asked for. A row that Purview's own status says
-    /// was not exported is only that, wherever its path would lie.
+    /// `wanted` says the run asked for.
     pub fn left(self, parts: &BTreeSet<String>, wanted: impl Fn(&ItemRow) -> bool) -> Left {
         let mut left = Left::default();
         let mut missing: BTreeSet<&str> = BTreeSet::new();
-        let mut not_exported = Vec::new();
-        for ((part, _), (place, row)) in &self.rows {
+        let rows = self.rows.iter().map(|((part, _), row)| (part, row, false));
+        let repeated = self.repeated.iter().map(|(part, row)| (part, row, true));
+        for (part, row, repeat) in rows.chain(repeated) {
             if !wanted(row) {
                 continue;
             }
-            if row.not_exported() {
-                not_exported.push((*place, row.clone()));
-            } else if parts.contains(part) {
-                left.unjoined += 1;
-            } else {
+            if !parts.contains(part) {
                 left.part_missing += 1;
                 missing.insert(part);
+            } else if repeat {
+                left.repeated += 1;
+            } else {
+                left.unjoined += 1;
             }
         }
         left.parts_missing = missing.len();
-        for (rows, count) in [
-            (self.repeated, &mut left.repeated),
-            (self.unusable, &mut left.unusable),
-        ] {
-            for (place, row) in rows.into_iter().filter(|(_, row)| wanted(row)) {
-                if row.not_exported() {
-                    not_exported.push((place, row));
-                } else {
-                    *count += 1;
-                }
-            }
-        }
-        not_exported.sort_unstable_by_key(|(place, _)| *place);
-        left.not_exported = not_exported.into_iter().map(|(_, row)| row).collect();
+        left.unusable = self.unusable.iter().filter(|row| wanted(row)).count();
+        left.not_exported = self.not_exported;
+        left.not_exported.retain(wanted);
         left
     }
 }

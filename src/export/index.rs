@@ -7,6 +7,7 @@
 //! record per entry, or one document with `--json`, and a summary on
 //! stderr.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -108,8 +109,13 @@ pub fn run(
     };
     // A document past the limit is certain to be refused: refuse it now,
     // before any warning.
+    let copilot = |row: &ItemRow| {
+        !request.include_copilot && row.item.class.as_deref().is_some_and(is_copilot_class)
+    };
     let entries: usize = listings.iter().map(|(items, _)| items.len()).sum();
-    if request.json && !request.force_buffer && entries > JSON_MAX_RECORDS {
+    let not_exported = join.iter().flat_map(Join::not_exported);
+    let records = entries + not_exported.filter(|row| !copilot(row)).count();
+    if request.json && !request.force_buffer && records > JSON_MAX_RECORDS {
         return Err(too_many());
     }
     // The marker's id is made before anything is written, as making it can
@@ -152,14 +158,11 @@ pub fn run(
             };
             match joined {
                 Value::Bool(true) => tally.joined += 1,
-                Value::Bool(false) => tally.unjoined += 1,
+                // What is not understood is a reason of its own.
+                Value::Bool(false) if kind(name) != NOT_UNDERSTOOD => tally.unjoined += 1,
                 _ => {}
             }
-            let copilot = row
-                .as_ref()
-                .and_then(|row| row.item.class.as_deref())
-                .is_some_and(is_copilot_class);
-            if copilot && !request.include_copilot {
+            if row.as_ref().is_some_and(copilot) {
                 tally.copilot += 1;
                 continue;
             }
@@ -171,18 +174,16 @@ pub fn run(
         }
     }
     let given: BTreeSet<String> = parts.into_iter().collect();
-    let left = join.map(|join| join.left(&given, |_| true));
+    let left_out = Cell::new(0);
+    let left = join.map(|join| {
+        join.left(&given, |row| {
+            left_out.set(left_out.get() + usize::from(copilot(row)));
+            !copilot(row)
+        })
+    });
+    tally.copilot += left_out.get();
     for row in left.iter().flat_map(|left| &left.not_exported) {
-        // Its title could hold a prompt, as an entry's row's could.
-        let copilot = row.item.class.as_deref().is_some_and(is_copilot_class);
-        if copilot && !request.include_copilot {
-            tally.copilot += 1;
-            continue;
-        }
         tally.not_exported += 1;
-        if request.json && !request.force_buffer && buffered.len() == JSON_MAX_RECORDS {
-            return Err(too_many());
-        }
         write(env, &mut tally, &mut buffered, not_exported_record(row))?;
     }
     let reasons = reasons(&tally, left.as_ref());

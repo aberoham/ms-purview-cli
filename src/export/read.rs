@@ -291,7 +291,7 @@ struct Walked {
     filtered: usize,
     /// Copilot conversations left out by their row's class, unread.
     copilot: usize,
-    /// Items not named by `--entry` or `--immutable-id`.
+    /// Items and rows not named by `--entry` or `--immutable-id`.
     unselected: usize,
     /// `--entry` and `--immutable-id` values that matched no item.
     unmatched: usize,
@@ -805,13 +805,15 @@ fn read_zips(
                     walked.copilot += 1;
                     continue;
                 }
-                if !request.filters.is_empty() && !request.filters.matches(row) {
+                if !request.filters.is_empty() && !request.filters.may_match(row) {
                     walked.filtered += 1;
                     continue;
                 }
             }
             match &row {
                 Some(Some(_)) => walked.joined += 1,
+                // What is not understood is a reason of its own.
+                Some(None) if kind(&name) == NOT_UNDERSTOOD => {}
                 Some(None) => {
                     walked.unjoined += 1;
                     walked.unjoined_listed += usize::from(listed);
@@ -871,11 +873,13 @@ fn read_zips(
     }
     let left = join.map(|join| {
         let (copilot, filtered) = (Cell::new(0), Cell::new(0));
+        let unselected = Cell::new(0);
         let selecting = !request.entries.is_empty() || !request.immutable_ids.is_empty();
         let left = join.left(&given, |row| {
             // A message asked for by name is missed wherever its row says
             // it is; of the others nothing was asked.
             if selecting && selected(request, row) == (None, None) {
+                unselected.set(unselected.get() + 1);
                 return false;
             }
             let class = row.item.class.as_deref();
@@ -889,6 +893,7 @@ fn read_zips(
         });
         walked.copilot += copilot.get();
         walked.filtered += filtered.get();
+        walked.unselected += unselected.get();
         left
     });
     for (at, row) in left.iter().flat_map(|left| &left.not_exported).enumerate() {

@@ -483,8 +483,8 @@ impl Filters {
             && self.workload.is_none()
     }
 
-    /// Whether `row` matches, or would if it had a date that can be read: a
-    /// row whose item is missing is not left out for a date nobody can check.
+    /// Whether `row` matches, or would if it had a date that can be read: an
+    /// item is not left out for a date that nobody can check.
     pub fn may_match(&self, row: &ItemRow) -> bool {
         if row.item.date.is_some() || (self.since.is_none() && self.until.is_none()) {
             return self.matches(row);

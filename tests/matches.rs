@@ -854,11 +854,11 @@ async fn json_documents_carry_the_marks() {
     assert_eq!(record["matchedFields"], json!(["body"]), "{document}");
 }
 
-/// Points the FAT entry of the sector where `marker` starts at a sector
-/// the file does not have, so that the stream holding it cannot be read.
+/// Sets the FAT entry of the sector where `marker` starts, which names the
+/// next sector of the stream holding it, to `next`.
 /// The sector size is named at 0x1E and the first FAT sector at 0x4C; the
 /// header fills the first sector of the file.
-fn break_chain(bytes: &mut [u8], marker: &str) {
+fn set_next_sector(bytes: &mut [u8], marker: &str, next: u32) {
     let at = bytes
         .windows(marker.len())
         .position(|window| window == marker.as_bytes())
@@ -871,7 +871,32 @@ fn break_chain(bytes: &mut [u8], marker: &str) {
     );
     let fat = u32::from_le_bytes(bytes[0x4C..0x50].try_into().unwrap()) as usize;
     let entry = size * (fat + 1) + 4 * sector;
-    bytes[entry..entry + 4].copy_from_slice(&0x00FF_FFF0_u32.to_le_bytes());
+    bytes[entry..entry + 4].copy_from_slice(&next.to_le_bytes());
+}
+
+fn html_with_a_long_text_body() -> Vec<u8> {
+    Message::note("One")
+        .with(
+            HTML,
+            P::Binary(b"<html><body><p>the invoice</p></body></html>".to_vec()),
+        )
+        .with(BODY, P::Unicode("z".repeat(20_000)))
+        .build()
+}
+
+/// A sector table that names a sector the file does not have is damage to
+/// the container, so the item is refused whichever body is wanted.
+#[tokio::test]
+async fn a_damaged_sector_table_refuses_the_item_for_every_body() {
+    let harness = Harness::new().await;
+    let mut bytes = html_with_a_long_text_body();
+    set_next_sector(&mut bytes, &"z\0".repeat(256), 0x00FF_FFF0);
+    let zip = items(&harness, &[(1, bytes)]);
+    for body in ["text", "html", "none"] {
+        let run = harness.run(&["export", "read", &zip, "--body", body]).await;
+        assert_eq!(run.outcome.exit_code, 4, "{body}: {}", run.stdout());
+        assert_eq!(lines(&run)[0]["error"], "cfbInvalid", "{body}");
+    }
 }
 
 /// A text body that cannot be read changes nothing under `--body html`
@@ -880,14 +905,9 @@ fn break_chain(bytes: &mut [u8], marker: &str) {
 #[tokio::test]
 async fn an_unreadable_text_body_is_not_read_when_the_html_serves() {
     let harness = Harness::new().await;
-    let mut bytes = Message::note("One")
-        .with(
-            HTML,
-            P::Binary(b"<html><body><p>the invoice</p></body></html>".to_vec()),
-        )
-        .with(BODY, P::Unicode("z".repeat(20_000)))
-        .build();
-    break_chain(&mut bytes, &"z\0".repeat(256));
+    let mut bytes = html_with_a_long_text_body();
+    // The stream ends early, so it is shorter than its length.
+    set_next_sector(&mut bytes, &"z\0".repeat(256), 0xFFFF_FFFE);
     let zip = items(&harness, &[(1, bytes)]);
     let text = harness.run(&["export", "read", &zip]).await;
     assert_eq!(lines(&text)[0]["error"], "cfbInvalid", "{}", text.stdout());

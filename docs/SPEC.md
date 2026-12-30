@@ -1877,6 +1877,13 @@ Settled in the first `.msg` reader PR (PR 5.1 with the body selection of PR 5.2)
   FAT, DIFAT or mini FAT sector counts do not fit in the item, before `cfb` reads it; so is
   an item with a property stream that exists and cannot be read in full, and one whose
   streams read add up to more than twice its size (streams sharing sectors).
+- `cfb` opens the container in its strict mode, so an item whose sector tables or directory
+  break the format is `cfbInvalid`, also when the damage is in a stream that is not needed.
+  The other mode reads past such damage, and can give an item with parts missing or changed
+  and no error. Strict mode does not find all damage: a link that names a wrong but
+  possible sector can still go unseen. About a thousand real items, mostly Teams messages
+  and mail, opened in strict mode with the content that `cfb` 0.16.0 gave (Observed);
+  meeting items were not among them.
 - An entry is `entryTooLarge`, without being read, when the size its zip declares passes
   `--max-entry-bytes`, and also when reading it passes the limit; one refused for its
   compression ratio, or unreadable for any other reason, is `entryUnreadable`.
@@ -1885,7 +1892,7 @@ Settled in the first `.msg` reader PR (PR 5.1 with the body selection of PR 5.2)
   `--wrap-untrusted`.
 - JSON Lines are prepared as every JSON document is: URLs redacted, `--wrap-untrusted` with
   one marker for the run and the notice on stderr, secrets redacted as values.
-- `cfb` 0.16.0 (released 2026-10-31) and `html2text` 0.17.4 (released 2026-10-18).
+- `cfb` 0.17.0 (released 2026-12-05) and `html2text` 0.17.4 (released 2026-10-18).
 - The cross-check is `tests/scripts/msg-crosscheck.py`, run by hand. On the maintainer's
   one private export of 31 items it agreed with `extract-msg` 0.55.0 on subject, sent time,
   body and To for every item and on CC for the 18 with CC recipients (Observed). Of the 29

@@ -28,7 +28,11 @@ const NOT_A_CONTAINER: &str = "not a compound file that can be read";
 impl<'a> Container<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self, MsgError> {
         check_header(bytes)?;
-        let file = cfb::CompoundFile::open(Cursor::new(bytes))
+        // Strict, because `open` reads past damage: with a broken link in the
+        // directory or a sector table, an item can come out with parts missing
+        // or changed and no error. Strict refuses the item for damage in a
+        // stream that is not needed too.
+        let file = cfb::CompoundFile::open_strict(Cursor::new(bytes))
             .map_err(|_| MsgError::CfbInvalid(NOT_A_CONTAINER.into()))?;
         Ok(Self {
             file,

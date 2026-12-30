@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `export read` and `export attachment` refuse a `.msg` item whose container is damaged (`cfbInvalid`) in more cases, where they could give it with parts missing or changed and no error. An item with damage only in a part that is not needed, such as a text body beside an HTML one, is refused too. `cfb` is updated to 0.17.0 and used in its strict mode.
+
 ## v0.12.0-rc.1 - 2026-12-30
 
 - `export create` and `review-set add` with `--include-partially-indexed` refuse with `VolumeUnchecked`, or `TooLarge` when the indexed items alone pass the limit, unless `--allow-large --reason` is given, when the search's latest estimate did not count partially indexed items. This tool's estimates do not, and give 0 for their size, which was compared as if it were real: in a live check such an export was seven times its estimate. The plan of `export create` now says that these items need not match the query or its dates, and `size.ratio` in its result is `null` after such an estimate. (#60)

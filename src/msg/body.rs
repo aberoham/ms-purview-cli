@@ -1147,18 +1147,56 @@ mod tests {
         assert_eq!(text.matches('\n').count(), 2 * MAX_BLANK, "{text}");
     }
 
-    #[test]
-    fn long_links_and_loose_lines_are_read_in_time() {
+    /// The two sizes a hostile body is read at: this many times smaller than
+    /// in full.
+    const SMALL: usize = LARGE * STEP;
+    const LARGE: usize = 3;
+    const STEP: usize = 8;
+
+    /// Checks that the time to read a body grows with its size, and not with
+    /// the square of it. `large` is `STEP` times as large as `small`, so it
+    /// takes about `STEP` times as long, or `STEP` times `STEP`: the limit
+    /// lies between. A limit in seconds would fail on a slow machine. One that
+    /// is busy for a moment gets more tries.
+    fn assert_read_in_step(small: &str, large: &str) {
+        let time = |html: &str| {
+            let start = Instant::now();
+            html_to_text(html);
+            start.elapsed()
+        };
+        let mut tried = Vec::new();
+        for _ in 0..4 {
+            let (short, long) = (time(small), time(large));
+            if long < short * 3 * STEP as u32 {
+                return;
+            }
+            tried.push((short, long));
+        }
+        let start: String = large.chars().take(60).collect();
+        panic!("{start}: {tried:?}");
+    }
+
+    /// Bodies that a converter could need the square of their size for, each
+    /// `part` times smaller than in full.
+    fn hostile_bodies(part: usize) -> Vec<String> {
         let long = format!(
             "<a href=\"{}\">{}</a>",
-            "x".repeat(300_000),
-            "x<br>".repeat(100_000)
+            "x".repeat(300_000 / part),
+            "x<br>".repeat(100_000 / part)
         );
-        let deep = "<table><tr><td>".repeat(5_000) + &"x<br>".repeat(100_000);
-        let loose = format!("<ol>{}{}", "<br>".repeat(50_000), "<p>x</p>".repeat(50_000));
-        let lines = format!("<pre>{}{}", "\n".repeat(50_000), "<p>x</p>".repeat(50_000));
+        let deep = "<table><tr><td>".repeat(5_000 / part) + &"x<br>".repeat(100_000 / part);
+        let loose = format!(
+            "<ol>{}{}",
+            "<br>".repeat(50_000 / part),
+            "<p>x</p>".repeat(50_000 / part)
+        );
+        let lines = format!(
+            "<pre>{}{}",
+            "\n".repeat(50_000 / part),
+            "<p>x</p>".repeat(50_000 / part)
+        );
         // Images that show nothing do not start the count again.
-        let after = "<p>x</p>".repeat(50_000);
+        let after = "<p>x</p>".repeat(50_000 / part);
         let blank = [
             "<br><img src=x><img alt=x>",
             "<br><img src=x alt='&#8203;'>",
@@ -1184,34 +1222,45 @@ mod tests {
             "<br><math><script>x</script></math>",
             "<math><script>&#10;</script></math>",
         ]
-        .map(|part| format!("<pre>{}{after}", part.repeat(50_000)));
-        let source = "s".repeat(300_000);
-        let image = format!("<img src=\"{source}\" alt=\"{}\">", "b ".repeat(100_000));
-        let breaks = "&NewLine;".repeat(50_000);
+        .map(|tags| format!("<pre>{}{after}", tags.repeat(50_000 / part)));
+        let source = "s".repeat(300_000 / part);
+        let image = format!(
+            "<img src=\"{source}\" alt=\"{}\">",
+            "b ".repeat(100_000 / part)
+        );
+        let breaks = "&NewLine;".repeat(50_000 / part);
         let inside = format!("<pre><img src=x alt='{breaks}X'>{after}");
         let group = |shown: &str| format!("<p>{}</p>{shown}", "<br>".repeat(100));
-        let group = |shown: &str| group(shown).repeat(1_500) + &after;
+        let group = |shown: &str| group(shown).repeat(1_500 / part) + &after;
         let image = [image, group("<img src=x alt='&nbsp;'>"), group("&nbsp;")];
-        let signs = format!("<pre>{}", "£".repeat(2_000_000));
-        let styled = |text: String| format!("{}<pre>{text}", "<ins><b><a href=x>".repeat(700));
-        let raised = "<sup>".repeat(2_000);
+        let signs = format!("<pre>{}", "£".repeat(2_000_000 / part));
+        let styled =
+            |text: String| format!("{}<pre>{text}", "<ins><b><a href=x>".repeat(700 / part));
+        let raised = "<sup>".repeat(2_000 / part);
         let styles = [
-            format!("<pre>{raised}{}X", "\t\n".repeat(100_000)),
-            styled("\t\n".repeat(100_000)),
-            styled("x\n".repeat(100_000)),
-            styled(format!("<img src=x alt='{}'>", "x\n".repeat(100_000))),
+            format!("<pre>{raised}{}X", "\t\n".repeat(100_000 / part)),
+            styled("\t\n".repeat(100_000 / part)),
+            styled("x\n".repeat(100_000 / part)),
+            styled(format!(
+                "<img src=x alt='{}'>",
+                "x\n".repeat(100_000 / part)
+            )),
         ];
         let shown = [long, deep, loose, lines, inside, signs];
-        for html in shown.into_iter().chain(styles).chain(image).chain(blank) {
-            let start = Instant::now();
-            html_to_text(&html);
-            assert!(start.elapsed().as_secs() < 15, "{}", &html[..40]);
+        let bodies = shown.into_iter().chain(styles).chain(image).chain(blank);
+        bodies.collect()
+    }
+
+    #[test]
+    fn long_links_and_loose_lines_are_read_in_time() {
+        for (small, large) in hostile_bodies(SMALL).iter().zip(&hostile_bodies(LARGE)) {
+            assert_read_in_step(small, large);
         }
     }
 
     #[test]
     fn many_odd_lists_and_tables_are_read_in_time() {
-        for part in [
+        for tags in [
             "<ol a=\">x'\" b='>",
             "<ol>a",
             "<ol>a<li>b",
@@ -1221,25 +1270,20 @@ mod tests {
             "<table><caption>a</caption><tr><td>a",
             "<ol><br>",
         ] {
-            let start = Instant::now();
-            html_to_text(&part.repeat(1_000_000 / part.len()));
-            assert!(
-                start.elapsed().as_secs() < 30,
-                "{part}: {:?}",
-                start.elapsed()
-            );
+            let body = |part: usize| tags.repeat(1_000_000 / tags.len() / part);
+            assert_read_in_step(&body(SMALL), &body(LARGE));
         }
     }
 
     #[test]
     fn rows_spanned_past_a_tables_end_are_bounded() {
-        let cells: String = (2..20_000)
-            .map(|rows| format!("<td rowspan={rows}>x</td>"))
-            .collect();
-        let start = Instant::now();
-        let text = html_to_text(&format!("<table><tr>{cells}</tr></table>")).unwrap();
+        let table = |part: usize| {
+            let cells = (2..20_000 / part).map(|rows| format!("<td rowspan={rows}>x</td>"));
+            format!("<table><tr>{}</tr></table>", cells.collect::<String>())
+        };
+        let text = html_to_text(&table(1)).unwrap();
         assert_eq!(text.matches('x').count(), 19_998);
-        assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+        assert_read_in_step(&table(SMALL), &table(LARGE));
     }
 
     #[test]

@@ -484,3 +484,339 @@ async fn a_copilot_item_left_out_is_counted_once() {
     let run = index(&harness, &[&zip], Some(&report(&harness, &rows)), &[]).await;
     assert_eq!(codes(&run), ["RowsUnjoined: 1"]);
 }
+
+async fn read(harness: &Harness, zips: &[&str], flags: &[&str]) -> Run {
+    let mut args = vec!["export", "read"];
+    args.extend(zips);
+    args.extend(flags);
+    harness.run(&args).await
+}
+
+/// The PST file at `file(n)`'s row of message `m<id>`.
+fn orders(n: u32, id_: u32, copy: u32) -> String {
+    let path = format!("{}/Inbox/x", file(n));
+    row(&id(id_), copy, "Orders", PART, &path)
+}
+
+#[tokio::test]
+async fn read_gives_a_pst_item_the_record_of_a_msg() {
+    let harness = Harness::new().await;
+    let pst = Pst::new(&[Folder::new("Inbox").folder(Folder::new("Old").message(mail(1, 1)))]);
+    let zip = part(&harness, &[(&file(1), pst.build())]);
+    let msg = items_zip(&[("Exchange/Items/a.msg", mail(1, 1).build())]);
+    let msg = write(&harness, ITEMS_PART, &msg);
+    let report = report(&harness, &[orders(1, 1, 7)]);
+    let run = read(&harness, &[&zip], &["--report", &report]).await;
+    assert_eq!(run.outcome.exit_code, 0, "{}", run.stderr());
+    assert!(run
+        .stderr()
+        .contains("  items in PST files: 1, in 1 file\n"));
+    let item = &lines(&run)[0];
+    assert_eq!(item["entry"], file(1).as_str());
+    assert_eq!(item["kind"], "message");
+    assert_eq!(item["item"].as_str().unwrap().len(), 8);
+    assert_eq!(item["folder"], "Inbox/Old");
+    assert_eq!(item["keyCopies"], 1);
+    assert_eq!(item["immutableId"], "IMM7");
+    assert_eq!(item["joined"], true);
+    assert_eq!(item["body"], "Text 1");
+
+    let run = read(&harness, &[&msg], &[]).await;
+    let entry = &lines(&run)[0];
+    let keys = |record: &Value| {
+        record
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(item), keys(entry));
+    for key in ["item", "folder", "keyCopies"] {
+        assert_eq!(entry[key], Value::Null, "{key}");
+    }
+    for key in [
+        "subject",
+        "from",
+        "to",
+        "internetMessageId",
+        "body",
+        "bodySource",
+        "sent",
+    ] {
+        assert_eq!(item[key], entry[key], "{key}");
+    }
+}
+
+/// The same bytes for every `--jobs`, with copies in distant folders, items
+/// that fail and several files.
+#[tokio::test]
+async fn read_writes_pst_items_in_the_same_order_for_every_jobs_value() {
+    let harness = Harness::new().await;
+    let many = |from: u32| {
+        (from..from + 60).fold(Folder::new("Inbox"), |folder, n| folder.message(mail(n, n)))
+    };
+    let mut damaged = Pst::new(&[many(1), Folder::new("Sent").message(mail(1, 1))]);
+    let broken = damaged.messages()[3];
+    damaged.node_mut(broken).data = 0;
+    let other = Pst::new(&[many(40)]);
+    let zip = part(
+        &harness,
+        &[(&file(1), damaged.build()), (&file(2), other.build())],
+    );
+    for flags in [&[][..], &["--thread-dedup"], &["--match", "orders"]] {
+        let mut outputs = Vec::new();
+        for jobs in ["1", "3", "8"] {
+            let run = read(&harness, &[&zip], &[&["--jobs", jobs], flags].concat()).await;
+            assert_eq!(codes(&run), ["ItemsFailed: 1"]);
+            outputs.push((run.stdout(), run.stderr()));
+        }
+        assert_eq!(outputs[0], outputs[1]);
+        assert_eq!(outputs[0], outputs[2]);
+        // The items are 121, of which m1 and m40 to m60 are there twice.
+        let records = outputs[0].0.lines().count();
+        assert_eq!(records, if flags == ["--thread-dedup"] { 99 } else { 121 });
+        // A PST file's name can hold an address: its place stands for it.
+        let place = format!("item {broken:08x} of PST file 1 in part 1: pstItemUnreadable");
+        assert!(outputs[0].1.contains(&place), "{}", outputs[0].1);
+        assert!(!outputs[0].1.contains("contoso"), "{}", outputs[0].1);
+    }
+}
+
+#[tokio::test]
+async fn read_selects_items_by_entry_item_and_immutable_id() {
+    let harness = Harness::new().await;
+    let inbox = (1..=3).fold(Folder::new("Inbox"), |folder, n| folder.message(mail(n, n)));
+    let pst = Pst::new(&[inbox.message(mail(1, 1))]);
+    let items: Vec<String> = pst
+        .messages()
+        .iter()
+        .map(|nid| format!("{nid:08x}"))
+        .collect();
+    let other = Pst::new(&[Folder::new("Inbox").message(mail(9, 9))]);
+    let zip = part(
+        &harness,
+        &[(&file(1), pst.build()), (&file(2), other.build())],
+    );
+    let rows = [
+        orders(1, 1, 1),
+        orders(1, 1, 2),
+        orders(1, 2, 3),
+        orders(1, 3, 4),
+        // Exported, says the report, and not there.
+        orders(1, 4, 5),
+        orders(2, 9, 6),
+    ];
+    let report = report(&harness, &rows);
+    let run = async |flags: &[&str]| {
+        read(&harness, &[&zip], &[&["--report", &report], flags].concat()).await
+    };
+    let (one, two) = (file(1), file(2));
+    let subjects = |run: &Run| -> Vec<String> {
+        let records = lines(run);
+        let subjects = records
+            .iter()
+            .map(|record| record["subject"].as_str().unwrap());
+        subjects
+            .map(|subject| subject.replace("Orders ", ""))
+            .collect()
+    };
+
+    // A whole file, with the row of it that has no item.
+    let whole = run(&["--entry", &one]).await;
+    assert_eq!(subjects(&whole), ["1", "2", "3", "1"]);
+    assert_eq!(codes(&whole), ["RowsUnjoined: 1"]);
+    let whole = run(&["--entry", &two]).await;
+    assert_eq!(
+        (subjects(&whole), whole.outcome.exit_code),
+        (vec!["9".into()], 0)
+    );
+    // One item: of the rest of the file nothing is asked.
+    let item = run(&["--entry", &one, "--item", &items[1].to_uppercase()]).await;
+    assert_eq!(
+        (subjects(&item), item.outcome.exit_code),
+        (vec!["2".into()], 0)
+    );
+    let none = run(&["--entry", &one, "--item", "00000004"]).await;
+    assert_eq!(codes(&none), ["SelectionUnmatched: 1"]);
+    // Either ID of a message there twice finds both copies.
+    for ids in [&["IMM1"][..], &["IMM2"], &["IMM1", "IMM2"]] {
+        let flags: Vec<&str> = ids.iter().flat_map(|id| ["--immutable-id", *id]).collect();
+        let copies = run(&flags).await;
+        assert_eq!(subjects(&copies), ["1", "1"], "{ids:?}");
+        assert_eq!(copies.outcome.exit_code, 0, "{}", copies.stderr());
+        assert_eq!(lines(&copies)[0]["immutableId"], Value::Null);
+    }
+    let missing = run(&["--immutable-id", "IMM5"]).await;
+    assert_eq!(
+        codes(&missing),
+        ["SelectionUnmatched: 1", "RowsUnjoined: 1"]
+    );
+    let filtered = run(&["--subject-regex", "nothing"]).await;
+    assert_eq!((lines(&filtered).len(), filtered.outcome.exit_code), (0, 0));
+
+    for flags in [
+        &["--item", "00200024"][..],
+        &["--item", "00200024", "--entry", "Exchange/Items/a.msg"],
+        &["--item", "00200024", "--entry", &one, "--entry", &two],
+        &["--item", "canary", "--entry", &one],
+    ] {
+        let refused = run(flags).await;
+        assert_eq!(refused.outcome.exit_code, 1);
+        assert!(refused.stderr().contains("--item"), "{}", refused.stderr());
+        assert!(!refused.stderr().contains("canary"));
+    }
+}
+
+#[tokio::test]
+async fn read_counts_pst_items_whose_row_cannot_be_told() {
+    let harness = Harness::new().await;
+    let unreadable = mail(4, 4).with(0x1035, P::Long(1));
+    let inbox = Folder::new("Inbox")
+        .message(mail(1, 1))
+        .message(mail(2, 2))
+        .message(keyless(3))
+        .message(unreadable);
+    let pst = Pst::new(&[inbox]);
+    let first = format!("{:08x}", pst.messages()[0]);
+    let zip = part(&harness, &[(&file(1), pst.build())]);
+    let rows = [orders(1, 1, 1), orders(1, 1, 2).replace("Orders", "Other")];
+    let report = report(&harness, &rows);
+    let run = read(&harness, &[&zip], &["--report", &report]).await;
+    assert_eq!(all(&lines(&run), "joined"), [false, false, false, false]);
+    assert_eq!(
+        codes(&run),
+        [
+            "ItemsFailed: 1",
+            "ItemsUnjoined: 1",
+            "JoinAmbiguous: 1",
+            "JoinKeyMissing: 1",
+            "RowsUnjoined: 2",
+        ]
+    );
+    // The copies counted may leave out the item that was not asked for.
+    let flags = ["--report", &report, "--entry", &file(1), "--item", &first];
+    let run = read(&harness, &[&zip], &flags).await;
+    assert!(
+        run.stderr().contains("of 1 PST item not asked for"),
+        "{}",
+        run.stderr()
+    );
+}
+
+/// Every row of an item's Internet message ID says something of it.
+#[tokio::test]
+async fn read_matches_and_filters_by_every_row_of_a_message() {
+    let harness = Harness::new().await;
+    let inbox = Folder::new("Inbox").message(mail(1, 1)).message(mail(2, 2));
+    let zip = part(&harness, &[(&file(1), Pst::new(&[inbox]).build())]);
+    let named =
+        |copy: u32, name: &str| orders(1, 1, copy).replace("Orders,,", &format!("Orders,{name},"));
+    let rows = [named(1, "Alpha"), named(2, "Beta"), orders(1, 2, 3)];
+    let report = report(&harness, &rows);
+    let run = read(&harness, &[&zip], &["--report", &report, "--match", "beta"]).await;
+    assert_eq!(all(&lines(&run), "localMatch"), ["matched", "notMatched"]);
+    assert_eq!(
+        all(&lines(&run), "conversationName"),
+        [&Value::Null, &Value::Null]
+    );
+}
+
+#[tokio::test]
+async fn read_survives_a_panic_and_stops_at_its_item_limit() {
+    use std::sync::Arc;
+    let harness = Harness::new().await;
+    let inbox = (1..=3).fold(Folder::new("Inbox"), |folder, n| folder.message(mail(n, n)));
+    let zip = part(&harness, &[(&file(1), Pst::new(&[inbox]).build())]);
+    let fail = || -> ms_purview_cli::export::read::ItemHook {
+        Arc::new(|index| assert_ne!(index, 1, "a synthetic failure"))
+    };
+    for on_the_reader in [true, false] {
+        let run = harness
+            .run_with(&["export", "read", &zip], |env, _| {
+                let probe = &mut env.export_read_probe;
+                match on_the_reader {
+                    true => probe.reading_pst = Some(fail()),
+                    false => probe.parsing = Some(fail()),
+                }
+            })
+            .await;
+        let records = lines(&run);
+        assert_eq!(
+            all(&records, "error"),
+            [&Value::Null, &json!("pstItemUnreadable"), &Value::Null]
+        );
+        assert_eq!(codes(&run), ["ItemsFailed: 1"]);
+    }
+    for (flags, records) in [(&[][..], 2), (&["--thread-dedup"], 2)] {
+        let run = harness
+            .run_with(&[&["export", "read", &zip], flags].concat(), |env, _| {
+                env.export_read_probe.max_items = Some(2);
+            })
+            .await;
+        assert_eq!(lines(&run).len(), records);
+        assert_eq!(codes(&run), ["TooManyItems: the"]);
+        assert_eq!(run.outcome.exit_code, 4);
+    }
+    // How many items a file holds is known only once it is read.
+    let run = harness
+        .run_with(&["--json", "export", "read", &zip], |env, _| {
+            env.export_read_probe.json_max_items = Some(2);
+        })
+        .await;
+    assert_eq!(run.outcome.exit_code, 1);
+    assert_eq!(run.stderr(), "");
+    assert!(run.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--force-buffer"));
+}
+
+/// The memory test of `docs/SPEC.md` section 4.12: 20,000 items of about
+/// 300 KB, which share their blocks so that the file is small, are read with
+/// a peak resident memory under 300 MB. Run it alone, as it measures the
+/// largest child process of the whole test program:
+/// `cargo test --release --test suite pst_memory_stays_under -- --ignored`.
+#[cfg(unix)]
+#[test]
+#[ignore]
+fn pst_memory_stays_under_300_mb_for_20000_items_of_300_kb() {
+    let root = tempfile::tempdir().unwrap();
+    let text = "Moving orders-api on Monday. ".repeat(5_200);
+    let large = mail(0, 0).with(0x1000, P::Unicode(text));
+    let inbox = (1..20_000).fold(Folder::new("Inbox").message(large), |folder, n| {
+        folder.message(Message::note(&n.to_string()))
+    });
+    let mut pst = Pst::new(&[inbox]);
+    let first = pst.messages()[0];
+    let first = *pst.node_mut(first);
+    for node in &mut pst.nodes {
+        if node.nid & 0x1F == 4 {
+            (node.data, node.sub) = (first.data, first.sub);
+        }
+    }
+    let path = root.path().join(PART);
+    std::fs::write(&path, items_zip(&[(&file(1), pst.build())])).unwrap();
+    let run = std::process::Command::new(assert_cmd::cargo::cargo_bin!("purview"))
+        .args(["export", "read"])
+        .arg(&path)
+        .env("PURVIEW_CONFIG_DIR", root.path().join("purview"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("20000 items read, 0 with an error"),
+        "{stderr}"
+    );
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    let got = unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut usage) };
+    assert_eq!(got, 0);
+    // Bytes on macOS, kibibytes elsewhere.
+    let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
+    let peak = usage.ru_maxrss as u64 * unit;
+    eprintln!("peak resident memory: {} MB", peak / 1_000_000);
+    assert!(peak < 300_000_000, "peak resident memory {peak} bytes");
+}

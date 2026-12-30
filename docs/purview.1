@@ -280,6 +280,8 @@
 .Op Fl -within Ar N
 .Op Fl -entry Ar NAME
 .No ...
+.Op Fl -item Ar ITEM
+.No ...
 .Op Fl -immutable-id Ar ID
 .No ...
 .Op Fl -jsonl
@@ -2390,11 +2392,11 @@ asks for mail as Personal Storage Table (PST) files in
 .Pa PSTs.*.zip
 parts, whose items
 .Cm export index
-lists and
+lists,
 .Cm export read
-and
+reads and
 .Cm export attachment
-do not read.
+does not.
 Until a PST export made by this tool has been observed, a
 .Cm pst
 export downloads its
@@ -2616,14 +2618,30 @@ which are omitted and counted by default.
 Local command; reads no configuration file.
 Parse each
 .Pa .msg
-in one or more item export items zips in memory using a bounded pipeline and
+in one or more of an export's
+.Pa Items.*.zip
+parts, and each item of the Personal Storage Table (PST) files in its
+.Pa PSTs.*.zip
+parts, in memory using a bounded pipeline and
 write one JSONL record per item
 .Pq or one document with Fl -json
 with a summary on standard error.
 Refuses to write when standard output is a terminal; redirect output to a file
 in the data directory.
-A part of a PST export is refused with
-.Li PstPart .
+The record of an item in a
+.Pa .pst
+file has the file as
+.Li entry ,
+.Li item ,
+8 hexadecimal digits that name it in the file,
+.Li folder
+and
+.Li keyCopies ,
+all as in
+.Cm export index
+and
+.Li null
+in every other record.
 By default converts HyperText Markup Language (HTML) bodies to plain text
 .Pq stripping link targets and URL queries ,
 falling back to plain-text bodies, and marks unread items with
@@ -2635,6 +2653,7 @@ falling back to plain-text bodies, and marks unread items with
 .Li entryTooLarge ,
 .Li entryUnreadable ,
 .Li cfbInvalid ,
+.Li pstItemUnreadable ,
 or
 .Li unsupportedClass .
 The fields
@@ -2648,8 +2667,7 @@ in every record without
 .Li sent
 and
 .Li received
-are the message's own times, read from the
-.Pa .msg .
+are the message's own times.
 The summary says so when no report was given.
 A document entry, as listed by
 .Cm export index ,
@@ -2686,10 +2704,13 @@ Exits 4 when any item has an error, an entry is not understood, or, under
 an item was not exported, an entry has no row, a row has no entry, or a row
 names a part not given; the filters choose the rows that count.
 Also exits 4 when an
-.Fl -entry
+.Fl -entry ,
+.Fl -item
 or
 .Fl -immutable-id
-matches nothing.
+matches nothing, a
+.Pa .pst
+file cannot be read in full, or the run stops at 2,000,000 items.
 Accepts:
 .Bl -tag -width Ds -compact
 .It Fl -max-entry-bytes Ar SIZE
@@ -3038,6 +3059,19 @@ Repeatable.
 Read only the named zip entry
 .Pq such as Pa Exchange/Items/<id>.msg .
 The name is matched exactly, as given, with no white space trimmed.
+A
+.Pa .pst
+file names every item in it.
+.It Fl -item Ar ITEM
+Repeatable.
+Read only this item, as a record's
+.Li item
+gives it, of the
+.Pa .pst
+file that
+.Fl -entry
+names; needs exactly one
+.Fl -entry .
 .It Fl -immutable-id Ar ID
 Repeatable.
 Read only items whose report row has this Immutable ID.
@@ -5160,14 +5194,16 @@ unjoined items
 the reasons of
 .Cm export index
 but
-.Li EntriesUnjoined
+.Li EntriesUnjoined , ItemsTooLarge
 and
 .Li RedactionFailed ,
-or unmatched
-.Fl -entry
+unmatched
+.Fl -entry , Fl -item
 or
 .Fl -immutable-id
-.Pq Li SelectionUnmatched .
+.Pq Li SelectionUnmatched ,
+or more items than one run reads
+.Pq Li TooManyItems .
 .El
 .It 5
 Wait deadline
@@ -5676,11 +5712,10 @@ A zip or folder lacks the CSV files expected by the
 .Cm parse
 subcommand; pass the report archive of the matching operation kind.
 .It Li PstPart
-.Cm export read ,
 .Cm export attachment
 or
 .Cm export document
-received a part or report of a PST export, or
+received a part of a PST export, or
 .Cm export attachment
 received an
 .Fl -entry

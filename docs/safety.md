@@ -536,8 +536,8 @@ the latest estimate or the `volume` settings would allow: its gate refuses
 every other part before it looks at any limit, and the command exits 4 with
 `ItemsNotDownloaded` and the `download` command for the rest. `--max-items`
 and `--max-size` are refused with it, before sign-in. The plan says that
-`export index` lists what PST parts hold, that `export read` and
-`export attachment` do not read them, and `case close` counts a `PSTs.*` part as message content.
+`export index` lists what PST parts hold and `export read` reads it, that
+`export attachment` does not write their attachments out, and `case close` counts a `PSTs.*` part as message content.
 
 `export create --include-partially-indexed` sends `exportCriteria:
 searchHits,partiallyIndexed`, and `--advanced-indexing`, valid only with it,
@@ -568,21 +568,23 @@ when the export lists parts beyond the report. The plan warns of this under
 what was sent under `sent`, and `operation get` on such an export shows
 `optionsEcho` (`read` or `unverified`) from the record alone.
 
-`export index` opens each `.pst` file in place inside the zip and writes
-nothing of it to disk. The files are untrusted: every walk, size and
+`export index` and `export read` open each `.pst` file in place inside the
+zip and write nothing of it to disk. The files are untrusted: every walk, size and
 allocation is bounded, and a file, folder or item that cannot be read is
 counted under a reason that makes the run exit 4 (`PstUnreadable`), never a
-hang or the end of the run. It reads each item's Internet message ID when
-there is a `--report`, and no other part of a message.
+hang or the end of the run. `export index` reads each item's Internet message
+ID when there is a `--report`, and no other part of a message. `export read`
+reads at most `--max-entry-bytes` of one item, and one that cannot be read has
+a record with the error `pstItemUnreadable`. A `.pst` file's name can hold a
+mailbox's address, so the summary on stderr names an item with an error by the
+file's place in its part. A run reads at most 2,000,000 items, then exits 4
+with `TooManyItems`.
 
-`export read` refuses a part of a PST export with
-`PstPart`, from its entry names, and a report of one from the report's
-`Target path` column, before it writes anything. `export attachment`
-refuses the same parts, reading the `manifest.json` beside the zip as it
-does, and also refuses any `--entry` whose name ends in `.pst`, in any zip,
+`export attachment` refuses a part of a PST export with `PstPart`, from its
+entry names and the `manifest.json` beside the zip, and also refuses any `--entry` whose name ends in `.pst`, in any zip,
 before it reads an entry. `export document` refuses them only when they do
 not hold the document named, since a PST export keeps its documents in an
-items part. None of them names a file in the error. A user's own
+items part. Neither names a file in the error. A user's own
 `.pst` document does not make a part one of a PST export: any file below
 `SharePoint/` is a document, and neither a `.pst` nor a report file there
 is taken for the export's own.

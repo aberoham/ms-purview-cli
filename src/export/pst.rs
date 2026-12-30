@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
@@ -68,14 +69,14 @@ impl PstRows {
 /// be told.
 #[derive(Debug, Clone)]
 pub struct RowsLeft {
-    pub rows: Vec<ItemRow>,
+    pub rows: Arc<[ItemRow]>,
     pub count: usize,
 }
 
 impl RowsLeft {
     fn one(row: ItemRow) -> Self {
         Self {
-            rows: vec![row],
+            rows: Arc::from([row]),
             count: 1,
         }
     }
@@ -94,7 +95,7 @@ enum ItemKey {
 
 /// The rows of one ID that agree, as one row.
 struct Agreed {
-    rows: Vec<ItemRow>,
+    rows: Arc<[ItemRow]>,
     /// The fields the rows share; `None` when they are not the same message.
     shown: Option<ItemRow>,
 }
@@ -104,7 +105,7 @@ pub enum Joined<'a> {
     /// The rows of its ID, all of which select it; the row to show; and how
     /// many items of the `.pst` have the ID.
     Rows {
-        rows: &'a [ItemRow],
+        rows: &'a Arc<[ItemRow]>,
         shown: Box<ItemRow>,
         copies: usize,
     },
@@ -173,7 +174,7 @@ impl Scan {
         }
         let agreed = |rows: Vec<ItemRow>| Agreed {
             shown: ItemRow::merged(&rows),
-            rows,
+            rows: rows.into(),
         };
         let rows = rows.take().unwrap_or_default();
         scan.keyed = rows

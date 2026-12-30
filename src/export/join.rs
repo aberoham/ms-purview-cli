@@ -206,9 +206,6 @@ pub struct Join {
     psts: BTreeMap<(String, String), PstRows>,
     /// Rows of the `.pst` files read that no item joined.
     psts_left: Vec<RowsLeft>,
-    /// Rows in a part of PST files (`is_pst_part_name`): the report is a
-    /// PST export's.
-    pub in_pst_part: usize,
 }
 
 /// What was left after every given part was listed. Each row left is counted
@@ -313,8 +310,6 @@ impl Join {
 
     pub fn add(&mut self, row: ItemRow) {
         let key = row.target_path.as_deref().and_then(normalise_target_path);
-        let part = key.as_ref().map(|(part, _)| part.as_str());
-        self.in_pst_part += usize::from(part.is_some_and(is_pst_part_name));
         if row.not_exported() {
             if let (Some(key), true) =
                 (key, row.item.class.as_deref().is_some_and(is_copilot_class))
@@ -408,7 +403,7 @@ impl Join {
         }
         for RowsLeft { rows, count } in &self.psts_left {
             if *count == rows.len() {
-                for row in rows {
+                for row in rows.iter() {
                     left.unjoined += usize::from(left.wants(verdict(row), 1));
                 }
                 continue;

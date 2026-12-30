@@ -150,7 +150,7 @@ pub fn run(
                 let psts = names.filter(|name| is_pst_file(name));
                 psts.map(|name| (part.clone(), name.clone()))
             });
-            let psts = Some(files.collect());
+            let psts = files.collect();
             Some(read_report(path, report_limits, psts, &mut warnings)?)
         }
     };
@@ -628,9 +628,9 @@ fn ends_with_ascii(name: &str, suffix: &str) -> bool {
 /// The refusal of a zip or report of a PST export. It names no file.
 pub(crate) fn pst_export() -> PurviewError {
     PurviewError::PstPart(
-        "an items zip or report given belongs to a PST export: export index lists its \
-         items, and export read and export attachment read exports of .msg items only, as \
-         export document does unless the zip holds the document asked for. Make one with purview export create --format msg, the default"
+        "the items zip given belongs to a PST export: export index and export read read its \
+         items, and export attachment reads exports of .msg items only, as export document does \
+         unless the zip holds the document asked for. Make one with purview export create --format msg, the default"
             .to_owned(),
     )
 }
@@ -674,17 +674,15 @@ fn every_row() -> Filters {
     }
 }
 
-/// `psts` are the `.pst` files of the parts given, each by its part and
-/// entry; `None` for a command that does not read them, which refuses their
-/// export's report.
+/// The report's rows, for zips that hold the `.pst` files `psts`, each by its
+/// part and entry.
 pub(crate) fn read_report(
     path: &Path,
     limits: ReportLimits,
-    psts: Option<Vec<(String, String)>>,
+    psts: Vec<(String, String)>,
     warnings: &mut Vec<String>,
 ) -> Result<Join> {
-    let reads_pst = psts.is_some();
-    let mut join = Join::new(psts.unwrap_or_default());
+    let mut join = Join::new(psts);
     let is_zip = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
@@ -704,9 +702,6 @@ pub(crate) fn read_report(
         }
         other => other,
     })?;
-    if !reads_pst && join.in_pst_part > 0 {
-        return Err(pst_export());
-    }
     if tally.missing_export_columns.contains("Target path") {
         return Err(PurviewError::NotAReportZip(
             "the report has no Target path column, so it is not an export's report".into(),

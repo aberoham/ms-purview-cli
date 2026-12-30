@@ -793,10 +793,14 @@ run with `python3`.
   type go out only as `attachmentName` and `declaredType`, which
   `--wrap-untrusted` wraps.
   `src/export/read.rs` is `export read`: local, a terminal stdout refused,
-  each `.msg` of each items zip read in memory through `ZipReader` and
+  each `.msg` of each items zip read in memory through `ZipReader`, and each
+  item of each `.pst` file through `pst::with_pst` on the reader thread
+  (`Walk::pst`, each read under `catch_unwind`; the workers run
+  `RawItem::finish`), and
   written as one JSON Lines record (or one `--json` document), exit 4 when
-  any item has an error, an item has no report row, an `--entry` or
-  `--immutable-id` matched nothing, or for `export index`'s reasons. Every zip is opened through
+  any item has an error, an item has no report row, an `--entry`, `--item` or
+  `--immutable-id` matched nothing, `MAX_RUN_ITEMS` were read
+  (`TooManyItems`), or for `export index`'s reasons. Every zip is opened through
   `export::index::Parts` (part names from `manifest.json`, never from an
   uncompared `recovered` entry, which is a warning) and checked,
   and `--report` read whole through `export::index::read_report` under the

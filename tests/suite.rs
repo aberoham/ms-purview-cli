@@ -30,6 +30,7 @@ mod kql;
 mod matches;
 mod msgs;
 mod profiles;
+mod psts;
 mod reads;
 mod records;
 mod replays;

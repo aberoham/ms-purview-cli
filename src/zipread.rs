@@ -115,6 +115,8 @@ pub fn config_limit<'a>(
 /// An open zip whose entry names have been checked.
 pub struct ZipReader {
     archive: zip::ZipArchive<Bounded>,
+    /// The same open file, for `window`.
+    file: File,
     names: Vec<String>,
     /// Each entry's compressed and decompressed size, as the central
     /// directory declares them.
@@ -146,6 +148,7 @@ impl ZipReader {
                 "the zip has {declared} entries, more than its entry limit allows"
             )));
         }
+        let same = file.try_clone()?;
         let mut archive = zip::ZipArchive::new(Bounded::new(file, end)).map_err(|_| {
             PurviewError::HostileZip("the file is not a zip archive that can be read".into())
         })?;
@@ -182,6 +185,7 @@ impl ZipReader {
         }
         Ok(Self {
             archive,
+            file: same,
             names,
             sizes,
             limits,
@@ -219,6 +223,38 @@ impl ZipReader {
     /// read when the zip was opened.
     pub fn declared_sizes(&self, index: usize) -> Option<(u64, u64)> {
         self.sizes.get(index).copied()
+    }
+
+    /// A seekable view of entry `index` where the zip stores its bytes as
+    /// they are, or `None` for a compressed one. The size is the central
+    /// directory's, and the bytes must lie inside the zip.
+    pub fn window(&mut self, index: usize) -> Result<Option<Window>> {
+        let unreadable =
+            || PurviewError::HostileZip(format!("entry {} of the zip cannot be read", index + 1));
+        let entry = self.archive.by_index_raw(index).map_err(|_| unreadable())?;
+        if entry.encrypted() {
+            return Err(unreadable());
+        }
+        if entry.compression() != zip::CompressionMethod::Stored {
+            return Ok(None);
+        }
+        let (len, start) = (entry.size(), entry.data_start());
+        let whole = entry.compressed_size() == len;
+        drop(entry);
+        let start = start.ok_or_else(unreadable)?;
+        let inside = start
+            .checked_add(len)
+            .is_some_and(|end| end <= self.file_len);
+        if !whole || !inside {
+            return Err(unreadable());
+        }
+        let file = self.file.try_clone()?;
+        Ok(Some(Window {
+            file,
+            start,
+            len,
+            at: 0,
+        }))
     }
 
     /// Reads entry `index` to its end through the limits, giving the
@@ -404,6 +440,55 @@ impl io::Seek for Bounded {
     }
 }
 
+/// One stored entry of a zip, read and sought as a file of its own; a seek
+/// outside it is refused. It keeps its own place, since the file's is shared
+/// with the zip it came from, so the two may be read in turn.
+pub struct Window {
+    file: File,
+    start: u64,
+    len: u64,
+    at: u64,
+}
+
+impl Window {
+    /// The entry's size in bytes.
+    pub fn size(&self) -> u64 {
+        self.len
+    }
+}
+
+impl Read for Window {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        use std::io::Seek;
+        let left = usize::try_from(self.len - self.at).unwrap_or(usize::MAX);
+        let most = buffer.len().min(left);
+        if most == 0 {
+            return Ok(0);
+        }
+        self.file.seek(io::SeekFrom::Start(self.start + self.at))?;
+        let count = self.file.read(&mut buffer[..most])?;
+        self.at += count as u64;
+        Ok(count)
+    }
+}
+
+impl io::Seek for Window {
+    fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
+        let target = match position {
+            io::SeekFrom::Start(at) => i128::from(at),
+            io::SeekFrom::End(offset) => i128::from(self.len) + i128::from(offset),
+            io::SeekFrom::Current(offset) => i128::from(self.at) + i128::from(offset),
+        };
+        self.at = u64::try_from(target)
+            .ok()
+            .filter(|at| *at <= self.len)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "a seek outside the entry")
+            })?;
+        Ok(self.at)
+    }
+}
+
 /// A reader that counts the bytes it gives and fails past the limits.
 struct Counted<R> {
     inner: R,
@@ -509,6 +594,89 @@ mod tests {
 
     fn limits() -> ZipLimits {
         ZipLimits::report(&BTreeMap::new()).unwrap()
+    }
+
+    /// A zip of one stored and one deflated entry, on disk.
+    fn stored_and_deflated() -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("items.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&path).unwrap());
+        for (name, method) in [
+            ("stored", zip::CompressionMethod::Stored),
+            ("deflated", zip::CompressionMethod::Deflated),
+        ] {
+            let options = SimpleFileOptions::default().compression_method(method);
+            writer.start_file(name, options).unwrap();
+            writer.write_all(b"0123456789").unwrap();
+        }
+        writer.finish().unwrap();
+        (dir, path)
+    }
+
+    fn any_limits() -> ZipLimits {
+        ZipLimits {
+            entries: 10,
+            entry_bytes: 100,
+            total_bytes: 100,
+            ratio: MAX_RATIO,
+        }
+    }
+
+    #[test]
+    fn a_window_reads_a_stored_entry_and_nothing_outside_it() {
+        use std::io::{Seek, SeekFrom};
+        let (_dir, path) = stored_and_deflated();
+        let mut zip = ZipReader::open(&path, any_limits()).unwrap();
+        assert!(zip.window(1).unwrap().is_none(), "a compressed entry");
+        let mut window = zip.window(0).unwrap().unwrap();
+        assert_eq!(window.size(), 10);
+        let mut four = [0; 4];
+        window.seek(SeekFrom::Start(3)).unwrap();
+        window.read_exact(&mut four).unwrap();
+        assert_eq!(&four, b"3456");
+        // Reading the zip in between moves the shared file, not the window.
+        let whole = zip.read_entry(1, |reader| {
+            let mut text = String::new();
+            reader.read_to_string(&mut text)?;
+            Ok(text)
+        });
+        assert_eq!(whole.unwrap(), "0123456789");
+        let mut rest = String::new();
+        window.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "789");
+        assert_eq!(window.seek(SeekFrom::End(-1)).unwrap(), 9);
+        assert_eq!(window.seek(SeekFrom::Current(1)).unwrap(), 10);
+        for outside in [
+            SeekFrom::Start(11),
+            SeekFrom::Start(u64::MAX),
+            SeekFrom::End(1),
+            SeekFrom::End(-11),
+            SeekFrom::Current(i64::MAX),
+        ] {
+            assert!(window.seek(outside).is_err(), "{outside:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_refuses_an_entry_whose_sizes_disagree() {
+        let (_dir, path) = stored_and_deflated();
+        let mut bytes = std::fs::read(&path).unwrap();
+        // The first central directory record: its uncompressed size, then
+        // both sizes, far past the end of the file.
+        let central = bytes.windows(4).position(|four| four == b"PK\x01\x02");
+        let at = central.unwrap() + 20;
+        for sizes in [[10_u32, 11], [0x00FF_FFFF, 0x00FF_FFFF]] {
+            bytes[at..at + 4].copy_from_slice(&sizes[0].to_le_bytes());
+            bytes[at + 4..at + 8].copy_from_slice(&sizes[1].to_le_bytes());
+            std::fs::write(&path, &bytes).unwrap();
+            let window = ZipReader::open(&path, any_limits()).and_then(|mut zip| zip.window(0));
+            assert!(
+                matches!(window, Err(PurviewError::HostileZip(_))),
+                "{sizes:?}"
+            );
+        }
     }
 
     #[test]

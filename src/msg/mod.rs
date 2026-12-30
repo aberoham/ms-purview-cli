@@ -56,6 +56,27 @@ pub struct ParseOptions {
     pub match_text: bool,
 }
 
+impl ParseOptions {
+    /// Whether the HTML body is read.
+    pub(crate) fn wants_html(&self) -> bool {
+        self.body != BodyWanted::None || self.match_text
+    }
+
+    /// Whether the plain-text body may be needed, whatever the HTML holds.
+    pub(crate) fn may_want_text(&self) -> bool {
+        self.body != BodyWanted::None || self.match_text
+    }
+
+    /// Whether the plain-text body is needed beside `html`.
+    fn wants_text(&self, html: Option<&str>) -> bool {
+        match self.body {
+            BodyWanted::Text => true,
+            BodyWanted::Html => self.match_text || html.is_none_or(|html| html.trim().is_empty()),
+            BodyWanted::None => self.match_text,
+        }
+    }
+}
+
 /// The body `--body` asks for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BodyWanted {
@@ -67,6 +88,83 @@ pub enum BodyWanted {
     Html,
     /// No body: none is read, and none is missing.
     None,
+}
+
+/// The bodies of a message as read, the HTML decoded.
+pub(crate) struct Bodies {
+    pub html: Option<String>,
+    pub text: Option<String>,
+    /// Whether the message has a compressed RTF body.
+    pub rtf: bool,
+    /// Whether it has an HTML or plain-text body property at all.
+    pub present: bool,
+}
+
+impl Bodies {
+    /// Sets `item`'s body, and what matching reads, as `options` ask. The
+    /// item's class must be set.
+    pub(crate) fn choose(self, options: ParseOptions, item: &mut MsgItem) {
+        let Self {
+            html,
+            text,
+            rtf,
+            present,
+        } = self;
+        let class = item.class.as_deref();
+        let select = |html: Option<&String>| {
+            let html = html.cloned().map(body::Html::Text);
+            body::select(html, text.clone(), rtf, None, class, present)
+        };
+        let link_targets = match &html {
+            Some(html) if options.match_text => body::link_targets(html),
+            _ => Vec::new(),
+        };
+        // The HTML as sent, for `--body html`, when it holds more than white
+        // space; else that mode falls back to the text body.
+        let source = html
+            .as_ref()
+            .filter(|html| options.body == BodyWanted::Html && !html.trim().is_empty())
+            .cloned();
+        let text_body = || options.match_text.then(|| select(html.as_ref()));
+        let (body, match_body) = match (options.body, source) {
+            (BodyWanted::None, _) => (Body::NotRead, text_body()),
+            (BodyWanted::Text, _) => (select(html.as_ref()), None),
+            (BodyWanted::Html, Some(source)) => (Body::HtmlSource(source), text_body()),
+            // With no HTML at all, the fallback is the text body itself,
+            // which matching reads from `body`.
+            (BodyWanted::Html, None) if html.is_none() => (select(None), None),
+            (BodyWanted::Html, None) => (select(None), text_body()),
+        };
+        item.body = body;
+        item.match_body = match_body;
+        item.link_targets = link_targets;
+    }
+}
+
+impl MsgItem {
+    /// Adds a recipient of type `kind`: MAPI_TO 1, MAPI_CC 2, MAPI_BCC 3
+    /// (Docs: MS-OXOMSG), with the MAPI_SUBMITTED flag (0x80000000) of a
+    /// resend masked off; a missing or other type is listed as To.
+    pub(crate) fn add_recipient(&mut self, kind: Option<u32>, mailbox: Mailbox) {
+        match kind.map(|kind| kind & 0x0FFF_FFFF) {
+            Some(2) => self.cc.push(mailbox),
+            Some(3) => self.bcc.push(mailbox),
+            _ => self.to.push(mailbox),
+        }
+    }
+
+    /// An item whose body holds no text, or has none, and that has
+    /// attachments, keeps its content in them.
+    pub(crate) fn mark_attachment_only(&mut self) {
+        if self.attachments.is_empty() {
+            return;
+        }
+        for body in std::iter::once(&mut self.body).chain(self.match_body.as_mut()) {
+            if matches!(body, Body::Empty | Body::Missing) {
+                *body = Body::AttachmentOnly;
+            }
+        }
+    }
 }
 
 /// A sender or recipient: display name and address, either of which may be
@@ -133,8 +231,8 @@ impl MsgError {
     }
 }
 
-/// Property ids read (MS-OXPROPS).
-mod id {
+/// Property ids read (MS-OXPROPS), here and by `crate::pst`.
+pub(crate) mod id {
     pub const MESSAGE_CLASS: u16 = 0x001A;
     pub const SUBJECT: u16 = 0x0037;
     pub const CLIENT_SUBMIT_TIME: u16 = 0x0039;
@@ -146,6 +244,7 @@ mod id {
     pub const SENDER_EMAIL_ADDRESS: u16 = 0x0C1F;
     pub const RECIPIENT_TYPE: u16 = 0x0C15;
     pub const MESSAGE_DELIVERY_TIME: u16 = 0x0E06;
+    pub const MESSAGE_SIZE: u16 = 0x0E08;
     pub const ATTACH_SIZE: u16 = 0x0E20;
     pub const BODY: u16 = 0x1000;
     pub const RTF_COMPRESSED: u16 = 0x1009;
@@ -153,6 +252,7 @@ mod id {
     pub const INTERNET_MESSAGE_ID: u16 = 0x1035;
     pub const DISPLAY_NAME: u16 = 0x3001;
     pub const EMAIL_ADDRESS: u16 = 0x3003;
+    pub const ATTACH_DATA: u16 = 0x3701;
     pub const ATTACH_FILENAME: u16 = 0x3704;
     pub const ATTACH_METHOD: u16 = 0x3705;
     pub const ATTACH_LONG_FILENAME: u16 = 0x3707;
@@ -204,49 +304,21 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
     // from it may be wanted, as without matching: every read counts against
     // the container's budget of twice the item's size, and a stream that
     // cannot be read fails the item. The HTML is decoded once.
-    let html = (options.body != BodyWanted::None || options.match_text)
+    let html = options
+        .wants_html()
         .then(|| message.html(id::HTML))
         .flatten()
         .map(|html| body::decode_html(html, internet_codepage));
-    // The HTML as sent, for `--body html`, when it holds more than white
-    // space; else that mode falls back to the text body.
-    let source = html
-        .as_ref()
-        .filter(|html| options.body == BodyWanted::Html && !html.trim().is_empty())
-        .cloned();
-    let needs_text = match options.body {
-        BodyWanted::Text => true,
-        BodyWanted::Html => source.is_none() || options.match_text,
-        BodyWanted::None => options.match_text,
+    let text = options
+        .wants_text(html.as_deref())
+        .then(|| message.string(id::BODY))
+        .flatten();
+    let bodies = Bodies {
+        html,
+        text,
+        rtf: message.exists(id::RTF_COMPRESSED),
+        present: message.exists(id::BODY) || message.exists(id::HTML),
     };
-    let text = needs_text.then(|| message.string(id::BODY)).flatten();
-    let rtf = message.exists(id::RTF_COMPRESSED);
-    let present = message.exists(id::BODY) || message.exists(id::HTML);
-    let select = |html: Option<&String>| {
-        body::select(
-            html.cloned().map(body::Html::Text),
-            text.clone(),
-            rtf,
-            internet_codepage,
-            class.as_deref(),
-            present,
-        )
-    };
-    let link_targets = match &html {
-        Some(html) if options.match_text => body::link_targets(html),
-        _ => Vec::new(),
-    };
-    let text_body = || options.match_text.then(|| select(html.as_ref()));
-    let (body, match_body) = match (options.body, source) {
-        (BodyWanted::None, _) => (Body::NotRead, text_body()),
-        (BodyWanted::Text, _) => (select(html.as_ref()), None),
-        (BodyWanted::Html, Some(source)) => (Body::HtmlSource(source), text_body()),
-        // With no HTML at all, the fallback is the text body itself, which
-        // matching reads from `body`.
-        (BodyWanted::Html, None) if html.is_none() => (select(None), None),
-        (BodyWanted::Html, None) => (select(None), text_body()),
-    };
-    drop(html);
     let headers = options
         .headers
         .then(|| message.string(id::TRANSPORT_MESSAGE_HEADERS))
@@ -259,14 +331,12 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
         sender,
         sent: message.time(id::CLIENT_SUBMIT_TIME),
         received: message.time(id::MESSAGE_DELIVERY_TIME),
-        body,
         headers,
-        match_body,
-        link_targets,
         class,
         ..MsgItem::default()
     };
     drop(message);
+    bodies.choose(options, &mut item);
 
     for storage in container.children("", "__recip_version1.0_#") {
         let mut recipient = Props::open(&mut container, &storage, Header::Recipient)?;
@@ -277,17 +347,7 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
                 .string(id::SMTP_ADDRESS)
                 .or_else(|| recipient.string(id::EMAIL_ADDRESS)),
         };
-        // MAPI_TO 1, MAPI_CC 2, MAPI_BCC 3 (Docs: MS-OXOMSG), with the
-        // MAPI_SUBMITTED flag (0x80000000) of a resend masked off; a missing
-        // or other type is listed as To.
-        match recipient
-            .long(id::RECIPIENT_TYPE)
-            .map(|kind| kind & 0x0FFF_FFFF)
-        {
-            Some(2) => item.cc.push(mailbox),
-            Some(3) => item.bcc.push(mailbox),
-            _ => item.to.push(mailbox),
-        }
+        item.add_recipient(recipient.long(id::RECIPIENT_TYPE), mailbox);
     }
     for storage in container.children("", ATTACHMENT_PREFIX) {
         let info = attachment_info(&mut container, &storage, string_codepage)?;
@@ -298,15 +358,7 @@ pub fn parse_msg_with(bytes: &[u8], options: ParseOptions) -> Result<MsgItem, Ms
             "a property stream of the item could not be read in full".into(),
         ));
     }
-    // An item whose body holds no text, or has none, and that has
-    // attachments, keeps its content in them.
-    if !item.attachments.is_empty() {
-        for body in std::iter::once(&mut item.body).chain(item.match_body.as_mut()) {
-            if matches!(body, Body::Empty | Body::Missing) {
-                *body = Body::AttachmentOnly;
-            }
-        }
-    }
+    item.mark_attachment_only();
     Ok(item)
 }
 

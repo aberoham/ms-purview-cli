@@ -1015,7 +1015,8 @@ an item out for one of these reasons.
      --match-weak <forename> > <dir>/items.jsonl
    ```
 
-   Use no filter and no `--cut-quoted`: this file is the record of what the
+   Give the parts of the person's own sources first: `--dedup` keeps the
+   first copy. Use no filter and no `--cut-quoted`: this file is the record of what the
    exports hold. After exit 1, delete the output and settle the error. Exit 4
    gives reasons as in step 6, and `TooManyItems` when there are more items
    than one run reads. Two exports that share a part name cannot go into one
@@ -1046,7 +1047,8 @@ an item out for one of these reasons.
    - `kind` `notExported` or `notUnderstood`, and `partly`: as in step 6.
 
 9. **Hand the records to the reviewers.** Give them every record from the
-   person's own sources, with or without a match. Sort the others by
+   person's own sources, with or without a match: those whose `part`, or that
+   of an entry in `heldIn`, is one of that export's parts. Sort the others by
    `matchCategory` ("Find the hits with `--match`"), with the messages around
    each hit in a Teams conversation.
 10. **Give the account with the answer.** Count the records by kind; this
@@ -1061,10 +1063,11 @@ an item out for one of these reasons.
     records with an error. The second gives the kind, the records and, for
     transcripts, their messages. The copies of `message` in the first equal
     the records of `message` in the second, and the records of `transcript`
-    equal the messages there. The other kinds have equal records. Copilot
-    conversations are the one expected difference: each command says on
-    stderr how many it left out, so report them as left out. Find the cause of any
-    other difference before you send the account. Then hand over the case
+    equal the messages there. The other kinds have equal records. One
+    difference is expected: a Copilot conversation that only `export read`
+    recognised. Each command says on stderr how many it left out, and
+    `export read` can have left out more. Report the higher number as left
+    out. Find the cause of any other difference before you send the account. Then hand over the case
     record ("Hand over a case with its record") with these counts, the
     locations that failed, the people not found, whether partially indexed
     items were included, and the lists from steps 6 and 8.

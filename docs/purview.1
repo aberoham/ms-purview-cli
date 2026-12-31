@@ -1647,8 +1647,10 @@ the size compared adds the estimate's
 .Li unindexedItemsSize ,
 and an estimate without it, or with a 0 because it did not count these items,
 as the estimates of this tool do not, fails with
-.Li VolumeUnchecked
-unless
+.Li VolumeUnchecked ,
+or with
+.Li TooLarge
+when the indexed items alone pass the limit, unless
 .Fl -allow-large .
 .It Fl -allow-generic , Fl -allow-large , Fl -reason Ar TEXT , Fl -agreed-term Ar TEXT
 As for
@@ -6122,6 +6124,13 @@ found no current, succeeded estimate with a readable size; run
 .Cm estimate
 first or override with
 .Fl -allow-large Fl -reason .
+.Cm export create
+and
+.Cm review-set add
+with
+.Fl -include-partially-indexed
+fail with it because the estimates of this tool do not count those items, so
+another estimate does not help; leave the option out, or override.
 .It Li WriteOutcomeUnknown
 A write request received no clear answer and was not retried; check the listed
 candidates or list the case, searches, or operations again before retrying.

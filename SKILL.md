@@ -547,7 +547,8 @@ After the export, its operation must show the `exportCriteria` and
 `purview operation list <case>`. If only its `additionalOptions` cannot be
 confirmed, as is likely with `--advanced-indexing`, the result says
 `optionsEcho: unverified` or `mismatch`, only the report part is downloaded,
-and the command exits 4 with `ItemsNotDownloaded` (with `--no-download` too).
+and the command exits 4 with `ItemsNotDownloaded` (with `--no-download` too,
+unless the export has no part beyond the report).
 An export that did not succeed also downloads its report part only. The
 message gives the `download` command for the rest, to run only when the
 requester agrees. `operation get` on such an export shows `Options echo`.

@@ -4024,8 +4024,8 @@ report `unusable` and that command as `checkCommand`. `export index`, `export re
 `export attachment` and `export document` do not take an items part's name from such an
 entry either: the zip's own file name is its part name, with a warning on stderr, as for
 an entry of another size. Such an entry, like one of another size, still ties the zip to
-its case and operation, so a part of PST files of that operation beside it still refuses
-the zip (`PstPart`).
+its case and operation, so with a part of PST files of that operation beside it,
+`export document` still refuses a zip without the document asked for (`PstPart`).
 
 **Several reports as one set.** `parse items` and `parse profile` take `--also <ZIP>`, any
 number of times: each names another item report of the case (a zip or a folder, by path

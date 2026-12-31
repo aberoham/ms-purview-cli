@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.12.1 - 2026-12-31
+
+There is no stable v0.12.0. This release also has everything under v0.12.0-rc.1 below.
 
 - `export read` and `export attachment` refuse a `.msg` item (`cfbInvalid`) in more cases of a damaged container, where they could give it with parts missing or changed and no error. Damage found on opening the container refuses the item even when it is only in a part that is not needed, such as a text body beside an HTML one. `cfb` is updated to 0.17.0 and used in its strict mode, which can also refuse an undamaged item whose container breaks a rule of the format; none of about a thousand real items did.
+- `export read` and `export attachment` also refuse a `.msg` item (`cfbInvalid`) whose table of small sectors (the mini FAT) takes more than 1 MiB and more than an eighth of the item, even when the container is otherwise valid. No undamaged item like this is known.
 
 ## v0.12.0-rc.1 - 2026-12-30
 

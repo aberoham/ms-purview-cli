@@ -503,11 +503,11 @@ de-duplicate across several item reports together.
   items than `--max-unique` allows (default 2,000,000). Raise `--max-unique`,
   narrow the filters, or use `parse items --all-rows` to stream without
   de-duplicating.
-- **`PstPart`**: an items zip or report given to `export index` or `export
-  read` belongs to a Personal Storage Table (PST) export (it holds `.pst`
-  files instead of `.msg`, its `manifest.json` lists a `PSTs.*.zip` part, or
-  its report rows point to a `PSTs.*.zip` part). Neither command reads PST
-  exports; create a `.msg` export with `purview export create`.
+- **`PstPart`**: the zip given to `export document` belongs to a Personal
+  Storage Table (PST) export and holds no document of the name given to
+  `--entry`. A PST export keeps its documents in an `Items.*.zip` part, so
+  give that part. For the mail in the `.pst` files, use `purview export
+  index`, `export read` and `export attachment`.
 
 ## A case in `closing` status
 
@@ -643,6 +643,11 @@ create`):
     failed estimate, a `partiallySucceeded` estimate within the limit, or a
     search changed after its latest estimate). Run `purview estimate <case>
     <search>` first, or override with `--allow-large --reason`.
+  - `export create` and `review-set add` with `--include-partially-indexed`:
+    this tool's estimates do not count partially indexed items, so another
+    estimate does not help. The command fails with `VolumeUnchecked`, or with
+    `TooLarge` when the indexed items alone pass the limit. Leave out
+    `--include-partially-indexed`, or pass `--allow-large --reason`.
 - **`SearchChanged`**: the search (its query, the guard's verdict, its named
   sources, or its latest estimate for `report` or `export create`) changed
   between planning and the recheck after approval; nothing was sent. Run the
@@ -658,7 +663,10 @@ create`):
   (or `volume.export_items_per_estimated_item`, default 10 times the latest
   estimate), the items parts exceeded `--max-size`, no limit could be set,
   the report part was missing or could not be read (so nothing was counted),
-  or `--max-size` was given and Graph did not report a part's size. Read the
+  `--max-size` was given and Graph did not report a part's size, the export's
+  `additionalOptions` could not be confirmed, or a `--format pst` export used
+  one of the further options (`--html-transcripts` to `--split-by-location`).
+  Read the
   message for which applies. Review what was counted with the requester, then run
   the `purview download` command printed in the message to fetch the items
   parts.
